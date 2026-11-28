@@ -4,10 +4,12 @@
 
 use mente_cli::pressure::{self, Merge};
 
+mod child;
+
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 /// A log as `pressure::LOG` prints it: a merge of pull request 170 and of 168 on two days, each
 /// with its two parents, a commit that merged no pull request, and each merge's files with their
@@ -318,7 +320,8 @@ fn test_the_log_command_reads_a_real_history() -> io::Result<()> {
 }
 
 /// `mn pressure` run with `args` and `input` on its standard input: its exit code, its standard
-/// output and its standard error. A failure to run it fails the test that asked.
+/// output and its standard error. A failure to run it fails the test that asked; a command that
+/// refuses its arguments before it reads its input is no such failure (`child`).
 fn mn(args: &[&str], input: &str) -> (Option<i32>, String, String) {
     match run(args, input) {
         Ok(out) => out,
@@ -327,17 +330,12 @@ fn mn(args: &[&str], input: &str) -> (Option<i32>, String, String) {
 }
 
 fn run(args: &[&str], input: &str) -> std::io::Result<(Option<i32>, String, String)> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mn"))
-        .arg("pressure")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input.as_bytes())?;
-    }
-    let out = child.wait_with_output()?;
+    let out = child::output_with_input(
+        Command::new(env!("CARGO_BIN_EXE_mn"))
+            .arg("pressure")
+            .args(args),
+        input.as_bytes(),
+    )?;
     Ok((
         out.status.code(),
         String::from_utf8_lossy(&out.stdout).into_owned(),

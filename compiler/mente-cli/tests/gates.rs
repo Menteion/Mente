@@ -1275,3 +1275,86 @@ fn test_repository_text_is_english() {
         found.join("\n")
     );
 }
+
+/// Whether `line` of a test's source writes a child's standard input or takes its pipe for that:
+/// the spellings are written in pieces, so that this test's own source holds none of them.
+fn feeds_a_child(line: &str) -> bool {
+    let pipe = line.contains(concat!(".std", "in(")) && line.contains("piped");
+    let taken = [
+        concat!("std", "in.take()"),
+        concat!("std", "in.as_mut()"),
+        concat!("Child", "Stdin"),
+    ];
+    pipe || taken.iter().any(|t| line.contains(t))
+}
+
+/// The Rust sources under `dir`, at any depth.
+fn rust_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Every test that feeds a child's standard input does it through `tests/child/mod.rs`, which
+/// takes a child that closed its input before reading it, as one that refuses its arguments does,
+/// for the child's answer: a test that writes the input itself races the child's exit, and passes
+/// or fails by timing ([`child-input-race`](../../../docs/escapes/child-input-race.md)). Held for
+/// the crates' `tests` directories; a unit test in a source file is held by review only.
+#[test]
+fn test_only_the_child_helper_feeds_a_childs_input() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/child/mod.rs");
+    let mut sources = Vec::new();
+    for krate in fs::read_dir(root.join("compiler")).unwrap().flatten() {
+        rust_sources(&krate.path().join("tests"), &mut sources);
+    }
+    assert!(
+        sources.iter().any(|s| s.ends_with("pressure.rs")),
+        "no test source was read"
+    );
+    let mut found = Vec::new();
+    for source in sources
+        .iter()
+        .filter(|s| !s.ends_with("mente-cli/tests/child/mod.rs"))
+    {
+        let text = fs::read_to_string(source).unwrap_or_default();
+        for (n, line) in text.lines().enumerate() {
+            if feeds_a_child(line) {
+                found.push(format!("{}:{}: {}", source.display(), n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a test writes a child's input itself, not through tests/child/mod.rs:\n{}",
+        found.join("\n")
+    );
+    // The reading itself: each way of taking the pipe is read, and the other pipes are not.
+    let helper_text = fs::read_to_string(&helper).unwrap();
+    assert!(
+        helper_text.lines().any(feeds_a_child),
+        "the helper holds none of what it reads"
+    );
+    for line in [
+        concat!("        .std", "in(Stdio::piped())"),
+        concat!("    if let Some(mut stdin) = child.std", "in.take() {"),
+        concat!("    let input = child.std", "in.as_mut().unwrap();"),
+        concat!("fn feed(stdin: Option<Child", "Stdin>) {}"),
+    ] {
+        assert!(feeds_a_child(line), "{line}");
+    }
+    for line in [
+        "        .stdout(Stdio::piped())",
+        concat!("        .std", "in(Stdio::null())"),
+    ] {
+        assert!(!feeds_a_child(line), "{line}");
+    }
+}
