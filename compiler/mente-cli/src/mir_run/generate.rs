@@ -6669,6 +6669,9 @@ pub struct Checked {
     /// The most expressions and statements a function of any attempt held, and which function
     /// that was, by its seed and name ([`too_large`]).
     pub largest: (usize, String),
+    /// The bound on a function's size every attempt was held to: [`MAX_FUNCTION_NODES`] for
+    /// [`checked`].
+    pub bound: usize,
 }
 
 /// A narrowing Tier 1 proved always traps where it is reached (`E0508`), in a generated
@@ -6736,6 +6739,10 @@ const MAX_FULL_ARMS: usize = 16;
 /// 2.4 times below the smallest that multiplied: room for the tail the nightlies meet, and below
 /// any function whose text multiplies.
 pub const MAX_FUNCTION_NODES: usize = 24_000;
+
+// The two sides of the bound's derivation: four times the largest function measured, 5,815, and
+// below the smallest whose text multiplied, 57,532.
+const _: () = assert!(4 * 5_815 <= MAX_FUNCTION_NODES && MAX_FUNCTION_NODES < 57_532);
 
 /// Each function of `program` that holds more expressions and statements than `most`, as a
 /// problem, and the most any of them holds, with which function that is.
@@ -6892,6 +6899,7 @@ fn checked_within(seed: u64, most: usize) -> Checked {
             problems,
             attempts: tried,
             largest: held,
+            bound: most,
         };
         let diagnostics = match panic::catch_unwind(|| mente_sema::check_program(&program.text)) {
             Ok(Ok(module)) => {
@@ -6923,6 +6931,7 @@ fn checked_within(seed: u64, most: usize) -> Checked {
                         problems,
                         attempts,
                         largest,
+                        bound: most,
                     };
                 }
                 if round == MAX_ROUNDS {
@@ -8841,6 +8850,9 @@ mod tests {
     /// lists no mutant of it, and only a test that drives the gate sees it removed.
     #[test]
     fn test_checked_holds_every_program_to_the_bound_of_a_functions_size() {
+        // `checked` hands in the bound, whose value its derivation pins at compile time.
+        assert_eq!(checked(0).bound, MAX_FUNCTION_NODES);
+        assert_eq!(checked_within(0, 7).bound, 7);
         let (size, name) = checked(0).largest;
         assert!(size > 1, "{} holds {}", name, size);
         let c = checked_within(0, size - 1);
