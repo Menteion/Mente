@@ -105,6 +105,10 @@ const FORMS = {
   hooksElsewhere: { args: [`${FORMER}/hooks`, HOOKS], tells: `core.hooksPath is "${FORMER}/hooks", the gates' hook entry of another place, not this repository's,`, facts: [SETS_HOOKS] },
   noPrePush: { args: [TODAY_HOOKS, FORMS_GATES], tells: `core.hooksPath names ${TODAY_HOOKS}, which holds no pre-push hook;`, facts: [PLACE] },
   runnerElsewhereVariable: { args: [`${FORMER}/capped.mjs`, FORMS_GATES], tells: `Norman sets the variable cargo reads over every file:\n\nCARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=node ${slashed(FORMS_GATES)}/entry/capped.mjs --mente-only --\n`, facts: [RUNNER_OF_ANOTHER_PLACE] },
+  runnerUnwritten: { args: [`${slashed(FORMS_GATES)}/entry/capped.mjs`], tells: "which is not written, so a test binary cargo starts would die on node's own error, and nothing here runs until it stands. Run node tools/quick.mjs (or node tools/cargo.mjs, or node tools/mn.mjs) again, whose start restores the entries", facts: [`cargo's runner names the gates' runner entry, ${slashed(FORMS_GATES)}/entry/capped.mjs,`] },
+  runnerVariableSet: { args: ["wine", FORMS_GATES], tells: 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER is set to "wine", which cargo uses as its runner over every configuration file', facts: [`Unset it, or set it to:\n\nCARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=node ${slashed(FORMS_GATES)}/entry/capped.mjs --mente-only --\n`, "would run outside main's gates"] },
+  runnerNotSet: { args: [CONFIG, FORMS_GATES], tells: "cargo's runner on this laptop is not set,", facts: [`Add these two lines to ${CONFIG}:\n\n[target.x86_64-pc-windows-msvc]\nrunner = ["node", "${slashed(FORMS_GATES)}/entry/capped.mjs", "--mente-only", "--"]\n`] },
+  runnerOther: { args: ["wine", CONFIG, FORMS_GATES], tells: 'cargo\'s runner on this laptop is "wine",', facts: [`Add these two lines to ${CONFIG}:\n\n[target.x86_64-pc-windows-msvc]\nrunner = ["node", "${slashed(FORMS_GATES)}/entry/capped.mjs", "--mente-only", "--"]\n`] },
   runnerElsewhereFile: { args: [`${FORMER}/capped.mjs`, CONFIG, FORMS_GATES], tells: `Norman changes the runner line, under [target.x86_64-pc-windows-msvc] in ${CONFIG}, to:\n\nrunner = ["node", "${slashed(FORMS_GATES)}/entry/capped.mjs", "--mente-only", "--"]\n`, facts: [RUNNER_OF_ANOTHER_PLACE] },
 };
 
@@ -528,6 +532,20 @@ test("with no copy installed a run refuses, whatever Norman's lines name, and na
     const missing = r.quick();
     assert.equal(missing.status, 2);
     saysWhole(missing.stderr, MESSAGES.refreshEntryMissing(r.gates, path.join(r.gates, "entry", "refresh.mjs")), [`a copy of main's gates is installed in ${r.gates}, but the refresh entry ${path.join(r.gates, "entry", "refresh.mjs")} is missing, so nothing here runs until Norman`]);
+  });
+});
+
+test("a runner entry gone from beside a copy in place is refused, naming the start that restores it", (t) => {
+  // The review of 233: the refusal no test held. Off Windows cargo's runner is not read.
+  if (!WINDOWS) return t.skip("cargo's runner is read on Windows alone");
+  withRepository((r) => {
+    const entry = path.join(r.gates, "entry", "capped.mjs").replace(/\\/g, "/");
+    fs.rmSync(entry);
+    const run = r.quick();
+    assert.equal(run.status, 2, `${run.stdout}\n${run.stderr}`);
+    saysWhole(run.stderr, MESSAGES.runnerUnwritten(entry), [`cargo's runner names the gates' runner entry, ${entry}, which is not written`, "Run node tools/quick.mjs (or node tools/cargo.mjs, or node tools/mn.mjs) again, whose start restores the entries"]);
+    assert.doesNotMatch(run.stderr, /runs the bootstrap/, "the bootstrap named where a start restores the entry");
+    assert.doesNotMatch(run.stdout, /\n== /, "no check ran");
   });
 });
 

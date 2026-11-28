@@ -21,7 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { bootstrapText, gateEnv, inMente, mainCheckoutWords, systemGit } from "./gate-entries/verify.mjs";
+import { REFRESH, bootstrapText, gateEnv, inMente, mainCheckoutWords, systemGit } from "./gate-entries/verify.mjs";
 
 export { inMente };
 import { SYSTEM_POWERSHELL, storePowerShell, withoutStoreApps } from "./store-apps.mjs";
@@ -83,6 +83,7 @@ const NO_HOOK_THERE = "so until the bootstrap git finds no hook at the gates' en
 const RUNS_NOTHING = "so nothing here runs until Norman, in his own terminal, runs the bootstrap from";
 const HOOKS_REMEDY = "so git's pre-push hook, which refuses a push of a tree the quick checks have not passed, does not run main's gates for every checkout, and nothing here runs until it does. Norman runs, once, in his own terminal:";
 const RUNNER_ELSEWHERE = "a runner of another place, not this repository's, so a test binary cargo starts here would run under another checkout's gates, and nothing here runs until it names this repository's.";
+const OUTSIDE_GATES = "so a test binary cargo starts would run outside main's gates, and nothing here runs until it is the gates' capped one.";
 
 /// The line that sets core.hooksPath to `dir`, as every message prints it: the path in double
 /// quotes, so that a checkout whose path holds a space is set whole, never cut at the space.
@@ -125,6 +126,20 @@ export const MESSAGES = Object.freeze({
   /// the file the remedy names.
   runnerElsewhereFile: (named, config, gates) =>
     `local-limits: cargo's runner names ${named}, ${RUNNER_ELSEWHERE} Norman changes the runner line, under [target.${RUNNER_TARGET}] in ${config}, to:\n\n${runnerLine(gates)}\n`,
+  /// Cargo's runner names the gates' runner entry, `named`, which is not written though a copy is
+  /// in place: the next start's refresh restores the entries, once no other refresh holds them.
+  runnerUnwritten: (named) =>
+    `local-limits: cargo's runner names the gates' runner entry, ${named}, which is not written, so a test binary cargo starts would die on node's own error, and nothing here runs until it stands. Run ${REFRESH} again, whose start restores the entries once no other refresh holds them.\n`,
+  /// The variable cargo reads over every configuration file is set to `value`, not the gates'
+  /// runner: it is what to change.
+  runnerVariableSet: (value, gates) =>
+    `local-limits: ${RUNNER_VARIABLE} is set to ${JSON.stringify(value)}, which cargo uses as its runner over every configuration file, ${OUTSIDE_GATES} Unset it, or set it to:\n\n${RUNNER_VARIABLE}=node ${path.join(gates, "entry", "capped.mjs").replace(/\\/g, "/")} --mente-only --\n`,
+  /// Cargo's configuration sets no runner; `config` is the file to add it to.
+  runnerNotSet: (config, gates) =>
+    `local-limits: cargo's runner on this laptop is not set, ${OUTSIDE_GATES} Add these two lines to ${config}:\n\n[target.${RUNNER_TARGET}]\n${runnerLine(gates)}\n`,
+  /// Cargo's runner is `words`, which is not the gates' capped one.
+  runnerOther: (words, config, gates) =>
+    `local-limits: cargo's runner on this laptop is ${JSON.stringify(words)}, ${OUTSIDE_GATES} Add these two lines to ${config}:\n\n[target.${RUNNER_TARGET}]\n${runnerLine(gates)}\n`,
 });
 
 /**
@@ -408,17 +423,19 @@ export function requireRunner({ cwd = process.cwd(), root = cwd, env = process.e
     say(env[RUNNER_VARIABLE] ? MESSAGES.runnerElsewhereVariable(named, gates) : MESSAGES.runnerElsewhereFile(named, cargoConfig(env), gates));
     return false;
   }
+  // A start refuses for want of a copy before it reads the runner, so the entry stands unwritten
+  // only beside a copy in place, which the next start's refresh restores it from.
   if (unwritten) {
-    say(`local-limits: cargo's runner names the gates' runner entry, ${words[1]}, which no install has written yet, so a test binary cargo starts would die on node's own error, and nothing here runs until it stands. Norman runs the bootstrap from ${mainCheckoutWords(gates)}, in his own terminal:\n\n${bootstrapWords(gates)}\n`);
+    say(MESSAGES.runnerUnwritten(named));
     return false;
   }
   // The variable cargo reads before every file: when it names the runner, it is what to change
   // (the review of PR 195's last round).
   if (env[RUNNER_VARIABLE]) {
-    say(`local-limits: ${RUNNER_VARIABLE} is set to ${JSON.stringify(env[RUNNER_VARIABLE])}, which cargo uses as its runner over every configuration file, so a test binary cargo starts would run unbounded, and nothing here runs until it is the capped one. Unset it, or set it to:\n\n${RUNNER_VARIABLE}=node ${entryFile.replace(/\\/g, "/")} --mente-only --\n`);
+    say(MESSAGES.runnerVariableSet(env[RUNNER_VARIABLE], gates));
     return false;
   }
-  say(`local-limits: cargo's runner on this laptop is ${words ? JSON.stringify(words) : "not set"}, so a test binary cargo starts would run unbounded, and nothing here runs until it is the gates' capped one. Add these two lines to ${cargoConfig(env)}:\n\n[target.${RUNNER_TARGET}]\n${runnerLine(gates)}\n`);
+  say(words ? MESSAGES.runnerOther(words, cargoConfig(env), gates) : MESSAGES.runnerNotSet(cargoConfig(env), gates));
   return false;
 }
 
