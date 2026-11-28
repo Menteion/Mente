@@ -1904,7 +1904,7 @@ fn test_no_step_outgrows_the_host_step() {
     // The checker reads code nested this deep, and drops its tree, on the stack `mn` gives its
     // work, as the parser's own test of the limit does; the interpreter runs on its own threads
     // (`crate::host`).
-    let widest = mente_threads::alone(None, Some(mente_threads::WORK_STACK), || {
+    let widest = mente_threads::alone(None, mente_threads::Stack::Work, || {
         let mut widest = (0, "");
         for (name, text, n, args) in deep_shapes() {
             let m = match mente_sema::check_program_without_proofs(&text) {

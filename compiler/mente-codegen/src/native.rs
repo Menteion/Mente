@@ -2156,11 +2156,8 @@ pub fn g(xs: [3]u8) -> u8 = xs[0]
     fn test_native_slots_stay_within_twice_the_frame() {
         // The conformance programs nest as deep as the limit allows, which every phase recurses
         // over: they are checked and lowered on the stack derived from it.
-        let frames = mente_threads::alone(
-            None,
-            Some(mente_threads::WORK_STACK),
-            conformance_slot_frames,
-        );
+        let frames =
+            mente_threads::alone(None, mente_threads::Stack::Work, conformance_slot_frames);
         let frames = frames.unwrap().unwrap();
         assert!(frames.len() > 100, "{} functions compared", frames.len());
         let over: Vec<String> = frames

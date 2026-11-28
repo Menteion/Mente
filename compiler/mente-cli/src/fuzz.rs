@@ -1068,14 +1068,18 @@ impl Phases {
     /// as it happens.
     pub fn run(&self, case: &Case, sink: &mut (dyn FnMut(Event) + Send)) {
         install_hook();
-        let spawned = mente_threads::alone(Some(PHASE_THREAD), Some(self.stack), || {
-            let mut run = Run {
-                budget: self.budget,
-                thorough: case.thorough,
-                sink: &mut *sink,
-            };
-            self.all(&case.text, case.edit, &mut run);
-        });
+        let spawned = mente_threads::alone(
+            Some(PHASE_THREAD),
+            mente_threads::Stack::Fuzz(self.stack),
+            || {
+                let mut run = Run {
+                    budget: self.budget,
+                    thorough: case.thorough,
+                    sink: &mut *sink,
+                };
+                self.all(&case.text, case.edit, &mut run);
+            },
+        );
         // Every phase catches its own panic, so the thread ends normally.
         let not_started = spawned.err().map(|e| e.to_string());
         if let Some(e) = not_started {
@@ -4203,7 +4207,7 @@ mod tests {
     #[test]
     fn test_each_caught_panic_keeps_its_own_message() {
         install_hook();
-        let failures = mente_threads::alone(Some(PHASE_THREAD), None, || {
+        let failures = mente_threads::alone(Some(PHASE_THREAD), mente_threads::Stack::Work, || {
             let mut events = Vec::new();
             let mut sink = |e| events.push(e);
             let mut run = Run {

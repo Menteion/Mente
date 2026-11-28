@@ -362,7 +362,7 @@ mod tests {
         if size - base.saturating_sub(here()) > left {
             dive(base, size, left) + black_box(0)
         } else {
-            match mente_threads::alone(None, Some(size), || 7u32) {
+            match mente_threads::alone(None, mente_threads::Stack::Segment(size), || 7u32) {
                 Ok(Ok(v)) => v,
                 _ => 0,
             }
@@ -376,7 +376,7 @@ mod tests {
     /// left.
     #[test]
     fn test_a_segment_starts_from_the_least_a_switch_begins_with() {
-        let ran = mente_threads::alone(None, Some(SEGMENT), || {
+        let ran = mente_threads::alone(None, mente_threads::Stack::Segment(SEGMENT), || {
             let base = here();
             dive(base, SEGMENT, MARGIN - STEP)
         });

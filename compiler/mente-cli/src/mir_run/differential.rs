@@ -1533,17 +1533,18 @@ mod tests {
 
     /// A program exactly at the nesting limit, `conformance/grammar/chain_within_the_limit.mn`,
     /// runs through every phase, the incremental session and `mn dump --tree` among them, and on
-    /// every execution path, native code included, on a thread of exactly the work stack
-    /// (`mente_threads::WORK_STACK`), in the build the tests run in, on each platform CI builds.
-    /// The work stack is derived from the nesting limit and the costliest phase's measured stack
-    /// per level, so a phase whose cost per level outgrows its margin overflows here first.
+    /// every execution path, native code included, on a thread of exactly the measured stack
+    /// (`mente_threads::MEASURED_STACK`), the nesting limit times the costliest phase's measured
+    /// stack per level with no margin, in the build the tests run in, on each platform CI builds.
+    /// The work stack users run with is four times it, so a phase whose cost per level outgrows
+    /// the measure overflows here before it eats that margin.
     #[test]
-    fn test_a_program_at_the_nesting_limit_runs_on_the_work_stack() {
+    fn test_a_program_at_the_nesting_limit_runs_on_the_measured_stack() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../conformance/grammar/chain_within_the_limit.mn");
         let src = fs::read_to_string(path).unwrap();
         let dir = scratch("at-the-limit");
-        let outcome = mente_threads::alone(None, Some(mente_threads::WORK_STACK), || {
+        let outcome = mente_threads::alone(None, mente_threads::Stack::Measured, || {
             let module = mente_syntax::parse_module(&src).unwrap();
             let parsed = mente_syntax::parse_bodies(&src, &module);
             assert!(parsed.iter().all(|p| p.errors.is_empty()));

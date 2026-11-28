@@ -403,7 +403,7 @@ pub fn with_calls<'m, R: Send>(
     limits: Limits,
     f: impl FnOnce(&mut Calls<'m>) -> R + Send,
 ) -> Result<R, Stop> {
-    mente_threads::alone(None, Some(host::SEGMENT), || {
+    mente_threads::alone(None, mente_threads::Stack::Segment(host::SEGMENT), || {
         f(&mut Calls { module, limits })
     })
     .map_err(|e| Stop::BadArguments(format!("the interpreter could not start: {}", e)))?
@@ -417,7 +417,7 @@ fn run<'m>(
     limits: Limits,
     seen: Option<Observer<'m>>,
 ) -> Result<(Value, Vec<Value>), Stop> {
-    mente_threads::alone(None, Some(host::SEGMENT), || {
+    mente_threads::alone(None, mente_threads::Stack::Segment(host::SEGMENT), || {
         eval::Machine::new(module, limits, seen).enter(name, args)
     })
     .map_err(|e| Stop::BadArguments(format!("the interpreter could not start: {}", e)))?
@@ -438,7 +438,7 @@ pub fn call_counted(
     args: Vec<Value>,
     limits: Limits,
 ) -> (Result<(Value, Vec<Value>), Stop>, u64) {
-    let ran = mente_threads::alone(None, Some(host::SEGMENT), || {
+    let ran = mente_threads::alone(None, mente_threads::Stack::Segment(host::SEGMENT), || {
         let mut m = eval::Machine::new(module, limits, None);
         let outcome = m.enter(name, args);
         (outcome, m.steps())
@@ -469,7 +469,7 @@ pub(crate) fn deepest_step(
     name: &str,
     args: Vec<Value>,
 ) -> (Result<(Value, Vec<Value>), Stop>, usize) {
-    let ran = mente_threads::alone(None, Some(host::SEGMENT), || {
+    let ran = mente_threads::alone(None, mente_threads::Stack::Segment(host::SEGMENT), || {
         let mut m = eval::Machine::new(module, Limits::default(), None);
         let outcome = m.enter(name, args);
         (outcome, m.deepest_step())
@@ -489,7 +489,7 @@ pub fn host_per_call(
     args: Vec<Value>,
     limits: Limits,
 ) -> (Result<(Value, Vec<Value>), Stop>, usize) {
-    let ran = mente_threads::alone(None, Some(host::SEGMENT), || {
+    let ran = mente_threads::alone(None, mente_threads::Stack::Segment(host::SEGMENT), || {
         let mut m = eval::Machine::new(module, limits, None);
         let outcome = m.enter(name, args);
         (outcome, m.per_call())

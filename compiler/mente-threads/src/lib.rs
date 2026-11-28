@@ -56,19 +56,55 @@ pub const GROUP: &str = "all-cores";
 /// | the lowering | 772 | 1,476 | 2,948 | about 11.4 KiB |
 /// | the native build | 196 | 196 | 196 | none |
 ///
-/// The stack is the limit times the costliest level, the lowering's, rounded up to 12 KiB, times
-/// a margin of four, 12 MiB. A program at the limit runs through every phase and execution path
-/// on exactly this stack in a test (`test_a_program_at_the_nesting_limit_runs_on_the_work_stack`
-/// in mente-cli), on every platform CI builds, so a phase whose cost per level outgrows the
-/// margin fails there before a user's program does. The default stack of a thread, 2 MiB, held
-/// none of the lowering's 2,948 KiB at the limit.
-pub const WORK_STACK: usize = mente_syntax::body::NESTING_LIMIT as usize * COST_PER_LEVEL * MARGIN;
+/// The stack is the limit times the costliest level, the lowering's, rounded up to 12 KiB, which
+/// is [`MEASURED_STACK`], times a margin of four, 12 MiB. A program at the limit runs through
+/// every phase and execution path on the measured stack alone, without the margin, in a test
+/// (`test_a_program_at_the_nesting_limit_runs_on_the_measured_stack` in mente-cli), on every
+/// platform CI builds, so that a phase whose cost per level outgrows the measure fails there
+/// before it eats the margin users run with. The default stack of a thread, 2 MiB, held none of
+/// the lowering's 2,948 KiB at the limit, on any of the three platforms.
+pub const WORK_STACK: usize = MEASURED_STACK * MARGIN;
+
+/// The stack a program at the nesting limit needs by the measure [`WORK_STACK`] is derived from:
+/// the limit times the costliest phase's stack per level, with no margin. Only the test that
+/// holds the measure runs on it ([`Stack::Measured`]).
+pub const MEASURED_STACK: usize = mente_syntax::body::NESTING_LIMIT as usize * COST_PER_LEVEL;
 
 /// The costliest phase's stack per level of nesting, the lowering's in a debug build, rounded up.
 const COST_PER_LEVEL: usize = 12 << 10;
 
 /// How many times the measured stack the work stack holds.
 const MARGIN: usize = 4;
+
+/// The stack of a thread [`alone`] starts. There is no default and no free size: a thread that
+/// runs a phase of the compiler takes the work stack, and the few that run on another each name
+/// why, so that no phase is started on the system's default stack, which held none of a program
+/// at the nesting limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stack {
+    /// [`WORK_STACK`]: every thread that runs a phase of the compiler.
+    Work,
+    /// [`MEASURED_STACK`], the work stack without its margin: only for the test that holds a
+    /// program at the nesting limit to the cost per level the work stack is derived from.
+    Measured,
+    /// A segment of the reference interpreter's run, of the bytes its host sizes from its own
+    /// allowance (`mente-interp`'s `host`).
+    Segment(usize),
+    /// The fuzzer's phase thread, of the bytes its options give: the work stack unless a test
+    /// shrinks it to find an overflow.
+    Fuzz(usize),
+}
+
+impl Stack {
+    /// The bytes of the stack.
+    pub fn bytes(self) -> usize {
+        match self {
+            Stack::Work => WORK_STACK,
+            Stack::Measured => MEASURED_STACK,
+            Stack::Segment(bytes) | Stack::Fuzz(bytes) => bytes,
+        }
+    }
+}
 
 /// A child process's standard output or error, the only things the readers read: a type whose
 /// `read` did work would run that work beside the caller, so no other type may implement this.
@@ -160,24 +196,21 @@ pub fn parallel<T: Send, U: Send>(items: Vec<T>, f: impl Fn(T) -> U + Sync) -> V
     done.into_iter().map(|(_, u)| u).collect()
 }
 
-/// `f` on a thread of its own, named `name` and with a stack of `stack` bytes if given, which the
-/// caller waits for: what `f` returned or its panic, or why the thread could not start. Only one
-/// of the two threads works at a time, so no test needs the group for it.
+/// `f` on a thread of its own, named `name` and on the stack `stack` names, which the caller waits
+/// for: what `f` returned or its panic, or why the thread could not start. Only one of the two
+/// threads works at a time, so no test needs the group for it.
 #[expect(
     clippy::disallowed_methods,
     reason = "the one place that starts a thread the caller waits for"
 )]
 pub fn alone<T: Send>(
     name: Option<&str>,
-    stack: Option<usize>,
+    stack: Stack,
     f: impl FnOnce() -> T + Send,
 ) -> std::io::Result<std::thread::Result<T>> {
-    let mut builder = std::thread::Builder::new();
+    let mut builder = std::thread::Builder::new().stack_size(stack.bytes());
     if let Some(name) = name {
         builder = builder.name(name.to_string());
-    }
-    if let Some(stack) = stack {
-        builder = builder.stack_size(stack);
     }
     std::thread::scope(|s| builder.spawn_scoped(s, f).map(|handle| handle.join()))
 }
@@ -334,92 +367,19 @@ mod tests {
         assert_eq!(held, vec![3 << 20]);
     }
 
-    /// Every thread that runs a phase of the compiler takes its stack from [`WORK_STACK`]: the
-    /// workers here do, and each call of [`alone`] in the workspace asks for the work stack or for
-    /// none, but two that run no phase of the compiler: the reference interpreter's segments,
-    /// which its host sizes from its own allowance (`mente-interp`'s `host`), and the fuzzer's
-    /// phase thread, whose options give its stack, the work stack unless a test shrinks it to
-    /// find an overflow. The readers of a child's pipes take the default stack and run nothing.
+    /// Each stack names its bytes: the work stack is the measured stack times the margin, and the
+    /// two of another size are the bytes their owners give.
     #[test]
-    fn test_no_thread_takes_a_stack_but_the_work_stack() {
-        use std::path::{Path, PathBuf};
-        fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() && path.file_name().is_some_and(|n| n != "target") {
-                    sources(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
-        // The argument after the first of a call's, from just past its `(`, its spaces closed up.
-        fn second_argument(args: &str) -> String {
-            let (mut depth, mut quoted, mut commas, mut out) = (0i32, false, 0, String::new());
-            for c in args.chars() {
-                match c {
-                    '"' => quoted = !quoted,
-                    '(' | '[' | '{' if !quoted => depth += 1,
-                    ')' | ']' | '}' if !quoted && depth == 0 => break,
-                    ')' | ']' | '}' if !quoted => depth -= 1,
-                    ',' if !quoted && depth == 0 => {
-                        commas += 1;
-                        if commas == 2 {
-                            break;
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-                if commas == 1 && !c.is_whitespace() {
-                    out.push(c);
-                }
-            }
-            out
-        }
-        let compiler = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut files = Vec::new();
-        sources(&compiler, &mut files);
-        assert!(files.len() > 50, "{} sources read", files.len());
-        let excepted: [(&str, &[&str]); 2] = [
-            (
-                "mente-interp",
-                &["Some(host::SEGMENT)", "Some(SEGMENT)", "Some(size)"],
-            ),
-            ("fuzz.rs", &["Some(self.stack)"]),
-        ];
-        let mut calls = 0;
-        let mut found = Vec::new();
-        for file in &files {
-            let text = std::fs::read_to_string(file).unwrap_or_default();
-            let name = file.to_string_lossy().replace('\\', "/");
-            for (at, _) in text.match_indices("alone(") {
-                let before = text[..at].chars().next_back();
-                // A call, whose first argument names the thread or none; not a word holding the
-                // name, nor text that only mentions it.
-                let first = text[at + "alone(".len()..].trim_start();
-                let named = first.starts_with("None") || first.starts_with("Some(");
-                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') || !named {
-                    continue;
-                }
-                calls += 1;
-                let stack = second_argument(&text[at + "alone(".len()..]);
-                let allowed = [
-                    "None",
-                    "Some(WORK_STACK)",
-                    "Some(mente_threads::WORK_STACK)",
-                ]
-                .contains(&stack.as_str())
-                    || excepted.iter().any(|(place, stacks)| {
-                        name.contains(place) && stacks.contains(&stack.as_str())
-                    });
-                if !allowed {
-                    found.push(format!("{}: alone(.., {}, ..)", name, stack));
-                }
-            }
-        }
-        assert!(calls > 10, "{} calls of alone read", calls);
-        assert!(found.is_empty(), "{}", found.join("\n"));
+    fn test_each_stack_names_its_bytes() {
+        assert_eq!(Stack::Work.bytes(), WORK_STACK);
+        assert_eq!(Stack::Measured.bytes(), MEASURED_STACK);
+        assert_eq!(WORK_STACK, MEASURED_STACK * MARGIN);
+        assert_eq!(
+            MEASURED_STACK,
+            mente_syntax::body::NESTING_LIMIT as usize * (12 << 10)
+        );
+        assert_eq!(Stack::Segment(65_536).bytes(), 65_536);
+        assert_eq!(Stack::Fuzz(1 << 20).bytes(), 1 << 20);
     }
 
     #[test]
@@ -434,8 +394,8 @@ mod tests {
     #[test]
     fn test_a_thread_alone_has_its_name_and_stack_and_is_waited_for() {
         let mut written = 0;
-        let named = alone(Some("worker"), Some(WORK_STACK), || {
-            // A stack of 4 MiB holds an array of 3 MiB, which the default 2 MiB would not.
+        let named = alone(Some("worker"), Stack::Work, || {
+            // The work stack holds an array of 3 MiB, which the default 2 MiB would not.
             let big = [1u8; 3 << 20];
             written = big.iter().map(|&b| b as usize).sum::<usize>();
             std::thread::current().name().map(str::to_string)
@@ -445,8 +405,10 @@ mod tests {
         assert_eq!(named.as_deref(), Some("worker"));
         // The caller waited: what the thread wrote is there.
         assert_eq!(written, 3 << 20);
-        assert!(alone(None, None, || panic!("planted")).unwrap().is_err());
-        assert_eq!(alone(None, None, || 5).unwrap().unwrap(), 5);
+        assert!(alone(None, Stack::Work, || panic!("planted"))
+            .unwrap()
+            .is_err());
+        assert_eq!(alone(None, Stack::Measured, || 5).unwrap().unwrap(), 5);
     }
 
     /// This test binary run as a child: `--list` prints its tests to standard output, and an

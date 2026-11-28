@@ -57,7 +57,7 @@ fn main() {
     // Every phase recurses over a function's tree, as deep as the nesting limit allows
     // (`E0127`): `mn`'s work runs on the stack derived from it, as every thread that runs a
     // phase does (`mente_threads::WORK_STACK`).
-    match mente_threads::alone(None, Some(mente_threads::WORK_STACK), run) {
+    match mente_threads::alone(None, mente_threads::Stack::Work, run) {
         Ok(work) => {
             if work.is_err() {
                 process::exit(101);
@@ -1775,7 +1775,7 @@ mod tests {
         }
         assert!(files.len() > 500, "{}", files.len());
         let (nested, compared, differing) =
-            mente_threads::alone(None, Some(mente_threads::WORK_STACK), || {
+            mente_threads::alone(None, mente_threads::Stack::Work, || {
                 let (mut nested, mut compared, mut differing) = (0, 0, Vec::new());
                 for file in &files {
                     let src = fs::read_to_string(file).unwrap_or_default();

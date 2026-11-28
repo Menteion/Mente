@@ -597,18 +597,19 @@ impl<'m> Machine<'m> {
             Ok(h) => h.carried(host::here()),
             Err(why) => return Err(stopped(Stop::BadArguments(why.to_string()))),
         };
-        let started = mente_threads::alone(None, Some(host::SEGMENT), || {
-            let outer = std::mem::replace(&mut self.host, Host::start(carried));
-            let outcome = match self.host {
-                Ok(_) => step(self),
-                Err(why) => Err(stopped(Stop::BadArguments(why.to_string()))),
-            };
-            let inner = std::mem::replace(&mut self.host, outer);
-            if let (Ok(h), Ok(i)) = (&mut self.host, &inner) {
-                h.absorb(i);
-            }
-            outcome
-        });
+        let started =
+            mente_threads::alone(None, mente_threads::Stack::Segment(host::SEGMENT), || {
+                let outer = std::mem::replace(&mut self.host, Host::start(carried));
+                let outcome = match self.host {
+                    Ok(_) => step(self),
+                    Err(why) => Err(stopped(Stop::BadArguments(why.to_string()))),
+                };
+                let inner = std::mem::replace(&mut self.host, outer);
+                if let (Ok(h), Ok(i)) = (&mut self.host, &inner) {
+                    h.absorb(i);
+                }
+                outcome
+            });
         match started {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(_)) => Err(stopped(Stop::BadArguments(

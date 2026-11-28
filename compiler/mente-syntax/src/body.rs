@@ -4019,7 +4019,7 @@ _ == b"
     fn test_code_nested_past_the_limit_is_rejected() {
         // The codes reported, after the height of each tree handed out is held to the limit.
         let codes = |src: String| {
-            mente_threads::alone(None, Some(mente_threads::WORK_STACK), move || {
+            mente_threads::alone(None, mente_threads::Stack::Work, move || {
                 let m = crate::parse_module(&src).unwrap();
                 let parsed = crate::parse_bodies(&src, &m);
                 for t in parsed.iter().flat_map(|p| &p.syntax).map(|f| &f.tree) {
@@ -4113,7 +4113,7 @@ _ == b"
         // A struct's field type nested past the limit is reported once, and one within it is
         // read.
         let struct_codes = |src: String| {
-            mente_threads::alone(None, Some(mente_threads::WORK_STACK), move || {
+            mente_threads::alone(None, mente_threads::Stack::Work, move || {
                 let m = crate::parse_module(&src).unwrap();
                 crate::parse_structs(&src, &m)
                     .into_iter()
@@ -4129,7 +4129,7 @@ _ == b"
         assert!(struct_codes(deep(200)).is_empty());
         // So is an enum's payload type, and neither tree is higher than the limit.
         let declared = |src: String| {
-            mente_threads::alone(None, Some(mente_threads::WORK_STACK), move || {
+            mente_threads::alone(None, mente_threads::Stack::Work, move || {
                 let m = crate::parse_module(&src).unwrap();
                 let structs = crate::parse_structs(&src, &m);
                 let enums = crate::parse_enums(&src, &m);
@@ -4171,7 +4171,7 @@ _ == b"
     #[test]
     fn test_a_loop_nests_no_tree_past_the_limit() {
         let parsed = |src: String| {
-            mente_threads::alone(None, Some(mente_threads::WORK_STACK), move || {
+            mente_threads::alone(None, mente_threads::Stack::Work, move || {
                 let m = crate::parse_module(&src).unwrap();
                 let mut functions = crate::parse_bodies(&src, &m);
                 assert_eq!(functions.len(), 1, "{}", &src[..src.len().min(80)]);
@@ -4194,7 +4194,7 @@ _ == b"
         // into. Every tree is cut at the limit when it is handed out, so this, and no later error
         // read, is what shows that the parser itself stopped there.
         let stopped_at = |src: String| {
-            mente_threads::alone(None, Some(mente_threads::WORK_STACK), move || {
+            mente_threads::alone(None, mente_threads::Stack::Work, move || {
                 let m = crate::parse_module(&src).unwrap();
                 let errors = crate::parse_bodies(&src, &m).remove(0).errors;
                 let d = errors.iter().find(|d| d.code == "E0127");
