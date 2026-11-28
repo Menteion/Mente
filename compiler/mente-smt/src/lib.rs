@@ -605,4 +605,154 @@ mod tests {
         };
         assert_eq!(tag_text(Tag::Clause(s)), " of the clause at 2:3");
     }
+
+    /// A module finds each function by its name, at its place in the module, and none it does
+    /// not hold.
+    #[test]
+    fn test_a_module_finds_each_function_by_its_name() {
+        let src = "module m\nfn a() -> u8 = 1\nfn b() -> u8 = 2\nfn c() -> u8 = 3\n";
+        let file = mente_syntax::parse_module(src).unwrap();
+        let (functions, errors) = mente_syntax::parse_functions(src, &file);
+        assert!(errors.is_empty(), "{errors:?}");
+        let module = Module {
+            functions: functions
+                .iter()
+                .map(|syntax| {
+                    Some(Function {
+                        syntax,
+                        facts: Facts::default(),
+                        frame: 0,
+                    })
+                })
+                .collect(),
+            budget: 0,
+        };
+        assert_eq!(
+            ["a", "b", "c", "z"].map(|name| module.index(name)),
+            [Some(0), Some(1), Some(2), None]
+        );
+    }
+
+    /// Each kind of check names itself in one word, as a query's comment writes it.
+    #[test]
+    fn test_each_kind_names_itself_as_a_query_writes_it() {
+        let kinds = [
+            Kind::Refinement,
+            Kind::Range,
+            Kind::Index,
+            Kind::Divisor,
+            Kind::Shift,
+            Kind::Requires,
+            Kind::Ensures,
+            Kind::Invariant,
+            Kind::Decreases,
+        ];
+        assert_eq!(
+            kinds.map(Kind::name),
+            [
+                "refinement",
+                "range",
+                "index",
+                "divisor",
+                "shift",
+                "requires",
+                "ensures",
+                "invariant",
+                "decreases"
+            ]
+        );
+    }
+
+    /// An obligation is named by its kind, its place and its tag, from a site as from its key.
+    #[test]
+    fn test_an_obligation_is_named_by_its_kind_place_and_tag() {
+        let span = Span {
+            start: 0,
+            end: 1,
+            line: 4,
+            col: 19,
+        };
+        let mut t = Terms::default();
+        let site = Site {
+            kind: Kind::Range,
+            span,
+            tag: Tag::Into("i32"),
+            trap: Trap {
+                kind: "range",
+                span,
+            },
+            fails: t.bool(false),
+            beyond_bound: false,
+            beyond_lacked: false,
+        };
+        assert_eq!(site.obligation(), "range at 4:19 into `i32`");
+        assert_eq!(
+            obligation_text((Kind::Divisor, span, Tag::None)),
+            "divisor at 4:19"
+        );
+    }
+
+    /// A query names its function, its obligation and its trap, asserts the condition its sites
+    /// fail under, and asks for each input it reads; where no input fails its sites, there is
+    /// none.
+    #[test]
+    fn test_a_query_names_its_check_asserts_its_condition_and_asks_for_its_inputs() {
+        let span = Span {
+            start: 0,
+            end: 1,
+            line: 4,
+            col: 19,
+        };
+        let mut t = Terms::default();
+        let x = t.input("p.x".to_string(), term::Sort::Int);
+        let zero = t.int(0);
+        let fails = t.lt(x, zero);
+        let never = t.bool(false);
+        let site = |fails| Site {
+            kind: Kind::Range,
+            span,
+            tag: Tag::None,
+            trap: Trap {
+                kind: "range",
+                span,
+            },
+            fails,
+            beyond_bound: false,
+            beyond_lacked: false,
+        };
+        let mut enc = Encoding {
+            function: "f".to_string(),
+            terms: t,
+            params: Vec::new(),
+            sites: vec![site(fails), site(never)],
+            unencoded: Vec::new(),
+            overflowed: Vec::new(),
+            admitted: never,
+            cut: never,
+            cut_past_bound: false,
+            cut_at_lacked: false,
+            returns: never,
+            result: None,
+            finals: Vec::new(),
+        };
+        let assertion = enc.assertion(fails);
+        assert!(
+            assertion.contains("p.x") && assertion.contains("(assert "),
+            "{assertion}"
+        );
+        let query = enc.query(&[0]).unwrap();
+        assert!(
+            query
+                .starts_with("; function: f\n; obligation: range at 4:19\n; trap: range at 4:19\n"),
+            "{query}"
+        );
+        assert!(
+            query.contains(&assertion)
+                && query.contains("(check-sat)\n")
+                && query.ends_with("(get-value (p.x))\n"),
+            "{query}"
+        );
+        assert_eq!(enc.query(&[1]), None);
+        assert_eq!(enc.query(&[]), None);
+    }
 }

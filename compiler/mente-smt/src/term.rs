@@ -551,4 +551,23 @@ mod tests {
         t.write(&[c], &mut part);
         assert!(!part.contains("p.b") && part.ends_with("(define-fun t10 () Bool (< t8 t9))\n"));
     }
+
+    /// The terms count each distinct term once, and a comparison of two constants folds to its
+    /// value, either way.
+    #[test]
+    fn test_the_terms_count_each_distinct_term_once_and_fold_a_comparison_of_constants() {
+        let mut t = Terms::default();
+        let before = t.len();
+        let one = t.int(1);
+        let two = t.int(2);
+        let _ = t.int(1);
+        assert_eq!(t.len(), before + 2);
+        let less = t.lt(one, two);
+        let more = t.lt(two, one);
+        let same = t.lt(one, one);
+        assert_eq!(
+            [less, more, same].map(|c| t.as_bool(c)),
+            [Some(true), Some(false), Some(false)]
+        );
+    }
 }

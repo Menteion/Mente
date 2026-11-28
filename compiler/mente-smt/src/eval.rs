@@ -562,4 +562,12 @@ mod tests {
             );
         }
     }
+
+    /// `bvor` keeps each bit either operand sets, where the two overlap too, and `<` is strict.
+    #[test]
+    fn test_an_or_of_overlapping_bits_and_a_strict_comparison_read_as_smt_lib_defines_them() {
+        let q = "(define-fun t1 () Int (bv2nat (bvor ((_ int2bv 4) 6) ((_ int2bv 4) 3))))\n\
+                 (assert (and (= t1 7) (not (< 3 3)) (< 2 3)))\n";
+        assert_eq!(holds_with(q, &[]), Ok(true));
+    }
 }
