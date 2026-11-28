@@ -4,15 +4,25 @@
 # (briefs/gate-tools-from-main.md). It removes NODE_OPTIONS, has hook.mjs check the copy that
 # mente-gates/current names, and runs that copy's tools/git-hooks/pre-push, which refuses a push of
 # a tree the quick checks have not passed (tools/push.mjs). An install writes this file first, so
-# that a push runs it from then on; until the files beside it are written, and whenever the check
-# refuses, it refuses the push, naming what to do.
+# that a push runs it from then on; until the files beside it are written, whenever hook.mjs
+# refuses (2), and whenever node cannot run it at all, it refuses the push, naming what to do.
 unset NODE_OPTIONS
 here=$(dirname "$0")
+# The main checkout, which holds the common git directory: where Norman runs the bootstrap.
+main=$(cd "$here/../../../.." 2>/dev/null && pwd)
+remedy="a start of node tools/quick.mjs prints the bootstrap line, which Norman runs from the main checkout, $main, then pushes again"
 for file in verify.mjs hook.mjs; do
   if [ ! -f "$here/../$file" ]; then
-    echo "mente-gates: the hook's entry stands, but $file beside it is not installed yet, so the push is refused: Norman runs the bootstrap from the main checkout (CLAUDE.md, Verification), then pushes again" >&2
+    echo "mente-gates: the hook's entry stands, but $file beside it is not installed yet, so the push is refused: $remedy" >&2
     exit 1
   fi
 done
-copy=$(node "$here/../hook.mjs") || exit 1
+copy=$(node "$here/../hook.mjs")
+status=$?
+if [ "$status" -ne 0 ]; then
+  if [ "$status" -ne 2 ]; then
+    echo "mente-gates: the hook's entry could not run (node ended with $status, its own error above), so the push is refused: $remedy" >&2
+  fi
+  exit 1
+fi
 exec "$copy/tools/git-hooks/pre-push" "$@"

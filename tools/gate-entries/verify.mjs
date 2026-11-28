@@ -236,7 +236,7 @@ export const REFRESH = "node tools/quick.mjs (or node tools/cargo.mjs, or node t
  * tools/gate-entries/bootstrap.mjs, read from its objects, writes its set into a staging directory
  * and starts the staged refresher, which confirms the commit itself. CLAUDE.md holds this line.
  */
-export const bootstrapLine = (url) => `$c = (git ls-remote ${url} refs/heads/main).Split()[0]; git --no-replace-objects cat-file blob "\${c}:tools/gate-entries/bootstrap.mjs" | node --input-type=module - $c`;
+export const bootstrapLine = (url) => `git fetch -q origin; $c = (git ls-remote '${url}' refs/heads/main).Split()[0]; git --no-replace-objects cat-file blob "\${c}:tools/gate-entries/bootstrap.mjs" | node --input-type=module - $c`;
 
 /// The URL a copy's tools/gate-set.json declares, read where the bootstrap line is printed.
 export const declaredUrl = (copy) => JSON.parse(fs.readFileSync(path.join(copy, "tools", "gate-set.json"), "utf8")).url;
@@ -401,26 +401,6 @@ export function hooksNamed(gates, { bin = systemGit() } = {}) {
   }
 }
 
-/// The URL the copies in `gates` declare, the current one first, for the bootstrap line an entry
-/// prints; null when none can be read.
-function urlIn(gates) {
-  let names = [];
-  try {
-    names = fs.readdirSync(gates);
-  } catch {
-    return null;
-  }
-  try {
-    names.unshift(fs.readFileSync(path.join(gates, "current"), "utf8").trim());
-  } catch {
-    // No copy current: the others, in turn.
-  }
-  for (const name of names) {
-    const url = httpsUrlOf(path.join(gates, name));
-    if (url) return url;
-  }
-  return null;
-}
 
 /// The https URL a file of the set declares, from the copy or checkout `dir`, or null.
 function httpsUrlOf(dir) {
@@ -446,12 +426,15 @@ function mainUrl(gates, bin) {
 /**
  * The bootstrap line for the repository of `gates`, the one every refusal and every warning of the
  * tools prints, with the https URL main's gates declare, taken from the most trusted source that
- * has one: a copy, the current one first; main's own tools/gate-set.json in the local origin/main;
- * the caller's `checkout`, where it runs from one. Words naming that line where none has one.
+ * has one: the current copy, only when it is verified; main's own tools/gate-set.json in the local
+ * origin/main; the caller's `checkout`, where it runs from one. Words naming that line where none
+ * has one. After it, how to tell that it succeeded.
  */
 export function bootstrapText(gates, { checkout = null, bin = systemGit() } = {}) {
-  const url = (gates ? urlIn(gates) : null) ?? (gates && bin ? mainUrl(gates, bin) : null) ?? (checkout ? httpsUrlOf(checkout) : null);
-  return url ? bootstrapLine(url) : "the bootstrap line, with the https URL main's tools/gate-set.json declares, which no copy, no object of the local origin/main and no checkout here could give";
+  const current = gates ? verifyCopy(gates, { bin }) : { refusal: "no gates" };
+  const url = (current.refusal ? null : httpsUrlOf(current.copy)) ?? (gates && bin ? mainUrl(gates, bin) : null) ?? (checkout ? httpsUrlOf(checkout) : null);
+  const line = url ? bootstrapLine(url) : "the bootstrap line, with the https URL main's tools/gate-set.json declares, which no verified copy, no object of the local origin/main and no checkout here could give";
+  return `${line}\n\nIt succeeded only if it ends with "mente-gates: installed main's gates at"; git's "not a valid object name" there means the remote's main is not fetched yet, which its own fetch could not reach.`;
 }
 
 /**

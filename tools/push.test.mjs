@@ -1960,6 +1960,9 @@ test("every refusal of an entry prints the bootstrap line, from main's tools/gat
     }
     fs.writeFileSync(path.join(work, "Cargo.toml"), "[workspace]\n");
     const line = bootstrapLine(url);
+    // A directory under mente-gates that nothing verified, naming another remote, gives no URL.
+    fs.mkdirSync(path.join(gates, "aside-x", "tools"), { recursive: true });
+    fs.writeFileSync(path.join(gates, "aside-x", "tools", "gate-set.json"), JSON.stringify({ ...SET, url: "https://elsewhere.invalid/x.git" }));
     for (const [name, args] of [
       ["hook.mjs", []],
       ["capped.mjs", ["--mente-only", "--", process.execPath, "-e", "process.exit(7)"]],
@@ -1968,6 +1971,7 @@ test("every refusal of an entry prints the bootstrap line, from main's tools/gat
       const r = entry(name, args);
       assert.notEqual(r.status, 0, `${name}: ${r.stderr}`);
       assert.ok(r.stderr.includes(line), `${name} did not print the bootstrap line: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, /elsewhere\.invalid/, `${name} took the line's URL from a directory nothing verified`);
       assert.ok(r.stderr.includes(`from the main checkout, ${work}`), `${name} did not name the main checkout's place: ${r.stderr}`);
       assert.doesNotMatch(r.stderr, /CLAUDE\.md/, name);
     }
@@ -1997,5 +2001,45 @@ test("a first install whose entry Windows refuses to replace names what finishes
     } finally {
       fs.closeSync(fd);
     }
+  });
+});
+
+test("the hook's entry names the remedy where node cannot run it, and the main checkout where Norman runs the bootstrap", async () => {
+  await withGates(async ({ work, git, gates, run }) => {
+    for (const name of ENTRIES) {
+      const to = path.join(gates, "entry", ...name.split("/"));
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(path.join(work, "tools", "gate-entries", ...name.split("/")), to);
+    }
+    git(work, "config", "core.hooksPath", path.join(gates, "entry", "hooks").replace(/\\/g, "/"));
+    git(work, "commit", "-q", "--allow-empty", "-m", "a commit main does not hold");
+    // A refusal of hook.mjs's own, no copy current, is told apart from node's failure.
+    const refused = run(work, ["push", "origin", "HEAD:refs/heads/no-copy"]);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /no copy of main's gates is installed/);
+    assert.doesNotMatch(refused.stderr, /could not run/, "a refusal of the entry's own was named as node's failure");
+    // verify.mjs cut short, as a stray edit or a half write leaves it: node fails to load hook.mjs.
+    fs.writeFileSync(path.join(gates, "entry", "verify.mjs"), "export const nothing = 1;\n");
+    const r = run(work, ["push", "origin", "HEAD:refs/heads/broken-entry"]);
+    assert.notEqual(r.status, 0, "a push went through an entry node could not run");
+    assert.match(r.stderr, /the hook's entry could not run \(node ended with 1, its own error above\), so the push is refused: a start of node tools\/quick\.mjs prints the bootstrap line, which Norman runs from the main checkout, \S/);
+  });
+});
+
+test("the bootstrap line fetches main before it reads main's bootstrap, so a commit not fetched yet is no silent failure", { skip: windowsOnly }, async () => {
+  await withGates(async ({ dir, work, git, remote, env }) => {
+    // main moves on the remote, from another clone, and this checkout has not fetched it.
+    const other = path.join(dir, "other");
+    git(dir, "clone", "-q", remote, other);
+    git(other, "commit", "-q", "--allow-empty", "-m", "main moved");
+    git(other, "push", "-q", "origin", "main");
+    const moved = git(other, "rev-parse", "HEAD");
+    assert.throws(() => git(work, "cat-file", "-e", `${moved}^{commit}`), "this checkout already held the moved commit");
+    const shell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const r = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", bootstrapLine(remote)], { cwd: work, env, encoding: "utf8" });
+    // The commit is fetched, and its bootstrap runs: its staged refresher refuses the fixture's
+    // remote, which is not https, as the bootstrap line's test shows.
+    assert.match(`${r.stdout}${r.stderr}`, /writes nothing: the remote's URL .* is not https/, `${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(`${r.stdout}${r.stderr}`, /not a valid object name/);
   });
 });

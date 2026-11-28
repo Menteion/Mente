@@ -24,7 +24,7 @@ const gates = refreshGates({ cwd: ROOT });
 if (!gates) process.exit(2);
 // FALLBACK: with no copy installed, today's working-tree gates (local-limits.mjs, refreshGates).
 const fallback = gates === "fallback";
-if (!requireRunner({ fallback })) process.exit(2);
+if (!requireRunner({ root: ROOT, fallback })) process.exit(2);
 if (!requireHooks({ cwd: ROOT, fallback })) process.exit(2);
 const slot = acquireSlot(`cargo ${args.join(" ")}`);
 const status = runCapped(["cargo", ...args], limits);
