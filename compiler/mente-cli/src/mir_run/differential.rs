@@ -470,6 +470,9 @@ struct Report {
     claims: Vec<(u64, generate::AlwaysTraps)>,
     /// What no generated program may show (`generate::Checked::problems`).
     problems: Vec<String>,
+    /// The most expressions and statements a generated function held, and which function
+    /// (`generate::Checked::largest`).
+    largest: (usize, String),
 }
 
 impl Report {
@@ -542,6 +545,12 @@ impl Report {
         if self.regenerated.written() > 0 {
             s.push('\n');
             s.push_str(&generate::claims_summary(&self.regenerated, &self.claims));
+        }
+        if self.largest.0 > 0 {
+            s.push_str(&format!(
+                "\nthe largest generated function holds {} expressions and statements: {}",
+                self.largest.0, self.largest.1
+            ));
         }
         for p in &self.problems {
             s.push_str(&format!("\nproblem: {}", p));
@@ -632,23 +641,29 @@ fn check_generated(first: u64, count: u64) -> (String, Vec<String>) {
     let (mut accepted, mut regenerated) = (0, generate::Regenerated::default());
     let mut claims = Vec::new();
     let mut problems = Vec::new();
+    let mut largest = (0, String::new());
     for c in outcomes {
         let seed = c.program.seed;
         accepted += usize::from(c.module.is_some());
         regenerated += c.regenerated;
+        if c.largest.0 > largest.0 {
+            largest = c.largest.clone();
+        }
         problems.extend(c.problems);
         claims.extend(c.claims.into_iter().map(|a| (seed, a)));
     }
     problems.extend(generate::beyond_the_bars(&regenerated, &claims));
     let line = format!(
         "{} more programs generated and checked, not run, seeds {} ..= {}: {} pass every check; \
-         {}: {}",
+         {}: {}; the largest function holds {} expressions and statements: {}",
         count,
         first,
         (first + count).saturating_sub(1),
         accepted,
         regenerated,
-        generate::claims_counted(&claims)
+        generate::claims_counted(&claims),
+        largest.0,
+        largest.1
     );
     (line, problems)
 }
@@ -684,6 +699,9 @@ fn run_generated(first: u64, count: u64, plan: CallPlan, natively: bool) -> Repo
         report.add(name, group(p.mode), &p.text, r);
         report.regenerated += c.regenerated;
         report.problems.extend(c.problems);
+        if c.largest.0 > report.largest.0 {
+            report.largest = c.largest.clone();
+        }
         report
             .claims
             .extend(c.claims.into_iter().map(|a| (p.seed, a)));
@@ -706,9 +724,10 @@ fn run_generated(first: u64, count: u64, plan: CallPlan, natively: bool) -> Repo
 /// (`typed-operations-that-always-trap`), and the program generator writes again a function it
 /// refuses, so the traps a run reaches are those of operands Tier 1 cannot prove, which the
 /// generator might stop writing without any other check failing. Over seeds 0 to 15999 on
-/// runners, of every 4000 programs 462 to 466 reached a division or a remainder by zero, 214 to
-/// 265 an index past its array and 161 to 180 a shift past its width, 11.6, 5.9 and 4.3 in a
-/// hundred; each floor stands a quarter below its rate, rounded down.
+/// runners, with pull request 222's leaf arms, of every 4000 programs 464 to 476 reached a
+/// division or a remainder by zero, 218 to 265 an index past its array and 161 to 182 a shift past
+/// its width: 1,875, 947 and 688 of 16,000, 11.7, 5.9 and 4.3 in a hundred. Each floor stands a
+/// quarter below its rate, rounded down.
 pub const TRAP_FLOORS: [(&str, u64); 3] = [
     ("division-by-zero", 8),
     ("shift-amount", 3),
@@ -1179,7 +1198,7 @@ mod tests {
             let Some(m) = &c.module else {
                 continue;
             };
-            let Some((name, at)) = c.program.functions.last() else {
+            let Some((name, at, _)) = c.program.functions.last() else {
                 continue;
             };
             if !c.program.text[at.clone()].contains("(4294967295)") {
