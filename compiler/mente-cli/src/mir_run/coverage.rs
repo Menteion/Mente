@@ -264,8 +264,10 @@ const EDGES: &[&str] = &[
 const RELATIONS: &[&str] = &["call that relates two names"];
 
 /// The operations written to trap whenever they run, by what the checker's static ranges and
-/// types say of their operands: the check of each stays in MIR and in native code, since
-/// Tier 1 proves none of them, and the three paths must trap alike.
+/// types say of their operands, or by the claim Tier 1 makes of each where it refuses it
+/// (`E0508`, `typed-operations-that-always-trap`), which the reference interpreter checks
+/// ([`trap_row`]). Where Tier 1 cannot prove one, its check stays in MIR and in native code,
+/// and the three paths must trap alike (`differential::TRAP_FLOORS`).
 const TRAPS: &[&str] = &[
     "divisor that is always zero",
     "index at its array's length",
@@ -1453,6 +1455,18 @@ fn reached_traps(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     }
 }
 
+/// The row of [`TRAPS`] an operation Tier 1 refused reaches, by the operation its claim names:
+/// a division or a remainder by a divisor that is always zero, a shift by its type's width or
+/// more, and an index at its array's length, which the generator writes to trap.
+fn trap_row(operation: &str) -> Option<&'static str> {
+    match operation {
+        "division" | "remainder" => Some(TRAPS[0]),
+        "index" => Some(TRAPS[1]),
+        "shift" => Some(TRAPS[2]),
+        _ => None,
+    }
+}
+
 /// The rows of [`CANDIDATES`] a checked function reaches: a remainder whose divisor's static
 /// range holds 0, or has none, written inside a loop's condition or inside the condition of a
 /// `guard` inside a loop's body, by their spans; and what leaves, assigns or calls there.
@@ -2224,6 +2238,12 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
     let programs = mente_threads::parallel((0..SEEDS).collect(), |seed| {
         let c = generate::checked(seed);
         let mut seen = BTreeSet::new();
+        seen.extend(
+            c.claims
+                .iter()
+                .filter_map(|a| trap_row(&a.operation))
+                .map(String::from),
+        );
         let mut problems = c.problems;
         let mut routed = Vec::new();
         if let Some(module) = &c.module {

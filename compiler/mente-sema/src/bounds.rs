@@ -59,6 +59,9 @@ pub fn is_empty(a: Itv) -> bool {
     a.0 > a.1
 }
 
+/// The interval of no integer: the value of an operation that traps wherever it runs.
+pub const NONE: Itv = (1, 0);
+
 /// `x + y` for `x` in `a` and `y` in `b`.
 pub fn add(inf: i128, a: Itv, b: Itv) -> Itv {
     let (a, b) = (held(inf, a), held(inf, b));
@@ -119,9 +122,10 @@ pub fn mul(inf: i128, a: Itv, b: Itv) -> Itv {
 /// that is always zero, tells of the quotient only that it is no larger than the dividend.
 pub fn div(inf: i128, a: Itv, b: Itv) -> Itv {
     let (a, b) = (held(inf, a), held(inf, b));
-    // A divisor of no value, after an operation that always traps, gives a quotient of none.
-    if is_empty(b) {
-        return b;
+    // A divisor of no value, after an operation that always traps, gives a quotient of none, and
+    // so does a divisor that is zero alone, since the division then traps wherever it runs.
+    if is_empty(b) || b == (0, 0) {
+        return NONE;
     }
     let (c, d) = match b {
         (0, d) if d > 0 => (1, d),
@@ -173,6 +177,10 @@ pub fn rest(inf: i128, a: Itv, d: i128) -> Itv {
 /// remainder's even where `y` may be zero. Where neither magnitude is known, nothing is.
 pub fn rem(inf: i128, a: Itv, b: Itv) -> Itv {
     let (a, b) = (held(inf, a), held(inf, b));
+    // A divisor that is zero alone traps wherever the remainder is taken: it has no value.
+    if is_empty(b) || b == (0, 0) {
+        return NONE;
+    }
     let magnitude = |(lo, hi): Itv| (lo != -inf && hi != inf).then(|| lo.abs().max(hi.abs()));
     let bound = match (magnitude(a), magnitude(b).map(|m| m - 1)) {
         (Some(x), Some(y)) => Some(x.min(y)),
@@ -405,7 +413,9 @@ mod tests {
         assert_eq!(div(INF, (2, 4), (0, 2)), (1, 4));
         assert_eq!(div(INF, (2, 4), (-2, 0)), (-4, -1));
         assert_eq!(div(INF, (2, 4), (-2, 2)), (-4, 4));
-        assert_eq!(div(INF, (2, 4), (0, 0)), (-4, 4));
+        // A divisor that is zero alone traps wherever it runs: no quotient, and no remainder.
+        assert_eq!(div(INF, (2, 4), (0, 0)), NONE);
+        assert_eq!(rem(INF, (0, 0), (0, 0)), NONE);
         assert_eq!(div(INF, (2, 4), (1, 0)), (1, 0));
         assert_eq!(rem(INF, (-4, 4), (1, 3)), (-2, 2));
         assert_eq!(rem(INF, (0, 4), (-INF, INF)), (0, 4));

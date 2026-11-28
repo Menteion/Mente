@@ -705,6 +705,33 @@ fn mul_vals(st: &Octagon, l: &Val, r: &Val) -> Val {
     Val::Itv(lo, hi)
 }
 
+/// An operation Tier 1 proves always traps (`Fx::operation_traps`): its operand, what Tier 1
+/// proves of it and what the operation needs of it, as the message names them, the operation's
+/// name, the span its suggestion writes `unreachable` in, and the reason that `unreachable` gives.
+struct Trap {
+    operand: Span,
+    claim: String,
+    rule: String,
+    op: &'static str,
+    whole: Span,
+    reason: &'static str,
+}
+
+/// What a value of bounds `lo` to `hi` is, where it lies wholly outside `a` to `b` in a state some
+/// path reaches: `at most` its upper bound below `a`, or `at least` its lower bound above `b`.
+/// None where it may lie inside, and where no path reaches it.
+fn outside(st: &Octagon, (lo, hi): (i128, i128), (a, b): (i128, i128)) -> Option<String> {
+    if st.is_empty() || lo > hi {
+        None
+    } else if hi < a {
+        Some(format!("at most {}", hi))
+    } else if lo > b {
+        Some(format!("at least {}", lo))
+    } else {
+        None
+    }
+}
+
 fn div_vals(st: &Octagon, l: &Val, r: &Val) -> Val {
     // A linear dividend over a positive constant keeps its form, which the facts of such a
     // division need (`core-calculus.md`, item 8); any other goes by its bounds.
@@ -4120,6 +4147,45 @@ impl<'a> Fx<'a> {
         }
     }
 
+    /// `E0508`: an operation Tier 1 proves traps wherever it is reached, as a narrowing that
+    /// always traps is ([`typed-operations-that-always-trap`]): a division or a remainder whose
+    /// divisor is 0, a shift whose amount lies outside the width of its shifted operand's type,
+    /// an index outside its array. `trap.operand` is the operand that traps it, `trap.claim` what
+    /// Tier 1 proves of it and `trap.rule` what the operation needs of it, which the message
+    /// names. Where the trap is meant, `unreachable` in the place of `trap.whole` says so and
+    /// checks, which the diagnostic offers as its suggestion; otherwise the operand is to change.
+    /// What follows is never reached, so the caller empties its state.
+    ///
+    /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
+    fn operation_traps(&mut self, trap: Trap) {
+        let text = self
+            .src
+            .get(trap.operand.start..trap.operand.end)
+            .unwrap_or("the operand");
+        let message = format!(
+            "Tier 1 proves `{}` is {} here, {}, so this {} always traps",
+            text, trap.claim, trap.rule, trap.op
+        );
+        let fix = Fix {
+            message: format!(
+                "where the trap is meant, write `unreachable` in the {}'s place; otherwise change `{}`",
+                trap.op, text
+            ),
+            applicability: Applicability::Suggestion,
+            edits: vec![Edit {
+                span: trap.whole,
+                replacement: format!("unreachable(\"{}\")", trap.reason),
+            }],
+        };
+        let recorded = self.recording;
+        self.emit("E0508", trap.operand, message, None, Anchor::Nowhere);
+        if recorded {
+            if let Some(d) = self.report.diagnostics.last_mut() {
+                d.fixes.push(fix);
+            }
+        }
+    }
+
     /// Whether the narrowing of `v` into `t` always traps, which is then reported as `what`,
     /// with a fix that keeps `refine`, the place's refinement, in view.
     fn always_traps_into(
@@ -4451,7 +4517,11 @@ impl<'a> Fx<'a> {
         }
     }
 
-    fn index_check(&mut self, st: &Octagon, i: &Val, len: u128, span: Span) {
+    /// The check of the index `i`, at `span`, into an array of `len`: a run-time check unless
+    /// Tier 1 proves it within the array, and `E0508` where it proves it outside wherever the
+    /// index is reached, when the state is emptied, since nothing after it is reached. `whole` is
+    /// the span the suggestion writes `unreachable` in.
+    fn index_check(&mut self, st: &mut Octagon, i: &Val, len: u128, (span, whole): (Span, Span)) {
         let (lo, hi) = interval(st, i);
         let n = i128::try_from(len).unwrap_or(INF);
         let o = Obligation {
@@ -4465,6 +4535,21 @@ impl<'a> Fx<'a> {
         self.record_check(o, |fx| {
             vec![(st.copy(fx.steps), Goal::Index(i.clone(), len))]
         });
+        if let Some(claim) = outside(st, (lo, hi), (0, n - 1)) {
+            self.operation_traps(Trap {
+                operand: span,
+                claim,
+                rule: format!(
+                    "outside the indexes of an array of {} (0 to {})",
+                    len,
+                    n - 1
+                ),
+                op: "index",
+                whole,
+                reason: "indexes past its array",
+            });
+            st.set_empty();
+        }
     }
 
     /// The function's `ensures`, at a return of `v` or at the end of its body.
@@ -4872,7 +4957,9 @@ impl<'a> Fx<'a> {
             if let Step::Index(i) = step {
                 let iv = self.eval(st, *i);
                 if let Shape::Array(n, _) = self.place_shape(root, &steps[..k]) {
-                    self.index_check(st, &iv, n, self.span(*i));
+                    // A place takes no `unreachable`; its index does.
+                    let at = self.span(*i);
+                    self.index_check(st, &iv, n, (at, at));
                 }
             }
         }
@@ -5128,7 +5215,8 @@ impl<'a> Fx<'a> {
                 let b = self.eval(st, *base);
                 let i = self.eval(st, *index);
                 if let Ty::Array(n, _) = &typing.exprs[base.0 as usize] {
-                    self.index_check(st, &i, *n, tree.expr(*index).span);
+                    let at = (tree.expr(*index).span, tree.expr(e).span);
+                    self.index_check(st, &i, *n, at);
                 }
                 let each = match b {
                     Val::Arr(each) => *each,
@@ -5248,6 +5336,22 @@ impl<'a> Fx<'a> {
                 self.record_check(o, |fx| {
                     vec![(st.copy(fx.steps), Goal::Shift(r.clone(), bits))]
                 });
+                if let (Some(t), Some(claim)) = (lt, outside(st, (lo, hi), (0, width - 1))) {
+                    self.operation_traps(Trap {
+                        operand: rspan,
+                        claim,
+                        rule: format!(
+                            "outside the shift amounts of `{}` (0 to {})",
+                            t.name,
+                            width - 1
+                        ),
+                        op: "shift",
+                        whole: span,
+                        reason: "shifts past the width",
+                    });
+                    st.set_empty();
+                    return Val::Itv(bounds::NONE.0, bounds::NONE.1);
+                }
                 let v = shift_vals(st, op, l, r, None);
                 self.fits(st, &v, lt, span);
                 return clamp_to(v, lt, st);
@@ -5268,6 +5372,25 @@ impl<'a> Fx<'a> {
                     Tag::None,
                     |fx| vec![(st.copy(fx.steps), Goal::NonZero(r.clone()))],
                 );
+                // A divisor that is 0 wherever the operation runs: it always traps, and its value is
+                // none (`bounds::div`, `bounds::rem`).
+                if !st.is_empty() && (lo, hi) == (0, 0) {
+                    let (op, reason) = if op == BinaryOp::Div {
+                        ("division", "divides by 0")
+                    } else {
+                        ("remainder", "takes a remainder by 0")
+                    };
+                    self.operation_traps(Trap {
+                        operand: rspan,
+                        claim: "0".to_string(),
+                        rule: "which no divisor may be".to_string(),
+                        op,
+                        whole: span,
+                        reason,
+                    });
+                    st.set_empty();
+                    return Val::Itv(bounds::NONE.0, bounds::NONE.1);
+                }
                 // A dividend smaller in magnitude than every divisor, one beyond the octagon's
                 // reach included, has a quotient of 0 and is its own remainder.
                 match (op, self.below_divisor(st, l, r)) {
@@ -9859,8 +9982,6 @@ mod tests {
             "pub fn f(x: i8[-9..=-1], y: i16[-400..=0]) -> i16[0..=9] = x / y",
             // The scrutinee of a `match` is narrowed into its type, which Tier 1 proves.
             "pub fn f(p: usize) -> u32 {\n  match 9 / p {\n    0 => 1\n    _ => 2\n  }\n}",
-            // A divisor that is always zero always traps, and is checked without a crash.
-            "pub fn f(x: u8) -> u8 = x / 0",
         ] {
             assert_eq!(codes(f), NONE, "{}", f);
         }
@@ -10578,14 +10699,14 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         }
         assert_eq!(Rel::of(BinaryOp::Add), None);
         // Division: by a constant, by a positive or a negative divisor, by one that may be
-        // zero, and with an unbounded dividend.
+        // zero, and with an unbounded dividend. One by zero alone has no quotient.
         assert_eq!(
             div_vals(&st, &Val::Itv(1, 9), &lin(vec![], 0)),
-            Val::Itv(-9, 9)
+            Val::Itv(1, 0)
         );
         assert_eq!(
             div_vals(&st, &Val::Itv(1, 9), &Val::Itv(0, 0)),
-            Val::Itv(-9, 9)
+            Val::Itv(1, 0)
         );
         assert_eq!(
             div_vals(&st, &Val::Itv(1, 9), &lin(vec![], 2)),
@@ -11032,6 +11153,85 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         );
     }
 
+    /// An operation Tier 1 proves traps wherever it is reached is an error (`E0508`), as a
+    /// narrowing that always traps is ([`typed-operations-that-always-trap`]): a division or a
+    /// remainder by a divisor that is 0, a shift by an amount outside its operand's width, and an
+    /// index outside its array, an assigned place's too. The message names the operand and the
+    /// rule, and the suggestion writes `unreachable` in the operation's place, after which the
+    /// module checks. Nothing after it is reached, so nothing more is reported there. The check
+    /// itself is never proven, so it stays in MIR wherever a module holds it unrefused. An
+    /// operation that may succeed on some path is a run-time check, as before.
+    ///
+    /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
+    #[test]
+    fn test_an_operation_that_always_traps_is_an_error() {
+        for (src, message) in [
+            (
+                "pub fn f(x: u8) -> u8 = x / 0",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            (
+                "pub fn f(x: u8, c: u8[0..=0]) -> u8 = x % c",
+                "Tier 1 proves `c` is 0 here, which no divisor may be, so this remainder always traps",
+            ),
+            // The divisor of seed 124678361 of the nightly: the counter of a loop that never runs.
+            (
+                "pub fn f(v: usize) -> usize {\n  var c: usize = 0\n  while c < 1 and (true and false) {\n    c += 1\n  }\n  v / c\n}",
+                "Tier 1 proves `c` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            (
+                "pub fn f(x: u8) -> u8 = x << 8",
+                "Tier 1 proves `8` is at least 8 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
+            ),
+            (
+                "pub fn f(x: u8, k: i8[-3..=-1]) -> u8 = x >> k",
+                "Tier 1 proves `k` is at most -1 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
+            ),
+            (
+                "pub fn f(xs: [4]u8) -> u8 = xs[4]",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            (
+                "pub fn f(xs: [4]u8) -> u8 = xs[-1]",
+                "Tier 1 proves `-1` is at most -1 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            (
+                "pub fn f(mut xs: [4]u8) {\n  xs[4] = 1\n}",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            // Nothing after it is reached: the value narrowed into the refined result says nothing.
+            (
+                "pub fn f(x: u8) -> u8[0..=3] {\n  val q: u8 = x / 0\n  q + 200\n}",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+        ] {
+            assert_eq!(messages(src), [message], "{}", src);
+            let d = diagnostics(src);
+            assert_eq!(d[0].code, "E0508", "{}", src);
+            assert!(d[0].fixes[0].edits[0].replacement.starts_with("unreachable(\""));
+            repairs(src);
+        }
+        assert_eq!(
+            fixed("pub fn f(x: u8) -> u8 = x / 0"),
+            module("pub fn f(x: u8) -> u8 = unreachable(\"divides by 0\")")
+        );
+        // The divisor's check, recorded where the division runs, is never proven.
+        assert_eq!(
+            obligations("pub fn f(x: u8) -> u8 = x / 0")[0],
+            (Divisor, false, false)
+        );
+        // An operation that may succeed on some path, or that no path reaches, is no error.
+        for src in [
+            "pub fn f(x: u8, y: u8) -> u8 = x / y",
+            "pub fn f(x: u8, c: u8[0..=1]) -> u8 = x % c",
+            "pub fn f(x: u8, k: u8) -> u8 = x << k",
+            "pub fn f(xs: [4]u8, i: usize) -> u8 = xs[i]",
+            "pub fn f(x: u8) -> u8 {\n  if false {\n    return x / 0\n  }\n  x\n}",
+        ] {
+            assert!(!codes(src).contains(&"E0508"), "{}", src);
+        }
+    }
+
     #[test]
     fn test_a_narrowing_that_always_traps_is_an_error() {
         let d = diagnostics("pub fn f(x: u8) -> u8 {\n  val y: u8 = x + 300\n  y\n}");
@@ -11069,8 +11269,10 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             "pub fn f(x: u8) -> i16 {\n  val y: u8 = x + 255 - 255\n  y\n}",
             "pub fn f(x: u8) -> u8 {\n  if x > 255 {\n    val y: u8 = x + 300\n    return y\n  }\n  0\n}",
             "pub fn f(x: u128) -> u128 = x + 1",
-            "pub fn f(x: u8[1..3]) -> u8 = x << 8 >> 8",
-            "pub fn f(x: u8[1..3]) -> u8 = x << 8",
+            // Within the width, a shift whose value may fit: one by 8 always traps (`E0508` of
+            // the shift, `test_an_operation_that_always_traps_is_an_error`).
+            "pub fn f(x: u8[1..3]) -> u8 = x << 7 >> 7",
+            "pub fn f(x: u8[1..3]) -> u8 = x << 7",
             "pub fn g(a: u8) -> bool = true\npub fn f(x: u8) -> bool = x > 255 and g(x + 300)",
         ] {
             assert!(!codes(src).contains(&"E0508"), "{}", src);

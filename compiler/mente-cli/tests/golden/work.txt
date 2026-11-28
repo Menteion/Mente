@@ -157,6 +157,7 @@ core-calculus/one_type_needed_over_integers_no_type_holds.mn 634 0 - -
 core-calculus/operand_read_before_a_later_operand_changes_it.mn 15862 8 - -
 core-calculus/operand_that_leaves.mn 18957 11 107 19
 core-calculus/operands_beyond_128_bits.mn 0 0 - -
+core-calculus/operation_that_always_traps.mn 15008 8 - -
 core-calculus/or_operand_that_passes_mut_inside_an_and.mn 6812 8 - -
 core-calculus/pattern_binding_assigned.mn 0 0 - -
 core-calculus/pattern_binding_named_like_an_enum.mn 0 0 - -
@@ -169,7 +170,7 @@ core-calculus/pattern_variant_the_enum_lacks.mn 0 0 - -
 core-calculus/patterns_of_one_kind_on_a_scrutinee_of_no_type.mn 1740 2 16 2
 core-calculus/patterns_on_a_scrutinee_of_no_type.mn 0 0 - -
 core-calculus/payload_field_declared_twice.mn 0 0 - -
-core-calculus/quotient_by_a_divisor_that_touches_zero.mn 343095 259 1461 0
+core-calculus/quotient_by_a_divisor_that_touches_zero.mn 336104 255 1418 0
 core-calculus/refined_field_not_proven.mn 1769 1 - -
 core-calculus/refined_field_proven_by_a_guard.mn 1422 4 28 4
 core-calculus/refined_field_store_not_proven.mn 4826 1 - -
