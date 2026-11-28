@@ -286,13 +286,14 @@ test("the tools refuse to run until cargo's runner is the gates' capped one, and
   assert.equal(none.status, 2, `${none.stdout}${none.stderr}`);
   assert.match(none.stderr, new RegExp(String.raw`\[target\.x86_64-pc-windows-msvc\]\nrunner = \["node", ".*${RUNNER_TAIL}", "--mente-only", "--"\]`));
   assert.ok(none.stderr.includes(path.join(home, "config.toml")), none.stderr);
+  assert.ok(none.stderr.includes("cargo's runner on this laptop is not set,"), none.stderr);
   // A runner of another place set by the file is told the file's line, which names the gates' entry.
   const fileLine = `Norman changes the runner line, under [target.x86_64-pc-windows-msvc] in ${path.join(home, "config.toml")}, to:\n\nrunner = ["node", "${path.join(gatesDir(ROOT), "entry", "capped.mjs").replace(/\\/g, "/")}", "--mente-only", "--"]\n`;
   for (const [runner, what, words, fact] of [
     ['["node", "C:/nowhere/.git/mente-gates/entry/capped.mjs", "--mente-only", "--"]', "the gates' entry of another place", /cargo's runner names C:\/nowhere\/\.git\/mente-gates\/entry\/capped\.mjs, a runner of another place, not this repository's/, fileLine],
     ['["node", "' + path.join(ROOT, "tools", "capped.mjs").replace(/\\/g, "/") + '", "--mente-only", "--"]', "the working tree's own capped.mjs", /cargo's runner on this laptop is .*the gates' capped one/],
     ['["node", "' + ENTRY + '", "--"]', "no --mente-only", /cargo's runner on this laptop is/],
-    ['"wine"', "another runner", /cargo's runner on this laptop is/],
+    ['"wine"', "another runner", /cargo's runner on this laptop is \["wine"\],/],
   ]) {
     fs.writeFileSync(path.join(home, "config.toml"), `[build]\njobs = 12\n\n[target.x86_64-pc-windows-msvc]\nrunner = ${runner}\n`);
     const refused = cargo();
