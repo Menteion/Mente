@@ -1130,7 +1130,7 @@ mod tests {
             let Some(m) = &c.module else {
                 continue;
             };
-            let Some((name, at)) = c.program.functions.last() else {
+            let Some((name, at, _)) = c.program.functions.last() else {
                 continue;
             };
             if !c.program.text[at.clone()].contains("(4294967295)") {

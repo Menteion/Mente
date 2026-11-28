@@ -1426,7 +1426,7 @@ mod tests {
         }
         let mut functions: BTreeSet<String> = (0..50)
             .flat_map(|seed| mir_run::generate::program(seed).functions)
-            .map(|(name, _)| name)
+            .map(|(name, _, _)| name)
             .collect();
         let alphabet = ['a', 'z', 'Q', '0', '_'];
         let mut short: Vec<String> = alphabet

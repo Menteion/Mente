@@ -1042,8 +1042,8 @@ pub struct Program {
     pub seed: u64,
     pub mode: Mode,
     pub text: String,
-    /// Each function's name, with where its text lies in `text`.
-    pub functions: Vec<(String, Range<usize>)>,
+    /// Each function's name, with where its text lies in `text` and what it is.
+    pub functions: Vec<(String, Range<usize>, Written)>,
     /// Each bit operation of literals alone the generator wrote (`E::Bits`), with where it lies
     /// in `text` and the type it was written in (`literals_as_written`).
     pub bits: Vec<(Range<usize>, IntT)>,
@@ -1051,11 +1051,36 @@ pub struct Program {
     /// by their index in `functions`: each holds at most the variables Tier 1 relates, or is
     /// generated again ([`checked`]).
     pub relating: Vec<usize>,
-    /// How many of `functions` are the program's own, which come first; the routed ones and the
-    /// rest follow ([`Gen::module`]).
-    pub own: usize,
-    /// The routed functions a refined program ends with, by their index in `functions`.
-    pub routed: Vec<usize>,
+}
+
+/// What a function of a generated program is ([`Program::functions`]), which decides whether it
+/// is generated again and whether [`Regenerated`] counts it among the functions written, the
+/// share every bar of generating again is taken of. Each is recorded where the function is
+/// written ([`Gen::module`]), so the count is of the program, not of a record beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// One of the program's own functions, `f` and its place, which come first: generated again
+    /// where refused, and counted.
+    Own,
+    /// The function whose arrays meet in one shape (`meeting_arrays`), from a source of its own:
+    /// never generated again, and not counted.
+    Meeting,
+    /// A function of the recursion the stack budget ends (`deep_recursion`), from a source of its
+    /// own: never generated again, and not counted.
+    Deep,
+    /// One of the two routed functions a refined program ends with ([`routed_name`]): generated
+    /// again where refused, and counted.
+    Routed,
+    /// A function a loop's conjunct calls, `pin` and its place: never generated again, and not
+    /// counted.
+    Helper,
+}
+
+impl Program {
+    /// How many of its functions are `kind`.
+    pub fn count_of(&self, kind: Written) -> usize {
+        self.functions.iter().filter(|(_, _, k)| *k == kind).count()
+    }
 }
 
 /// The program `seed` generates, the same on every platform.
@@ -1077,8 +1102,6 @@ pub fn generated(seed: u64, attempts: &[u32]) -> Program {
         functions,
         bits,
         relating: g.relating,
-        own: g.own_functions,
-        routed: g.routed_functions,
     }
 }
 
@@ -1405,8 +1428,6 @@ struct Gen {
     relating: Vec<usize>,
     /// How many functions of its own the program has, and the routed functions it ends with by
     /// their index among its functions.
-    own_functions: usize,
-    routed_functions: Vec<usize>,
     /// The routed function the program calls, once it is written, for the routed function called
     /// from outside to call ([`Role::Called`]).
     callee: Option<Callee>,
@@ -1447,8 +1468,6 @@ impl Gen {
             helper_bindings: 0,
             routed: false,
             relating: Vec::new(),
-            own_functions: 0,
-            routed_functions: Vec::new(),
             callee: None,
         }
     }
@@ -1460,7 +1479,7 @@ impl Gen {
         &mut self,
     ) -> (
         String,
-        Vec<(String, Range<usize>)>,
+        Vec<(String, Range<usize>, Written)>,
         Vec<(Range<usize>, IntT)>,
     ) {
         let mut out = String::from("module generated\n");
@@ -1481,7 +1500,6 @@ impl Gen {
         // sources of its own, so that one can be generated again and leave the others as they
         // are.
         let count = 1 + self.rng.below(5) as usize;
-        self.own_functions = count;
         let public: Vec<bool> = (0..count)
             .map(|k| k + 1 == count || self.rng.chance(50))
             .collect();
@@ -1494,7 +1512,7 @@ impl Gen {
             out.push('\n');
             let start = out.len();
             out.push_str(&text);
-            functions.push((format!("f{}", k), start..out.len()));
+            functions.push((format!("f{}", k), start..out.len(), Written::Own));
             bits.extend(marked.into_iter().filter_map(|(at, name)| {
                 Some((start + at.start..start + at.end, IntT::named(&name)?))
             }));
@@ -1508,7 +1526,7 @@ impl Gen {
             out.push('\n');
             let start = out.len();
             out.push_str(&text);
-            functions.push((name, start..out.len()));
+            functions.push((name, start..out.len(), Written::Meeting));
         }
         // Now and then a recursion the stack budget ends, from a random source of its own, so
         // that the functions above stay as they are (`deep_recursion`).
@@ -1518,7 +1536,7 @@ impl Gen {
                 out.push('\n');
                 let start = out.len();
                 out.push_str(&text);
-                functions.push((name, start..out.len()));
+                functions.push((name, start..out.len(), Written::Deep));
             }
         }
         // A refined program ends with two routed functions (`Gen::function`), written after every
@@ -1533,8 +1551,7 @@ impl Gen {
                 out.push('\n');
                 let start = out.len();
                 out.push_str(&text);
-                functions.push((routed_name(k), start..out.len()));
-                self.routed_functions.push(k);
+                functions.push((routed_name(k), start..out.len(), Written::Routed));
                 bits.extend(marked.into_iter().filter_map(|(at, name)| {
                     Some((start + at.start..start + at.end, IntT::named(&name)?))
                 }));
@@ -1546,7 +1563,7 @@ impl Gen {
             out.push('\n');
             let start = out.len();
             out.push_str(&text);
-            functions.push((format!("pin{}", k), start..out.len()));
+            functions.push((format!("pin{}", k), start..out.len(), Written::Helper));
         }
         (out, functions, bits)
     }
@@ -6706,7 +6723,7 @@ pub struct Checked {
 }
 
 /// The functions generated programs hold that the generator writes, the programs' own and the
-/// routed ones ([`Program::own`], [`Program::routed`]), each once, and how many times one was
+/// routed ones ([`Written::Own`], [`Written::Routed`]), each once, and how many times one was
 /// generated again, by why: for a narrowing Tier 1 proved always traps (`E0508`), a function of
 /// several claims once for them all, of each kind; past the harnesses' allowance
 /// ([`too_deep`]); and past the variables Tier 1 relates ([`past_the_relational_limit`]). The
@@ -6741,8 +6758,8 @@ impl Regenerated {
     /// These counts, with the functions `program` holds as those written.
     fn of(self, program: &Program) -> Regenerated {
         Regenerated {
-            own: program.own,
-            routed: program.routed.len(),
+            own: program.count_of(Written::Own),
+            routed: program.count_of(Written::Routed),
             ..self
         }
     }
@@ -6771,8 +6788,8 @@ impl fmt::Display for Regenerated {
             f,
             "{} functions written, {} of the programs' own and {} routed; generated again for a \
              narrowing Tier 1 proved always traps (E0508) {} times of the own, {} in a hundred, \
-             and {} of the routed, {} in a hundred; past the harnesses' allowance {} times, past \
-             the variables Tier 1 relates {}",
+             and {} of the routed, {} in a hundred; past the harnesses' allowance {} times, {} in \
+             ten thousand, past the variables Tier 1 relates {}, {} in ten thousand",
             self.written(),
             self.own,
             self.routed,
@@ -6781,7 +6798,9 @@ impl fmt::Display for Regenerated {
             self.routed_traps,
             per_hundred(self.routed_traps, self.routed),
             self.deep,
-            self.wide
+            per_hundred(self.deep * 100, self.written()),
+            self.wide,
+            per_hundred(self.wide * 100, self.written())
         )
     }
 }
@@ -6915,6 +6934,32 @@ const CLAIM_SEARCH: usize = 400;
 pub const MAX_REGENERATED_PER_HUNDRED: usize = 4;
 const REGENERATED_ROOM: usize = 6;
 
+/// The most times a run of generated programs generates a function again past the harnesses'
+/// allowance ([`too_deep`]), for every ten thousand functions it writes, and the same few more as
+/// [`MAX_REGENERATED_PER_HUNDRED`]. Generating again turns such a refusal into a retry, so a
+/// generator that drifts past the allowance, and narrows what the paths are tested on with it,
+/// is seen only here. Over seeds 0 to 15999 and their checked sets on runners, none of 116,834
+/// functions written was generated again past it. The bar stands a quarter above the rate,
+/// rounded up, counted in ten thousand functions: in a hundred, the rounding alone would allow
+/// 146 a run of 4000 programs.
+pub const MAX_DEEP_PER_TEN_THOUSAND: usize = 0;
+
+/// The most times a run of generated programs generates a function again past the variables
+/// Tier 1 relates ([`past_the_relational_limit`]), for every ten thousand functions it writes,
+/// and the same few more as [`MAX_REGENERATED_PER_HUNDRED`]. Before pull request 231 such a
+/// function was a refusal of Tier 1's; since, it is a retry, and a generator whose relating
+/// functions grow past the limit, which narrows what Tier 1's relational domain is tested on, is
+/// seen only here. Over the same runs, one of 116,834 functions written was, the routed function
+/// of seed 1099511643566, 0.09 in ten thousand; the bar stands a quarter above the rate, rounded
+/// up, in ten thousand as [`MAX_DEEP_PER_TEN_THOUSAND`] counts.
+pub const MAX_WIDE_PER_TEN_THOUSAND: usize = 1;
+
+/// The most functions generated again that a bar of `per` in every `unit` functions written
+/// allows of `written`, and the few more any run may have.
+fn allowed(per: usize, unit: usize, written: usize) -> usize {
+    per * written / unit + REGENERATED_ROOM
+}
+
 /// The most claims of a run, of every hundred, whose value no call of the reference
 /// interpreter reached, and the few more any run may have: such a claim was not checked. Of
 /// the claims of seeds 0 to 15999, measured on runners once the arms of a match of 256 arms
@@ -6932,19 +6977,41 @@ const UNREACHED_ROOM: usize = 3;
 
 /// What the functions and claims of a run of generated programs show that none may: more
 /// functions generated again for an `E0508` than [`MAX_REGENERATED_PER_HUNDRED`] allows of the
-/// functions written, and more claims never reached than [`MAX_UNREACHED_PER_HUNDRED`] does.
+/// functions written, more past the harnesses' allowance or past the variables Tier 1 relates
+/// than [`MAX_DEEP_PER_TEN_THOUSAND`] and [`MAX_WIDE_PER_TEN_THOUSAND`] allow, and more claims
+/// never reached than [`MAX_UNREACHED_PER_HUNDRED`] does.
 /// `claims` holds each with its seed.
 pub fn beyond_the_bars(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)]) -> Vec<String> {
     let mut out = Vec::new();
-    let (written, again) = (regenerated.written(), regenerated.traps());
-    let most = MAX_REGENERATED_PER_HUNDRED * written / 100 + REGENERATED_ROOM;
-    if again > most {
-        out.push(format!(
-            "{} functions were generated again for a narrowing that always traps, above the \
-             {} that {} functions written may have: the generator writes more of them than it \
-             did",
-            again, most, written
-        ));
+    let written = regenerated.written();
+    for (count, per, unit, why) in [
+        (
+            regenerated.traps(),
+            MAX_REGENERATED_PER_HUNDRED,
+            100,
+            "for a narrowing that always traps",
+        ),
+        (
+            regenerated.deep,
+            MAX_DEEP_PER_TEN_THOUSAND,
+            10_000,
+            "past the harnesses' allowance",
+        ),
+        (
+            regenerated.wide,
+            MAX_WIDE_PER_TEN_THOUSAND,
+            10_000,
+            "past the variables Tier 1 relates",
+        ),
+    ] {
+        let most = allowed(per, unit, written);
+        if count > most {
+            out.push(format!(
+                "{} functions were generated again {}, above the {} that {} functions written may \
+                 have: the generator writes more of them than it did",
+                count, why, most, written
+            ));
+        }
     }
     let unreached = claims.iter().filter(|(_, c)| c.reached == 0).count();
     let most = MAX_UNREACHED_PER_HUNDRED * claims.len() / 100 + UNREACHED_ROOM;
@@ -7173,7 +7240,7 @@ fn checked_with(seed: u64, most: usize, generate: impl Fn(&[u32]) -> Program) ->
             let Some(k) = program
                 .functions
                 .iter()
-                .position(|(_, at)| at.contains(&d.primary.start))
+                .position(|(_, at, _)| at.contains(&d.primary.start))
             else {
                 problems.push(format!(
                     "seed {}: E0508 at {}:{}, in no function",
@@ -7185,7 +7252,7 @@ fn checked_with(seed: u64, most: usize, generate: impl Fn(&[u32]) -> Program) ->
             again.insert(k);
         }
         for k in again {
-            if program.routed.contains(&k) {
+            if program.functions[k].2 == Written::Routed {
                 regenerated.routed_traps += 1;
             } else {
                 regenerated.own_traps += 1;
@@ -7204,7 +7271,7 @@ fn too_deep(program: &Program, module: &CheckedModule) -> Vec<usize> {
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, (name, _))| {
+        .filter(|(_, (name, _, _))| {
             module.index(name).is_some_and(|i| {
                 !super::within_host_allowance(mente_interp::host_bound_of_function(module, i))
             })
@@ -7225,7 +7292,7 @@ fn past_the_relational_limit(
     variables: impl Fn(&str) -> Option<usize>,
 ) -> Vec<usize> {
     let past = |k: usize| {
-        let name = program.functions.get(k).map(|(name, _)| name.as_str());
+        let name = program.functions.get(k).map(|(name, _, _)| name.as_str());
         name.and_then(&variables)
             .is_some_and(|n| !mente_sema::octagon::relational(n))
     };
@@ -8063,12 +8130,10 @@ mod tests {
         Program {
             seed: 0,
             mode: Mode::Plain,
-            functions: vec![("f".to_string(), 0..text.len())],
+            functions: vec![("f".to_string(), 0..text.len(), Written::Own)],
             text,
             bits: Vec::new(),
             relating: Vec::new(),
-            own: 1,
-            routed: Vec::new(),
         }
     }
 
@@ -8083,7 +8148,7 @@ mod tests {
             program(seed)
                 .functions
                 .into_iter()
-                .map(|(name, _)| name)
+                .map(|(name, _, _)| name)
                 .collect()
         };
         assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5"]);
@@ -8093,6 +8158,112 @@ mod tests {
         for (seed, mode) in [(0, Mode::Plain), (1, Mode::Guarded)] {
             let p = program(seed);
             assert_eq!((p.mode, p.relating), (mode, Vec::new()));
+        }
+    }
+
+    /// Each bar of generating again is the figure its derivation names: a quarter above the rate
+    /// measured on runners, rounded up, in the unit it counts in, so that a bar moved off its
+    /// derivation fails here. In a hundred, the one function measured past the variables Tier 1
+    /// relates would round up to a bar of 1, which is why that bar counts in ten thousand.
+    #[test]
+    fn test_each_bar_of_generating_again_is_its_derivation() {
+        let quarter_above =
+            |count: usize, of: usize, unit: usize| (count * unit * 5).div_ceil(of * 4);
+        assert_eq!(
+            (
+                quarter_above(3_728, 116_834, 100),
+                MAX_REGENERATED_PER_HUNDRED
+            ),
+            (4, 4)
+        );
+        assert_eq!(
+            (quarter_above(0, 116_834, 10_000), MAX_DEEP_PER_TEN_THOUSAND),
+            (0, 0)
+        );
+        assert_eq!(
+            (quarter_above(1, 116_834, 10_000), MAX_WIDE_PER_TEN_THOUSAND),
+            (1, 1)
+        );
+        assert_eq!(quarter_above(1, 116_834, 100), 1);
+    }
+
+    /// Each function of a generated program is listed with what it is ([`Written`]), from which the
+    /// functions written, the share every bar of generating again is taken of, are counted: the
+    /// program's own first, `f` and their places, then the function whose arrays meet, the deep
+    /// recursion's, the two routed functions of a refined program, `r` and their places, and the
+    /// loops' helpers, `pin` and theirs. Seed 0 holds two of its own, the meeting arrays and the
+    /// deep recursion's two, so two are written; seed 14 two of its own, the deep recursion's two
+    /// and two routed, four written; seed 38 four of its own, two routed and a helper, six written.
+    #[test]
+    fn test_each_function_is_listed_with_what_it_is() {
+        use Written::{Deep, Helper, Meeting, Own, Routed};
+        let listed = |seed: u64| -> (Vec<(String, Written)>, usize) {
+            let p = program(seed);
+            let written = Regenerated::default().of(&p).written();
+            let kinds = p.functions.into_iter().map(|(n, _, k)| (n, k)).collect();
+            (kinds, written)
+        };
+        let named = |pairs: &[(&str, Written)]| -> Vec<(String, Written)> {
+            pairs.iter().map(|(n, k)| (n.to_string(), *k)).collect()
+        };
+        assert_eq!(
+            listed(0),
+            (
+                named(&[
+                    ("f0", Own),
+                    ("f1", Own),
+                    ("f4", Meeting),
+                    ("f2", Deep),
+                    ("f3", Deep)
+                ]),
+                2
+            )
+        );
+        assert_eq!(
+            listed(14),
+            (
+                named(&[
+                    ("f0", Own),
+                    ("f1", Own),
+                    ("f2", Deep),
+                    ("f3", Deep),
+                    ("r4", Routed),
+                    ("r5", Routed)
+                ]),
+                4
+            )
+        );
+        assert_eq!(
+            listed(38),
+            (
+                named(&[
+                    ("f0", Own),
+                    ("f1", Own),
+                    ("f2", Own),
+                    ("f3", Own),
+                    ("r4", Routed),
+                    ("r5", Routed),
+                    ("pin0", Helper)
+                ]),
+                6
+            )
+        );
+        // Over more seeds, the order and the names hold, and a refined program alone ends with
+        // two routed functions.
+        for seed in 0..100 {
+            let p = program(seed);
+            let own = p.count_of(Own);
+            for (k, (name, _, kind)) in p.functions.iter().enumerate() {
+                let holds = match kind {
+                    Own => k < own && *name == format!("f{}", k),
+                    Meeting | Deep => k >= own && name.starts_with('f'),
+                    Routed => *name == routed_name(k),
+                    Helper => name.starts_with("pin"),
+                };
+                assert!(holds, "seed {}: `{}` at {} is {:?}", seed, name, k, kind);
+            }
+            let routed = if p.mode == Mode::Refined { 2 } else { 0 };
+            assert_eq!(p.count_of(Routed), routed, "seed {}", seed);
         }
     }
 
@@ -8183,7 +8354,7 @@ mod tests {
                 };
                 let mut p = written(body);
                 if routed {
-                    (p.own, p.routed) = (0, vec![0]);
+                    p.functions[0].2 = Written::Routed;
                 }
                 p
             };
@@ -8211,7 +8382,7 @@ mod tests {
     fn test_the_routed_function_of_seed_1099511643566_comes_within_the_relational_limit() {
         let seed = 1_099_511_643_566;
         let first = program(seed);
-        let k = first.functions.iter().position(|(name, _)| name == "r5");
+        let k = first.functions.iter().position(|(name, _, _)| name == "r5");
         let Some(k) = k else {
             panic!("seed {} has a routed function r5", seed);
         };
@@ -8984,7 +9155,7 @@ mod tests {
         let mut seen = 0;
         for seed in 0..300 {
             let p = program(seed);
-            for (k, (name, at)) in p.functions.iter().enumerate() {
+            for (k, (name, at, _)) in p.functions.iter().enumerate() {
                 let text = &p.text[at.clone()];
                 let meeting = text.contains("]][if k { 1 } else { 0 }]")
                     || text.contains("_u128][if k { 1 } else { 0 }], ")
@@ -8998,7 +9169,7 @@ mod tests {
                 assert!(
                     p.functions[k + 1..]
                         .iter()
-                        .all(|(name, at)| name.starts_with("pin")
+                        .all(|(name, at, _)| name.starts_with("pin")
                             || p.text[at.clone()].contains("4294967295")
                             || p.text[at.clone()].contains("(n: u32")
                             || p.text[at.clone()].starts_with("@checked")
@@ -9187,8 +9358,6 @@ mod tests {
             text: text.clone(),
             bits: vec![(at, IntT::named(t).unwrap_or(INTS[0]))],
             relating: Vec::new(),
-            own: 0,
-            routed: Vec::new(),
         };
         assert_eq!(
             literals_as_written(&written(start..start + 2, "u8"), &module),
@@ -9245,8 +9414,6 @@ mod tests {
             text: text.to_string(),
             bits: Vec::new(),
             relating: Vec::new(),
-            own: 2,
-            routed: Vec::new(),
         };
         let (over, largest) = too_large(&program, 3);
         assert_eq!(
@@ -9355,9 +9522,11 @@ mod tests {
         assert!(Gen::compared_as_written(&open, &typed(u16_, E::name("b"))));
     }
 
-    /// A run is held to two bars, whatever its size: the functions it generates again for
-    /// each hundred programs, and the claims of each hundred that no call reached. Each is
-    /// reported with its count, and the summary names every claim never reached.
+    /// A run is held to its bars, whatever its size: the functions it generates again for an
+    /// `E0508` for each hundred functions written, and past the harnesses' allowance and past the
+    /// variables Tier 1 relates for each ten thousand, and the claims of each hundred that no call
+    /// reached. Each is reported with its count, the bars' shares are the figures of their
+    /// derivations, and the summary names every claim never reached.
     #[test]
     fn test_a_run_is_held_to_the_bars_of_its_claims() {
         let claim = |reached: usize| AlwaysTraps {
@@ -9384,7 +9553,8 @@ mod tests {
             routed: 100,
             ..Regenerated::default()
         };
-        let most = MAX_REGENERATED_PER_HUNDRED * 3 + REGENERATED_ROOM;
+        // 4 in a hundred of 300 functions, 12, and the 6 any run may have.
+        let most = 18;
         let again = |own_traps: usize, routed_traps: usize| Regenerated {
             own_traps,
             routed_traps,
@@ -9401,24 +9571,41 @@ mod tests {
         );
         assert_eq!(
             beyond_the_bars(&again(1, most), &none),
-            [format!(
-                "{} functions were generated again for a narrowing that always traps, above the \
-                 {} that 300 functions written may have: the generator writes more of them than \
-                 it did",
-                most + 1,
-                most
-            )]
+            ["19 functions were generated again for a narrowing that always traps, above the 18 \
+              that 300 functions written may have: the generator writes more of them than it did"]
         );
-        // What is generated again for another reason is no `E0508`'s.
+        // What is generated again for another reason is no `E0508`'s, and has bars of its own
+        // in ten thousand functions written: of 300, none past the allowance and none past the
+        // variables Tier 1 relates, with the 6 any run may have.
         let others = Regenerated {
-            deep: most,
-            wide: most,
+            deep: 6,
+            wide: 6,
             ..again(most, 0)
         };
         assert_eq!(beyond_the_bars(&others, &none), Vec::<String>::new());
-        // A run of few functions may have the few, and no more than its share with them.
-        let few = MAX_REGENERATED_PER_HUNDRED * 9 / 100 + REGENERATED_ROOM;
-        assert!(few >= REGENERATED_ROOM);
+        let past = |deep: usize, wide: usize| Regenerated {
+            own: 20_000,
+            routed: 10_000,
+            deep,
+            wide,
+            ..Regenerated::default()
+        };
+        // Of 30,000, none and 3 past them, and the 6.
+        assert_eq!(beyond_the_bars(&past(6, 9), &none), Vec::<String>::new());
+        assert_eq!(
+            beyond_the_bars(&past(7, 10), &none),
+            [
+                "7 functions were generated again past the harnesses' allowance, above the 6 \
+                 that 30000 functions written may have: the generator writes more of them than it \
+                 did",
+                "10 functions were generated again past the variables Tier 1 relates, above the 9 \
+                 that 30000 functions written may have: the generator writes more of them than it \
+                 did"
+            ]
+        );
+        // A run of few functions may have the few, and no more than its share with them: of 9,
+        // none and the 6.
+        let few = 6;
         let nine = |own_traps: usize| Regenerated {
             own: 9,
             own_traps,
@@ -9464,8 +9651,9 @@ mod tests {
             claims_summary(&summed, &claims(2, 1)),
             "49 functions written, 40 of the programs' own and 9 routed; generated again for a \
              narrowing Tier 1 proved always traps (E0508) 3 times of the own, 7.5 in a hundred, \
-             and 1 of the routed, 11.1 in a hundred; past the harnesses' allowance 2 times, past \
-             the variables Tier 1 relates 1: 3 claims, 2 of them seen to hold in a run, 1 never \
+             and 1 of the routed, 11.1 in a hundred; past the harnesses' allowance 2 times, \
+             408.2 in ten thousand, past the variables Tier 1 relates 1, 204.1 in ten thousand: 3 \
+             claims, 2 of them seen to hold in a run, 1 never \
              reached\nnever reached: seed 0 `f1` 7:3, where the furthest of 424 calls ends: it \
              returns\n  Tier 1 proves the value is at least 300 here"
         );
