@@ -500,6 +500,13 @@ fn test_mn_smt_compare_holds_a_run_to_its_base() {
     };
     package("compiler/mente-syntax", "mente-syntax");
     package("tools/smt", "mente-smt");
+    // The package that builds `mn`, built on the encoding: with it listed, the base has an export.
+    fs::create_dir_all(tree.join("compiler/mente-cli")).unwrap();
+    fs::write(
+        tree.join("compiler/mente-cli/Cargo.toml"),
+        "[package]\nname = \"mente-cli\"\n\n[dependencies]\nmente-smt = { path = \"../../tools/smt\" }\n",
+    )
+    .unwrap();
     workspace(&["compiler/mente-syntax"]);
     let waivers = dir.join("waivers.txt");
     fs::write(&waivers, "").unwrap();
@@ -654,7 +661,7 @@ fn test_mn_smt_compare_holds_a_run_to_its_base() {
     assert!(
         stdout.starts_with("The base at `")
             && stdout.contains(
-                "` does not hold mente-smt, so every program is new to the comparison.\n"
+                "` has no export of mente-smt, so every program is new to the comparison.\n"
             )
             && stdout.contains(&format!(
                 "program: added: {}: 2 checks: 2 with a query",
@@ -669,13 +676,16 @@ fn test_mn_smt_compare_holds_a_run_to_its_base() {
             .code()
     };
     assert_eq!(encodes(), Some(1));
+    // The package with no `mn` built on it, as the term layer alone stood, has no export.
     workspace(&["compiler/mente-syntax", "tools/smt"]);
+    assert_eq!(encodes(), Some(1));
+    workspace(&["compiler/mente-syntax", "tools/smt", "compiler/mente-cli"]);
     assert_eq!(encodes(), Some(0));
     let run = compare();
     let stdout = text(&run.stdout);
     assert_eq!(run.status.code(), Some(1), "{}", stdout);
     assert!(
-        !stdout.contains("does not hold mente-smt")
+        !stdout.contains("has no export of mente-smt")
             && stdout.contains(&format!(
                 "lost: {}: both trees hold it unchanged, but the base's export did not read it",
                 shown
