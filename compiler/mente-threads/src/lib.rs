@@ -41,6 +41,35 @@ use std::thread::JoinHandle;
 /// The test group of `.config/nextest.toml` whose tests run alone, given every core.
 pub const GROUP: &str = "all-cores";
 
+/// The stack every thread that runs a phase of the compiler takes: `mn`'s work, the workers of
+/// [`parallel`] and [`concurrently`], and the tests'. Every phase after the parser recurses over
+/// a function's tree, which the parser cuts at the nesting limit (`NESTING_LIMIT`, `grammar.md`
+/// item 8), so the stack a phase needs is bounded by the limit times its cost per level. Measured
+/// in a debug build on Windows, on a chain of `+` of 64, 128 and 255 links, run on a thread of
+/// the least stack it passes on:
+///
+/// | Phase | 64 links | 128 | 255 | Per level |
+/// |---|---|---|---|---|
+/// | the parser | 20 KiB | 20 | 20 | none: it reads in loops |
+/// | names and types | 132 | 324 | 580 | about 2.3 KiB |
+/// | the whole check, Tier 1 included | 324 | 580 | 1,092 | about 4 KiB |
+/// | the lowering | 772 | 1,476 | 2,948 | about 11.4 KiB |
+/// | the native build | 196 | 196 | 196 | none |
+///
+/// The stack is the limit times the costliest level, the lowering's, rounded up to 12 KiB, times
+/// a margin of four, 12 MiB. A program at the limit runs through every phase and execution path
+/// on exactly this stack in a test (`test_a_program_at_the_nesting_limit_runs_on_the_work_stack`
+/// in mente-cli), on every platform CI builds, so a phase whose cost per level outgrows the
+/// margin fails there before a user's program does. The default stack of a thread, 2 MiB, held
+/// none of the lowering's 2,948 KiB at the limit.
+pub const WORK_STACK: usize = mente_syntax::body::NESTING_LIMIT as usize * COST_PER_LEVEL * MARGIN;
+
+/// The costliest phase's stack per level of nesting, the lowering's in a debug build, rounded up.
+const COST_PER_LEVEL: usize = 12 << 10;
+
+/// How many times the measured stack the work stack holds.
+const MARGIN: usize = 4;
+
 /// A child process's standard output or error, the only things the readers read: a type whose
 /// `read` did work would run that work beside the caller, so no other type may implement this.
 pub trait Pipe: sealed::Sealed + Read + Send + 'static {}
@@ -84,7 +113,15 @@ pub fn concurrently<U: Send>(
     }
     let f = &f;
     std::thread::scope(|s| {
-        let handles: Vec<_> = (0..threads).map(|k| s.spawn(move || f(k))).collect();
+        let handles: Vec<_> = (0..threads)
+            .map(|k| {
+                let worker = std::thread::Builder::new().stack_size(WORK_STACK);
+                match worker.spawn_scoped(s, move || f(k)) {
+                    Ok(handle) => handle,
+                    Err(e) => panic!("could not start a worker: {}", e),
+                }
+            })
+            .collect();
         handles.into_iter().map(|h| h.join()).collect()
     })
 }
@@ -283,6 +320,108 @@ mod tests {
         }
     }
 
+    /// The workers of [`concurrently`] and [`parallel`] run on the work stack: one item's work
+    /// holds an array of 3 MiB, which a thread's default stack of 2 MiB would not.
+    #[test]
+    fn test_the_workers_run_on_the_work_stack() {
+        let held = parallel(vec![1u8], |b| {
+            let big = [b; 3 << 20];
+            std::hint::black_box(&big)
+                .iter()
+                .map(|&x| usize::from(x))
+                .sum::<usize>()
+        });
+        assert_eq!(held, vec![3 << 20]);
+    }
+
+    /// Every thread that runs a phase of the compiler takes its stack from [`WORK_STACK`]: the
+    /// workers here do, and each call of [`alone`] in the workspace asks for the work stack or for
+    /// none, but two that run no phase of the compiler: the reference interpreter's segments,
+    /// which its host sizes from its own allowance (`mente-interp`'s `host`), and the fuzzer's
+    /// phase thread, whose options give its stack, the work stack unless a test shrinks it to
+    /// find an overflow. The readers of a child's pipes take the default stack and run nothing.
+    #[test]
+    fn test_no_thread_takes_a_stack_but_the_work_stack() {
+        use std::path::{Path, PathBuf};
+        fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() && path.file_name().is_some_and(|n| n != "target") {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        // The argument after the first of a call's, from just past its `(`, its spaces closed up.
+        fn second_argument(args: &str) -> String {
+            let (mut depth, mut quoted, mut commas, mut out) = (0i32, false, 0, String::new());
+            for c in args.chars() {
+                match c {
+                    '"' => quoted = !quoted,
+                    '(' | '[' | '{' if !quoted => depth += 1,
+                    ')' | ']' | '}' if !quoted && depth == 0 => break,
+                    ')' | ']' | '}' if !quoted => depth -= 1,
+                    ',' if !quoted && depth == 0 => {
+                        commas += 1;
+                        if commas == 2 {
+                            break;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                if commas == 1 && !c.is_whitespace() {
+                    out.push(c);
+                }
+            }
+            out
+        }
+        let compiler = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        sources(&compiler, &mut files);
+        assert!(files.len() > 50, "{} sources read", files.len());
+        let excepted: [(&str, &[&str]); 2] = [
+            (
+                "mente-interp",
+                &["Some(host::SEGMENT)", "Some(SEGMENT)", "Some(size)"],
+            ),
+            ("fuzz.rs", &["Some(self.stack)"]),
+        ];
+        let mut calls = 0;
+        let mut found = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            let name = file.to_string_lossy().replace('\\', "/");
+            for (at, _) in text.match_indices("alone(") {
+                let before = text[..at].chars().next_back();
+                // A call, whose first argument names the thread or none; not a word holding the
+                // name, nor text that only mentions it.
+                let first = text[at + "alone(".len()..].trim_start();
+                let named = first.starts_with("None") || first.starts_with("Some(");
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') || !named {
+                    continue;
+                }
+                calls += 1;
+                let stack = second_argument(&text[at + "alone(".len()..]);
+                let allowed = [
+                    "None",
+                    "Some(WORK_STACK)",
+                    "Some(mente_threads::WORK_STACK)",
+                ]
+                .contains(&stack.as_str())
+                    || excepted.iter().any(|(place, stacks)| {
+                        name.contains(place) && stacks.contains(&stack.as_str())
+                    });
+                if !allowed {
+                    found.push(format!("{}: alone(.., {}, ..)", name, stack));
+                }
+            }
+        }
+        assert!(calls > 10, "{} calls of alone read", calls);
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
     #[test]
     fn test_a_panic_of_the_work_is_raised_once_every_thread_has_stopped() {
         // One item, so that the test needs no group: the panic comes back through the join.
@@ -295,7 +434,7 @@ mod tests {
     #[test]
     fn test_a_thread_alone_has_its_name_and_stack_and_is_waited_for() {
         let mut written = 0;
-        let named = alone(Some("worker"), Some(4 << 20), || {
+        let named = alone(Some("worker"), Some(WORK_STACK), || {
             // A stack of 4 MiB holds an array of 3 MiB, which the default 2 MiB would not.
             let big = [1u8; 3 << 20];
             written = big.iter().map(|&b| b as usize).sum::<usize>();

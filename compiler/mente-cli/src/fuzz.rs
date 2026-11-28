@@ -20,7 +20,8 @@
 //!   different output; or an incremental re-check that reports otherwise than a whole check.
 //!   Diagnostics, refusals and traps are correct behaviour on bad input.
 //! - **Isolation**: the phases run in a worker process (`mn fuzz --worker`), on a thread with
-//!   the 256 MiB stack `mn` runs its work on, so a stack overflow found is one a user can hit.
+//!   the stack `mn` runs its work on (`mente_threads::WORK_STACK`), so a stack overflow found
+//!   is one a user can hit.
 //!   A worker that dies or stops answering is a crash or a hang of the last phase it named,
 //!   and is started again.
 //! - **Each failure is minimized** (delta debugging over lines, then tokens, then characters)
@@ -49,9 +50,9 @@ use mente_sema::CheckedModule;
 use mente_syntax::diagnostics::{render_json, render_text, Diagnostic, FileDiagnostics};
 use mente_syntax::TokenKind;
 
-/// The stack the phases run on: the one `mn` runs its work on, deep enough for the nesting
-/// limit (`E0127`) in a debug build.
-const STACK_BYTES: usize = crate::STACK;
+/// The stack the phases run on: the one `mn` runs its work on, derived from the nesting limit
+/// (`E0127`) and the costliest phase's stack per level in a debug build.
+const STACK_BYTES: usize = mente_threads::WORK_STACK;
 
 /// How long one phase may take on one input before it counts as a hang.
 const PHASE_SECONDS: u64 = 10;

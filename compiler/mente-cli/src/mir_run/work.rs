@@ -358,10 +358,17 @@ mod tests {
     /// and then holds the outlier rule.
     #[test]
     fn test_each_conformance_program_does_the_work_its_golden_line_states() {
-        let all: Vec<(String, Work)> = programs()
-            .iter()
-            .map(|(name, src)| (name.clone(), work_of(name, src)))
-            .collect();
+        // The programs nest as deep as the limit allows, which every phase recurses over: they
+        // run on the stack derived from it.
+        let all: Vec<(String, Work)> =
+            mente_threads::alone(None, Some(mente_threads::WORK_STACK), || {
+                programs()
+                    .iter()
+                    .map(|(name, src)| (name.clone(), work_of(name, src)))
+                    .collect()
+            })
+            .unwrap()
+            .unwrap();
         let mut golden_text = fs::read_to_string(golden()).unwrap_or_default();
         if std::env::var_os("MENTE_BLESS").is_some() {
             golden_text = blessed(&all, &read_golden(&golden_text));

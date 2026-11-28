@@ -941,7 +941,10 @@ mod tests {
         // A quarter of what a process may reserve is headroom, which no bound counts on.
         assert_eq!(CI_HEADROOM, CI_PROCESS_BYTES / 4);
         let usable = CI_PROCESS_BYTES / 4 * 3;
-        let fuzz_stacks = 2 * crate::STACK as u128;
+        let fuzz_stacks = 2 * mente_threads::WORK_STACK as u128;
+        // The workers that run the phases beside the interpreters take the work stack each, from
+        // the program's share.
+        assert!(CI_THREADS * mente_threads::WORK_STACK as u128 <= CI_PROGRAM);
         let compared = CI_THREADS * HOST_ALLOWANCE + CI_ARENAS + CI_PROGRAM;
         let fuzzed = HOST_ALLOWANCE + fuzz_stacks + CI_ARENAS + CI_PROGRAM;
         let (narrow, wide) = (deepest_at(64 + 4), deepest_at(64 + 4 + 5 * 16));
@@ -1526,6 +1529,41 @@ mod tests {
             Some(r) => println!("{:?}:\n{}", first[0], r),
             None => println!("no difference to reduce"),
         }
+    }
+
+    /// A program exactly at the nesting limit, `conformance/grammar/chain_within_the_limit.mn`,
+    /// runs through every phase, the incremental session and `mn dump --tree` among them, and on
+    /// every execution path, native code included, on a thread of exactly the work stack
+    /// (`mente_threads::WORK_STACK`), in the build the tests run in, on each platform CI builds.
+    /// The work stack is derived from the nesting limit and the costliest phase's measured stack
+    /// per level, so a phase whose cost per level outgrows its margin overflows here first.
+    #[test]
+    fn test_a_program_at_the_nesting_limit_runs_on_the_work_stack() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/grammar/chain_within_the_limit.mn");
+        let src = fs::read_to_string(path).unwrap();
+        let dir = scratch("at-the-limit");
+        let outcome = mente_threads::alone(None, Some(mente_threads::WORK_STACK), || {
+            let module = mente_syntax::parse_module(&src).unwrap();
+            let parsed = mente_syntax::parse_bodies(&src, &module);
+            assert!(parsed.iter().all(|p| p.errors.is_empty()));
+            assert!(!mente_syntax::dump_tree(&src).contains("error"));
+            let session = mente_sema::incremental::Session::new(&src);
+            assert_eq!(session.diagnostics(), []);
+            compare_source(
+                &src,
+                0,
+                CallPlan {
+                    random: 4,
+                    exhaustive: 16,
+                },
+                Some(&dir),
+            )
+        });
+        fs::remove_dir_all(&dir).ok();
+        let outcome = outcome.unwrap().unwrap().unwrap();
+        assert!(outcome.calls > 0, "no call compared");
+        assert!(outcome.findings.is_empty(), "{:?}", outcome.findings);
     }
 
     /// The conformance suite with more calls a function: `MENTE_GEN_CALLS` (64), or exhaustive
