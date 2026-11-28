@@ -4260,6 +4260,39 @@ _ == b"
             let height = height.unwrap_or_else(|| panic!("{}: no tree handed out", &src[..60]));
             assert!(height <= NESTING_LIMIT, "{}: {}", &src[..60], height);
         }
+        // What the parser reads after an idiom's operand or a `? :`'s values is counted from the
+        // level it stood at before them: a chain after either reaches exactly the limit, and one
+        // link more is cut there, beside the idiom's own notes.
+        for (name, prefix) in [("an idiom's operand", "&x"), ("a `? :`", "(b ? x : x)")] {
+            let shape = |k: usize| f(format!("{}{}", prefix, r(" + 0", k)));
+            // The chain's tree is one level higher for each link: `at` links make it the limit.
+            let Some(ten) = parsed(shape(10)).1 else {
+                panic!("{}: no tree handed out", name)
+            };
+            let at = limit + 10 - ten as usize;
+            let (codes, height) = parsed(shape(at));
+            assert!(
+                !codes.contains(&"E0127"),
+                "{} at the limit: {:?}",
+                name,
+                codes
+            );
+            assert_eq!(height, Some(NESTING_LIMIT), "{} at the limit", name);
+            let (codes, height) = parsed(shape(at + 1));
+            assert!(
+                codes.contains(&"E0127"),
+                "{} past the limit: {:?}",
+                name,
+                codes
+            );
+            let height = height.unwrap_or_else(|| panic!("{}: no tree handed out", name));
+            assert!(
+                height <= NESTING_LIMIT,
+                "{} past the limit: {}",
+                name,
+                height
+            );
+        }
     }
 
     /// The parser's last word on a tree's height (`within_the_limit`): a tree higher than the

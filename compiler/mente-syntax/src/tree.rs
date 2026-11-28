@@ -73,10 +73,9 @@ impl Heights {
             tree.blocks.len(),
             tree.types.len(),
         ];
+        // A tree only grows while it is read, so this only adds the slots of its new nodes.
         for (table, size) in self.known.iter_mut().zip(sizes) {
-            if table.len() < size {
-                table.resize(size, None);
-            }
+            table.resize(size, None);
         }
         let mut stack: Vec<(Node, bool)> = vec![(root, false)];
         let mut kids = Vec::new();
