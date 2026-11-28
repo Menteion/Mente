@@ -23,7 +23,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { MESSAGES, hooksLine } from "./local-limits.mjs";
 
 /// That `output` holds the whole message `said`, built from its one definition, and that the
@@ -123,7 +123,7 @@ function withRepository(body) {
       const file = path.join(work, git("rev-parse", "--git-path", "quick-passed"));
       return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : null;
     };
-    body({ dir, work, git, quick, passed, hooks, gates });
+    body({ dir, work, git, quick, passed, hooks, gates, env });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -260,10 +260,10 @@ ${inOther.stderr}`);
     fs.writeFileSync(path.join(r.work, "tools", "capped.mjs"), "process.exit(0);\n");
     const today = { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: `node ${path.join(r.work, "tools", "capped.mjs").replace(/\\/g, "/")} --mente-only --` };
     const mainHooks = path.join(r.work, "tools", "git-hooks").replace(/\\/g, "/");
-    for (const [value, words] of [
-      [null, /core\.hooksPath is not set, not the main checkout's hooks/],
-      ["tools/git-hooks", /core\.hooksPath is "tools\/git-hooks", not the main checkout's hooks/],
-      [path.join(other, "tools", "git-hooks").replace(/\\/g, "/"), /not the main checkout's hooks/],
+    for (const [value, words, said] of [
+      [null, /core\.hooksPath is not set, not the main checkout's hooks/, MESSAGES.hooksUnsetToday(mainHooks)],
+      ["tools/git-hooks", /core\.hooksPath is "tools\/git-hooks", not the main checkout's hooks/, MESSAGES.hooksOtherToday("tools/git-hooks", mainHooks)],
+      [path.join(other, "tools", "git-hooks").replace(/\\/g, "/"), /not the main checkout's hooks/, MESSAGES.hooksOtherToday(path.join(other, "tools", "git-hooks").replace(/\\/g, "/"), mainHooks)],
     ]) {
       if (value === null) r.git("config", "--unset", "core.hooksPath");
       else r.git("config", "core.hooksPath", value);
@@ -271,7 +271,7 @@ ${inOther.stderr}`);
       assert.equal(run.status, 2, `${value}: ${run.stdout}\n${run.stderr}`);
       assert.match(run.stderr, /WARNING: a copy of main's gates is installed/);
       assert.match(run.stderr, words);
-      assert.ok(run.stderr.includes(hooksLine(mainHooks)), run.stderr);
+      saysWhole(run.stderr, said, [`Norman runs, once, in his own terminal:\n\ngit config core.hooksPath "${mainHooks}"\n`]);
       assert.doesNotMatch(run.stdout, /\n== /, "no check ran");
     }
     r.git("config", "core.hooksPath", r.hooks);
@@ -284,6 +284,38 @@ ${inOther.stderr}`);
     const none = r.quick([], "pass", r.work, today);
     assert.equal(none.status, 2);
     saysWhole(none.stderr, MESSAGES.noPrePush(path.join(r.work, "tools", "git-hooks"), r.gates), [`holds no pre-push hook; Norman runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
+  });
+});
+
+/// Runs `call`, an expression over the tools' module `m` and `say`, in a node of the repository
+/// `r` with its environment, and gives what it returned and every line it said.
+function direct(r, call) {
+  const limits = pathToFileURL(fileURLToPath(new URL("./local-limits.mjs", import.meta.url))).href;
+  const code = `import * as m from ${JSON.stringify(limits)};\nconst said = [];\nconst say = (line) => said.push(line);\nconst result = ${call};\nprocess.stdout.write(JSON.stringify({ result, said }));\n`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: r.work, env: r.env, encoding: "utf8" });
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  const out = JSON.parse(run.stdout);
+  return { result: out.result, said: out.said.join("\n") };
+}
+
+test("the refusals no run of quick reaches today each name their own entry: the hooks while the tools run the copy, and a refresh entry node cannot start", () => {
+  // Quick runs the copy only where core.hooksPath already names its entry, so these cases are held
+  // by calling the tools' functions as quick, cargo.mjs and mn.mjs do.
+  withRepository((r) => {
+    r.git("config", "--unset", "core.hooksPath");
+    const unset = direct(r, "m.requireHooks({ cwd: process.cwd(), say })");
+    assert.equal(unset.result, false);
+    saysWhole(unset.said, MESSAGES.hooksUnsetEntry(r.hooks), ["core.hooksPath is not set, not the gates' stable hook entry,", `git config core.hooksPath "${r.hooks}"`]);
+    r.git("config", "core.hooksPath", "tools/git-hooks");
+    const other = direct(r, "m.requireHooks({ cwd: process.cwd(), say })");
+    assert.equal(other.result, false);
+    saysWhole(other.said, MESSAGES.hooksOtherEntry("tools/git-hooks", r.hooks), ['core.hooksPath is "tools/git-hooks", not the gates\' stable hook entry,', `git config core.hooksPath "${r.hooks}"`]);
+    r.git("config", "core.hooksPath", r.hooks);
+    const nowhere = path.join(r.dir, "no-node.exe");
+    const entry = path.join(r.gates, "entry", "refresh.mjs");
+    const unstarted = direct(r, `m.refreshGates({ cwd: process.cwd(), say, node: ${JSON.stringify(nowhere)} })`);
+    assert.equal(unstarted.result, false);
+    saysWhole(unstarted.said, MESSAGES.refreshDidNotStart(entry, `spawnSync ${nowhere} ENOENT`, r.gates), [`the refresh entry ${entry} did not start: spawnSync ${nowhere} ENOENT: an entry that cannot load`, `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
   });
 });
 
@@ -351,7 +383,7 @@ test("a run refreshes the gates first, and a refusing refresh entry stops it", (
     fs.writeFileSync(path.join(r.gates, "entry", "refresh.mjs"), 'import { gone } from "./nowhere.mjs";\n');
     const broken = r.quick();
     assert.equal(broken.status, 2, `${broken.stdout}\n${broken.stderr}`);
-    saysWhole(broken.stderr, MESSAGES.refreshCannotLoad(path.join(r.gates, "entry", "refresh.mjs"), "ended with 1, not a refusal of its own", r.gates), ["an entry that cannot load", `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
+    saysWhole(broken.stderr, MESSAGES.refreshEndedWith(path.join(r.gates, "entry", "refresh.mjs"), 1, r.gates), ["ended with 1, not a refusal of its own: an entry that cannot load", `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
     assert.doesNotMatch(broken.stdout, /\n== /, "a check ran past a refresh entry that cannot load");
   });
 });
@@ -385,13 +417,13 @@ test("a line of Norman's that names the gates' entry of another place is told th
     if (WINDOWS) {
       const runner = r.quick([], "pass", r.work, elsewhere);
       assert.equal(runner.status, 2, `${runner.stdout}\n${runner.stderr}`);
-      saysWhole(runner.stderr, MESSAGES.runnerElsewhere(path.join(other, "capped.mjs").replace(/\\/g, "/"), elsewhere, r.gates), ["a runner of another place, not this repository's", path.join(r.gates, "entry", "capped.mjs").replace(/\\/g, "/")]);
+      saysWhole(runner.stderr, MESSAGES.runnerElsewhereVariable(path.join(other, "capped.mjs").replace(/\\/g, "/"), r.gates), ["a runner of another place, not this repository's", `Norman sets the variable cargo reads over every file:\n\nCARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=node ${path.join(r.gates, "entry", "capped.mjs").replace(/\\/g, "/")} --mente-only --\n`]);
     }
     const formerHooks = path.join(other, "hooks").replace(/\\/g, "/");
     r.git("config", "core.hooksPath", formerHooks);
     const hooks = r.quick();
     assert.equal(hooks.status, 2, `${hooks.stdout}\n${hooks.stderr}`);
-    saysWhole(hooks.stderr, MESSAGES.hooksRefusal(formerHooks, "the gates' hook entry of another place, not this repository's", r.hooks), [hooksLine(r.hooks)]);
+    saysWhole(hooks.stderr, MESSAGES.hooksElsewhere(formerHooks, r.hooks), ["the gates' hook entry of another place, not this repository's", `Norman runs, once, in his own terminal:\n\ngit config core.hooksPath "${r.hooks}"\n`]);
   });
 });
 
@@ -420,12 +452,12 @@ test("with no copy installed, a run warns with the bootstrap and Norman's two li
     r.git("config", "core.hooksPath", r.hooks);
     const early = r.quick([], "pass", r.work, { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: runner });
     assert.equal(early.status, 2);
-    saysWhole(early.stderr, MESSAGES.copyNotInstalled(r.gates, false, path.join(r.gates, "entry", "refresh.mjs")), [`no copy of main's gates is installed in ${r.gates}`, "until the bootstrap git finds no hook there and holds no raw push", `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
+    saysWhole(early.stderr, MESSAGES.copyNotInstalled(r.gates), [`no copy of main's gates is installed in ${r.gates}`, "until the bootstrap git finds no hook there and holds no raw push", `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
     // A copy current whose refresh entry is missing names the bootstrap too, and says so.
     fs.writeFileSync(path.join(r.gates, "current"), `${"0".repeat(40)}\n`);
     const missing = r.quick([], "pass", r.work, { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: runner });
     assert.equal(missing.status, 2);
-    saysWhole(missing.stderr, MESSAGES.copyNotInstalled(r.gates, true, path.join(r.gates, "entry", "refresh.mjs")), [`the refresh entry ${path.join(r.gates, "entry", "refresh.mjs")} is missing`, "until the bootstrap git finds no hook there and holds no raw push"]);
+    saysWhole(missing.stderr, MESSAGES.refreshEntryMissing(r.gates, path.join(r.gates, "entry", "refresh.mjs")), [`the refresh entry ${path.join(r.gates, "entry", "refresh.mjs")} is missing`, "until the bootstrap git finds no hook there and holds no raw push"]);
   });
 });
 

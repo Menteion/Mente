@@ -18,7 +18,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { SLOT_HELD, acquireSlot, gatesDir, mainCheckout } from "./local-limits.mjs";
+import { MESSAGES, SLOT_HELD, acquireSlot, gatesDir, mainCheckout } from "./local-limits.mjs";
+import { bootstrapText, mainCheckoutWords } from "./gate-entries/verify.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -291,8 +292,10 @@ test("the tools refuse to run until cargo's runner is the gates' capped one, or 
   assert.equal(none.status, 2, `${none.stdout}${none.stderr}`);
   assert.match(none.stderr, new RegExp(String.raw`\[target\.x86_64-pc-windows-msvc\]\nrunner = \["node", ".*${RUNNER_TAIL}", "--mente-only", "--"\]`));
   assert.ok(none.stderr.includes(path.join(home, "config.toml")), none.stderr);
-  for (const [runner, what, words] of [
-    ['["node", "C:/nowhere/tools/capped.mjs", "--mente-only", "--"]', "a capped.mjs of another place", /cargo's runner names C:\/nowhere\/tools\/capped\.mjs, a runner of another place, not this repository's/],
+  // A runner of another place set by the file is told the file's line, which names the gates' entry.
+  const fileLine = `Norman changes the runner line, under [target.x86_64-pc-windows-msvc] in ${path.join(home, "config.toml")}, to:\n\nrunner = ["node", "${path.join(gatesDir(ROOT), "entry", "capped.mjs").replace(/\\/g, "/")}", "--mente-only", "--"]\n`;
+  for (const [runner, what, words, fact] of [
+    ['["node", "C:/nowhere/tools/capped.mjs", "--mente-only", "--"]', "a capped.mjs of another place", /cargo's runner names C:\/nowhere\/tools\/capped\.mjs, a runner of another place, not this repository's/, fileLine],
     ['["node", "' + ENTRY + '", "--"]', "no --mente-only", /cargo's runner on this laptop is/],
     ['"wine"', "another runner", /cargo's runner on this laptop is/],
   ]) {
@@ -300,6 +303,7 @@ test("the tools refuse to run until cargo's runner is the gates' capped one, or 
     const refused = cargo();
     assert.equal(refused.status, 2, `the tools ran with ${what}`);
     assert.match(refused.stderr, words, `the tools refused ${what} for another reason than the runner`);
+    if (fact) assert.ok(refused.stderr.includes(fact), `the refusal of ${what} does not name the file's line: ${refused.stderr}`);
   }
   // The capped runner, but for another target: cargo would not use it here.
   fs.writeFileSync(path.join(home, "config.toml"), `[target.aarch64-pc-windows-msvc]\nrunner = ["node", "${ENTRY}", "--mente-only", "--"]\n`);
@@ -325,6 +329,116 @@ test("the tools refuse to run until cargo's runner is the gates' capped one, or 
   // review of PR 195's last round).
   assert.match(over.stderr, /CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER is set to "wine"/);
   assert.match(over.stderr, new RegExp(String.raw`\nCARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=node .*${RUNNER_TAIL} --mente-only --\n`));
+});
+
+/// The code of a function's source with the text of its strings and template literals left out, so
+/// that a test reads its operators, never its words.
+function codeOf(source) {
+  let i = 0;
+  let code = "";
+  // Code, to its end or to the "}" that closes a template's expression.
+  const readCode = () => {
+    let depth = 0;
+    while (i < source.length) {
+      const c = source[i++];
+      if (c === '"' || c === "'") {
+        while (i < source.length && source[i] !== c) i += source[i] === "\\" ? 2 : 1;
+        i++;
+        code += " ";
+      } else if (c === "`") readTemplate();
+      else if (c === "{") (depth++, (code += c));
+      else if (c === "}") {
+        if (depth-- === 0) return;
+        code += c;
+      } else code += c;
+    }
+  };
+  // A template literal's text, skipped, and the code of each of its expressions.
+  const readTemplate = () => {
+    while (i < source.length) {
+      const c = source[i++];
+      if (c === "\\") i++;
+      else if (c === "`") return void (code += " ");
+      else if (c === "$" && source[i] === "{") (i++, (code += " "), readCode());
+    }
+  };
+  readCode();
+  return code;
+}
+
+// The table of MESSAGES (local-limits.mjs): one row for each entry, the arguments of a case and the
+// facts its message states, each written out here, never built by the tools' own words, so that a
+// definition that drops a fact, or takes another entry's words, fails. `tells` is the fact that
+// tells the entry from every other.
+const FORMS_ROOT = path.join(os.tmpdir(), "forms");
+const FORMS_MAIN = path.join(FORMS_ROOT, "work");
+const FORMS_GATES = path.join(FORMS_MAIN, ".git", "mente-gates");
+const slashed = (p) => p.replace(/\\/g, "/");
+const REFRESH = path.join(FORMS_GATES, "entry", "refresh.mjs");
+const HOOKS = slashed(path.join(FORMS_GATES, "entry", "hooks"));
+const TODAY_HOOKS = slashed(path.join(FORMS_MAIN, "tools", "git-hooks"));
+const FORMER = "C:/former/.git/mente-gates/entry";
+const CONFIG = path.join(FORMS_ROOT, "cargo-home", "config.toml");
+const PLACE = `runs the bootstrap from the main checkout, ${FORMS_MAIN}:`;
+const SETS_HOOKS = `Norman runs, once, in his own terminal:\n\ngit config core.hooksPath "${HOOKS}"\n`;
+const RUNNER_OF_ANOTHER_PLACE = `cargo's runner names ${FORMER}/capped.mjs, a runner of another place, not this repository's`;
+const FORMS = {
+  refreshEndedWith: { args: [REFRESH, 1, FORMS_GATES], tells: `the refresh entry ${REFRESH} ended with 1, not a refusal of its own: an entry that cannot load`, facts: [PLACE] },
+  refreshDidNotStart: { args: [REFRESH, "spawnSync C:\\nowhere\\node.exe ENOENT", FORMS_GATES], tells: `the refresh entry ${REFRESH} did not start: spawnSync C:\\nowhere\\node.exe ENOENT: an entry that cannot load`, facts: [PLACE] },
+  copyNotInstalled: { args: [FORMS_GATES], tells: `but no copy of main's gates is installed in ${FORMS_GATES}, so until the bootstrap git finds no hook there and holds no raw push`, facts: [PLACE] },
+  refreshEntryMissing: { args: [FORMS_GATES, REFRESH], tells: `but the refresh entry ${REFRESH} is missing, so until the bootstrap git finds no hook there and holds no raw push`, facts: [PLACE] },
+  hooksUnsetToday: { args: [HOOKS], tells: "core.hooksPath is not set, not the main checkout's hooks,", facts: [SETS_HOOKS] },
+  hooksOtherToday: { args: ["tools/git-hooks", HOOKS], tells: 'core.hooksPath is "tools/git-hooks", not the main checkout\'s hooks,', facts: [SETS_HOOKS] },
+  hooksUnsetEntry: { args: [HOOKS], tells: "core.hooksPath is not set, not the gates' stable hook entry,", facts: [SETS_HOOKS] },
+  hooksOtherEntry: { args: ["tools/git-hooks", HOOKS], tells: 'core.hooksPath is "tools/git-hooks", not the gates\' stable hook entry,', facts: [SETS_HOOKS] },
+  hooksElsewhere: { args: [`${FORMER}/hooks`, HOOKS], tells: `core.hooksPath is "${FORMER}/hooks", the gates' hook entry of another place, not this repository's,`, facts: [SETS_HOOKS] },
+  noPrePush: { args: [TODAY_HOOKS, FORMS_GATES], tells: `core.hooksPath names ${TODAY_HOOKS}, which holds no pre-push hook;`, facts: [PLACE] },
+  runnerElsewhereVariable: { args: [`${FORMER}/capped.mjs`, FORMS_GATES], tells: `Norman sets the variable cargo reads over every file:\n\nCARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=node ${slashed(FORMS_GATES)}/entry/capped.mjs --mente-only --\n`, facts: [RUNNER_OF_ANOTHER_PLACE] },
+  runnerElsewhereFile: { args: [`${FORMER}/capped.mjs`, CONFIG, FORMS_GATES], tells: `Norman changes the runner line, under [target.x86_64-pc-windows-msvc] in ${CONFIG}, to:\n\nrunner = ["node", "${slashed(FORMS_GATES)}/entry/capped.mjs", "--mente-only", "--"]\n`, facts: [RUNNER_OF_ANOTHER_PLACE] },
+};
+
+test("every message is one form with no branch of its own, held by facts written out in the test, one of which no other message states", () => {
+  // The review of round 6: a branch inside a definition was held by nothing, since a test built its
+  // expectation from the same definition. Each case is its own entry, so a test names the case.
+  assert.deepEqual(Object.keys(FORMS).sort(), Object.keys(MESSAGES).sort(), "an entry of MESSAGES has no row here, or a row names no entry");
+  const said = Object.fromEntries(Object.entries(FORMS).map(([key, row]) => [key, MESSAGES[key](...row.args)]));
+  for (const [key, row] of Object.entries(FORMS)) {
+    const code = codeOf(MESSAGES[key].toString());
+    assert.doesNotMatch(code, /\?|\|\||&&|\bif\b|\bswitch\b/, `${key} branches inside its definition; each case is its own entry: ${code}`);
+    for (const fact of [row.tells, ...row.facts]) assert.ok(said[key].includes(fact), `${key} does not state "${fact}":\n${said[key]}`);
+    for (const other of Object.keys(FORMS)) {
+      if (other !== key) assert.ok(!said[other].includes(row.tells), `${other} states what tells ${key}: "${row.tells}"`);
+    }
+  }
+});
+
+test("the test of every message reads a branch, wherever its definition writes one", () => {
+  // The guard above, against a definition planted with each way of branching.
+  for (const branch of ["(a) => `${a ? 1 : 2}`", "(a) => `${a || 1}`", "(a) => `${a && 1}`", "(a) => `${a ?? 1}`", "(a) => `${a?.b}`", "(a) => { if (a) return 1; return 2; }"]) {
+    assert.match(codeOf(branch), /\?|\|\||&&|\bif\b|\bswitch\b/, branch);
+  }
+  // and never in the words of a message, which a branch's characters may stand in.
+  assert.doesNotMatch(codeOf("(a) => `is it? ${a} || ${'b && c'} if`"), /\?|\|\||&&|\bif\b|\bswitch\b/);
+});
+
+test("each form of the words the messages share is held by facts written out in the test", () => {
+  // Where the main checkout is: named where the gates stand in a .git, unnamed elsewhere.
+  assert.equal(mainCheckoutWords(FORMS_GATES), `the main checkout, ${FORMS_MAIN}`);
+  assert.equal(mainCheckoutWords(path.join(FORMS_ROOT, "bare.git", "mente-gates")), "the main checkout");
+  assert.equal(mainCheckoutWords(null), "the main checkout");
+  // The bootstrap line: with the URL a gate set declares, and with none.
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "forms-checkout-"));
+  try {
+    fs.mkdirSync(path.join(checkout, "tools"));
+    fs.writeFileSync(path.join(checkout, "tools", "gate-set.json"), JSON.stringify({ url: "https://example.invalid/forms.git" }));
+    const line = bootstrapText(null, { checkout });
+    assert.ok(line.startsWith("git fetch -q origin; $c = (git ls-remote 'https://example.invalid/forms.git' refs/heads/main).Split()[0]; "), line);
+    const none = bootstrapText(null);
+    assert.ok(none.startsWith("the bootstrap line, with the https URL main's tools/gate-set.json declares, which no verified copy, no object of the local origin/main and no checkout here could give\n"), none);
+    for (const text of [line, none]) assert.ok(text.includes('\n\nIt succeeded only if it ends with "mente-gates: installed main\'s gates at". A line from git beginning "fatal:" before it means'), text);
+  } finally {
+    fs.rmSync(checkout, { recursive: true, force: true });
+  }
 });
 
 test("the hook's command refuses when the guard cannot load", () => {
