@@ -98,12 +98,10 @@ const RUNNER_OF_ANOTHER_PLACE = `cargo's runner names ${FORMER}/capped.mjs, a ru
 const FORMS = {
   refreshEndedWith: { args: [REFRESH, 1, FORMS_GATES], tells: `the refresh entry ${REFRESH} ended with 1, not a refusal of its own: an entry that cannot load`, facts: [PLACE] },
   refreshDidNotStart: { args: [REFRESH, "spawnSync C:\\nowhere\\node.exe ENOENT", FORMS_GATES], tells: `the refresh entry ${REFRESH} did not start: spawnSync C:\\nowhere\\node.exe ENOENT: an entry that cannot load`, facts: [PLACE] },
-  copyNotInstalled: { args: [FORMS_GATES], tells: `but no copy of main's gates is installed in ${FORMS_GATES}, so until the bootstrap git finds no hook there and holds no raw push`, facts: [PLACE] },
-  refreshEntryMissing: { args: [FORMS_GATES, REFRESH], tells: `but the refresh entry ${REFRESH} is missing, so until the bootstrap git finds no hook there and holds no raw push`, facts: [PLACE] },
-  hooksUnsetToday: { args: [HOOKS], tells: "core.hooksPath is not set, not the main checkout's hooks,", facts: [SETS_HOOKS] },
-  hooksOtherToday: { args: ["tools/git-hooks", HOOKS], tells: 'core.hooksPath is "tools/git-hooks", not the main checkout\'s hooks,', facts: [SETS_HOOKS] },
-  hooksUnsetEntry: { args: [HOOKS], tells: "core.hooksPath is not set, not the gates' stable hook entry,", facts: [SETS_HOOKS] },
-  hooksOtherEntry: { args: ["tools/git-hooks", HOOKS], tells: 'core.hooksPath is "tools/git-hooks", not the gates\' stable hook entry,', facts: [SETS_HOOKS] },
+  copyNotInstalled: { args: [FORMS_GATES], tells: `local-limits: no copy of main's gates is installed in ${FORMS_GATES}, so until the bootstrap git finds no hook at the gates' entry and holds no raw push`, facts: [PLACE] },
+  refreshEntryMissing: { args: [FORMS_GATES, REFRESH], tells: `a copy of main's gates is installed in ${FORMS_GATES}, but the refresh entry ${REFRESH} is missing, so nothing here runs until Norman`, facts: [PLACE] },
+  hooksUnset: { args: [HOOKS], tells: "core.hooksPath is not set, not the gates' stable hook entry,", facts: [SETS_HOOKS] },
+  hooksOther: { args: ["tools/git-hooks", HOOKS], tells: 'core.hooksPath is "tools/git-hooks", not the gates\' stable hook entry,', facts: [SETS_HOOKS] },
   hooksElsewhere: { args: [`${FORMER}/hooks`, HOOKS], tells: `core.hooksPath is "${FORMER}/hooks", the gates' hook entry of another place, not this repository's,`, facts: [SETS_HOOKS] },
   noPrePush: { args: [TODAY_HOOKS, FORMS_GATES], tells: `core.hooksPath names ${TODAY_HOOKS}, which holds no pre-push hook;`, facts: [PLACE] },
   runnerElsewhereVariable: { args: [`${FORMER}/capped.mjs`, FORMS_GATES], tells: `Norman sets the variable cargo reads over every file:\n\nCARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=node ${slashed(FORMS_GATES)}/entry/capped.mjs --mente-only --\n`, facts: [RUNNER_OF_ANOTHER_PLACE] },
@@ -341,7 +339,7 @@ test("a new file staged executable is recorded as a commit takes it, so the reco
   });
 });
 
-test("a run takes its gates from what core.hooksPath names, and refuses where that holds no hook, saying what to do", (t) => {
+test("a run requires core.hooksPath to name the gates' stable hook entry, which holds the hook, and says what to do where it does not", (t) => {
   withRepository((r) => {
     const first = r.quick();
     if (noRunner(first)) return t.skip("cargo's runner is not the capped one here, so quick.mjs runs no check");
@@ -352,38 +350,28 @@ test("a run takes its gates from what core.hooksPath names, and refuses where th
     const inOther = r.quick([], "pass", other);
     assert.equal(inOther.status, 0, `a worktree runs the gates' hook entry: ${inOther.stdout}
 ${inOther.stderr}`);
-    // Until the round's second pull request, a core.hooksPath that names no stable entry means
-    // today's working-tree gates (FALLBACK): the main checkout's hooks, with its runner, which a
-    // stand-in here is, since on Windows the runner is read first.
-    fs.mkdirSync(path.join(r.work, "tools"), { recursive: true });
-    fs.appendFileSync(path.join(r.work, ".git", "info", "exclude"), "tools/\n");
-    fs.writeFileSync(path.join(r.work, "tools", "capped.mjs"), "process.exit(0);\n");
-    const today = { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: `node ${path.join(r.work, "tools", "capped.mjs").replace(/\\/g, "/")} --mente-only --` };
+    // A core.hooksPath that names anything but the stable entry is refused, the main checkout's
+    // working-tree hooks too, with the line that sets it: no copy, no run.
     const mainHooks = path.join(r.work, "tools", "git-hooks").replace(/\\/g, "/");
-    for (const [value, words, said] of [
-      [null, /core\.hooksPath is not set, not the main checkout's hooks/, MESSAGES.hooksUnsetToday(mainHooks)],
-      ["tools/git-hooks", /core\.hooksPath is "tools\/git-hooks", not the main checkout's hooks/, MESSAGES.hooksOtherToday("tools/git-hooks", mainHooks)],
-      [path.join(other, "tools", "git-hooks").replace(/\\/g, "/"), /not the main checkout's hooks/, MESSAGES.hooksOtherToday(path.join(other, "tools", "git-hooks").replace(/\\/g, "/"), mainHooks)],
+    for (const [value, said] of [
+      [null, MESSAGES.hooksUnset(r.hooks)],
+      ["tools/git-hooks", MESSAGES.hooksOther("tools/git-hooks", r.hooks)],
+      [mainHooks, MESSAGES.hooksOther(mainHooks, r.hooks)],
     ]) {
       if (value === null) r.git("config", "--unset", "core.hooksPath");
       else r.git("config", "core.hooksPath", value);
-      const run = r.quick([], "pass", r.work, today);
+      const run = r.quick();
       assert.equal(run.status, 2, `${value}: ${run.stdout}\n${run.stderr}`);
-      assert.match(run.stderr, /WARNING: a copy of main's gates is installed/);
-      assert.match(run.stderr, words);
-      saysWhole(run.stderr, said, [`Norman runs, once, in his own terminal:\n\ngit config core.hooksPath "${mainHooks}"\n`]);
+      saysWhole(run.stderr, said, [value === null ? "core.hooksPath is not set, not the gates' stable hook entry," : `core.hooksPath is ${JSON.stringify(value)}, not the gates' stable hook entry,`, `Norman runs, once, in his own terminal:\n\ngit config core.hooksPath "${r.hooks}"\n`]);
+      assert.doesNotMatch(run.stderr, /WARNING/);
       assert.doesNotMatch(run.stdout, /\n== /, "no check ran");
     }
+    // The stable entry holding no hook names the bootstrap, and the main checkout's place.
     r.git("config", "core.hooksPath", r.hooks);
     fs.rmSync(path.join(r.hooks, "pre-push"));
     const empty = r.quick();
     assert.equal(empty.status, 2);
-    assert.match(empty.stderr, /holds no pre-push hook/);
-    // Today's hooks holding none, the message names the main checkout's place too.
-    r.git("config", "core.hooksPath", mainHooks);
-    const none = r.quick([], "pass", r.work, today);
-    assert.equal(none.status, 2);
-    saysWhole(none.stderr, MESSAGES.noPrePush(path.join(r.work, "tools", "git-hooks"), r.gates), [`holds no pre-push hook; Norman runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
+    saysWhole(empty.stderr, MESSAGES.noPrePush(path.join(r.gates, "entry", "hooks"), r.gates), [`holds no pre-push hook; Norman runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
   });
 });
 
@@ -398,19 +386,10 @@ function direct(r, call) {
   return { result: out.result, said: out.said.join("\n") };
 }
 
-test("the refusals no run of quick reaches today each name their own entry: the hooks while the tools run the copy, and a refresh entry node cannot start", () => {
-  // Quick runs the copy only where core.hooksPath already names its entry, so these cases are held
-  // by calling the tools' functions as quick, cargo.mjs and mn.mjs do.
+test("a refresh entry node cannot start, which no run of quick reaches, names its own entry", () => {
+  // Quick starts the entry by the node that runs it, so this case is held by calling the tools'
+  // function as quick, cargo.mjs and mn.mjs do.
   withRepository((r) => {
-    r.git("config", "--unset", "core.hooksPath");
-    const unset = direct(r, "m.requireHooks({ cwd: process.cwd(), say })");
-    assert.equal(unset.result, false);
-    saysWhole(unset.said, MESSAGES.hooksUnsetEntry(r.hooks), ["core.hooksPath is not set, not the gates' stable hook entry,", `git config core.hooksPath "${r.hooks}"`]);
-    r.git("config", "core.hooksPath", "tools/git-hooks");
-    const other = direct(r, "m.requireHooks({ cwd: process.cwd(), say })");
-    assert.equal(other.result, false);
-    saysWhole(other.said, MESSAGES.hooksOtherEntry("tools/git-hooks", r.hooks), ['core.hooksPath is "tools/git-hooks", not the gates\' stable hook entry,', `git config core.hooksPath "${r.hooks}"`]);
-    r.git("config", "core.hooksPath", r.hooks);
     const nowhere = path.join(r.dir, "no-node.exe");
     const entry = path.join(r.gates, "entry", "refresh.mjs");
     // A node that cannot start: this one, its path made one that names nothing.
@@ -464,7 +443,7 @@ test("the tools refresh and require the gates of their own checkout, wherever th
     for (const tool of ["cargo.mjs", "mn.mjs"]) {
       const text = fs.readFileSync(path.join(ROOT, "tools", tool), "utf8");
       assert.match(text, /refreshGates\(\{ cwd: ROOT \}\)/, `${tool} refreshes its own checkout's gates`);
-      assert.match(text, /requireHooks\(\{ cwd: ROOT(, fallback)? \}\)/, `${tool} asks for its own checkout's hooks`);
+      assert.match(text, /requireHooks\(\{ cwd: ROOT \}\)/, `${tool} asks for its own checkout's hooks`);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -528,57 +507,27 @@ test("a line of Norman's that names the gates' entry of another place is told th
   });
 });
 
-test("with no copy installed, a run warns with the bootstrap and Norman's two lines and keeps today's working-tree gates, until the round's second pull request", () => {
+test("with no copy installed a run refuses, whatever Norman's lines name, and names the bootstrap; a copy whose refresh entry is missing says so", () => {
   withRepository((r) => {
-    fs.rmSync(path.join(r.gates, "entry"), { recursive: true });
+    // The hook and the runner entries stand, so that the refusal for want of a copy is what stops
+    // the run, and no later refusal is said.
+    fs.rmSync(path.join(r.gates, "entry", "refresh.mjs"));
     fs.rmSync(path.join(r.gates, "current"));
-    // Today's working-tree gates: the main checkout's tools/capped.mjs, which cargo's runner names,
-    // and its tools/git-hooks, which core.hooksPath names; ignored, so that no check runs for them.
-    fs.appendFileSync(path.join(r.work, ".git", "info", "exclude"), "tools/\n");
-    const hooks = path.join(r.work, "tools", "git-hooks").replace(/\\/g, "/");
-    fs.mkdirSync(hooks, { recursive: true });
-    fs.writeFileSync(path.join(hooks, "pre-push"), "#!/bin/sh\nexit 0\n");
-    fs.writeFileSync(path.join(r.work, "tools", "capped.mjs"), "process.exit(0);\n");
-    const runner = `node ${path.join(r.work, "tools", "capped.mjs").replace(/\\/g, "/")} --mente-only --`;
-    r.git("config", "core.hooksPath", hooks);
-    const kept = r.quick([], "pass", r.work, { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: runner });
-    assert.equal(kept.status, 0, `${kept.stdout}\n${kept.stderr}`);
-    assert.match(kept.stderr, /WARNING: no copy of main's gates is installed/);
-    assert.ok(kept.stderr.includes(`runs the bootstrap from the main checkout, ${r.work}:`), `the warning named no place for the bootstrap: ${kept.stderr}`);
-    assert.match(kept.stderr, /\$c = \(git ls-remote 'https:\/\/[^']+' refs\/heads\/main\)/);
-    assert.match(kept.stderr, /runner = \["node", ".*\/mente-gates\/entry\/capped\.mjs", "--mente-only", "--"\]/);
-    assert.match(kept.stderr, /git config core\.hooksPath .*\/mente-gates\/entry\/hooks/);
-    // core.hooksPath naming the stable entry asks for a copy: with none installed, it names the
-    // bootstrap.
-    r.git("config", "core.hooksPath", r.hooks);
-    const early = r.quick([], "pass", r.work, { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: runner });
-    assert.equal(early.status, 2);
-    saysWhole(early.stderr, MESSAGES.copyNotInstalled(r.gates), [`no copy of main's gates is installed in ${r.gates}`, "until the bootstrap git finds no hook there and holds no raw push", `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
+    const facts = [`no copy of main's gates is installed in ${r.gates}`, "until the bootstrap git finds no hook at the gates' entry and holds no raw push", `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`, "git ls-remote 'https://"];
+    for (const hooks of [r.hooks, path.join(r.work, "tools", "git-hooks").replace(/\\/g, "/")]) {
+      r.git("config", "core.hooksPath", hooks);
+      const early = r.quick();
+      assert.equal(early.status, 2, `${hooks}: ${early.stdout}\n${early.stderr}`);
+      saysWhole(early.stderr, MESSAGES.copyNotInstalled(r.gates), facts);
+      assert.doesNotMatch(early.stderr, /WARNING|core\.hooksPath is|holds no pre-push hook|cargo's runner|no install has written yet/, "the run went on past the refusal for want of a copy");
+      assert.doesNotMatch(early.stdout, /\n== /, "no check ran");
+    }
     // A copy current whose refresh entry is missing names the bootstrap too, and says so.
+    r.git("config", "core.hooksPath", r.hooks);
     fs.writeFileSync(path.join(r.gates, "current"), `${"0".repeat(40)}\n`);
-    const missing = r.quick([], "pass", r.work, { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: runner });
+    const missing = r.quick();
     assert.equal(missing.status, 2);
-    saysWhole(missing.stderr, MESSAGES.refreshEntryMissing(r.gates, path.join(r.gates, "entry", "refresh.mjs")), [`the refresh entry ${path.join(r.gates, "entry", "refresh.mjs")} is missing`, "until the bootstrap git finds no hook there and holds no raw push"]);
-  });
-});
-
-test("a copy installed while Norman's lines name today's gates is refreshed, and changes nothing until they name it", () => {
-  withRepository((r) => {
-    // The stand-in refresh entry says it ran.
-    const ran = path.join(r.dir, "refreshed");
-    fs.writeFileSync(path.join(r.gates, "entry", "refresh.mjs"), `require("node:fs").writeFileSync(${JSON.stringify(ran)}, ""); process.exit(2);\n`.replace('require("node:fs")', '(await import("node:fs"))'));
-    fs.appendFileSync(path.join(r.work, ".git", "info", "exclude"), "tools/\n");
-    const hooks = path.join(r.work, "tools", "git-hooks").replace(/\\/g, "/");
-    fs.mkdirSync(hooks, { recursive: true });
-    fs.writeFileSync(path.join(hooks, "pre-push"), "#!/bin/sh\nexit 0\n");
-    fs.writeFileSync(path.join(r.work, "tools", "capped.mjs"), "process.exit(0);\n");
-    r.git("config", "core.hooksPath", hooks);
-    const run = r.quick([], "pass", r.work, { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: `node ${path.join(r.work, "tools", "capped.mjs").replace(/\\/g, "/")} --mente-only --` });
-    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-    assert.ok(fs.existsSync(ran), "the installed copy was not refreshed");
-    assert.match(run.stderr, /WARNING: a copy of main's gates is installed in .*, but Norman's lines still name today's working-tree gates/s);
-    assert.match(run.stderr, /every open branch merges main/);
-    assert.match(run.stderr, /was not refreshed, which changes nothing until Norman's lines name it/);
+    saysWhole(missing.stderr, MESSAGES.refreshEntryMissing(r.gates, path.join(r.gates, "entry", "refresh.mjs")), [`a copy of main's gates is installed in ${r.gates}, but the refresh entry ${path.join(r.gates, "entry", "refresh.mjs")} is missing, so nothing here runs until Norman`]);
   });
 });
 

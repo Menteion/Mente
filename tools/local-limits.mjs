@@ -64,36 +64,6 @@ const cargoConfig = (env = process.env) => path.join(env.CARGO_HOME || path.join
 /// checkout's own tools/gate-set.json its last source.
 const bootstrapWords = (gates) => bootstrapText(gates, { checkout: path.resolve(HERE, "..") });
 
-// Between this round's two pull requests (briefs/gate-tools-from-main.md, "The rollout"): while no
-// copy of main's gates is installed, the tools keep today's working-tree gates, the main checkout's
-// tools/capped.mjs and tools/git-hooks, and say loudly how to install the copy. The second pull
-// request removes this fallback, and everything marked FALLBACK with it.
-
-/// FALLBACK: the main checkout of this repository, whose tools/capped.mjs and tools/git-hooks are
-/// today's working-tree gates: the directory a worktree's .git file points into, or `root` itself.
-export function mainCheckout(root = path.resolve(HERE, "..")) {
-  try {
-    const dotgit = path.join(root, ".git");
-    if (fs.statSync(dotgit).isFile()) {
-      const at = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(dotgit, "utf8"))?.[1];
-      const main = at ? path.resolve(root, at).replace(/[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/, "") : null;
-      if (main && main !== path.resolve(root, at)) return main;
-    }
-  } catch {
-    // A checkout whose .git cannot be read is taken as the main one.
-  }
-  return root;
-}
-
-/// FALLBACK: the runner line of today's working-tree gates.
-export const workingTreeRunnerLine = (main = mainCheckout()) => `runner = ["node", ${JSON.stringify(path.join(main, "tools", "capped.mjs").replace(/\\/g, "/"))}, "--mente-only", "--"]`;
-
-/// FALLBACK: the hooks of today's working-tree gates for the repository of `cwd`.
-function workingTreeHooks(cwd) {
-  const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  return path.join(mainCheckout(top), "tools", "git-hooks");
-}
-
 /// Two paths, the same directory: Windows' are compared without case.
 const fold = (p) => (WINDOWS ? path.resolve(p).toLowerCase() : path.resolve(p));
 
@@ -106,19 +76,11 @@ function hooksPathOf(cwd) {
   }
 }
 
-/// FALLBACK: whether Norman's lines name the gates' copy for the repository of `cwd`: core.hooksPath
-/// names the stable hook entry. Until the round's second pull request the tools take their mode
-/// from his lines, never from what .git/mente-gates holds, so that a copy installed early by any
-/// session, or half installed, changes nothing until he points his lines at it.
-function namesCopy(cwd, gates) {
-  const value = hooksPathOf(cwd);
-  return value !== "" && path.isAbsolute(value) && fold(value) === fold(hooksDir(gates));
-}
-
 /// The words several entries of MESSAGES share, each a constant, so that a shared part has no form
 /// of its own.
 const CANNOT_LOAD = "an entry that cannot load, so nothing here runs until Norman, in his own terminal, runs the bootstrap from";
-const NO_HOOK_THERE = "so until the bootstrap git finds no hook there and holds no raw push, and nothing here runs until Norman, in his own terminal, runs the bootstrap from";
+const NO_HOOK_THERE = "so until the bootstrap git finds no hook at the gates' entry and holds no raw push, and nothing here runs until Norman, in his own terminal, runs the bootstrap from";
+const RUNS_NOTHING = "so nothing here runs until Norman, in his own terminal, runs the bootstrap from";
 const HOOKS_REMEDY = "so git's pre-push hook, which refuses a push of a tree the quick checks have not passed, does not run main's gates for every checkout, and nothing here runs until it does. Norman runs, once, in his own terminal:";
 const RUNNER_ELSEWHERE = "a runner of another place, not this repository's, so a test binary cargo starts here would run under another checkout's gates, and nothing here runs until it names this repository's.";
 
@@ -140,20 +102,16 @@ export const MESSAGES = Object.freeze({
   /// The refresh entry did not start: node could not run it, with `error`.
   refreshDidNotStart: (entry, error, gates) =>
     `local-limits: the refresh entry ${entry} did not start: ${error}: ${CANNOT_LOAD} ${mainCheckoutWords(gates)}:\n\n${bootstrapWords(gates)}\n`,
-  /// core.hooksPath names the stable hook entry, and no copy of main's gates is installed.
+  /// No copy of main's gates is installed: `current` names none.
   copyNotInstalled: (gates) =>
-    `local-limits: core.hooksPath names the gates' stable hook entry, but no copy of main's gates is installed in ${gates}, ${NO_HOOK_THERE} ${mainCheckoutWords(gates)}:\n\n${bootstrapWords(gates)}\n`,
-  /// core.hooksPath names the stable hook entry, a copy is installed, and its refresh entry is missing.
+    `local-limits: no copy of main's gates is installed in ${gates}, ${NO_HOOK_THERE} ${mainCheckoutWords(gates)}:\n\n${bootstrapWords(gates)}\n`,
+  /// A copy is installed, and its refresh entry is missing.
   refreshEntryMissing: (gates, entry) =>
-    `local-limits: core.hooksPath names the gates' stable hook entry, but the refresh entry ${entry} is missing, ${NO_HOOK_THERE} ${mainCheckoutWords(gates)}:\n\n${bootstrapWords(gates)}\n`,
-  /// core.hooksPath is not set, while Norman's lines name today's working-tree gates (FALLBACK).
-  hooksUnsetToday: (to) => `local-limits: core.hooksPath is not set, not the main checkout's hooks, ${HOOKS_REMEDY}\n\n${hooksLine(to)}\n`,
-  /// core.hooksPath is `value`, not today's hooks, while Norman's lines name them (FALLBACK).
-  hooksOtherToday: (value, to) => `local-limits: core.hooksPath is ${JSON.stringify(value)}, not the main checkout's hooks, ${HOOKS_REMEDY}\n\n${hooksLine(to)}\n`,
-  /// core.hooksPath is not set, while the tools run the copy.
-  hooksUnsetEntry: (to) => `local-limits: core.hooksPath is not set, not the gates' stable hook entry, ${HOOKS_REMEDY}\n\n${hooksLine(to)}\n`,
-  /// core.hooksPath is `value`, not the stable hook entry, while the tools run the copy.
-  hooksOtherEntry: (value, to) => `local-limits: core.hooksPath is ${JSON.stringify(value)}, not the gates' stable hook entry, ${HOOKS_REMEDY}\n\n${hooksLine(to)}\n`,
+    `local-limits: a copy of main's gates is installed in ${gates}, but the refresh entry ${entry} is missing, ${RUNS_NOTHING} ${mainCheckoutWords(gates)}:\n\n${bootstrapWords(gates)}\n`,
+  /// core.hooksPath is not set.
+  hooksUnset: (to) => `local-limits: core.hooksPath is not set, not the gates' stable hook entry, ${HOOKS_REMEDY}\n\n${hooksLine(to)}\n`,
+  /// core.hooksPath is `value`, not the stable hook entry.
+  hooksOther: (value, to) => `local-limits: core.hooksPath is ${JSON.stringify(value)}, not the gates' stable hook entry, ${HOOKS_REMEDY}\n\n${hooksLine(to)}\n`,
   /// core.hooksPath is `value`, the gates' hook entry of another place, a former or a mistyped one.
   hooksElsewhere: (value, to) => `local-limits: core.hooksPath is ${JSON.stringify(value)}, the gates' hook entry of another place, not this repository's, ${HOOKS_REMEDY}\n\n${hooksLine(to)}\n`,
   /// core.hooksPath names `want`, which holds no pre-push hook.
@@ -169,23 +127,13 @@ export const MESSAGES = Object.freeze({
     `local-limits: cargo's runner names ${named}, ${RUNNER_ELSEWHERE} Norman changes the runner line, under [target.${RUNNER_TARGET}] in ${config}, to:\n\n${runnerLine(gates)}\n`,
 });
 
-/// FALLBACK: what the tools say while Norman's lines name today's working-tree gates.
-function fallbackWords(gates, installed) {
-  const lines = `git's hooks:\n\n${hooksLine(hooksDir(gates))}\n\nthen cargo's runner, under [target.${RUNNER_TARGET}] in ${cargoConfig()}:\n\n${runnerLine(gates)}\n`;
-  const branches = "Before Norman's lines change, every open branch merges main: a branch from before this round asks for today's lines, and refuses once they change.";
-  if (installed) return `local-limits: WARNING: a copy of main's gates is installed in ${gates}, but Norman's lines still name today's working-tree gates, the main checkout's tools/capped.mjs and tools/git-hooks, which any checkout of it can change, so these tools run those. ${branches} Norman then points, in his own terminal and in this order, ${lines}`;
-  return `local-limits: WARNING: no copy of main's gates is installed in ${gates}, so these tools still run today's working-tree gates, the main checkout's tools/capped.mjs and tools/git-hooks, which any checkout of it can change. ${branches} Norman, in his own terminal and in this order, runs the bootstrap from ${mainCheckoutWords(gates)}:\n\n${bootstrapWords(gates)}\n\nand once it has succeeded, points ${lines}`;
-}
-
 /**
  * Refreshes the gates of the repository of `cwd` (briefs/gate-tools-from-main.md, "Who writes it"):
  * runs the stable refresh entry, by this node and with the gates' environment, which checks the
- * copy in use and runs its refresher, before requireRunner and requireHooks, since the runner line
- * and the hooks name entries a first install writes. Where Norman's lines name the copy, returns
- * "copy" when a verified copy is in place, and false when none is, having said the one command that
- * clears it. Where they name today's working-tree gates, it still refreshes a copy if one is
- * current, never finishing an install left half done, says loudly what is left to do, and returns
- * "fallback": the tools then keep today's gates (FALLBACK, until the round's second pull request).
+ * copy in use, runs its refresher and finishes an install a kill left half done, before
+ * requireRunner and requireHooks, since the runner line and the hooks name entries a first install
+ * writes. Returns true when a verified copy is in place, and false when none is, having said the
+ * one command that clears it: with no copy, the tools refuse.
  */
 export function refreshGates({ cwd = process.cwd(), say = (line) => console.error(line) } = {}) {
   let gates;
@@ -207,19 +155,11 @@ export function refreshGates({ cwd = process.cwd(), say = (line) => console.erro
     else if (r.status !== 0 && r.status !== 2) say(MESSAGES.refreshEndedWith(entry, r.status, gates));
     return !r.error && r.status === 0;
   };
-  if (namesCopy(cwd, gates)) {
-    // The refresh entry also finishes an install a kill left half done.
-    if (!fs.existsSync(entry)) {
-      say(installed ? MESSAGES.refreshEntryMissing(gates, entry) : MESSAGES.copyNotInstalled(gates));
-      return false;
-    }
-    return refreshed() ? "copy" : false;
+  if (!fs.existsSync(entry)) {
+    say(installed ? MESSAGES.refreshEntryMissing(gates, entry) : MESSAGES.copyNotInstalled(gates));
+    return false;
   }
-  say(fallbackWords(gates, installed));
-  // FALLBACK: only a current copy is refreshed. An install left half done waits for the copy mode or
-  // the bootstrap, so that no start pays for a copy its tools do not run.
-  if (installed && fs.existsSync(entry) && !refreshed()) say(`local-limits: the copy of main's gates in ${gates} was not refreshed, which changes nothing until Norman's lines name it`);
-  return "fallback";
+  return refreshed();
 }
 
 /**
@@ -231,12 +171,12 @@ export function refreshGates({ cwd = process.cwd(), say = (line) => console.erro
  * guard refuses a session's write of core.hooksPath (tools/push.mjs), so the command is Norman's to
  * run. cargo.mjs and mn.mjs give their own checkout; quick.mjs, the one it checks.
  */
-export function requireHooks({ cwd = process.cwd(), say = (line) => console.error(line), fallback = false } = {}) {
+export function requireHooks({ cwd = process.cwd(), say = (line) => console.error(line) } = {}) {
   let want;
   let gates;
   try {
     gates = gatesDir(cwd);
-    want = fallback ? workingTreeHooks(cwd) : hooksDir(gates);
+    want = hooksDir(gates);
   } catch (e) {
     say(`local-limits: git could not name the repository of ${cwd}, so whether its pre-push hook runs is unknown, and nothing here runs: ${e.message}`);
     return false;
@@ -244,11 +184,10 @@ export function requireHooks({ cwd = process.cwd(), say = (line) => console.erro
   const value = hooksPathOf(cwd);
   if (value === "" || !path.isAbsolute(value) || fold(value) !== fold(want)) {
     // A line naming the gates' hook entry of another place, a former one or a mistyped one, is
-    // set to this repository's entry, never back to today's hooks.
+    // told so, and set to this repository's entry.
     const elsewhere = /[\\/]mente-gates[\\/]entry[\\/]hooks[\\/]?$/.test(value);
-    if (elsewhere) say(MESSAGES.hooksElsewhere(value, hooksDir(gates)));
-    else if (fallback) say(value === "" ? MESSAGES.hooksUnsetToday(want) : MESSAGES.hooksOtherToday(value, want));
-    else say(value === "" ? MESSAGES.hooksUnsetEntry(want) : MESSAGES.hooksOtherEntry(value, want));
+    if (elsewhere) say(MESSAGES.hooksElsewhere(value, want));
+    else say(value === "" ? MESSAGES.hooksUnset(want) : MESSAGES.hooksOther(value, want));
     return false;
   }
   if (!fs.existsSync(path.join(want, "pre-push"))) {
@@ -445,34 +384,27 @@ export function cargoRunner(cwd = process.cwd(), env = process.env) {
 /// lines to add where (the review of round 4: CLAUDE.md claimed a runner nothing set or checked).
 /// Off Windows, where no job object bounds anything, it holds. \`cwd\` is where cargo reads its
 /// configuration, and \`root\` the checkout whose runners hold: cargo.mjs and mn.mjs give their own.
-export function requireRunner({ cwd = process.cwd(), root = cwd, env = process.env, say = (line) => console.error(line), fallback = false } = {}) {
+export function requireRunner({ cwd = process.cwd(), root = cwd, env = process.env, say = (line) => console.error(line) } = {}) {
   if (!WINDOWS) return true;
   const words = cargoRunner(cwd, env);
   let gates;
-  let main;
   try {
     gates = gatesDir(root);
-    main = mainCheckout(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
   } catch {
     gates = "<common git directory>/mente-gates";
-    main = mainCheckout();
   }
-  // This repository's runners: the gates' stable entry, and while the hooks are today's (FALLBACK)
-  // also the main checkout's tools/capped.mjs, since Norman's lines change one at a time; the entry
-  // checks its own copy and refuses, naming the remedy, while none is current. A runner of the same
-  // shape at another place, a former or a mistyped one, is none of them.
+  // This repository's runner: the gates' stable entry, which checks its own copy and refuses,
+  // naming the remedy, while none is current. The entry of another place, a former or a mistyped
+  // one, is told so; any other runner, the working tree's tools/capped.mjs among them, is told the
+  // line to set.
   const entryFile = path.join(gates, "entry", "capped.mjs");
-  const todayFile = path.join(main, "tools", "capped.mjs");
-  const ours = fallback ? [entryFile, todayFile] : [entryFile];
   const named = Array.isArray(words) && words.length > 1 ? words[1] : "";
-  const shaped = /[\\/](tools|mente-gates[\\/]entry)[\\/]capped\.mjs$/.test(named);
-  const held = Array.isArray(words) && words.length === 4 && /^node(\.exe)?$/i.test(path.basename(words[0])) && ours.some((f) => fold(f) === fold(named)) && fs.existsSync(named) && words[2] === "--mente-only" && words[3] === "--";
+  const shaped = /[\\/]mente-gates[\\/]entry[\\/]capped\.mjs$/.test(named);
+  const held = Array.isArray(words) && words.length === 4 && /^node(\.exe)?$/i.test(path.basename(words[0])) && fold(entryFile) === fold(named) && fs.existsSync(named) && words[2] === "--mente-only" && words[3] === "--";
   // The gates' runner entry, named before an install wrote it: cargo would die on node's own error.
   const unwritten = fold(named || ".") === fold(entryFile) && !fs.existsSync(named);
-  const file = fallback ? todayFile : entryFile;
-  const line = fallback ? workingTreeRunnerLine(main) : runnerLine(gates);
   if (held) return true;
-  if (shaped && ![entryFile, todayFile].some((f) => fold(f) === fold(named))) {
+  if (shaped && fold(entryFile) !== fold(named)) {
     say(env[RUNNER_VARIABLE] ? MESSAGES.runnerElsewhereVariable(named, gates) : MESSAGES.runnerElsewhereFile(named, cargoConfig(env), gates));
     return false;
   }
@@ -483,10 +415,10 @@ export function requireRunner({ cwd = process.cwd(), root = cwd, env = process.e
   // The variable cargo reads before every file: when it names the runner, it is what to change
   // (the review of PR 195's last round).
   if (env[RUNNER_VARIABLE]) {
-    say(`local-limits: ${RUNNER_VARIABLE} is set to ${JSON.stringify(env[RUNNER_VARIABLE])}, which cargo uses as its runner over every configuration file, so a test binary cargo starts would run unbounded, and nothing here runs until it is the capped one. Unset it, or set it to:\n\n${RUNNER_VARIABLE}=node ${file.replace(/\\/g, "/")} --mente-only --\n`);
+    say(`local-limits: ${RUNNER_VARIABLE} is set to ${JSON.stringify(env[RUNNER_VARIABLE])}, which cargo uses as its runner over every configuration file, so a test binary cargo starts would run unbounded, and nothing here runs until it is the capped one. Unset it, or set it to:\n\n${RUNNER_VARIABLE}=node ${entryFile.replace(/\\/g, "/")} --mente-only --\n`);
     return false;
   }
-  say(`local-limits: cargo's runner on this laptop is ${words ? JSON.stringify(words) : "not set"}, so a test binary cargo starts would run unbounded, and nothing here runs until it is the ${fallback ? "capped one" : "gates' capped one"}. Add these two lines to ${cargoConfig(env)}:\n\n[target.${RUNNER_TARGET}]\n${line}\n`);
+  say(`local-limits: cargo's runner on this laptop is ${words ? JSON.stringify(words) : "not set"}, so a test binary cargo starts would run unbounded, and nothing here runs until it is the gates' capped one. Add these two lines to ${cargoConfig(env)}:\n\n[target.${RUNNER_TARGET}]\n${runnerLine(gates)}\n`);
   return false;
 }
 
