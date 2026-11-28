@@ -11314,6 +11314,19 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             fixed("pub fn f(x: u8) -> u8 = x / 0"),
             module("pub fn f(x: u8) -> u8 = unreachable(\"divides by 0\")")
         );
+        // Two operations on two paths of one function are each refused, at its own place.
+        assert_eq!(
+            messages("pub fn f(x: u8, xs: [4]u8) -> u8 {
+  if x > 3 {
+    return x / 0
+  }
+  xs[4]
+}"),
+            [
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ]
+        );
         let fixes = |src: &str| diagnostics(src)[0].fixes[0].message.clone();
         assert_eq!(
             fixes("pub fn f(x: u8) -> u8 = x / 0"),

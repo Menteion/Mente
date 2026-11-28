@@ -128,12 +128,14 @@ pub fn div(inf: i128, a: Itv, b: Itv) -> Itv {
     if is_empty(b) || b == (0, 0) {
         return NONE;
     }
+    // Past those, a divisor that touches zero does so at one end only, where it ends at 1 or at
+    // -1 where the division runs, and neither end of the divisor is then zero.
     let (c, d) = match b {
-        (0, d) if d > 0 => (1, d),
-        (c, 0) if c < 0 => (c, -1),
+        (0, d) => (1, d),
+        (c, 0) => (c, -1),
         other => other,
     };
-    if c > 0 {
+    if c >= 1 {
         // A positive divisor keeps the dividend's sign: a dividend that is not negative is
         // least over the greatest divisor and greatest over the least, and a negative one the
         // other way round. Over a divisor of no upper bound the quotient reaches zero.
@@ -153,7 +155,7 @@ pub fn div(inf: i128, a: Itv, b: Itv) -> Itv {
             over(a.1, d)
         };
         (lo, hi)
-    } else if d < 0 {
+    } else if d <= -1 {
         neg(inf, div(inf, a, neg(inf, (c, d))))
     } else {
         // Between the dividend's greatest magnitude and its negation, no bound where that is
