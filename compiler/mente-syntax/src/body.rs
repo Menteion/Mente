@@ -45,31 +45,44 @@ pub fn language_type(name: &str) -> bool {
 }
 
 /// Parses one function from its tokens, `fn` to the end of its body, which `src` holds at the
-/// tokens' spans: its tree, never one higher than [`NESTING_LIMIT`], and what the parser
-/// reported.
-pub fn parse_function(src: &str, tokens: &[Token]) -> (Option<FnSyntax>, Vec<Diagnostic>) {
+/// tokens' spans: its tree, never one higher than [`NESTING_LIMIT`] ([`within_the_limit`]), and
+/// what the parser reported.
+pub fn parse_function(src: &str, tokens: &[Token]) -> (FnSyntax, Vec<Diagnostic>) {
     let mut p = Parser::new(src, tokens);
     let syntax = p.function();
-    let syntax = within_the_limit(syntax, &mut p.errors);
-    (syntax, p.errors)
+    (syntax, p.errors.0)
 }
 
-/// `syntax`, unless it is higher than [`NESTING_LIMIT`]. The parser counts every level it builds,
-/// a descent's ([`Parser::deeper`]) and a loop's ([`Parser::nests`]), and cuts a function's tree
-/// at the limit, so none it builds is higher; should one be, by a construct its count missed, it
-/// is reported (`E0127`) and withheld. Every phase after the parser recurses over the tree, a
-/// tree with errors too, as `mn dump --tree` and the incremental session's context do, so it is
-/// measured after another error too.
-fn within_the_limit(syntax: FnSyntax, errors: &mut Vec<Diagnostic>) -> Option<FnSyntax> {
-    if errors.iter().any(|e| e.code == "E0127") {
-        return Some(syntax);
+/// `tree`, cut at [`NESTING_LIMIT`] levels (`Tree::cut`), the one way the parser hands out a
+/// tree: a function's, a struct's or an enum's. Every phase after the parser recurses over the
+/// tree, one with errors too, as `mn dump --tree` and the incremental session's context do. The
+/// parser counts every level it builds, a descent's ([`Parser::deeper`]) and a loop's
+/// ([`Parser::nests`]), and stops at the limit, `cut`; the node it could not descend from then
+/// holds a placeholder below the limit, which the cut empties. A tree past the limit where the
+/// parser did not stop, by a construct its count missed, is cut all the same and reported
+/// (`E0127`).
+fn within_the_limit(mut tree: Tree, cut: bool, errors: &mut Reported) -> Tree {
+    if let (Some(span), false) = (tree.cut(NESTING_LIMIT), cut) {
+        errors.push(too_deep(span));
     }
-    match syntax.tree.too_deep(NESTING_LIMIT) {
-        Some(span) => {
-            errors.push(too_deep(span));
-            None
-        }
-        None => Some(syntax),
+    tree
+}
+
+/// What a parser reports. It never reads its reports back but for whether there are any, so no
+/// report costs more than one push, however many come before it: each report once scanned every
+/// earlier one for `E0127`, and a function of 20,000 such reports took seconds to parse, the
+/// class of issue 220. What the parser knows of its parse it holds as state of its own, such as
+/// whether it stopped at the limit ([`Parser::cut`]).
+#[derive(Debug, Default)]
+struct Reported(Vec<Diagnostic>);
+
+impl Reported {
+    fn push(&mut self, d: Diagnostic) {
+        self.0.push(d);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
@@ -81,7 +94,7 @@ fn within_the_limit(syntax: FnSyntax, errors: &mut Vec<Diagnostic>) -> Option<Fn
 pub fn parse_struct(src: &str, tokens: &[Token]) -> (StructSyntax, Vec<Diagnostic>) {
     let mut p = Parser::new(src, tokens);
     let syntax = p.struct_decl();
-    (syntax, p.errors)
+    (syntax, p.errors.0)
 }
 
 /// Parses one enum declaration from its tokens, `enum` to its closing `}`, which `src` holds at
@@ -92,7 +105,7 @@ pub fn parse_struct(src: &str, tokens: &[Token]) -> (StructSyntax, Vec<Diagnosti
 pub fn parse_enum(src: &str, tokens: &[Token]) -> (EnumSyntax, Vec<Diagnostic>) {
     let mut p = Parser::new(src, tokens);
     let syntax = p.enum_decl();
-    (syntax, p.errors)
+    (syntax, p.errors.0)
 }
 
 /// How deep expressions, blocks and types may nest in a function: the parser and every phase
@@ -120,9 +133,12 @@ struct Parser {
     text: String,
     base: usize,
     tree: Tree,
-    errors: Vec<Diagnostic>,
+    errors: Reported,
     /// After an error, until the parser has skipped to the next statement.
     recovering: bool,
+    /// Whether the parser stopped at the nesting limit (`E0127`) and skipped the rest of the
+    /// function, of which it then says nothing more. Only [`Parser::too_deep_at`] sets it.
+    cut: bool,
     /// How many `(` and `[` are open, inside which a newline is whitespace.
     nest: u32,
     /// How deep the parser has descended into expressions, blocks and types: the level of the
@@ -162,8 +178,9 @@ impl Parser {
             tokens,
             pos: 0,
             tree: Tree::default(),
-            errors: Vec::new(),
+            errors: Reported::default(),
             recovering: false,
+            cut: false,
             nest: 0,
             depth: 0,
             grouped: 0,
@@ -266,12 +283,11 @@ impl Parser {
     /// nesting too deep (`E0127`) and skips to its end, as [`Parser::deeper`] does for a descent.
     /// A chain read in a loop, `a + b + c` or `x[0][0]`, pushes all it has read down a level at
     /// each step, which no descent counts, so the parser measures the operand here and never
-    /// builds a tree past the limit.
-    fn nests(&mut self, e: ExprId) -> bool {
+    /// builds a tree past the limit. `at` is the operator that would take it there.
+    fn nests(&mut self, e: ExprId, at: Span) -> bool {
         let height = self.heights.walk(&self.tree, Node::E(e.0), |_, _| {});
         let level = self.depth.saturating_sub(self.grouped);
         if level + height > NESTING_LIMIT {
-            let at = self.tree.expr(e).span;
             self.too_deep_at(at);
             return false;
         }
@@ -279,12 +295,22 @@ impl Parser {
     }
 
     /// Reports the function as nesting too deep at `at` and skips to its end: a descent at the
-    /// token it would descend into, a loop at the operand it would take past the limit, which the
-    /// tree's own measure names too ([`Tree::too_deep`]).
+    /// token it would descend into, a loop at the operator that would take its operand past the
+    /// limit, each one token. It is reported in a read whose own errors are not, such as a cast's
+    /// type, too, since the function is cut wherever the parser stands.
     fn too_deep_at(&mut self, at: Span) {
-        let d = too_deep(at);
-        self.error(d);
+        if !self.cut {
+            self.errors.push(too_deep(at));
+        }
+        self.cut = true;
+        self.recovering = true;
         self.pos = self.tokens.len() - 1;
+    }
+
+    /// The tree read, as the parser hands it out ([`within_the_limit`]).
+    fn finished_tree(&mut self) -> Tree {
+        let tree = std::mem::take(&mut self.tree);
+        within_the_limit(tree, self.cut, &mut self.errors)
     }
 
     /// An idiom's operand, which the idiom is read as after its diagnostic: the parser descends
@@ -311,7 +337,7 @@ impl Parser {
     /// Reports `d`, unless the parser is already recovering from an error.
     fn error(&mut self, d: Diagnostic) {
         // After `E0127` the rest of the function is skipped, and nothing more is said of it.
-        if !self.recovering && !self.errors.iter().any(|e| e.code == "E0127") {
+        if !self.recovering && !self.cut {
             self.errors.push(d);
         }
         self.recovering = true;
@@ -322,7 +348,7 @@ impl Parser {
     /// an error stops its statement's parse before any idiom after it.
     fn note(&mut self, d: Diagnostic) {
         debug_assert!(!self.recovering, "an idiom noted while recovering");
-        if !self.errors.iter().any(|e| e.code == "E0127") {
+        if !self.cut {
             self.errors.push(d);
         }
     }
@@ -493,7 +519,7 @@ impl Parser {
             result,
             contracts,
             body,
-            tree: std::mem::take(&mut self.tree),
+            tree: self.finished_tree(),
             header,
         }
     }
@@ -545,16 +571,11 @@ impl Parser {
                 self.error(d);
             }
         }
-        if !self.errors.iter().any(|e| e.code == "E0127") {
-            if let Some(span) = self.tree.too_deep(NESTING_LIMIT) {
-                self.errors.push(too_deep(span));
-            }
-        }
         StructSyntax {
             name,
             name_span,
             fields,
-            tree: std::mem::take(&mut self.tree),
+            tree: self.finished_tree(),
         }
     }
 
@@ -687,13 +708,11 @@ impl Parser {
                 self.error(d);
             }
         }
-        // A variant's types nest only through the parser's recursion, whose depth limit reports
-        // `E0127` first, so the tree is never deeper than the limit.
         EnumSyntax {
             name,
             name_span,
             variants,
-            tree: std::mem::take(&mut self.tree),
+            tree: self.finished_tree(),
         }
     }
 
@@ -1187,7 +1206,9 @@ impl Parser {
                     "\n",
                 )
             };
-            self.errors.push(d);
+            if !self.cut {
+                self.errors.push(d);
+            }
             return;
         }
         let d = Diagnostic::error(
@@ -1773,7 +1794,7 @@ impl Parser {
             }
             if let Some((op, word)) = self.c_logical() {
                 let lbp = if op == BinaryOp::And { 2 } else { 1 };
-                if lbp < min_bp || !self.nests(lhs) {
+                if lbp < min_bp || !self.nests(lhs, self.span()) {
                     break;
                 }
                 let first = self.bump().span;
@@ -1804,7 +1825,7 @@ impl Parser {
                 continue;
             }
             if self.at(&TokenKind::Question) && self.ternary_follows() {
-                if min_bp > 0 || !self.nests(lhs) {
+                if min_bp > 0 || !self.nests(lhs, self.span()) {
                     break;
                 }
                 self.ternary(&mut lhs, start);
@@ -1813,7 +1834,7 @@ impl Parser {
             let Some((op, lbp)) = infix(self.peek()) else {
                 break;
             };
-            if lbp < min_bp || !self.nests(lhs) {
+            if lbp < min_bp || !self.nests(lhs, self.span()) {
                 break;
             }
             self.bump();
@@ -1977,7 +1998,7 @@ impl Parser {
                     self.later(span, "a view `x[..]`", Some("M2"));
                     return true;
                 }
-                if !self.nests(*lhs) {
+                if !self.nests(*lhs, at) {
                     return true;
                 }
                 self.nest += 1;
@@ -2043,7 +2064,7 @@ impl Parser {
                 }
                 if self.at(&TokenKind::LParen) && !self.newline_before() {
                     self.later(name_span, "a method call", Some("M2"));
-                } else if self.nests(*lhs) {
+                } else if self.nests(*lhs, at) {
                     let span = self.span_from(start);
                     *lhs = self
                         .tree
@@ -2860,11 +2881,7 @@ mod tests {
             .into_iter()
             .filter(|t| t.kind != TokenKind::Eof)
             .collect();
-        let (syntax, errors) = parse_function(src, &tokens);
-        let Some(syntax) = syntax else {
-            panic!("{}: no tree within the limit: {:?}", src, errors);
-        };
-        (syntax, errors)
+        parse_function(src, &tokens)
     }
 
     /// The canonical form of an expression body.
@@ -3951,8 +3968,9 @@ _ == b"
             text: src.to_string(),
             base: 0,
             tree: Tree::default(),
-            errors: Vec::new(),
+            errors: Reported::default(),
             recovering: false,
+            cut: false,
             nest: 0,
             depth: 0,
             grouped: 0,
@@ -3979,25 +3997,51 @@ _ == b"
     }
 
     /// Every shape of nesting stops at the limit with `E0127`, the parser's own recursion and a
-    /// long chain the parser reads in a loop alike, and code within the limit parses. Each runs
-    /// on a stack of the size `mn` gives its work.
+    /// long chain the parser reads in a loop alike, and code within the limit parses. No tree
+    /// handed out is higher than the limit: past a descent the node the parser could not descend
+    /// from is the placeholder, never one below it. Each runs on a stack of the size `mn` gives
+    /// its work.
     #[test]
     fn test_code_nested_past_the_limit_is_rejected() {
+        // The codes reported, after the height of each tree handed out is held to the limit.
         let codes = |src: String| {
             mente_threads::alone(None, Some(256 << 20), move || {
                 let m = crate::parse_module(&src).unwrap();
-                crate::parse_bodies(&src, &m)
+                let parsed = crate::parse_bodies(&src, &m);
+                for t in parsed.iter().flat_map(|p| &p.syntax).map(|f| &f.tree) {
+                    assert!(height(t) <= NESTING_LIMIT, "{}", &src[..src.len().min(80)]);
+                }
+                let codes: Vec<&'static str> = parsed
                     .into_iter()
                     .flat_map(|p| p.errors)
                     .map(|d| d.code)
-                    .collect::<Vec<_>>()
+                    .collect();
+                codes
             })
             .unwrap()
             .unwrap()
         };
         let r = |s: &str, n: usize| s.repeat(n);
-        let f = |body: String| format!("module m\npub fn d(x: i32) -> i32 = {}\n", body);
+        let f = |body: String| format!("module m\npub fn d(x: i32, b: bool) -> i32 = {}\n", body);
+        let block = |body: String| {
+            format!(
+                "module m\npub fn d(x: i32, b: bool) -> i32 {{\n{}  x\n}}\n",
+                body
+            )
+        };
         let past = [
+            // A placeholder that would stand below the limit, in the place of the child the parser
+            // could not descend into, after each kind of descent.
+            f(format!("{}b", r("!", 300))),
+            f(format!("{}x{}", r("d(", 300), r(")", 300))),
+            f(format!("{}x{}", r("[", 300), r("]", 300))),
+            f(format!("{}x{}", r("E.A(a: ", 300), r(")", 300))),
+            f(format!("{}{{ x }}", r("if b { x } else ", 300))),
+            block(format!("{}{}", r("  if b {\n", 300), r("  }\n", 300))),
+            block(format!("  val z: {}i32 = x\n", r("[1]", 300))),
+            format!("module m\npub fn d(x: i32) -> {}i32 = x\n", r("[1]", 300)),
+            // A cast's type, which is read only to find its end, is cut as any other.
+            block(format!("  val z = x as {}i32\n", r("[1]", 300))),
             f(format!("{}x{}", r("(", 300), r(")", 300))),
             f(format!("{}x{}", r("(", 50_000), r(")", 50_000))),
             f(format!("x{}", r(" + 0", 300))),
@@ -4069,6 +4113,30 @@ _ == b"
         let deep = |n: usize| format!("module m\nstruct S {{\n  a: {}u8\n}}\n", r("[1]", n));
         assert_eq!(struct_codes(deep(300)), ["E0127"]);
         assert!(struct_codes(deep(200)).is_empty());
+        // So is an enum's payload type, and neither tree is higher than the limit.
+        let declared = |src: String| {
+            mente_threads::alone(None, Some(256 << 20), move || {
+                let m = crate::parse_module(&src).unwrap();
+                let structs = crate::parse_structs(&src, &m);
+                let enums = crate::parse_enums(&src, &m);
+                let trees = structs.iter().map(|s| &s.syntax.tree);
+                for t in trees.chain(enums.iter().map(|e| &e.syntax.tree)) {
+                    assert!(height(t) <= NESTING_LIMIT, "{}", &src[..src.len().min(80)]);
+                }
+                let errors = structs.into_iter().flat_map(|s| s.errors);
+                let codes: Vec<&'static str> = errors
+                    .chain(enums.into_iter().flat_map(|e| e.errors))
+                    .map(|d| d.code)
+                    .collect();
+                codes
+            })
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(declared(deep(300)), ["E0127"]);
+        let variant = |n: usize| format!("module m\nenum E {{\n  A(a: {}u8)\n}}\n", r("[1]", n));
+        assert_eq!(declared(variant(300)), ["E0127"]);
+        assert!(declared(variant(200)).is_empty());
         // A chain past the limit with another error after it stops at the limit, as a descent
         // does, and what follows, that error too, is not read: `mn dump --tree` recursed over the
         // over-deep tree of such a body (the fuzzer's finding 12), which no tree is now.
@@ -4103,6 +4171,20 @@ _ == b"
                         .map_or(0, |h| h + 1)
                 });
                 (codes, height)
+            })
+            .unwrap()
+            .unwrap()
+        };
+        // The text of the token `E0127` names: a loop's stop names the operator that would take
+        // its operand past the limit, one token, as a descent's names the one it would descend
+        // into. Every tree is cut at the limit when it is handed out, so this, and no later error
+        // read, is what shows that the parser itself stopped there.
+        let stopped_at = |src: String| {
+            mente_threads::alone(None, Some(256 << 20), move || {
+                let m = crate::parse_module(&src).unwrap();
+                let errors = crate::parse_bodies(&src, &m).remove(0).errors;
+                let d = errors.iter().find(|d| d.code == "E0127");
+                d.map(|d| src[d.primary.start..d.primary.end].to_string())
             })
             .unwrap()
             .unwrap()
@@ -4206,6 +4288,17 @@ _ == b"
             for past in [at + 1, 4 * limit] {
                 let (codes, height) = parsed(shape(past));
                 assert_eq!(codes, ["E0127"], "{} with {} links", name, past);
+                let at = stopped_at(shape(past));
+                assert!(
+                    matches!(
+                        at.as_deref(),
+                        Some("+" | "*" | "and" | "or" | ">" | "[" | ".")
+                    ),
+                    "{} with {} links stops at {:?}",
+                    name,
+                    past,
+                    at
+                );
                 let height = height.unwrap_or_else(|| panic!("{}: no tree handed out", name));
                 assert!(
                     height <= NESTING_LIMIT,
@@ -4295,12 +4388,14 @@ _ == b"
         }
     }
 
-    /// The parser's last word on a tree's height (`within_the_limit`): a tree higher than the
-    /// limit, which no construct the parser reads builds now, is reported (`E0127`) and withheld,
-    /// since every phase after the parser recurses over it; one already reported is handed out
-    /// as the descent cut it, and one within the limit as it is.
+    /// The one way the parser hands out a tree (`within_the_limit`): cut at the limit
+    /// (`Tree::cut`). A tree past the limit where the parser did not stop, by a construct its count
+    /// would miss, is cut and reported (`E0127`); one the parser stopped at the limit is cut and
+    /// not reported again; one within the limit stands as it is. The cut empties the node at the
+    /// limit, so the tree is then exactly the limit high, and what that node held stands within
+    /// the limit too, counted from its own first level.
     #[test]
-    fn test_a_tree_past_the_limit_is_withheld() {
+    fn test_a_tree_past_the_limit_is_cut_at_it() {
         let built = |levels: u32| {
             let (mut syntax, errors) = parse("fn d(x: i32) -> i32 = x");
             assert!(errors.is_empty(), "{:?}", errors);
@@ -4317,19 +4412,31 @@ _ == b"
                     span,
                 );
             }
-            syntax.body = Some(Body::Expr(e));
-            syntax
+            syntax.tree
         };
-        let codes = |errors: &[Diagnostic]| errors.iter().map(|d| d.code).collect::<Vec<_>>();
-        let mut errors = Vec::new();
-        assert!(within_the_limit(built(NESTING_LIMIT + 1), &mut errors).is_none());
-        assert_eq!(codes(&errors), ["E0127"]);
-        let mut errors = vec![too_deep(Span::default())];
-        assert!(within_the_limit(built(NESTING_LIMIT + 1), &mut errors).is_some());
-        assert_eq!(codes(&errors), ["E0127"]);
-        let mut errors = Vec::new();
-        assert!(within_the_limit(built(NESTING_LIMIT), &mut errors).is_some());
-        assert!(errors.is_empty(), "{:?}", errors);
+        let codes = |errors: &Reported| errors.0.iter().map(|d| d.code).collect::<Vec<_>>();
+        for (levels, cut, reported) in [
+            (NESTING_LIMIT + 1, false, vec!["E0127"]),
+            (NESTING_LIMIT + 1, true, vec![]),
+            (3 * NESTING_LIMIT, false, vec!["E0127"]),
+        ] {
+            let mut errors = Reported::default();
+            let tree = within_the_limit(built(levels), cut, &mut errors);
+            assert_eq!(codes(&errors), reported, "{} levels", levels);
+            assert_eq!(height(&tree), NESTING_LIMIT, "{} levels", levels);
+        }
+        let mut errors = Reported::default();
+        let tree = within_the_limit(built(NESTING_LIMIT), false, &mut errors);
+        assert!(errors.is_empty());
+        assert_eq!(tree.exprs, built(NESTING_LIMIT).exprs);
+    }
+
+    /// The height of the highest node of `tree`, past the limit only by one.
+    fn height(tree: &Tree) -> u32 {
+        (0..=NESTING_LIMIT)
+            .rev()
+            .find(|&h| tree.too_deep(h).is_some())
+            .map_or(0, |h| h + 1)
     }
 
     /// An enum declaration, `grammar.md` item 10.

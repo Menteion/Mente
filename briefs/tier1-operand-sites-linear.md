@@ -1,7 +1,6 @@
 ---
 id: tier1-operand-sites-linear
-status: deferred
-trigger: when pull request 216 merges
+status: active
 type: chore
 affectedFiles: [compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/octagon.rs, briefs/tier1-operand-sites-linear.md, briefs/archive/tier1-operand-sites-linear.md]
 protectedFiles: [.github/**, CLAUDE.md, spec/**, compiler/mente-syntax/**]
@@ -13,7 +12,7 @@ protectedFiles: [.github/**, CLAUDE.md, spec/**, compiler/mente-syntax/**]
 
 Tier 1's setup, `Fx::new` in `compiler/mente-sema/src/tier1.rs`, gives the right operand of each `and` and `or` the site variables its evaluation writes (`sites_of_operands`). For each such operand it scans every expression of the function and keeps those inside the operand's span. Its work is the number of `and`s and `or`s times the number of expressions: the square of a function's size, which the nesting limit does not bound, since the operands need not nest. A long function with an `and` in each of many statements pays it at every check, and `mn check --watch` at every edit of the function. Issue 220's triage found it, beside the tree past the limit its pull request removed.
 
-When this round is done, the variables are found in one walk of the function: each expression's variables are written once, and each operand reads the range of those inside it. A deterministic count holds the setup linear: the expressions it visits, counted on the meter pull request 216 gives Tier 1, so that a function of twice the statements visits at most about twice the expressions. Its owner is stack-budget, once pull request 216, which rewrites `tier1.rs`, has merged.
+When this round is done, the variables are found in one walk of the function: each expression's variables are written once, and each operand reads the range of those inside it. A deterministic count holds the setup linear: the expressions it visits, counted on the meter pull request 216 gave Tier 1, so that a function of twice the statements visits at most about twice the expressions. Its owner is stack-budget; pull request 216, which rewrote `tier1.rs` and gave it its meter, has merged.
 
 ## Negative Scope
 
