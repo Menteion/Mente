@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::num::Big;
-use crate::term::{Bits, Op};
+use crate::term::{Bits, Op, BV2NAT, INT2BV};
 
 /// A value of a query's term.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,7 +176,7 @@ fn normal(v: Value) -> Value {
 fn int2bv_width(s: &Sexp) -> Option<u32> {
     match s {
         Sexp::List(parts) => match parts.as_slice() {
-            [Sexp::Atom(u), Sexp::Atom(f), Sexp::Atom(n)] if u == "_" && f == "int2bv" => {
+            [Sexp::Atom(u), Sexp::Atom(f), Sexp::Atom(n)] if u == "_" && f == INT2BV => {
                 n.parse().ok()
             }
             _ => None,
@@ -291,7 +291,7 @@ pub fn eval(s: &Sexp, env: &HashMap<String, Value>) -> Result<Value, String> {
     let Sexp::Atom(op) = head else {
         return Err("a term with no operator".to_string());
     };
-    if op == "bv2nat" {
+    if op == BV2NAT {
         return bv2nat(args.first().ok_or("bv2nat of nothing")?, env);
     }
     let named = Op::named(op);

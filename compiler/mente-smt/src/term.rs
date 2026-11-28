@@ -35,6 +35,11 @@ impl Sort {
     }
 }
 
+/// SMT-LIB's names for the conversions between integers and bit-vectors, which a bit operation is
+/// written through, each defined once for the terms, the evaluator and [`crate::fragment`].
+pub const BV2NAT: &str = "bv2nat";
+pub const INT2BV: &str = "int2bv";
+
 /// A bit operation on two's-complement bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Bits {
@@ -443,9 +448,9 @@ impl Terms {
     fn body(&self, t: T) -> String {
         match self.node(t) {
             Node::App(Op::Bits(b, width), args) => {
-                let bv = |x: &T| format!("((_ int2bv {}) {})", width, self.atom(*x));
+                let bv = |x: &T| format!("((_ {} {}) {})", INT2BV, width, self.atom(*x));
                 let inner: Vec<String> = args.iter().map(bv).collect();
-                format!("(bv2nat ({} {}))", b.name(), inner.join(" "))
+                format!("({} ({} {}))", BV2NAT, b.name(), inner.join(" "))
             }
             Node::App(op, args) => {
                 let inner: Vec<String> = args.iter().map(|a| self.atom(*a)).collect();
@@ -624,6 +629,7 @@ mod tests {
             assert_eq!(Op::Bits(b, 8).name(), spelled(Op::Bits(b, 8)), "{:?}", b);
             assert_eq!(Bits::named(spelled(Op::Bits(b, 8))), Some(b), "{:?}", b);
         }
+        assert_eq!((BV2NAT, INT2BV), ("bv2nat", "int2bv"));
         assert_eq!(Op::named("bvand"), None);
         assert_eq!(Bits::named("+"), None);
         assert_eq!(Op::named("distinct"), None);

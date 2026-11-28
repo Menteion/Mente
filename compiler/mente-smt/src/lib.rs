@@ -11,8 +11,9 @@
 //! This crate holds what that encoding writes with: the terms of a query and their SMT-LIB text
 //! ([`term`]), exact integers of any size ([`num`]), an evaluator of the queries it writes
 //! ([`eval`]), and the types an encoding fills, a module of functions ([`Module`]), each check
-//! site ([`Site`]) and a function's encoding, which writes one query for each site
-//! ([`Encoding::query`]). The encoding of a function's paths is still to come.
+//! site ([`Site`]) and a function's encoding, which writes one query for the sites that share an
+//! obligation and a trap ([`Encoding::query`]). The encoding of a function's paths is still to
+//! come.
 //!
 //! Its independence is held by the crate graph: it depends on `mente-syntax` alone, so it can
 //! name nothing of Tier 1, its octagons or its facts (`test_crates_depend_only_on_allowed_crates`).
@@ -46,7 +47,7 @@ use mente_syntax::tree::FnSyntax;
 use mente_syntax::Span;
 
 use num::Big;
-use term::{Terms, T};
+use term::{Op, Terms, T};
 
 /// How many rounds of each loop a path runs, and how many times a function stands on the stack
 /// of calls, before the path is cut off.
@@ -434,18 +435,23 @@ pub fn fragment(query: &str) -> &'static str {
             eval::Sexp::Atom(a) => a.bytes().all(|b| b.is_ascii_digit()),
             eval::Sexp::List(l) => {
                 matches!(l.as_slice(), [eval::Sexp::Atom(m), eval::Sexp::Atom(n)]
-                if m == "-" && n.bytes().all(|b| b.is_ascii_digit()))
+                if m == Op::Sub.name() && n.bytes().all(|b| b.is_ascii_digit()))
             }
         };
-        match items.as_slice() {
-            [eval::Sexp::Atom(op), a, b] if op == "*" => {
-                *nonlinear |= !numeral(a) && !numeral(b);
+        // Each operation by the one table of names (`Op::named`), never a spelling of its own.
+        if let [eval::Sexp::Atom(op), args @ ..] = items.as_slice() {
+            let named = Op::named(op);
+            if named == Some(Op::Mul) {
+                if let [a, b] = args {
+                    *nonlinear |= !numeral(a) && !numeral(b);
+                }
+            } else if matches!(named, Some(Op::Div | Op::Mod)) {
+                if let [_, b] = args {
+                    *nonlinear |= !numeral(b);
+                }
+            } else if op == term::BV2NAT {
+                *bits = true;
             }
-            [eval::Sexp::Atom(op), _, b] if op == "div" || op == "mod" => {
-                *nonlinear |= !numeral(b);
-            }
-            [eval::Sexp::Atom(op), ..] if op == "bv2nat" => *bits = true,
-            _ => {}
         }
         for item in items {
             walk(item, nonlinear, bits);
