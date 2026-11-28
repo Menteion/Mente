@@ -291,15 +291,15 @@ test("the tools refuse to run until cargo's runner is the gates' capped one, or 
   assert.equal(none.status, 2, `${none.stdout}${none.stderr}`);
   assert.match(none.stderr, new RegExp(String.raw`\[target\.x86_64-pc-windows-msvc\]\nrunner = \["node", ".*${RUNNER_TAIL}", "--mente-only", "--"\]`));
   assert.ok(none.stderr.includes(path.join(home, "config.toml")), none.stderr);
-  for (const [runner, what] of [
-    ['["node", "C:/nowhere/tools/capped.mjs", "--mente-only", "--"]', "a capped.mjs that does not exist"],
-    ['["node", "' + ENTRY + '", "--"]', "no --mente-only"],
-    ['"wine"', "another runner"],
+  for (const [runner, what, words] of [
+    ['["node", "C:/nowhere/tools/capped.mjs", "--mente-only", "--"]', "a capped.mjs of another place", /cargo's runner names C:\/nowhere\/tools\/capped\.mjs, a runner of another place, not this repository's/],
+    ['["node", "' + ENTRY + '", "--"]', "no --mente-only", /cargo's runner on this laptop is/],
+    ['"wine"', "another runner", /cargo's runner on this laptop is/],
   ]) {
     fs.writeFileSync(path.join(home, "config.toml"), `[build]\njobs = 12\n\n[target.x86_64-pc-windows-msvc]\nrunner = ${runner}\n`);
     const refused = cargo();
     assert.equal(refused.status, 2, `the tools ran with ${what}`);
-    assert.match(refused.stderr, /cargo's runner on this laptop is/, `the tools refused ${what} for another reason than the runner`);
+    assert.match(refused.stderr, words, `the tools refused ${what} for another reason than the runner`);
   }
   // The capped runner, but for another target: cargo would not use it here.
   fs.writeFileSync(path.join(home, "config.toml"), `[target.aarch64-pc-windows-msvc]\nrunner = ["node", "${ENTRY}", "--mente-only", "--"]\n`);

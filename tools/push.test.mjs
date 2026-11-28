@@ -936,7 +936,7 @@ test("a copy of a commit that is not origin/main or one of its ancestors is refu
     const files = stageByHand(repo(work), branch, copy);
     fs.writeFileSync(path.join(copy, "manifest"), manifestText(files));
     fs.writeFileSync(path.join(gates, "current"), `${branch}\n`);
-    for (const [name, status] of [["capped.mjs", 2], ["hook.mjs", 1], ["refresh.mjs", 2]]) {
+    for (const [name, status] of [["capped.mjs", 2], ["hook.mjs", 2], ["refresh.mjs", 2]]) {
       const r = entry(name, name === "capped.mjs" ? ["--", process.execPath, "-e", "0"] : []);
       assert.equal(r.status, status, `${name}: ${r.stderr}`);
       assert.match(r.stderr, /is not refs\/remotes\/origin\/main or one of its ancestors; Norman runs the bootstrap/);
@@ -948,7 +948,7 @@ test("drift of the copy is refused on every path, a manifest edited to match too
   await withGates(async ({ gates, seam, current, entry, base }) => {
     assert.equal(await seam(), 0);
     drift(gates, "tools/push.mjs");
-    const paths = [["capped.mjs", 2], ["hook.mjs", 1], ["refresh.mjs", 2]];
+    const paths = [["capped.mjs", 2], ["hook.mjs", 2], ["refresh.mjs", 2]];
     for (const [name, status] of paths) {
       const r = entry(name, name === "capped.mjs" ? ["--", process.execPath, "-e", "0"] : []);
       assert.equal(r.status, status, `${name}: ${r.stderr}`);
@@ -1275,7 +1275,7 @@ test("an entry of another interface version reports itself as stale, the exempt 
     assert.equal(await seam(), 0);
     const verify = path.join(gates, "entry", "verify.mjs");
     fs.writeFileSync(verify, String(fs.readFileSync(verify)).replace(`export const INTERFACE = ${INTERFACE};`, `export const INTERFACE = ${INTERFACE + 1};`));
-    for (const [name, status] of [["capped.mjs", 2], ["hook.mjs", 1]]) {
+    for (const [name, status] of [["capped.mjs", 2], ["hook.mjs", 2]]) {
       const r = entry(name, name === "capped.mjs" ? ["--", process.execPath, "-e", "0"] : []);
       assert.equal(r.status, status, `${name}: ${r.stderr}`);
       assert.match(r.stderr, /the entry is stale; run node tools\/quick\.mjs/);
