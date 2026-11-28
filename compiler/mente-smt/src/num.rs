@@ -359,6 +359,107 @@ mod tests {
         assert_eq!(square.magnitude_u128(), None);
     }
 
+    /// The values at zero and at the limits of `i128`, of each sign, that the tests of each pair
+    /// of signs run over.
+    const EDGES: [i128; 11] = [
+        i128::MIN,
+        i128::MIN + 1,
+        -7,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        7,
+        i128::MAX - 1,
+        i128::MAX,
+    ];
+
+    /// Each comparison and each operation of two values, over every pair of signs at zero and at
+    /// the limits of `i128`: where the exact result is an `i128`, Rust's own arithmetic on `i128`
+    /// is the oracle, Euclid's for `div` and `mod`, and past it each result is written out.
+    #[test]
+    fn test_each_pair_of_signs_compares_and_computes_exactly_at_zero_and_the_limits() {
+        use std::cmp::Ordering;
+        for x in EDGES {
+            for y in EDGES {
+                let (bx, by) = (b(x), b(y));
+                assert_eq!(bx.cmp(&by), x.cmp(&y), "{} cmp {}", x, y);
+                assert_eq!(bx <= by, x <= y, "{} <= {}", x, y);
+                assert_eq!(bx < by, x < y, "{} < {}", x, y);
+                assert_eq!(bx == by, x == y, "{} = {}", x, y);
+                for (what, exact, oracle) in [
+                    ("+", bx.add(&by), x.checked_add(y)),
+                    ("-", bx.sub(&by), x.checked_sub(y)),
+                    ("*", bx.mul(&by), x.checked_mul(y)),
+                ] {
+                    match oracle {
+                        Some(v) => assert_eq!(exact, b(v), "{} {} {}", x, what, y),
+                        None => {
+                            assert_eq!(exact.to_i128(), None, "{} {} {} fits an i128", x, what, y)
+                        }
+                    }
+                }
+                match (x.checked_div_euclid(y), x.checked_rem_euclid(y)) {
+                    (Some(q), Some(r)) => {
+                        assert_eq!(bx.div_mod(&by), Some((b(q), b(r))), "{} div {}", x, y)
+                    }
+                    _ if y == 0 => assert_eq!(bx.div_mod(&by), None, "{} div 0", x),
+                    // i128::MIN divided by -1, whose quotient is past i128.
+                    _ => {
+                        assert_eq!((x, y), (i128::MIN, -1));
+                        assert_eq!(bx.div_mod(&by), Some((Big::pow2(127), b(0))));
+                    }
+                }
+            }
+        }
+        // u128 beside i128: the same value either way, and past i128 each value of u128 greater
+        // than every i128, its negative less, but for -2^127, which is i128::MIN.
+        assert_eq!(Big::from_u128(0), b(0));
+        assert_eq!(Big::from_u128(i128::MAX as u128), b(i128::MAX));
+        assert_eq!(Big::from_u128(1u128 << 127).neg(), b(i128::MIN));
+        for past in [
+            Big::pow2(127),
+            Big::from_u128(u128::MAX),
+            Big::pow2(128),
+            Big::pow2(200),
+        ] {
+            for x in EDGES {
+                assert_eq!(past.cmp(&b(x)), Ordering::Greater, "{} cmp {}", past, x);
+                assert_eq!(b(x).cmp(&past), Ordering::Less, "{} cmp {}", x, past);
+                let below = if past == Big::pow2(127) && x == i128::MIN {
+                    Ordering::Equal
+                } else {
+                    Ordering::Less
+                };
+                assert_eq!(past.neg().cmp(&b(x)), below, "-{} cmp {}", past, x);
+            }
+        }
+        // Past the limits, each result written out.
+        assert_eq!(Big::from_u128(u128::MAX).add(&b(1)), Big::pow2(128));
+        assert_eq!(
+            b(i128::MIN).sub(&b(1)).to_string(),
+            "-170141183460469231731687303715884105729"
+        );
+        assert_eq!(
+            b(i128::MAX).add(&b(i128::MAX)).to_string(),
+            "340282366920938463463374607431768211454"
+        );
+        assert_eq!(b(i128::MIN).mul(&b(-1)), Big::pow2(127));
+        assert_eq!(
+            b(i128::MIN).mul(&b(i128::MIN)).to_string(),
+            "28948022309329048855892746252171976963317496166410141009864396001978282409984"
+        );
+        assert_eq!(
+            Big::from_u128(u128::MAX).neg().div_mod(&b(2)),
+            Some((Big::pow2(127).neg(), b(1)))
+        );
+        assert_eq!(
+            Big::from_u128(u128::MAX).div_mod(&b(-2)),
+            Some((Big::pow2(127).neg().add(&b(1)), b(1)))
+        );
+    }
+
     /// `div` and `mod` as SMT-LIB defines them: the remainder is never negative.
     #[test]
     fn test_div_and_mod_keep_the_remainder_non_negative() {
