@@ -24,7 +24,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { hooksLine } from "./local-limits.mjs";
+import { MESSAGES, hooksLine } from "./local-limits.mjs";
+
+/// That `output` holds the whole message `said`, built from its one definition, and that the
+/// message itself states each of `facts`: a fact is checked on the message alone, where no other
+/// line of the output can supply it, and a change to the definition that drops one fails here.
+function saysWhole(output, said, facts = []) {
+  assert.ok(output.includes(said), `the output does not hold the whole message:\n${said}\n--- output:\n${output}`);
+  for (const fact of facts) assert.ok(said.includes(fact), `the message does not state "${fact}":\n${said}`);
+}
 
 const QUICK = fileURLToPath(new URL("./quick.mjs", import.meta.url));
 const WINDOWS = process.platform === "win32";
@@ -275,7 +283,7 @@ ${inOther.stderr}`);
     r.git("config", "core.hooksPath", mainHooks);
     const none = r.quick([], "pass", r.work, today);
     assert.equal(none.status, 2);
-    assert.ok(none.stderr.includes(`holds no pre-push hook; Norman runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`), none.stderr);
+    saysWhole(none.stderr, MESSAGES.noPrePush(path.join(r.work, "tools", "git-hooks"), r.gates), [`holds no pre-push hook; Norman runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
   });
 });
 
@@ -343,7 +351,7 @@ test("a run refreshes the gates first, and a refusing refresh entry stops it", (
     fs.writeFileSync(path.join(r.gates, "entry", "refresh.mjs"), 'import { gone } from "./nowhere.mjs";\n');
     const broken = r.quick();
     assert.equal(broken.status, 2, `${broken.stdout}\n${broken.stderr}`);
-    assert.match(broken.stderr, /ended with 1, not a refusal of its own: an entry that cannot load, .*runs the bootstrap from the main checkout, /s);
+    saysWhole(broken.stderr, MESSAGES.refreshCannotLoad(path.join(r.gates, "entry", "refresh.mjs"), "ended with 1, not a refusal of its own", r.gates), ["an entry that cannot load", `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
     assert.doesNotMatch(broken.stdout, /\n== /, "a check ran past a refresh entry that cannot load");
   });
 });
@@ -377,15 +385,13 @@ test("a line of Norman's that names the gates' entry of another place is told th
     if (WINDOWS) {
       const runner = r.quick([], "pass", r.work, elsewhere);
       assert.equal(runner.status, 2, `${runner.stdout}\n${runner.stderr}`);
-      assert.match(runner.stderr, /a runner of another place, not this repository's/);
-      assert.ok(runner.stderr.includes(path.join(r.gates, "entry", "capped.mjs").replace(/\\/g, "/")), runner.stderr);
-      assert.doesNotMatch(runner.stderr, /no install has written yet/);
+      saysWhole(runner.stderr, MESSAGES.runnerElsewhere(path.join(other, "capped.mjs").replace(/\\/g, "/"), elsewhere, r.gates), ["a runner of another place, not this repository's", path.join(r.gates, "entry", "capped.mjs").replace(/\\/g, "/")]);
     }
-    r.git("config", "core.hooksPath", path.join(other, "hooks").replace(/\\/g, "/"));
+    const formerHooks = path.join(other, "hooks").replace(/\\/g, "/");
+    r.git("config", "core.hooksPath", formerHooks);
     const hooks = r.quick();
     assert.equal(hooks.status, 2, `${hooks.stdout}\n${hooks.stderr}`);
-    assert.match(hooks.stderr, /the gates' hook entry of another place, not this repository's/);
-    assert.ok(hooks.stderr.includes(hooksLine(r.hooks)), hooks.stderr);
+    saysWhole(hooks.stderr, MESSAGES.hooksRefusal(formerHooks, "the gates' hook entry of another place, not this repository's", r.hooks), [hooksLine(r.hooks)]);
   });
 });
 
@@ -414,13 +420,12 @@ test("with no copy installed, a run warns with the bootstrap and Norman's two li
     r.git("config", "core.hooksPath", r.hooks);
     const early = r.quick([], "pass", r.work, { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: runner });
     assert.equal(early.status, 2);
-    assert.match(early.stderr, /core\.hooksPath names the gates' stable hook entry, but no copy of main's gates is installed .*the bootstrap/s);
-    assert.match(early.stderr, /until the bootstrap git finds no hook there and holds no raw push/);
+    saysWhole(early.stderr, MESSAGES.copyNotInstalled(r.gates, false, path.join(r.gates, "entry", "refresh.mjs")), [`no copy of main's gates is installed in ${r.gates}`, "until the bootstrap git finds no hook there and holds no raw push", `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
     // A copy current whose refresh entry is missing names the bootstrap too, and says so.
     fs.writeFileSync(path.join(r.gates, "current"), `${"0".repeat(40)}\n`);
     const missing = r.quick([], "pass", r.work, { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: runner });
     assert.equal(missing.status, 2);
-    assert.match(missing.stderr, /core\.hooksPath names the gates' stable hook entry, but the refresh entry .*refresh\.mjs is missing.*the bootstrap/s);
+    saysWhole(missing.stderr, MESSAGES.copyNotInstalled(r.gates, true, path.join(r.gates, "entry", "refresh.mjs")), [`the refresh entry ${path.join(r.gates, "entry", "refresh.mjs")} is missing`, "until the bootstrap git finds no hook there and holds no raw push"]);
   });
 });
 

@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PASSED, RUNNER_TARGET, RUNNER_VARIABLE, capped, runnerLine, workingTreeRunnerLine } from "./local-limits.mjs";
-import { ENTRIES, INTERFACE, NODE_ENGINES, blobId, bootstrapLine, filesOf, gateEnv, gitLocations, localMain, manifestText, mismatch, nodeMeetsFloor, nothingToRefresh, pendingCopy, readManifest, systemGit, verifyCopy } from "./gate-entries/verify.mjs";
+import { ENTRIES, GIT_FAILED, INTERFACE, NODE_ENGINES, blobId, bootstrapLine, bootstrapText, filesOf, gateEnv, gitLocations, localMain, manifestText, mismatch, nodeMeetsFloor, nothingToRefresh, pendingCopy, readManifest, systemGit, verifyCopy } from "./gate-entries/verify.mjs";
 import { LOCK_FD_VARIABLE, TREE_RUNNER, lockHolder, takeLock } from "./gate-processes.mjs";
 import { GET_URL_MS, REFRESH_MS, REMEMBER_MS, REMOTE_MS, RETRY_MS, WAIT_MS, WRITE_MS, refresh } from "./gates.mjs";
 import { QUICK, prePush } from "./push.mjs";
@@ -1972,6 +1972,7 @@ test("every refusal of an entry prints the bootstrap line, from main's tools/gat
       assert.notEqual(r.status, 0, `${name}: ${r.stderr}`);
       assert.ok(r.stderr.includes(line), `${name} did not print the bootstrap line: ${r.stderr}`);
       assert.doesNotMatch(r.stderr, /elsewhere\.invalid/, `${name} took the line's URL from a directory nothing verified`);
+      assert.ok(r.stderr.includes(bootstrapText(gates)), `${name} did not print the line with its hint whole: ${r.stderr}`);
       assert.ok(r.stderr.includes(`from the main checkout, ${work}`), `${name} did not name the main checkout's place: ${r.stderr}`);
       assert.doesNotMatch(r.stderr, /CLAUDE\.md/, name);
     }
@@ -2022,7 +2023,10 @@ test("the hook's entry names the remedy where node cannot run it, and the main c
     fs.writeFileSync(path.join(gates, "entry", "verify.mjs"), "export const nothing = 1;\n");
     const r = run(work, ["push", "origin", "HEAD:refs/heads/broken-entry"]);
     assert.notEqual(r.status, 0, "a push went through an entry node could not run");
-    assert.match(r.stderr, /the hook's entry could not run \(node ended with 1, its own error above\), so the push is refused: a start of node tools\/quick\.mjs prints the bootstrap line, which Norman runs from the main checkout, \S/);
+    // The whole line, with the fixture's main checkout as the sh entry derives it.
+    const main = process.platform === "win32" ? path.resolve(work).replace(/\\/g, "/") : work;
+    const said = r.stderr.split(/\r?\n/).find((l) => l.startsWith("mente-gates: the hook's entry could not run"));
+    assert.equal(said, `mente-gates: the hook's entry could not run (node ended with 1, its own error above), so the push is refused: a start of node tools/quick.mjs prints the bootstrap line, which Norman runs from the main checkout, ${main}, then pushes again`, r.stderr);
   });
 });
 
@@ -2035,11 +2039,23 @@ test("the bootstrap line fetches main before it reads main's bootstrap, so a com
     git(other, "push", "-q", "origin", "main");
     const moved = git(other, "rev-parse", "HEAD");
     assert.throws(() => git(work, "cat-file", "-e", `${moved}^{commit}`), "this checkout already held the moved commit");
+    // Unfetched, git's read of main's bootstrap fails with the mark the line's hint names, in a
+    // checkout that holds the file and in one that does not, though git words the two apart.
+    const read = ["--no-replace-objects", "cat-file", "blob", `${moved}:tools/gate-entries/bootstrap.mjs`];
+    const bare = path.join(dir, "bare-of-the-file");
+    git(dir, "init", "-q", bare);
+    for (const where of [work, bare]) {
+      const failed = spawnSync("git", read, { cwd: where, env, encoding: "utf8" });
+      assert.notEqual(failed.status, 0, `git read the unfetched commit in ${where}`);
+      assert.ok(failed.stderr.trimStart().startsWith(GIT_FAILED), `git's error in ${where} begins otherwise than the hint says: ${failed.stderr}`);
+    }
+    assert.ok(fs.existsSync(path.join(work, "tools", "gate-entries", "bootstrap.mjs")), "the checkout holds no bootstrap on disk");
+    assert.ok(bootstrapText(null).includes(`beginning "${GIT_FAILED}"`), bootstrapText(null));
     const shell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const r = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", bootstrapLine(remote)], { cwd: work, env, encoding: "utf8" });
     // The commit is fetched, and its bootstrap runs: its staged refresher refuses the fixture's
     // remote, which is not https, as the bootstrap line's test shows.
     assert.match(`${r.stdout}${r.stderr}`, /writes nothing: the remote's URL .* is not https/, `${r.stdout}${r.stderr}`);
-    assert.doesNotMatch(`${r.stdout}${r.stderr}`, /not a valid object name/);
+    assert.doesNotMatch(`${r.stdout}${r.stderr}`, /fatal:/, "git could not read main's bootstrap");
   });
 });

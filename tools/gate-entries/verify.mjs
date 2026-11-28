@@ -424,6 +424,13 @@ function mainUrl(gates, bin) {
 }
 
 /**
+ * What git's error begins with when the bootstrap line cannot read main's bootstrap, the one mark
+ * the line's hint names. Git words the rest by what the checkout holds ("exists on disk, but not
+ * in", "does not exist in", "not a valid object name"), so the hint names none of those.
+ */
+export const GIT_FAILED = "fatal:";
+
+/**
  * The bootstrap line for the repository of `gates`, the one every refusal and every warning of the
  * tools prints, with the https URL main's gates declare, taken from the most trusted source that
  * has one: the current copy, only when it is verified; main's own tools/gate-set.json in the local
@@ -434,7 +441,7 @@ export function bootstrapText(gates, { checkout = null, bin = systemGit() } = {}
   const current = gates ? verifyCopy(gates, { bin }) : { refusal: "no gates" };
   const url = (current.refusal ? null : httpsUrlOf(current.copy)) ?? (gates && bin ? mainUrl(gates, bin) : null) ?? (checkout ? httpsUrlOf(checkout) : null);
   const line = url ? bootstrapLine(url) : "the bootstrap line, with the https URL main's tools/gate-set.json declares, which no verified copy, no object of the local origin/main and no checkout here could give";
-  return `${line}\n\nIt succeeded only if it ends with "mente-gates: installed main's gates at"; git's "not a valid object name" there means the remote's main is not fetched yet, which its own fetch could not reach.`;
+  return `${line}\n\nIt succeeded only if it ends with "mente-gates: installed main's gates at". A line from git beginning "${GIT_FAILED}" before it means main's commit is not in this repository yet, which the line's own fetch could not reach: fetch, then run the line again.`;
 }
 
 /**

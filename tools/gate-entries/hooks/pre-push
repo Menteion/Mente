@@ -9,7 +9,8 @@
 unset NODE_OPTIONS
 here=$(dirname "$0")
 # The main checkout, which holds the common git directory: where Norman runs the bootstrap.
-main=$(cd "$here/../../../.." 2>/dev/null && pwd)
+# Git for Windows' pwd -W gives the drive's form, as the tools print it; elsewhere, pwd.
+main=$(cd "$here/../../../.." 2>/dev/null && { pwd -W 2>/dev/null || pwd; })
 remedy="a start of node tools/quick.mjs prints the bootstrap line, which Norman runs from the main checkout, $main, then pushes again"
 for file in verify.mjs hook.mjs; do
   if [ ! -f "$here/../$file" ]; then
