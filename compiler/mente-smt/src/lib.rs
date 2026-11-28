@@ -1,19 +1,18 @@
-//! `mente-smt` — the term layer of the independent SMT encoding of the checks Tier 1 proves
+//! `mente-smt` — the independent SMT encoding of the checks Tier 1 proves
 //! ([`smt-independent-encoding`](../../docs/design-review.md#smt-independent-encoding)).
 //!
 //! Tier 1 erases a run-time check where it proves the check never fails, and the SMT cross-check
 //! of `mente_sema::tier1::smt` writes each such proof as a query built from the very facts Tier 1
 //! decided it on. That checks the decision, not the facts: a wrong fact at a loop's head passed
-//! it. The independent encoding is to encode each check from the program itself, as the reference
-//! interpreter runs it (`spec/core-calculus.md`, items 2 to 10, and the stack budget of item 25),
-//! and ask whether some input reaches the check and fails it.
+//! it. This crate encodes each check from the program itself, as the reference interpreter runs
+//! it (`spec/core-calculus.md`, items 2 to 10, and the stack budget of item 25), and asks whether
+//! some input reaches the check and fails it. A solver's `sat` is a counterexample to Tier 1's
+//! proof, which `mn smt --confirm` runs on the interpreter.
 //!
-//! This crate holds what that encoding writes with: the terms of a query and their SMT-LIB text
-//! ([`term`]), exact integers of any size ([`num`]), an evaluator of the queries it writes
-//! ([`eval`]), and the types an encoding fills, a module of functions ([`Module`]), each check
-//! site ([`Site`]) and a function's encoding, which writes one query for the sites that share an
-//! obligation and a trap ([`Encoding::query`]). The encoding of a function's paths is still to
-//! come.
+//! It writes with its term layer: the terms of a query and their SMT-LIB text ([`term`]), exact
+//! integers of any size ([`num`]), and an evaluator of the queries it writes ([`eval`]). The
+//! encoding of a function's paths ([`encode`]) fills a function's [`Encoding`], which writes one
+//! query for the sites that share an obligation and a trap ([`Encoding::query`]).
 //!
 //! Its independence is held by the crate graph: it depends on `mente-syntax` alone, so it can
 //! name nothing of Tier 1, its octagons or its facts (`test_crates_depend_only_on_allowed_crates`).
@@ -22,13 +21,24 @@
 //! run's stack budget ([`Function::frame`], [`Module::budget`]), as the checker computes them for
 //! every execution path to read.
 //!
-//! The bounds the encoding is to keep are defined here: each loop at most [`ROUNDS`] rounds, each
-//! function at most [`ROUNDS`] times on the stack of calls, and the constructs it lacks listed
-//! ([`UNENCODED`]).
+//! The encoding follows every path of a function from its entry, its inputs any values its
+//! parameters' types, refinements and `requires` admit:
+//!
+//! - integers are exact, and each narrowing point, operator check, index, divisor and shift
+//!   amount is checked as the interpreter checks it, in its order; a failed check ends its path;
+//! - each loop runs at most [`ROUNDS`] rounds, and each function stands at most [`ROUNDS`] times
+//!   on the stack of calls; a path that needs more is cut off;
+//! - a call runs the callee's body, never its contract alone, so every path followed is one the
+//!   program takes;
+//! - a construct the encoding lacks ([`UNENCODED`]) cuts its path off, and is listed.
+//!
+//! So the encoding under-approximates the program: an input that satisfies a query is a run of
+//! the program that fails the check, and the solver's `unsat` means only that no input does so
+//! within the bounds, which is weaker than a proof.
 //!
 //! Each check site carries two places: the obligation Tier 1 records for it ([`Site::kind`],
 //! [`Site::span`], [`Site::tag`]), which says whether Tier 1 proved it, and the trap the
-//! interpreter reports when it fails ([`Site::trap`]).
+//! interpreter reports when it fails ([`Site::trap`]), which `mn smt --confirm` expects.
 
 // A match over an enum names every variant, so that a construct added to the grammar does not
 // compile until the encoding decides what it does with it.

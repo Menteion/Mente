@@ -1984,6 +1984,38 @@ mod tests {
         );
     }
 
+    /// The cross-check tells a remainder from a quotient, and Mente's from SMT-LIB's: on operands
+    /// of each sign whose division leaves a remainder, where truncation and Euclid's `div` and
+    /// `mod` part, the encoding's quotient and remainder are the run's.
+    #[test]
+    fn test_the_cross_check_tells_a_remainder_from_a_quotient_at_every_sign() {
+        let src = "module m\npub fn div(a: i32, b: i32) -> i32 = a / b\npub fn rem(a: i32, b: i32) -> i32 = a % b\n";
+        let pairs: [(i32, i32); 6] = [(-7, 2), (7, -2), (-7, -2), (7, 2), (-8, 3), (8, -3)];
+        // Each pair leaves a remainder, and a negative operand parts truncation from Euclid.
+        for (a, b) in pairs {
+            assert_ne!(a % b, 0, "{a} % {b}");
+        }
+        assert!(pairs
+            .iter()
+            .any(|&(a, b)| a % b != a.rem_euclid(b) && a / b != a.div_euclid(b)));
+        let calls: Vec<String> = pairs
+            .iter()
+            .flat_map(|(a, b)| [format!("div({a}, {b})"), format!("rem({a}, {b})")])
+            .collect();
+        let extra: Vec<(String, Vec<Value>)> = calls
+            .iter()
+            .filter_map(|c| mente_interp::parse_call(c))
+            .collect();
+        assert_eq!(extra.len(), calls.len(), "a call was not read");
+        let runs = agreement(src, &extra);
+        assert!(runs.wrong.is_empty(), "{}", runs.wrong.join("\n"));
+        assert!(
+            runs.compared >= calls.len(),
+            "only {} runs compared",
+            runs.compared
+        );
+    }
+
     /// The modules of the corpus the CI job runs on, as files, its agent programs aside: the
     /// conformance programs that must pass, the examples, the kernels and the construct
     /// programs. The job itself fails on an obligation with no site in any of its modules.
