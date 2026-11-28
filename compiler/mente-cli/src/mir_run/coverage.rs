@@ -1966,7 +1966,7 @@ fn reached_relations(
                 continue;
             }
             seen.insert("call that relates two names".to_string());
-            if f.variables > RELATIONAL_LIMIT {
+            if !mente_sema::octagon::relational(f.variables) {
                 wrong.push(format!(
                     "`{}`, of {} variables where Tier 1 relates {}, passes two names to \
                      parameters `{}` relates",

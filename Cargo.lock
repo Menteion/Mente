@@ -358,6 +358,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mente-smt"
+version = "0.1.0"
+dependencies = [
+ "mente-syntax",
+]
+
+[[package]]
 name = "mente-syntax"
 version = "0.1.0"
 dependencies = [

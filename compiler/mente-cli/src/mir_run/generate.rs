@@ -2116,18 +2116,31 @@ impl Gen {
     /// value needs a `guard` on a name its pattern binds, which only a block could hold, gives
     /// a default value instead. `None` when no such `match` comes of it.
     fn match_value(&mut self, ty: &Ty, depth: u32) -> Option<(E, Option<R>)> {
-        // Now and then an 8-bit type, which literals alone can cover: here each arm is one
-        // value, where a statement's 256 arms would each be a block.
-        let read = if self.rng.chance(12) {
+        // Now and then an 8-bit type, which literals alone can cover, each arm a leaf
+        // ([`MAX_FULL_ARMS`]). Half the time it reads an arithmetic value, which it narrows into
+        // its type and covers whole without `_` ([`match-scrutinee-narrowing`]), as the matches
+        // nested in the arms of such a match mostly did.
+        let eight = self.rng.chance(12);
+        let read = if eight {
             Ty::Int(*self.rng.pick(&[INTS[0], INTS[6]]))
         } else {
             self.read_ty()
         };
-        let (s, range) = self.scrutinee(&read, depth)?;
+        let arithmetic = match &read {
+            Ty::Int(t) if eight && self.rng.chance(50) => self
+                .int_scrutinee(*t, depth + 1)
+                .map(|(e, u)| (self.declared_range(&e).unwrap_or(u.range()), e)),
+            _ => None,
+        };
+        let (s, range) = match arithmetic {
+            Some((r, e)) => (e, Some(r)),
+            None => self.scrutinee(&read, depth)?,
+        };
         let pats = self.patterns(&read, range, 75)?;
         let root = self.root(&s);
         let mut arms = Vec::new();
         let mut hull: Option<R> = None;
+        let leaves = pats.len() > MAX_FULL_ARMS;
         for p in &pats {
             self.scopes.push(Vec::new());
             let ids = self.bind_pattern(p);
@@ -2142,6 +2155,11 @@ impl Gen {
                 .collect();
             let m = self.mark();
             let (mut v, mut r) = match ty {
+                Ty::Int(t) if leaves => {
+                    let n = self.value_in(t.range());
+                    (self.literal(n, None), Some(R::point(n)))
+                }
+                _ if leaves => (self.default_of(ty, None), None),
                 // An integer arm whose static range the generator knows, for the hull.
                 Ty::Int(t) => {
                     let (e, r) = self.narrowed_range(*t, depth + 1);
@@ -2221,7 +2239,19 @@ impl Gen {
             if let Some(r) = root {
                 self.frozen.push(r);
             }
-            let body = self.block(depth + 1, None, Vec::new(), None);
+            let body = if pats.len() > MAX_FULL_ARMS {
+                // A leaf ([`MAX_FULL_ARMS`]): a discard of a literal.
+                let n = self.value_in(R {
+                    lo: Num::ZERO,
+                    hi: Num::small(255),
+                });
+                Block {
+                    stmts: vec![S::Discard(self.literal(n, None))],
+                    tail: None,
+                }
+            } else {
+                self.block(depth + 1, None, Vec::new(), None)
+            };
             self.frozen.truncate(frozen);
             self.scopes.pop();
             arms.push((self.pattern_text(p, &ids), body));
@@ -3042,7 +3072,7 @@ impl Gen {
         let zero = b.r == R::point(Num::ZERO)
             || b.k == Some(Num::ZERO)
             || self.fact(&b.e) == Some(R::point(Num::ZERO));
-        if zero && !(alone && b.cls == Cls::Lit) && !self.rng.chance(90) {
+        if zero && !(alone && b.cls == Cls::Lit) && !self.rng.chance(80) {
             self.zero_divisor = true;
             self.doomed = true;
             return b;
@@ -4648,7 +4678,7 @@ impl Gen {
         let Some(Ty::Array(n, elem)) = self.current.as_ref().and_then(|s| s.ret.clone()) else {
             return None;
         };
-        if n == 0 || !self.rng.chance(40) {
+        if n == 0 || !self.rng.chance(70) {
             return None;
         }
         Some(S::Return(Some(self.no_type_array(n, &elem)?)))
@@ -6667,6 +6697,12 @@ pub struct Checked {
     /// [`MAX_ROUNDS`]; and a loop Tier 1 replays
     /// from its memo other than analysing it again gives (`mente_sema::tier1_loop_replays`).
     pub problems: Vec<String>,
+    /// The most expressions and statements a function of any attempt held, and which function
+    /// that was, by its seed and name ([`too_large`]).
+    pub largest: (usize, String),
+    /// The bound on a function's size every attempt was held to: [`MAX_FUNCTION_NODES`] for
+    /// [`checked`].
+    pub bound: usize,
 }
 
 /// The functions generated programs hold that the generator writes, the programs' own and the
@@ -6793,6 +6829,61 @@ const EDGE_OPERAND: u128 = 1 << 61;
 /// generated again ([`checked`]).
 const RELATED: usize = 30;
 
+/// The most arms a `match` writes each with an expression or a block of its own. Past them, as only a
+/// match that covers an 8-bit type by its literals has, 256, each arm is a leaf, a literal or a
+/// discard of one. A call takes one arm of 256, so the rest are text that no call runs: arms that
+/// held expressions and blocks, and matches of 256 arms again, multiplied a function's text 256
+/// times a level, to 201,880 expressions and statements over seeds 0 to 2999; arms that narrowed a
+/// binding of the scrutinee, which their pattern bounds, held narrowings Tier 1 proves always trap
+/// where no call of a few hundred reaches (the nightly of 2026-11-22, whose claims never reached sat
+/// in four such functions, 1219 of them in one); and arms that called a function of refined
+/// parameters, each with a guard of each argument before the statement, held a function of 57,532
+/// over seeds 4000 to 7999 with no match nested at all. A match of fewer arms, every other one,
+/// keeps them.
+const MAX_FULL_ARMS: usize = 16;
+
+/// The most expressions and statements a generated function holds, of every attempt the
+/// generator writes. Over the 42,000 programs of seeds 0 to 15999, the range of 2026-11-22 and
+/// their checked sets, measured on runners, the largest function holds 5,815. The smallest
+/// function whose text multiplied, measured before the arms of a match of 256 arms became leaves
+/// ([`MAX_FULL_ARMS`]), held 57,532, with no match nested; written full, such matches give
+/// functions of 74,654 to 195,554 over seeds 0 to 299, and gave 201,880 nested. The bound lies
+/// about the middle of that gap on a scale of ratios, 4.1 times above the largest function and
+/// 2.4 times below the smallest that multiplied: room for the tail the nightlies meet, and below
+/// any function whose text multiplies.
+pub const MAX_FUNCTION_NODES: usize = 24_000;
+
+// The two sides of the bound's derivation: four times the largest function measured, 5,815, and
+// below the smallest whose text multiplied, 57,532.
+const _: () = assert!(4 * 5_815 <= MAX_FUNCTION_NODES && MAX_FUNCTION_NODES < 57_532);
+
+/// Each function of `program` that holds more expressions and statements than `most`, as a
+/// problem, and the most any of them holds, with which function that is.
+fn too_large(program: &Program, most: usize) -> (Vec<String>, (usize, String)) {
+    let mut over = Vec::new();
+    let mut largest = (0, String::new());
+    let Ok(module) = mente_syntax::parse_module(&program.text) else {
+        return (over, largest);
+    };
+    for f in mente_sema::parse_qualified(&program.text, &module)
+        .into_iter()
+        .filter_map(|p| p.syntax)
+    {
+        let size = f.tree.exprs.len() + f.tree.stmts.len();
+        if size > largest.0 {
+            largest = (size, format!("seed {} `{}`", program.seed, f.name));
+        }
+        if size > most {
+            over.push(format!(
+                "seed {}: `{}` holds {} expressions and statements, above the {} a generated \
+                 function may hold: its text multiplies",
+                program.seed, f.name, size, most
+            ));
+        }
+    }
+    (over, largest)
+}
+
 /// How many times a program's functions are generated again before it is given up.
 const MAX_ROUNDS: usize = 12;
 
@@ -6826,11 +6917,17 @@ const REGENERATED_ROOM: usize = 6;
 
 /// The most claims of a run, of every hundred, whose value no call of the reference
 /// interpreter reached, and the few more any run may have: such a claim was not checked. Of
-/// the claims of seeds 0 to 15999, 43 in a hundred were never reached, and twelve times as
-/// many calls reached no more of those of the first thousand seeds: they stand where no
-/// argument leads, in a loop of no rounds, an arm no value takes, or after a statement that
-/// traps or leaves on every call, which neither the generator nor Tier 1 knows.
-pub const MAX_UNREACHED_PER_HUNDRED: usize = 55;
+/// the claims of seeds 0 to 15999, measured on runners once the arms of a match of 256 arms
+/// became leaves ([`MAX_FULL_ARMS`]), 728 of 1967 were never reached, 37.0 in a hundred, and no
+/// run of 4000 programs passed 39.4; the bar stands a quarter above that share, rounded up, the
+/// margin the bar of 55 had over the 43 in a hundred it was set on. On the generator before,
+/// twelve times as many calls reached no more of the claims of the first thousand seeds: they
+/// stand where no argument leads, in a loop of no rounds, an arm no value takes, or after a
+/// statement that traps or leaves on every call, which neither the generator nor Tier 1 knows.
+/// Counted per claim, the share moves with one function's claims, as the nightly of 2026-11-22's
+/// did with one function's 1219; counting the functions whose claims no run reaches would hold
+/// that class.
+pub const MAX_UNREACHED_PER_HUNDRED: usize = 47;
 const UNREACHED_ROOM: usize = 3;
 
 /// What the functions and claims of a run of generated programs show that none may: more
@@ -6889,19 +6986,38 @@ pub fn claims_summary(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)]) 
 /// as Tier 1 claims, or the claim is reported as a problem; then the function's body is
 /// generated again, under the same signature. Nothing else may refuse a generated program.
 pub fn checked(seed: u64) -> Checked {
-    checked_with(seed, |attempts| generated(seed, attempts))
+    checked_within(seed, MAX_FUNCTION_NODES)
 }
 
-/// [`checked`] over the programs `generate` gives for each function's attempts, which the tests
-/// write by hand.
-fn checked_with(seed: u64, generate: impl Fn(&[u32]) -> Program) -> Checked {
+/// [`checked`], with `most` the bound on a function's size in place of
+/// [`MAX_FUNCTION_NODES`], so that a test can see the bound applied.
+fn checked_within(seed: u64, most: usize) -> Checked {
+    checked_with(seed, most, |attempts| generated(seed, attempts))
+}
+
+/// [`checked_within`] over the programs `generate` gives for each function's attempts, which
+/// the tests write by hand.
+fn checked_with(seed: u64, most: usize, generate: impl Fn(&[u32]) -> Program) -> Checked {
     let mut attempts: Vec<u32> = Vec::new();
     let mut claims = Vec::new();
     let mut regenerated = Regenerated::default();
     let mut problems = Vec::new();
+    let mut largest = (0, String::new());
     for round in 0.. {
         let program = generate(&attempts);
+        // Every attempt the generator writes is held to the bound of a function's size, those
+        // Tier 1 refuses among them, whose claims the reference interpreter checks.
+        let (over, held) = too_large(&program, most);
+        for p in over {
+            if !problems.contains(&p) {
+                problems.push(p);
+            }
+        }
+        if held.0 > largest.0 {
+            largest = held;
+        }
         let tried = attempts.clone();
+        let held = largest.clone();
         let refused = move |program: Program, claims, problems| Checked {
             regenerated: regenerated.of(&program),
             program,
@@ -6909,6 +7025,8 @@ fn checked_with(seed: u64, generate: impl Fn(&[u32]) -> Program) -> Checked {
             claims,
             problems,
             attempts: tried,
+            largest: held,
+            bound: most,
         };
         let diagnostics = match panic::catch_unwind(|| mente_sema::check_program(&program.text)) {
             Ok(Ok(module)) => {
@@ -6945,6 +7063,8 @@ fn checked_with(seed: u64, generate: impl Fn(&[u32]) -> Program) -> Checked {
                         claims,
                         problems,
                         attempts,
+                        largest,
+                        bound: most,
                     };
                 }
                 if round == MAX_ROUNDS {
@@ -6999,6 +7119,10 @@ fn checked_with(seed: u64, generate: impl Fn(&[u32]) -> Program) -> Checked {
                 problems.push(wider(seed));
                 return refused(program, claims, problems);
             }
+            // The refusals set aside here may hold one the box did not cause, in the wide
+            // function itself, which generating it again drops: the function is counted among
+            // those generated again, which a bar holds (`beyond_the_bars`), so a drop is never
+            // silent.
             attempts.resize(program.functions.len(), 0);
             regenerated.wide += wide.len();
             for k in wide {
@@ -7103,7 +7227,7 @@ fn past_the_relational_limit(
     let past = |k: usize| {
         let name = program.functions.get(k).map(|(name, _)| name.as_str());
         name.and_then(&variables)
-            .is_some_and(|n| n > RELATIONAL_LIMIT)
+            .is_some_and(|n| !mente_sema::octagon::relational(n))
     };
     program
         .relating
@@ -7948,6 +8072,30 @@ mod tests {
         }
     }
 
+    /// `Program::relating` holds exactly the functions of a refined program written to relate two
+    /// values ([`Gen::relates`]): each that recurses, each small one and each routed one, and no
+    /// other. Seed 17's `f0` recurses, `f1` is small, `f2` and `f3` are neither, and `r4` and
+    /// `r5` are routed; seed 101's `f1` recurses, and `r3` and `r4` are routed, `r3` not small;
+    /// a program of another mode holds none.
+    #[test]
+    fn test_relating_holds_each_kind_of_function_that_relates() {
+        let names = |seed: u64| -> Vec<String> {
+            program(seed)
+                .functions
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5"]);
+        assert_eq!(program(17).relating, [0, 1, 4, 5]);
+        assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4"]);
+        assert_eq!(program(101).relating, [1, 3, 4]);
+        for (seed, mode) in [(0, Mode::Plain), (1, Mode::Guarded)] {
+            let p = program(seed);
+            assert_eq!((p.mode, p.relating), (mode, Vec::new()));
+        }
+    }
+
     /// A function written to relate two values ([`Gen::relates`]) holds at most the variables
     /// Tier 1 relates, by the count Tier 1 gives it (`RELATIONAL_LIMIT`), or is generated again:
     /// where the program checks, and where Tier 1 refuses it, since past the limit Tier 1 cannot
@@ -7976,7 +8124,7 @@ mod tests {
         // Past the limit at its first attempt, within it at its second: generated again once,
         // whether the program checks or Tier 1 refuses it.
         for refused in [false, true] {
-            let c = checked_with(7, |attempts| match attempts.first() {
+            let c = checked_with(7, MAX_FUNCTION_NODES, |attempts| match attempts.first() {
                 Some(&a) if a > 0 => f(122, false, true),
                 _ => f(123, refused, true),
             });
@@ -7991,10 +8139,10 @@ mod tests {
         }
         // At the limit, or past it written to relate nothing: as it is.
         for p in [f(122, false, true), f(123, false, false)] {
-            let c = checked_with(7, |_| p.clone());
+            let c = checked_with(7, MAX_FUNCTION_NODES, |_| p.clone());
             assert_eq!((c.regenerated.total(), c.problems), (0, Vec::new()));
         }
-        let c = checked_with(7, |_| f(123, true, false));
+        let c = checked_with(7, MAX_FUNCTION_NODES, |_| f(123, true, false));
         assert_eq!(c.regenerated.total(), 0);
         assert!(
             c.problems.len() == 1 && c.problems[0].starts_with("seed 7: E0502"),
@@ -8002,12 +8150,12 @@ mod tests {
             c.problems
         );
         // Never within the limit: a problem after every round, beside what Tier 1 refused.
-        let c = checked_with(7, |_| f(123, false, true));
+        let c = checked_with(7, MAX_FUNCTION_NODES, |_| f(123, false, true));
         assert_eq!(
             (c.regenerated.wide, c.problems),
             (MAX_ROUNDS, vec![wider(7)])
         );
-        let c = checked_with(7, |_| f(123, true, true));
+        let c = checked_with(7, MAX_FUNCTION_NODES, |_| f(123, true, true));
         assert_eq!(c.regenerated.wide, MAX_ROUNDS);
         assert!(
             c.problems.len() == 2
@@ -8039,7 +8187,7 @@ mod tests {
                 }
                 p
             };
-            let c = checked_with(7, program);
+            let c = checked_with(7, MAX_FUNCTION_NODES, program);
             assert_eq!(c.problems, Vec::<String>::new(), "routed: {}", routed);
             let (own, routed) = (usize::from(!routed), usize::from(routed));
             let counted = Regenerated {
@@ -8077,7 +8225,7 @@ mod tests {
         let c = checked(seed);
         assert_eq!(c.problems, Vec::<String>::new());
         assert!(c.attempts[k] > 0 && c.regenerated.wide > 0);
-        assert!(variables(&c.program).is_some_and(|n| n <= RELATIONAL_LIMIT));
+        assert!(variables(&c.program).is_some_and(mente_sema::octagon::relational));
     }
 
     /// The `E0508`s of `program`, each with what the reference interpreter saw of it, and the
@@ -9054,6 +9202,59 @@ mod tests {
             literals_as_written(&written(start..start + 1, "u16"), &module),
             ["seed 7: `~` at byte 46 was written in u16, and no expression of the checked program spans it"]
         );
+    }
+
+    /// `checked` holds every program it gives to the bound on a function's size: under a bound
+    /// one below the largest function of seed 0, that function is the problem, and under the
+    /// largest's own size, nothing is. Generator code is compiled for tests alone, so cargo-mutants
+    /// lists no mutant of it, and only a test that drives the gate sees it removed.
+    #[test]
+    fn test_checked_holds_every_program_to_the_bound_of_a_functions_size() {
+        // `checked` hands in the bound, whose value its derivation pins at compile time.
+        assert_eq!(checked(0).bound, MAX_FUNCTION_NODES);
+        assert_eq!(checked_within(0, 7).bound, 7);
+        let (size, name) = checked(0).largest;
+        assert!(size > 1, "{} holds {}", name, size);
+        let c = checked_within(0, size - 1);
+        let problem = format!(
+            "{} holds {} expressions and statements, above the {} a generated function may hold: its text multiplies",
+            name.replacen(" `", ": `", 1),
+            size,
+            size - 1
+        );
+        assert!(c.problems.contains(&problem), "{:?}", c.problems);
+        assert_eq!(c.largest, (size, name));
+        let c = checked_within(0, size);
+        assert!(
+            !c.problems.iter().any(|p| p.contains("its text multiplies")),
+            "{:?}",
+            c.problems
+        );
+    }
+
+    /// A function of more expressions and statements than its bound is a problem, named with its
+    /// size (`too_large`), and the largest is reported whatever its size: `f` holds the name `a`,
+    /// the literal `1`, their sum and the `return`, four, and `g` one, its literal.
+    #[test]
+    fn test_a_function_past_the_bound_of_its_size_is_a_problem() {
+        let text = "module m\npub fn f(a: u8) -> u16 {\n  return a + 1\n}\npub fn g() -> u8 = 0\n";
+        let program = Program {
+            seed: 9,
+            mode: Mode::Plain,
+            functions: Vec::new(),
+            text: text.to_string(),
+            bits: Vec::new(),
+            relating: Vec::new(),
+            own: 2,
+            routed: Vec::new(),
+        };
+        let (over, largest) = too_large(&program, 3);
+        assert_eq!(
+            over,
+            ["seed 9: `f` holds 4 expressions and statements, above the 3 a generated function may hold: its text multiplies"]
+        );
+        assert_eq!(largest, (4, "seed 9 `f`".to_string()));
+        assert_eq!(too_large(&program, 4).0, Vec::<String>::new());
     }
 
     /// A generated program keeps where each bit operation of literals alone lies and the type it
