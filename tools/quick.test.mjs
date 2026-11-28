@@ -16,6 +16,9 @@
 // installed copy of main's gates (briefs/gate-tools-from-main.md) with a refresh entry that passes,
 // a hook entry that core.hooksPath names, and a runner entry that CARGO_TARGET_<target>_RUNNER
 // names, so that quick.mjs runs its checks on every platform.
+//
+// The table of every refusal the tools print (local-limits.mjs, MESSAGES) is held here too, by facts
+// written out in this file, since CI runs this file and not the local limits' own tests.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -33,6 +36,103 @@ function saysWhole(output, said, facts = []) {
   assert.ok(output.includes(said), `the output does not hold the whole message:\n${said}\n--- output:\n${output}`);
   for (const fact of facts) assert.ok(said.includes(fact), `the message does not state "${fact}":\n${said}`);
 }
+
+/// The code of a function's source with the text of its strings and template literals left out, so
+/// that a test reads its operators, never its words.
+///
+/// BRANCH is what it reads as a branch in that code: `?`, `||`, `&&`, `if`, `switch`, and `[`, which
+/// a lookup by index or by key takes (`[a, b][Number(c)]`, `({ a, b })[k]`), as does any array a
+/// definition writes, which none needs. Its limit: a call that chooses passes it, to a helper that
+/// branches or to a method such as `.at` or `.find`; the row's facts hold a form then, for the row's
+/// own arguments only.
+function codeOf(source) {
+  let i = 0;
+  let code = "";
+  // Code, to its end or to the "}" that closes a template's expression.
+  const readCode = () => {
+    let depth = 0;
+    while (i < source.length) {
+      const c = source[i++];
+      if (c === '"' || c === "'") {
+        while (i < source.length && source[i] !== c) i += source[i] === "\\" ? 2 : 1;
+        i++;
+        code += " ";
+      } else if (c === "`") readTemplate();
+      else if (c === "{") (depth++, (code += c));
+      else if (c === "}") {
+        if (depth-- === 0) return;
+        code += c;
+      } else code += c;
+    }
+  };
+  // A template literal's text, skipped, and the code of each of its expressions.
+  const readTemplate = () => {
+    while (i < source.length) {
+      const c = source[i++];
+      if (c === "\\") i++;
+      else if (c === "`") return void (code += " ");
+      else if (c === "$" && source[i] === "{") (i++, (code += " "), readCode());
+    }
+  };
+  readCode();
+  return code;
+}
+const BRANCH = /\?|\|\||&&|\[|\bif\b|\bswitch\b/;
+
+// The table of MESSAGES (local-limits.mjs): one row for each entry, the arguments of a case and the
+// facts its message states, each written out here, never built by the tools' own words, so that a
+// definition that drops a fact, or takes another entry's words, fails. `tells` is the fact that
+// tells the entry from every other.
+const FORMS_ROOT = path.join(os.tmpdir(), "forms");
+const FORMS_MAIN = path.join(FORMS_ROOT, "work");
+const FORMS_GATES = path.join(FORMS_MAIN, ".git", "mente-gates");
+const slashed = (p) => p.replace(/\\/g, "/");
+const REFRESH = path.join(FORMS_GATES, "entry", "refresh.mjs");
+const HOOKS = slashed(path.join(FORMS_GATES, "entry", "hooks"));
+const TODAY_HOOKS = slashed(path.join(FORMS_MAIN, "tools", "git-hooks"));
+const FORMER = "C:/former/.git/mente-gates/entry";
+const CONFIG = path.join(FORMS_ROOT, "cargo-home", "config.toml");
+const PLACE = `runs the bootstrap from the main checkout, ${FORMS_MAIN}:`;
+const SETS_HOOKS = `Norman runs, once, in his own terminal:\n\ngit config core.hooksPath "${HOOKS}"\n`;
+const RUNNER_OF_ANOTHER_PLACE = `cargo's runner names ${FORMER}/capped.mjs, a runner of another place, not this repository's`;
+const FORMS = {
+  refreshEndedWith: { args: [REFRESH, 1, FORMS_GATES], tells: `the refresh entry ${REFRESH} ended with 1, not a refusal of its own: an entry that cannot load`, facts: [PLACE] },
+  refreshDidNotStart: { args: [REFRESH, "spawnSync C:\\nowhere\\node.exe ENOENT", FORMS_GATES], tells: `the refresh entry ${REFRESH} did not start: spawnSync C:\\nowhere\\node.exe ENOENT: an entry that cannot load`, facts: [PLACE] },
+  copyNotInstalled: { args: [FORMS_GATES], tells: `but no copy of main's gates is installed in ${FORMS_GATES}, so until the bootstrap git finds no hook there and holds no raw push`, facts: [PLACE] },
+  refreshEntryMissing: { args: [FORMS_GATES, REFRESH], tells: `but the refresh entry ${REFRESH} is missing, so until the bootstrap git finds no hook there and holds no raw push`, facts: [PLACE] },
+  hooksUnsetToday: { args: [HOOKS], tells: "core.hooksPath is not set, not the main checkout's hooks,", facts: [SETS_HOOKS] },
+  hooksOtherToday: { args: ["tools/git-hooks", HOOKS], tells: 'core.hooksPath is "tools/git-hooks", not the main checkout\'s hooks,', facts: [SETS_HOOKS] },
+  hooksUnsetEntry: { args: [HOOKS], tells: "core.hooksPath is not set, not the gates' stable hook entry,", facts: [SETS_HOOKS] },
+  hooksOtherEntry: { args: ["tools/git-hooks", HOOKS], tells: 'core.hooksPath is "tools/git-hooks", not the gates\' stable hook entry,', facts: [SETS_HOOKS] },
+  hooksElsewhere: { args: [`${FORMER}/hooks`, HOOKS], tells: `core.hooksPath is "${FORMER}/hooks", the gates' hook entry of another place, not this repository's,`, facts: [SETS_HOOKS] },
+  noPrePush: { args: [TODAY_HOOKS, FORMS_GATES], tells: `core.hooksPath names ${TODAY_HOOKS}, which holds no pre-push hook;`, facts: [PLACE] },
+  runnerElsewhereVariable: { args: [`${FORMER}/capped.mjs`, FORMS_GATES], tells: `Norman sets the variable cargo reads over every file:\n\nCARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=node ${slashed(FORMS_GATES)}/entry/capped.mjs --mente-only --\n`, facts: [RUNNER_OF_ANOTHER_PLACE] },
+  runnerElsewhereFile: { args: [`${FORMER}/capped.mjs`, CONFIG, FORMS_GATES], tells: `Norman changes the runner line, under [target.x86_64-pc-windows-msvc] in ${CONFIG}, to:\n\nrunner = ["node", "${slashed(FORMS_GATES)}/entry/capped.mjs", "--mente-only", "--"]\n`, facts: [RUNNER_OF_ANOTHER_PLACE] },
+};
+
+test("every message is one form with no branch of its own, held by facts written out in the test, one of which no other message states", () => {
+  // The review of round 6: a branch inside a definition was held by nothing, since a test built its
+  // expectation from the same definition. Each case is its own entry, so a test names the case.
+  assert.deepEqual(Object.keys(FORMS).sort(), Object.keys(MESSAGES).sort(), "an entry of MESSAGES has no row here, or a row names no entry");
+  const said = Object.fromEntries(Object.entries(FORMS).map(([key, row]) => [key, MESSAGES[key](...row.args)]));
+  for (const [key, row] of Object.entries(FORMS)) {
+    const code = codeOf(MESSAGES[key].toString());
+    assert.doesNotMatch(code, BRANCH, `${key} branches inside its definition; each case is its own entry: ${code}`);
+    for (const fact of [row.tells, ...row.facts]) assert.ok(said[key].includes(fact), `${key} does not state "${fact}":\n${said[key]}`);
+    for (const other of Object.keys(FORMS)) {
+      if (other !== key) assert.ok(!said[other].includes(row.tells), `${other} states what tells ${key}: "${row.tells}"`);
+    }
+  }
+});
+
+test("the test of every message reads a branch, wherever its definition writes one", () => {
+  // The guard above, against a definition planted with each way of branching.
+  for (const branch of ["(a) => `${a ? 1 : 2}`", "(a) => `${a || 1}`", "(a) => `${a && 1}`", "(a) => `${a ?? 1}`", "(a) => `${a?.b}`", "(a) => { if (a) return 1; return 2; }", "(a) => { switch (a) { default: return 1; } }", "(a) => `${[1, 2][Number(a)]}`", "(a) => `${({ x: 1, y: 2 })[a]}`"]) {
+    assert.match(codeOf(branch), BRANCH, branch);
+  }
+  // and never in the words of a message, which a branch's characters may stand in.
+  assert.doesNotMatch(codeOf("(a) => `is it? [${a}] || ${'b && c [d]'} if`"), BRANCH);
+});
 
 const QUICK = fileURLToPath(new URL("./quick.mjs", import.meta.url));
 const WINDOWS = process.platform === "win32";

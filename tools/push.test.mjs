@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PASSED, RUNNER_TARGET, RUNNER_VARIABLE, capped, runnerLine, workingTreeRunnerLine } from "./local-limits.mjs";
-import { ENTRIES, GIT_FAILED, INTERFACE, NODE_ENGINES, blobId, bootstrapLine, bootstrapText, filesOf, gateEnv, gitLocations, localMain, manifestText, mismatch, nodeMeetsFloor, nothingToRefresh, pendingCopy, readManifest, systemGit, verifyCopy } from "./gate-entries/verify.mjs";
+import { ENTRIES, GIT_FAILED, INTERFACE, NODE_ENGINES, blobId, bootstrapLine, bootstrapText, filesOf, gateEnv, gitLocations, localMain, mainCheckoutWords, manifestText, mismatch, nodeMeetsFloor, nothingToRefresh, pendingCopy, readManifest, refusalWords, systemGit, verifyCopy } from "./gate-entries/verify.mjs";
 import { LOCK_FD_VARIABLE, TREE_RUNNER, lockHolder, takeLock } from "./gate-processes.mjs";
 import { GET_URL_MS, REFRESH_MS, REMEMBER_MS, REMOTE_MS, RETRY_MS, WAIT_MS, WRITE_MS, refresh } from "./gates.mjs";
 import { QUICK, prePush } from "./push.mjs";
@@ -922,6 +922,55 @@ test("git replace of the confirmed commit changes nothing the gates install or c
     assert.equal(await seam(), 0);
     assert.equal(current(), main);
     assert.ok(fs.readFileSync(path.join(gates, main, "tools", "capped.mjs")).equals(blob(main, "tools/capped.mjs")), "the copy holds the replacement's capped.mjs");
+    const r = entry("capped.mjs", ["--", process.execPath, "-e", "0"]);
+    assert.equal(r.status, 0, r.stderr);
+  });
+});
+
+/// The main checkout and the gates of a repository no test makes: words alone are built of them.
+const WORDS_ROOT = path.join(os.tmpdir(), "forms");
+const WORDS_MAIN = path.join(WORDS_ROOT, "work");
+const WORDS_GATES = path.join(WORDS_MAIN, ".git", "mente-gates");
+
+test("each form of the words the refusals share is held by facts written out in the test", () => {
+  // Where the main checkout is: named where the gates stand in a .git, unnamed elsewhere.
+  assert.equal(mainCheckoutWords(WORDS_GATES), `the main checkout, ${WORDS_MAIN}`);
+  assert.equal(mainCheckoutWords(path.join(WORDS_ROOT, "bare.git", "mente-gates")), "the main checkout");
+  assert.equal(mainCheckoutWords(null), "the main checkout");
+  // The bootstrap line: with the URL a gate set declares, and with none.
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "forms-checkout-"));
+  try {
+    fs.mkdirSync(path.join(checkout, "tools"));
+    fs.writeFileSync(path.join(checkout, "tools", "gate-set.json"), JSON.stringify({ url: "https://example.invalid/forms.git" }));
+    const line = bootstrapText(null, { checkout });
+    assert.ok(line.startsWith("git fetch -q origin; $c = (git ls-remote 'https://example.invalid/forms.git' refs/heads/main).Split()[0]; "), line);
+    const none = bootstrapText(null);
+    assert.ok(none.startsWith("the bootstrap line, with the https URL main's tools/gate-set.json declares, which no verified copy, no object of the local origin/main and no checkout here could give\n"), none);
+    for (const text of [line, none]) assert.ok(text.includes('\n\nIt succeeded only if it ends with "mente-gates: installed main\'s gates at". A line from git beginning "fatal:" before it means'), text);
+  } finally {
+    fs.rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+test("each form of an entry's refusal names its own remedy, written out in the test", () => {
+  // The review of round 8: the fetch form was held by no test.
+  const said = (command) => refusalWords(WORDS_GATES, { refusal: "a refusal", command });
+  assert.equal(said("fetch"), "mente-gates: a refusal; fetch first (git fetch origin), then run the command again");
+  assert.equal(said("refresh"), "mente-gates: a refusal; run node tools/quick.mjs (or node tools/cargo.mjs, or node tools/mn.mjs), whose start refreshes the copy and finishes an install left half done");
+  assert.ok(said("bootstrap").startsWith(`mente-gates: a refusal; Norman runs the bootstrap, from the main checkout, ${WORDS_MAIN}, in his own terminal:\n\nthe bootstrap line, `), said("bootstrap"));
+});
+
+test("a copy is refused by every entry where the repository holds no origin/main, told to fetch, and a fetch clears it", async () => {
+  // The review of round 8: the fetch form of an entry's refusal, end to end.
+  await withGates(async ({ work, git, seam, entry }) => {
+    assert.equal(await seam(), 0);
+    git(work, "update-ref", "-d", "refs/remotes/origin/main");
+    for (const name of ["capped.mjs", "hook.mjs", "refresh.mjs"]) {
+      const r = entry(name, name === "capped.mjs" ? ["--", process.execPath, "-e", "0"] : []);
+      assert.equal(r.status, 2, `${name}: ${r.stderr}`);
+      assert.ok(r.stderr.includes("mente-gates: this repository has no refs/remotes/origin/main, which the copy's commit must be or precede; fetch first (git fetch origin), then run the command again"), `${name}: ${r.stderr}`);
+    }
+    git(work, "fetch", "-q", "origin");
     const r = entry("capped.mjs", ["--", process.execPath, "-e", "0"]);
     assert.equal(r.status, 0, r.stderr);
   });
