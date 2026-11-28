@@ -6728,11 +6728,13 @@ const MAX_FULL_ARMS: usize = 16;
 
 /// The most expressions and statements a generated function holds, of every attempt the
 /// generator writes. Over the 42,000 programs of seeds 0 to 15999, the range of 2026-11-22 and
-/// their checked sets, measured on runners, the largest function holds 5,815; the bound is four
-/// times that, rounded up to a thousand, room for the tail the nightlies meet. A match of 256 arms
-/// written full, the shape it guards against, gives functions of 74,654 to 195,554 over seeds 0
-/// to 299, and gave 201,880 nested and 57,532 unnested before its arms became leaves
-/// ([`MAX_FULL_ARMS`]). Past the bound, a function's text multiplies again.
+/// their checked sets, measured on runners, the largest function holds 5,815. The smallest
+/// function whose text multiplied, measured before the arms of a match of 256 arms became leaves
+/// ([`MAX_FULL_ARMS`]), held 57,532, with no match nested; written full, such matches give
+/// functions of 74,654 to 195,554 over seeds 0 to 299, and gave 201,880 nested. The bound lies
+/// about the middle of that gap on a scale of ratios, 4.1 times above the largest function and
+/// 2.4 times below the smallest that multiplied: room for the tail the nightlies meet, and below
+/// any function whose text multiplies.
 pub const MAX_FUNCTION_NODES: usize = 24_000;
 
 /// Each function of `program` that holds more expressions and statements than `most`, as a
@@ -6785,11 +6787,17 @@ const REGENERATED_ROOM: usize = 6;
 
 /// The most claims of a run, of every hundred, whose value no call of the reference
 /// interpreter reached, and the few more any run may have: such a claim was not checked. Of
-/// the claims of seeds 0 to 15999, 43 in a hundred were never reached, and twelve times as
-/// many calls reached no more of those of the first thousand seeds: they stand where no
-/// argument leads, in a loop of no rounds, an arm no value takes, or after a statement that
-/// traps or leaves on every call, which neither the generator nor Tier 1 knows.
-pub const MAX_UNREACHED_PER_HUNDRED: usize = 55;
+/// the claims of seeds 0 to 15999, measured on runners once the arms of a match of 256 arms
+/// became leaves ([`MAX_FULL_ARMS`]), 728 of 1967 were never reached, 37.0 in a hundred, and no
+/// run of 4000 programs passed 39.4; the bar stands a quarter above that share, rounded up, the
+/// margin the bar of 55 had over the 43 in a hundred it was set on. On the generator before,
+/// twelve times as many calls reached no more of the claims of the first thousand seeds: they
+/// stand where no argument leads, in a loop of no rounds, an arm no value takes, or after a
+/// statement that traps or leaves on every call, which neither the generator nor Tier 1 knows.
+/// Counted per claim, the share moves with one function's claims, as the nightly of 2026-11-22's
+/// did with one function's 1219; counting the functions whose claims no run reaches would hold
+/// that class.
+pub const MAX_UNREACHED_PER_HUNDRED: usize = 47;
 const UNREACHED_ROOM: usize = 3;
 
 /// What the claims of a run of `programs` generated programs show that none may: more
@@ -6850,6 +6858,12 @@ pub fn claims_summary(regenerated: usize, claims: &[(u64, AlwaysTraps)]) -> Stri
 /// as Tier 1 claims, or the claim is reported as a problem; then the function's body is
 /// generated again, under the same signature. Nothing else may refuse a generated program.
 pub fn checked(seed: u64) -> Checked {
+    checked_within(seed, MAX_FUNCTION_NODES)
+}
+
+/// [`checked`], with `most` the bound on a function's size in place of
+/// [`MAX_FUNCTION_NODES`], so that a test can see the bound applied.
+fn checked_within(seed: u64, most: usize) -> Checked {
     let mut attempts: Vec<u32> = Vec::new();
     let mut claims = Vec::new();
     let mut regenerated = 0;
@@ -6859,14 +6873,14 @@ pub fn checked(seed: u64) -> Checked {
         let program = generated(seed, &attempts);
         // Every attempt the generator writes is held to the bound of a function's size, those
         // Tier 1 refuses among them, whose claims the reference interpreter checks.
-        let (over, most) = too_large(&program, MAX_FUNCTION_NODES);
+        let (over, held) = too_large(&program, most);
         for p in over {
             if !problems.contains(&p) {
                 problems.push(p);
             }
         }
-        if most.0 > largest.0 {
-            largest = most;
+        if held.0 > largest.0 {
+            largest = held;
         }
         let tried = attempts.clone();
         let held = largest.clone();
@@ -8818,6 +8832,31 @@ mod tests {
         assert_eq!(
             literals_as_written(&written(start..start + 1, "u16"), &module),
             ["seed 7: `~` at byte 46 was written in u16, and no expression of the checked program spans it"]
+        );
+    }
+
+    /// `checked` holds every program it gives to the bound on a function's size: under a bound
+    /// one below the largest function of seed 0, that function is the problem, and under the
+    /// largest's own size, nothing is. Generator code is compiled for tests alone, so cargo-mutants
+    /// lists no mutant of it, and only a test that drives the gate sees it removed.
+    #[test]
+    fn test_checked_holds_every_program_to_the_bound_of_a_functions_size() {
+        let (size, name) = checked(0).largest;
+        assert!(size > 1, "{} holds {}", name, size);
+        let c = checked_within(0, size - 1);
+        let problem = format!(
+            "{} holds {} expressions and statements, above the {} a generated function may hold: its text multiplies",
+            name.replacen(" `", ": `", 1),
+            size,
+            size - 1
+        );
+        assert!(c.problems.contains(&problem), "{:?}", c.problems);
+        assert_eq!(c.largest, (size, name));
+        let c = checked_within(0, size);
+        assert!(
+            !c.problems.iter().any(|p| p.contains("its text multiplies")),
+            "{:?}",
+            c.problems
         );
     }
 
