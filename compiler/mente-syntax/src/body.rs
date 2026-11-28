@@ -4385,6 +4385,9 @@ _ == b"
                 name,
                 height
             );
+            // The parser itself stops there, at the operator, not the cut after it.
+            let at = stopped_at(shape(at + 1));
+            assert_eq!(at.as_deref(), Some("+"), "{} past the limit", name);
         }
     }
 
