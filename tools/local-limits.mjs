@@ -186,9 +186,8 @@ function fallbackWords(gates, installed) {
  * clears it. Where they name today's working-tree gates, it still refreshes a copy if one is
  * current, never finishing an install left half done, says loudly what is left to do, and returns
  * "fallback": the tools then keep today's gates (FALLBACK, until the round's second pull request).
- * `node` runs the entry: this node, or in a test one that cannot start.
  */
-export function refreshGates({ cwd = process.cwd(), say = (line) => console.error(line), node = process.execPath } = {}) {
+export function refreshGates({ cwd = process.cwd(), say = (line) => console.error(line) } = {}) {
   let gates;
   try {
     gates = gatesDir(cwd);
@@ -203,7 +202,7 @@ export function refreshGates({ cwd = process.cwd(), say = (line) => console.erro
   // The refresh entry ends with 0, or with 2 and the command that clears its refusal; anything
   // else, node's own error above, is an entry that cannot load, which the bootstrap rewrites.
   const refreshed = () => {
-    const r = spawnSync(node, [entry], { stdio: "inherit", env: gateEnv(), cwd, windowsHide: true });
+    const r = spawnSync(process.execPath, [entry], { stdio: "inherit", env: gateEnv(), cwd, windowsHide: true });
     if (r.error) say(MESSAGES.refreshDidNotStart(entry, r.error.message, gates));
     else if (r.status !== 0 && r.status !== 2) say(MESSAGES.refreshEndedWith(entry, r.status, gates));
     return !r.error && r.status === 0;

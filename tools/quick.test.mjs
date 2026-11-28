@@ -313,7 +313,8 @@ test("the refusals no run of quick reaches today each name their own entry: the 
     r.git("config", "core.hooksPath", r.hooks);
     const nowhere = path.join(r.dir, "no-node.exe");
     const entry = path.join(r.gates, "entry", "refresh.mjs");
-    const unstarted = direct(r, `m.refreshGates({ cwd: process.cwd(), say, node: ${JSON.stringify(nowhere)} })`);
+    // A node that cannot start: this one, its path made one that names nothing.
+    const unstarted = direct(r, `(process.execPath = ${JSON.stringify(nowhere)}, m.refreshGates({ cwd: process.cwd(), say }))`);
     assert.equal(unstarted.result, false);
     saysWhole(unstarted.said, MESSAGES.refreshDidNotStart(entry, `spawnSync ${nowhere} ENOENT`, r.gates), [`the refresh entry ${entry} did not start: spawnSync ${nowhere} ENOENT: an entry that cannot load`, `runs the bootstrap from the main checkout, ${path.resolve(r.work)}:`]);
   });
