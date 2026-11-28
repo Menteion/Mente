@@ -6894,6 +6894,10 @@ fn checked_with(seed: u64, generate: impl Fn(&[u32]) -> Program) -> Checked {
                 problems.push(wider(seed));
                 return refused(program, claims, problems);
             }
+            // The refusals set aside here may hold one the box did not cause, in the wide
+            // function itself, which generating it again drops: the function is counted among
+            // those generated again, which a bar holds (`beyond_the_bars`), so a drop is never
+            // silent.
             attempts.resize(program.functions.len(), 0);
             regenerated += wide.len();
             for k in wide {
@@ -6994,7 +6998,7 @@ fn past_the_relational_limit(
     let past = |k: usize| {
         let name = program.functions.get(k).map(|(name, _)| name.as_str());
         name.and_then(&variables)
-            .is_some_and(|n| n > RELATIONAL_LIMIT)
+            .is_some_and(|n| !mente_sema::octagon::relational(n))
     };
     program
         .relating
@@ -7837,6 +7841,30 @@ mod tests {
         }
     }
 
+    /// `Program::relating` holds exactly the functions of a refined program written to relate two
+    /// values ([`Gen::relates`]): each that recurses, each small one and each routed one, and no
+    /// other. Seed 17's `f0` recurses, `f1` is small, `f2` and `f3` are neither, and `r4` and
+    /// `r5` are routed; seed 101's `f1` recurses, and `r3` and `r4` are routed, `r3` not small;
+    /// a program of another mode holds none.
+    #[test]
+    fn test_relating_holds_each_kind_of_function_that_relates() {
+        let names = |seed: u64| -> Vec<String> {
+            program(seed)
+                .functions
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5"]);
+        assert_eq!(program(17).relating, [0, 1, 4, 5]);
+        assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4"]);
+        assert_eq!(program(101).relating, [1, 3, 4]);
+        for (seed, mode) in [(0, Mode::Plain), (1, Mode::Guarded)] {
+            let p = program(seed);
+            assert_eq!((p.mode, p.relating), (mode, Vec::new()));
+        }
+    }
+
     /// A function written to relate two values ([`Gen::relates`]) holds at most the variables
     /// Tier 1 relates, by the count Tier 1 gives it (`RELATIONAL_LIMIT`), or is generated again:
     /// where the program checks, and where Tier 1 refuses it, since past the limit Tier 1 cannot
@@ -7932,7 +7960,7 @@ mod tests {
         let c = checked(seed);
         assert_eq!(c.problems, Vec::<String>::new());
         assert!(c.attempts[k] > 0 && c.regenerated > 0);
-        assert!(variables(&c.program).is_some_and(|n| n <= RELATIONAL_LIMIT));
+        assert!(variables(&c.program).is_some_and(mente_sema::octagon::relational));
     }
 
     /// The `E0508`s of `program`, each with what the reference interpreter saw of it, and the
