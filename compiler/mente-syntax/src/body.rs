@@ -50,7 +50,7 @@ pub fn language_type(name: &str) -> bool {
 pub fn parse_function(src: &str, tokens: &[Token]) -> (FnSyntax, Vec<Diagnostic>) {
     let mut p = Parser::new(src, tokens);
     let syntax = p.function();
-    (syntax, p.errors.0)
+    (syntax, p.errors.into_vec())
 }
 
 /// `tree`, cut at [`NESTING_LIMIT`] levels (`Tree::cut`), the one way the parser hands out a
@@ -68,21 +68,35 @@ fn within_the_limit(mut tree: Tree, cut: bool, errors: &mut Reported) -> Tree {
     tree
 }
 
-/// What a parser reports. It never reads its reports back but for whether there are any, so no
-/// report costs more than one push, however many come before it: each report once scanned every
-/// earlier one for `E0127`, and a function of 20,000 such reports took seconds to parse, the
-/// class of issue 220. What the parser knows of its parse it holds as state of its own, such as
-/// whether it stopped at the limit ([`Parser::cut`]).
-#[derive(Debug, Default)]
-struct Reported(Vec<Diagnostic>);
+use reported::Reported;
 
-impl Reported {
-    fn push(&mut self, d: Diagnostic) {
-        self.0.push(d);
-    }
+/// What a parser reports, in a module of its own so that the parser cannot read the list.
+mod reported {
+    use crate::diagnostics::Diagnostic;
 
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    /// What a parser reports. It never reads its reports back but for whether there are any, so
+    /// no report costs more than one push, however many come before it: each report once scanned
+    /// every earlier one for `E0127`, and a function of 20,000 such reports took seconds to
+    /// parse, the class of issue 220. The list is private to this module, so a scan of it does
+    /// not compile in the parser; what the parser knows of its parse it holds as state of its
+    /// own, such as whether it stopped at the limit (`Parser::cut`). It gives the list up only
+    /// whole, when the parse is done.
+    #[derive(Debug, Default)]
+    pub(super) struct Reported(Vec<Diagnostic>);
+
+    impl Reported {
+        pub(super) fn push(&mut self, d: Diagnostic) {
+            self.0.push(d);
+        }
+
+        pub(super) fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+
+        /// The reports, once the parse is done.
+        pub(super) fn into_vec(self) -> Vec<Diagnostic> {
+            self.0
+        }
     }
 }
 
@@ -94,7 +108,7 @@ impl Reported {
 pub fn parse_struct(src: &str, tokens: &[Token]) -> (StructSyntax, Vec<Diagnostic>) {
     let mut p = Parser::new(src, tokens);
     let syntax = p.struct_decl();
-    (syntax, p.errors.0)
+    (syntax, p.errors.into_vec())
 }
 
 /// Parses one enum declaration from its tokens, `enum` to its closing `}`, which `src` holds at
@@ -105,7 +119,7 @@ pub fn parse_struct(src: &str, tokens: &[Token]) -> (StructSyntax, Vec<Diagnosti
 pub fn parse_enum(src: &str, tokens: &[Token]) -> (EnumSyntax, Vec<Diagnostic>) {
     let mut p = Parser::new(src, tokens);
     let syntax = p.enum_decl();
-    (syntax, p.errors.0)
+    (syntax, p.errors.into_vec())
 }
 
 /// How deep expressions, blocks and types may nest in a function: the parser and every phase
@@ -4417,7 +4431,7 @@ _ == b"
             }
             syntax.tree
         };
-        let codes = |errors: &Reported| errors.0.iter().map(|d| d.code).collect::<Vec<_>>();
+        let codes = |errors: Reported| errors.into_vec().iter().map(|d| d.code).collect::<Vec<_>>();
         for (levels, cut, reported) in [
             (NESTING_LIMIT + 1, false, vec!["E0127"]),
             (NESTING_LIMIT + 1, true, vec![]),
@@ -4425,7 +4439,7 @@ _ == b"
         ] {
             let mut errors = Reported::default();
             let tree = within_the_limit(built(levels), cut, &mut errors);
-            assert_eq!(codes(&errors), reported, "{} levels", levels);
+            assert_eq!(codes(errors), reported, "{} levels", levels);
             assert_eq!(height(&tree), NESTING_LIMIT, "{} levels", levels);
         }
         let mut errors = Reported::default();
