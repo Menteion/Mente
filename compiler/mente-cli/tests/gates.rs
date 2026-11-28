@@ -45,10 +45,14 @@ impl std::fmt::Display for Origin {
 /// The dependency policy of CLAUDE.md, applied to one crate of the workspace and its dependencies,
 /// each with where it comes from: a compiler crate depends only on the workspace's own crates;
 /// `mente-mir` depends on nothing; the reference interpreter never on `mente-mir` or
-/// `mente-codegen`; only `mente-codegen` may add Cranelift, and `gimli` and `object` for its object
-/// files and debug information (Norman, 2026-11-10), from crates.io; and nothing comes from
-/// anywhere else. Returns each dependency outside the policy.
+/// `mente-codegen`; the independent SMT encoding's crate `mente-smt` on what SMT_MAY_USE allows,
+/// `mente-syntax` alone, so that it shares no code with Tier 1; only `mente-codegen` may add Cranelift, and
+/// `gimli` and `object` for its object files and debug information (Norman, 2026-11-10), from
+/// crates.io; and nothing comes from anywhere else. Returns each dependency outside the policy.
 fn dependency_policy_violations(krate: &str, deps: &[(String, Origin)]) -> Vec<String> {
+    /// The workspace's crates `mente-smt` may depend on: an allow-list, so that a crate added to
+    /// the workspace is refused it until it is named here.
+    const SMT_MAY_USE: [&str; 1] = ["mente-syntax"];
     deps.iter()
         .filter(|(name, origin)| {
             let allowed = if name.starts_with("mente-") {
@@ -56,6 +60,7 @@ fn dependency_policy_violations(krate: &str, deps: &[(String, Origin)]) -> Vec<S
                     && krate != "mente-mir"
                     && !(krate == "mente-interp"
                         && matches!(name.as_str(), "mente-mir" | "mente-codegen"))
+                    && !(krate == "mente-smt" && !SMT_MAY_USE.contains(&name.as_str()))
             } else {
                 (name.starts_with("cranelift") || matches!(name.as_str(), "gimli" | "object"))
                     && krate == "mente-codegen"
@@ -256,6 +261,13 @@ fn test_crates_depend_only_on_allowed_crates() {
             &["mente-sema", "mente-mir", "mente-codegen"],
         ),
         package("mente-mir", "0.1.0", false, &["mente-ast 0.1.0"]),
+        package(
+            "mente-smt",
+            "0.1.0",
+            false,
+            &["mente-syntax", "mente-sema", "mente-interp"],
+        ),
+        package("mente-syntax", "0.1.0", false, &[]),
         package("mente-cli", "0.1.0", false, &["mente-ast 0.1.1"]),
         package("mente-ast", "0.1.1", true, &[]),
         package("cranelift-codegen", "0.137.1", true, &[]),
@@ -275,6 +287,8 @@ fn test_crates_depend_only_on_allowed_crates() {
         "mente-codegen",
         "mente-interp",
         "mente-mir",
+        "mente-smt",
+        "mente-syntax",
         "mente-cli",
     ]
     .map(String::from)
@@ -312,6 +326,31 @@ fn test_crates_depend_only_on_allowed_crates() {
         refused("mente-mir"),
         ["mente-mir: mente-ast, from the workspace"]
     );
+    // The independent SMT encoding reads the syntax tree alone: neither Tier 1 nor the checker,
+    // whose facts it would then share, nor any other crate of the workspace.
+    assert_eq!(
+        refused("mente-smt"),
+        [
+            "mente-smt: mente-sema, from the workspace",
+            "mente-smt: mente-interp, from the workspace"
+        ]
+    );
+    // mente-smt's rule is an allow-list: each crate of the workspace as the root manifest names it
+    // is refused it, but for mente-syntax, written out here.
+    let real = members_here(&root);
+    assert!(
+        real.contains("mente-syntax") && real.contains("mente-smt"),
+        "{real:?}"
+    );
+    for member in &real {
+        let found =
+            dependency_policy_violations("mente-smt", &[(member.clone(), Origin::Workspace)]);
+        if member == "mente-syntax" {
+            assert!(found.is_empty(), "{found:?}");
+        } else {
+            assert_eq!(found, [format!("mente-smt: {member}, from the workspace")]);
+        }
+    }
     // A crate named as one of the workspace's but taken from outside it is refused.
     assert_eq!(
         refused("mente-cli"),
