@@ -40,6 +40,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 pub mod eval;
+mod exec;
 pub mod num;
 pub mod term;
 
@@ -51,6 +52,7 @@ use std::fmt::Write;
 use mente_syntax::tree::FnSyntax;
 use mente_syntax::Span;
 
+pub use exec::{encode, encode_within, TERMS};
 use num::Big;
 use term::{Terms, T};
 
