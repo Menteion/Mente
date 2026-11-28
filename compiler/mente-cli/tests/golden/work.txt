@@ -157,6 +157,7 @@ core-calculus/one_type_needed_over_integers_no_type_holds.mn 634 0 - -
 core-calculus/operand_read_before_a_later_operand_changes_it.mn 15862 8 - -
 core-calculus/operand_that_leaves.mn 18957 11 107 19
 core-calculus/operands_beyond_128_bits.mn 0 0 - -
+core-calculus/operation_in_a_routed_ensures.mn 6112 4 - -
 core-calculus/operation_that_always_traps.mn 15008 8 - -
 core-calculus/or_operand_that_passes_mut_inside_an_and.mn 6812 8 - -
 core-calculus/pattern_binding_assigned.mn 0 0 - -
@@ -277,8 +278,8 @@ ghost-contracts-and-totality/loop_condition_that_assigns_what_a_conjunct_read.mn
 ghost-contracts-and-totality/loop_condition_that_resets_its_measure.mn 0 0 - -
 ghost-contracts-and-totality/loop_facts_from_its_text.mn 42514 10 73 246
 ghost-contracts-and-totality/loop_met_again_breaks_from_an_inner_condition.mn 266897 8 150 28
-ghost-contracts-and-totality/routed_clauses_called_inside.mn 26890 13 212 8
-ghost-contracts-and-totality/routed_clauses_holding_blocks.mn 44255 15 181 1563  # interp: two loops of as many rounds as their u8 argument, up to 255
+ghost-contracts-and-totality/routed_clauses_called_inside.mn 28632 13 212 8
+ghost-contracts-and-totality/routed_clauses_holding_blocks.mn 46943 15 181 1563  # interp: two loops of as many rounds as their u8 argument, up to 255
 ghost-contracts-and-totality/stale_fact_in_a_guard.mn 475935 39 440 65
 ghost-contracts-and-totality/total_while_without_decreases.mn 4199 1 - -
 ghost-contracts-and-totality/total_with_decreases_in_the_signature.mn 7574 1 16 1000004  # interp: a countdown from its argument's extreme runs to the interpreter's step limit

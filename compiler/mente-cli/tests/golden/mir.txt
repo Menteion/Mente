@@ -25250,6 +25250,7 @@ t0: stack-overflow @32:4 ["the call stack ran out"]
 t1: unreachable @32:4 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/core-calculus/operands_beyond_128_bits.mn == (exit 2)
+== conformance/core-calculus/operation_in_a_routed_ensures.mn == (exit 2)
 == conformance/core-calculus/operation_that_always_traps.mn == (exit 2)
 == conformance/core-calculus/or_operand_that_passes_mut_inside_an_and.mn == (exit 2)
 == conformance/core-calculus/pattern_binding_assigned.mn == (exit 2)

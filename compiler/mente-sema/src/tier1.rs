@@ -4120,6 +4120,14 @@ impl<'a> Fx<'a> {
         }
     }
 
+    /// Whether an `E0508` is already reported at `span`: a routed `ensures`, walked at each return
+    /// ([`Self::ensures`]), reaches its operations once for each, and one refusal is told once.
+    fn refused_at(&self, span: Span) -> bool {
+        self.report.diagnostics.iter().any(|d| {
+            d.code == "E0508" && (d.primary.start, d.primary.end) == (span.start, span.end)
+        })
+    }
+
     /// `E0508`: a narrowing Tier 1 proves always traps where it is reached
     /// ([`strict-defaults`]).
     ///
@@ -4131,6 +4139,9 @@ impl<'a> Fx<'a> {
         span: Span,
         what: &str,
     ) {
+        if self.refused_at(span) {
+            return;
+        }
         let message = format!(
             "Tier 1 proves {} is {} here, outside `{}` ({}), so this narrowing always traps",
             what,
@@ -4158,6 +4169,9 @@ impl<'a> Fx<'a> {
     ///
     /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
     fn operation_traps(&mut self, trap: Trap) {
+        if self.refused_at(trap.operand) {
+            return;
+        }
         let text = self
             .src
             .get(trap.operand.start..trap.operand.end)
@@ -4166,10 +4180,18 @@ impl<'a> Fx<'a> {
             "Tier 1 proves `{}` is {} here, {}, so this {} always traps",
             text, trap.claim, trap.rule, trap.op
         );
+        // A compound assignment's operation is its right side alone, which the suggestion writes
+        // `unreachable` in place of.
+        let place = if (trap.whole.start, trap.whole.end) == (trap.operand.start, trap.operand.end)
+        {
+            format!("in place of `{}`", text)
+        } else {
+            format!("in the {}'s place", trap.op)
+        };
         let fix = Fix {
             message: format!(
-                "where the trap is meant, write `unreachable` in the {}'s place; otherwise change `{}`",
-                trap.op, text
+                "where the trap is meant, write `unreachable` {}; otherwise change `{}`",
+                place, text
             ),
             applicability: Applicability::Suggestion,
             edits: vec![Edit {
@@ -4539,11 +4561,15 @@ impl<'a> Fx<'a> {
             self.operation_traps(Trap {
                 operand: span,
                 claim,
-                rule: format!(
-                    "outside the indexes of an array of {} (0 to {})",
-                    len,
-                    n - 1
-                ),
+                rule: if len == 0 {
+                    "where an array of 0 holds no index".to_string()
+                } else {
+                    format!(
+                        "outside the indexes of an array of {} (0 to {})",
+                        len,
+                        n - 1
+                    )
+                },
                 op: "index",
                 whole,
                 reason: "indexes past its array",
@@ -4552,7 +4578,15 @@ impl<'a> Fx<'a> {
         }
     }
 
-    /// The function's `ensures`, at a return of `v` or at the end of its body.
+    /// The function's `ensures`, at a return of `v` or at the end of its body. Each in the Tier-1
+    /// fragment is proven here or reported (`E0505`). Each routed one, checked at run time by
+    /// `@checked` or trusted by `@prove`, is evaluated at this return by a run all the same, so it
+    /// is walked here as every other expression a run evaluates is: what each of its operations
+    /// needs is recorded, and one Tier 1 proves always traps is refused (`E0508`,
+    /// [`typed-operations-that-always-trap`]). It is assumed nowhere: a fact it states is no fact
+    /// of Tier 1's.
+    ///
+    /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
     fn ensures(
         &mut self,
         st: &Octagon,
@@ -4589,7 +4623,16 @@ impl<'a> Fx<'a> {
         let name = self.syntax.name.clone();
         let syntax = self.syntax;
         for c in &syntax.contracts {
+            if c.kind != ContractKind::Ensures {
+                continue;
+            }
             if !self.proves_at_returns(c) {
+                // The oracle makes no claim inside it (`Self::unwalked`), so nothing of it is
+                // written for the oracle either.
+                let states = self.states.take();
+                let mut s = out.copy(self.steps);
+                self.cond(&mut s, c.expr);
+                self.states = states;
                 continue;
             }
             let mut s = out.copy(self.steps);
@@ -4658,15 +4701,16 @@ impl<'a> Fx<'a> {
 
     // -- the containment oracle's records ([`states`]) ----------------------------------------
 
-    /// Whether `c` is an `ensures` Tier 1 proves, and so walks, at each return: one in the Tier-1
-    /// fragment. One outside it is routed, checked at run time by `@checked` or trusted by
-    /// `@prove`, and walked nowhere.
+    /// Whether `c` is an `ensures` Tier 1 proves at each return: one in the Tier-1 fragment. One
+    /// outside it is routed, checked at run time by `@checked` or trusted by `@prove`, and walked at
+    /// each return only for what its operations need ([`Self::ensures`]).
     fn proves_at_returns(&self, c: &mente_syntax::tree::Contract) -> bool {
         c.kind == ContractKind::Ensures && self.outside(c.expr).is_none()
     }
 
-    /// The clauses the walk never enters, though a run evaluates them: each routed `ensures`
-    /// ([`Self::proves_at_returns`]). The oracle makes no claim inside them.
+    /// The clauses the oracle makes no claim inside: each routed `ensures`
+    /// ([`Self::proves_at_returns`]), which the walk enters at each return only for what its
+    /// operations need, and so in the state of each return apart.
     fn unwalked(&self) -> Vec<ExprId> {
         self.syntax
             .contracts
@@ -5952,6 +5996,14 @@ impl<'a> Fx<'a> {
                     BinaryOp::Add => add_vals(st, &l, &r),
                     BinaryOp::Sub => add_vals(st, &l, &negate(&r)),
                     BinaryOp::Mul => mul_vals(st, &l, &r),
+                    // A divisor the call makes 0 gives a quotient and a remainder of no value
+                    // (`bounds::div`), and the clause that holds them nothing the caller may go
+                    // on with: a run evaluates a routed `ensures` at each return of the callee
+                    // (`Fx::ensures`), so the call traps there on every run with these
+                    // arguments, and nothing after it is reached. It is no refusal of the call:
+                    // the division stands in the callee, refused at its definition only where
+                    // it traps whatever the arguments, as a routed `requires` false at a call
+                    // traps it unrefused.
                     BinaryOp::Div => div_vals(st, &l, &r),
                     BinaryOp::Rem => {
                         let (lo, hi) = rem_interval(st, &l, &r);
@@ -11156,11 +11208,13 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
     /// An operation Tier 1 proves traps wherever it is reached is an error (`E0508`), as a
     /// narrowing that always traps is ([`typed-operations-that-always-trap`]): a division or a
     /// remainder by a divisor that is 0, a shift by an amount outside its operand's width, and an
-    /// index outside its array, an assigned place's too. The message names the operand and the
-    /// rule, and the suggestion writes `unreachable` in the operation's place, after which the
-    /// module checks. Nothing after it is reached, so nothing more is reported there. The check
-    /// itself is never proven, so it stays in MIR wherever a module holds it unrefused. An
-    /// operation that may succeed on some path is a run-time check, as before.
+    /// index outside its array, an assigned place's too, and one in a routed `ensures`, which a
+    /// run evaluates at every return. The message names the operand and the rule, and the
+    /// suggestion writes `unreachable` in the operation's place, after which the module checks.
+    /// Nothing after it is reached, so nothing more is reported there, though what follows reads
+    /// nothing of its value. The check itself is never proven, so it stays in MIR wherever a module
+    /// holds it unrefused. An operation that may succeed on some path is a run-time check, as
+    /// before, and one no path reaches, evaluated where Tier 1 knows no value, is no error.
     ///
     /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
     #[test]
@@ -11204,6 +11258,51 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
                 "pub fn f(x: u8) -> u8[0..=3] {\n  val q: u8 = x / 0\n  q + 200\n}",
                 "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
             ),
+            // Nor is what follows, though it reads nothing of the refused operation's value: an
+            // element has a value of its own, and `x` is no value of the result's.
+            (
+                "pub fn f(xs: [4]u8, x: u8) -> u8[0..=3] {\n  val q: u8 = xs[4]\n  x + q - q\n}",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            (
+                "pub fn f(x: u8, y: u8) -> u8[0..=3] {\n  _ = y / 0\n  x\n}",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            (
+                "pub fn f(x: u8, y: u8) -> u8[0..=3] {\n  _ = y << 9\n  x\n}",
+                "Tier 1 proves `9` is at least 9 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
+            ),
+            // An array of 0 holds no index.
+            (
+                "pub fn f(xs: [0]u8, i: usize) -> u8 = xs[i]",
+                "Tier 1 proves `i` is at least 0 here, where an array of 0 holds no index, so this index always traps",
+            ),
+            // A compound assignment's operation, whose right side the suggestion replaces.
+            (
+                "pub fn f(v: u8) -> u8 {
+  var w: u8 = v
+  w /= 0
+  w
+}",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            // A routed `ensures`, checked at run time or trusted, is evaluated at every return.
+            (
+                "@checked\npub fn f(a: u8, xs: [4]u8) -> u8\n  ensures result < xs[4]\n= a",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            (
+                "@prove\npub fn f(a: u8, b: u8[0..=0]) -> u8\n  ensures a % b < 3\n= a",
+                "Tier 1 proves `b` is 0 here, which no divisor may be, so this remainder always traps",
+            ),
+            (
+                "@checked\npub fn f(a: u8) -> u8\n  ensures (a << 9) > 0\n= a",
+                "Tier 1 proves `9` is at least 9 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
+            ),
+            (
+                "@checked\npub fn f(a: u8) -> u8\n  ensures a / 0 <= 255\n{\n  if a > 3 {\n    return 0\n  }\n  a\n}",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
         ] {
             assert_eq!(messages(src), [message], "{}", src);
             let d = diagnostics(src);
@@ -11214,6 +11313,21 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         assert_eq!(
             fixed("pub fn f(x: u8) -> u8 = x / 0"),
             module("pub fn f(x: u8) -> u8 = unreachable(\"divides by 0\")")
+        );
+        let fixes = |src: &str| diagnostics(src)[0].fixes[0].message.clone();
+        assert_eq!(
+            fixes("pub fn f(x: u8) -> u8 = x / 0"),
+            "where the trap is meant, write `unreachable` in the division's place; otherwise change `0`"
+        );
+        assert_eq!(
+            fixes(
+                "pub fn f(v: u8) -> u8 {
+  var w: u8 = v
+  w /= 0
+  w
+}"
+            ),
+            "where the trap is meant, write `unreachable` in place of `0`; otherwise change `0`"
         );
         // The divisor's check, recorded where the division runs, is never proven.
         assert_eq!(
@@ -11227,8 +11341,51 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             "pub fn f(x: u8, k: u8) -> u8 = x << k",
             "pub fn f(xs: [4]u8, i: usize) -> u8 = xs[i]",
             "pub fn f(x: u8) -> u8 {\n  if false {\n    return x / 0\n  }\n  x\n}",
+            // Evaluated where Tier 1 knows no value, the right of an `and` whose left side
+            // cannot hold: each operation is reached by no run.
+            "pub fn f(x: u8) -> bool = x > 3 and x < 2 and x / 0 > 1",
+            "pub fn f(x: u8, c: u8[0..=0]) -> bool = x > 3 and x < 2 and x % c > 1",
+            "pub fn f(x: u8, y: u8) -> bool = x > 3 and x < 2 and (y << 9) > 1",
+            "pub fn f(x: u8, xs: [4]u8) -> bool = x > 3 and x < 2 and xs[9] > 1",
+            // A routed `ensures` whose operation may succeed.
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures b == 0 or a / b <= 255\n= a",
         ] {
             assert!(!codes(src).contains(&"E0508"), "{}", src);
+        }
+    }
+
+    /// A call whose callee's routed `ensures` divides by an argument the call makes 0 traps at
+    /// that clause on every run, so nothing after the call is reached: the narrowing of its result
+    /// is reached by no run. It is no refusal of the call, since the division stands in the
+    /// callee, which traps there only for these arguments.
+    #[test]
+    fn test_a_call_whose_callee_clause_divides_by_zero_reaches_nothing_after_it() {
+        let callee = "@checked
+pub fn g(a: u8, b: u8) -> u8
+  ensures a / b <= 255
+= a
+";
+        let program = |arg: u8| {
+            format!(
+                "{}pub fn f(x: u8) -> u8 {{
+  val r: u8 = g(x, {})
+  r + 255
+}}",
+                callee, arg
+            )
+        };
+        // The last narrowing of the module, `r + 255` into `f`'s result.
+        let narrowing = |src: &str| -> Option<bool> {
+            obligations(src)
+                .into_iter()
+                .filter(|(kind, _, _)| *kind == ObligationKind::Range)
+                .map(|(_, _, proven)| proven)
+                .next_back()
+        };
+        assert_eq!(narrowing(&program(0)), Some(true));
+        assert_eq!(narrowing(&program(1)), Some(false));
+        for arg in [0, 1] {
+            assert!(!codes(&program(arg)).contains(&"E0508"), "{}", arg);
         }
     }
 

@@ -118,8 +118,9 @@ pub fn mul(inf: i128, a: Itv, b: Itv) -> Itv {
 
 /// `x / y`, rounded toward zero, for `x` in `a` and `y` in `b`. A divisor that is zero traps, so
 /// where the division runs `y` is not zero: a range that only touches zero ends at 1 or at -1
-/// there, and the quotient keeps the sign that range gives it. A divisor of either sign, or one
-/// that is always zero, tells of the quotient only that it is no larger than the dividend.
+/// there, and the quotient keeps the sign that range gives it. A divisor of either sign tells of
+/// the quotient only that it is no larger than the dividend, and one that is zero alone gives it
+/// no value ([`NONE`]): the division then traps wherever it runs.
 pub fn div(inf: i128, a: Itv, b: Itv) -> Itv {
     let (a, b) = (held(inf, a), held(inf, b));
     // A divisor of no value, after an operation that always traps, gives a quotient of none, and

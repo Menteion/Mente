@@ -1160,8 +1160,9 @@ struct Binding {
     range: Option<R>,
     /// What a run can know of an integer's value where generation stands, as Tier 1 follows
     /// it: its initializer's range, an assignment's, and what a `guard` or a loop leaves of
-    /// it. None for no more than its type and refinement say. Only what a narrowing may take
-    /// reads it ([`Gen::fact`]): nothing that must be proven rests on it.
+    /// it. None for no more than its type and refinement say. Only what a narrowing may take and
+    /// whether a condition holds read it ([`Gen::fact`], [`Gen::truth`]): nothing that must be
+    /// proven rests on it.
     known: Option<R>,
     /// The refinement of its elements, with literal bounds, when a pattern binds it to a field
     /// that is an array of refined integers: a `match` on one of its elements covers that
@@ -3697,10 +3698,6 @@ impl Gen {
             .unwrap_or(base)
     }
 
-    /// What a run can know of the integer `e` gives, as Tier 1 follows it: a literal's value, a
-    /// name's range where it stands, the sums, differences, products and negations of those,
-    /// one shifted left by a literal, and a quotient of two that are never negative. None for
-    /// anything else, of which the generator knows its static range alone.
     /// What the generator knows the condition `e` gives where it runs, from its literals and the
     /// ranges it knows ([`Gen::fact`]): true or false where it holds either way, none otherwise.
     fn truth(&self, e: &E) -> Option<bool> {
@@ -3725,6 +3722,10 @@ impl Gen {
         }
     }
 
+    /// What a run can know of the integer `e` gives, as Tier 1 follows it: a literal's value, a
+    /// name's range where it stands, the sums, differences, products and negations of those,
+    /// one shifted left by a literal, and a quotient of two that are never negative. None for
+    /// anything else, of which the generator knows its static range alone.
     fn fact(&self, e: &E) -> Option<R> {
         match e {
             E::Lit(text) => literal_value(text).map(R::point),
@@ -7341,7 +7342,7 @@ fn checked_with(seed: u64, most: usize, generate: impl Fn(&[u32]) -> Program) ->
         }
         if round == MAX_ROUNDS {
             problems.push(format!(
-                "seed {}: a narrowing still always traps after {} rounds of generating its function again",
+                "seed {}: a narrowing or an operation still always traps after {} rounds of generating its function again",
                 seed, MAX_ROUNDS
             ));
             return refused(program, claims, problems);
@@ -7567,9 +7568,26 @@ impl Claim {
         }
     }
 
-    /// Whether the value nearest to contradicting the claim is the greatest a run gives.
-    fn upper(&self) -> bool {
-        self.side != Side::AtLeast
+    /// How far `x` lies past the claim, toward contradicting it: above its bound for one of an
+    /// upper bound, below it for one of a lower bound, and away from it on either side for one of
+    /// a value alone, which a value contradicts on both, a divisor of 0 by a negative divisor as
+    /// by a positive one.
+    fn toward(&self, x: Int) -> Int {
+        // `a - b`, held at the greatest magnitude past which no value lies.
+        let past = |a: Int, b: Int| {
+            let most = Int::from_u128(u128::MAX);
+            a.checked_sub(b).unwrap_or(if a > b {
+                most
+            } else {
+                Int::ZERO.checked_sub(most).unwrap_or(most)
+            })
+        };
+        let bound = Int::from_i128(self.bound);
+        match self.side {
+            Side::AtMost => past(x, bound),
+            Side::AtLeast => past(bound, x),
+            Side::Is => Int::from_u128(past(x, bound).magnitude()),
+        }
     }
 
     /// Whether the value counts as soon as it is given: an operation's operand, which the
@@ -7636,21 +7654,17 @@ struct Probe {
 
 impl Probe {
     /// The value nearest to contradicting the claim: the greatest where the claim is of an
-    /// upper bound, the least where it is of a lower one.
+    /// upper bound, the least where it is of a lower one, and the farthest from it on either side
+    /// where it is of a value alone (`Claim::toward`).
     fn nearest(&self, claim: &Claim) -> Option<Int> {
-        if claim.upper() {
-            self.values.iter().copied().max()
-        } else {
-            self.values.iter().copied().min()
-        }
+        self.values.iter().copied().max_by_key(|&x| claim.toward(x))
     }
 
     /// Whether this run serves the check at least as well as `o`: it reached the value where
     /// `o` did not, or took one nearer the bound, or came as far toward it.
     fn serves(&self, o: &Probe, claim: &Claim) -> bool {
         match (self.nearest(claim), o.nearest(claim)) {
-            (Some(x), Some(y)) if claim.upper() => x > y,
-            (Some(x), Some(y)) => x < y,
+            (Some(x), Some(y)) => claim.toward(x) > claim.toward(y),
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (None, None) => self.progress >= o.progress,
@@ -9246,6 +9260,46 @@ mod tests {
             problems[0].ends_with("1 is not 0, so the operation does not trap"),
             "{}",
             problems[0]
+        );
+    }
+
+    /// The search for a value that contradicts a claim steers toward the value farthest past it:
+    /// the greatest for a claim of an upper bound, the least for one of a lower bound, and the
+    /// farthest on either side for one of a value alone, so a false claim that a divisor is 0
+    /// is sought among negative divisors as among positive ones.
+    #[test]
+    fn test_a_claim_is_searched_on_the_side_it_may_fail() {
+        let probe = |values: &[i128]| Probe {
+            values: values.iter().map(|&x| Int::from_i128(x)).collect(),
+            progress: 0,
+            end: String::new(),
+        };
+        let claim = |side: Side, bound: i128| Claim {
+            side,
+            bound,
+            needs: Needs::NonZero,
+            seen: true,
+        };
+        let zero = claim(Side::Is, 0);
+        assert_eq!(probe(&[3, -7, 5]).nearest(&zero), Some(Int::from_i128(-7)));
+        assert!(probe(&[-7]).serves(&probe(&[3]), &zero));
+        assert!(!probe(&[3]).serves(&probe(&[-7]), &zero));
+        let below = claim(Side::AtMost, -1);
+        assert_eq!(probe(&[3, -7]).nearest(&below), Some(Int::from_i128(3)));
+        let above = claim(Side::AtLeast, 256);
+        assert_eq!(
+            probe(&[300, 270]).nearest(&above),
+            Some(Int::from_i128(270))
+        );
+        // Past the greatest magnitude a value holds, it is held there, still the farthest.
+        let huge = Int::from_u128(u128::MAX);
+        assert_eq!(
+            Probe {
+                values: vec![huge, Int::from_i128(5)],
+                ..probe(&[])
+            }
+            .nearest(&claim(Side::AtMost, -10)),
+            Some(huge)
         );
     }
 

@@ -1613,6 +1613,46 @@ mod tests {
         }
     }
 
+    /// Each floor of a run-time trap is the figure its derivation names, a quarter below the share
+    /// of programs measured on runners that reach it, rounded down, under the name the reference
+    /// interpreter gives the trap: a floor moved off its derivation, or a kind misspelled so that
+    /// no run counts it, fails here.
+    #[test]
+    fn test_each_floor_of_a_trap_is_its_derivation() {
+        use mente_interp::{Int, TrapKind};
+        let quarter_below = |programs: u64, of: u64| programs * 100 * 3 / (of * 4);
+        assert_eq!(
+            TRAP_FLOORS,
+            [
+                ("division-by-zero", quarter_below(1_875, 16_000)),
+                ("shift-amount", quarter_below(688, 16_000)),
+                ("index-out-of-bounds", quarter_below(947, 16_000)),
+            ]
+        );
+        assert_eq!(
+            TRAP_FLOORS,
+            [
+                ("division-by-zero", 8),
+                ("shift-amount", 3),
+                ("index-out-of-bounds", 4)
+            ]
+        );
+        let named = [
+            TrapKind::DivisionByZero,
+            TrapKind::ShiftAmount {
+                amount: Int::ZERO,
+                width: 8,
+            },
+            TrapKind::IndexOutOfBounds {
+                index: Int::ZERO,
+                len: 0,
+            },
+        ];
+        for ((kind, _), trap) in TRAP_FLOORS.iter().zip(&named) {
+            assert_eq!(*kind, trap.name());
+        }
+    }
+
     /// A run of generated programs reaches each run-time trap of an operation at least at its
     /// floor (`TRAP_FLOORS`), less the few any run may lack: one program fewer reaching a trap
     /// is a problem that names it, however many calls trap, and a run of few programs needs no
