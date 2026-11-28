@@ -1,17 +1,20 @@
 //! An evaluator of the queries this crate writes, under values given for their inputs, as
-//! SMT-LIB defines their operations: the tests check a query against the reference interpreter
-//! with it, input by input, without a solver, and `mn smt --confirm` checks that a solver's model
-//! satisfies the query it answered before it runs the model.
+//! SMT-LIB defines their operations, so that a query can be checked input by input without a
+//! solver.
 //!
-//! It reads the text of a query, not the table that wrote it, so a slip in the writing shows: its
+//! It reads the text of a query, so a slip in the writing of its structure shows: its
 //! `declare-const`s, its `define-fun`s of no parameter, each read once in order, and its
-//! `assert`s. It knows the operations [`crate::term`] writes and no others. A divisor of zero,
+//! `assert`s. It knows the operations [`crate::term`] writes and no others, and reads each one's
+//! name through the one table that names it ([`Op::name`], [`Bits::name`]), which the terms write
+//! by too, so the two cannot name an operation apart; a test of [`crate::term`] holds every name to
+//! SMT-LIB's spelling, written out. A divisor of zero,
 //! which SMT-LIB leaves to the model, gives 0 here: the encoding reads a quotient only on paths
 //! where its divisor is not zero.
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::num::Big;
+use crate::term::{Bits, Op, BV2NAT, INT2BV};
 
 /// A value of a query's term.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +176,7 @@ fn normal(v: Value) -> Value {
 fn int2bv_width(s: &Sexp) -> Option<u32> {
     match s {
         Sexp::List(parts) => match parts.as_slice() {
-            [Sexp::Atom(u), Sexp::Atom(f), Sexp::Atom(n)] if u == "_" && f == "int2bv" => {
+            [Sexp::Atom(u), Sexp::Atom(f), Sexp::Atom(n)] if u == "_" && f == INT2BV => {
                 n.parse().ok()
             }
             _ => None,
@@ -242,15 +245,16 @@ fn bv2nat(s: &Sexp, env: &HashMap<String, Value>) -> Result<Value, String> {
             _ => Err("a binary bit operation without two operands".to_string()),
         }
     };
-    let out = match op {
-        "bvand" => pick(|x, y| x & y)?,
-        "bvor" => pick(|x, y| x | y)?,
-        "bvxor" => pick(|x, y| x ^ y)?,
-        "bvnot" => match bits.as_slice() {
+    let named =
+        Bits::named(op).ok_or_else(|| format!("an unknown bit-vector operation `{}`", op))?;
+    let out = match named {
+        Bits::And => pick(|x, y| x & y)?,
+        Bits::Or => pick(|x, y| x | y)?,
+        Bits::Xor => pick(|x, y| x ^ y)?,
+        Bits::Not => match bits.as_slice() {
             [a] => a.iter().map(|&x| !x).collect(),
             _ => return Err("bvnot without one operand".to_string()),
         },
-        other => return Err(format!("an unknown bit-vector operation `{}`", other)),
     };
     Ok(Value::Int(from_bits(&out)))
 }
@@ -287,16 +291,17 @@ pub fn eval(s: &Sexp, env: &HashMap<String, Value>) -> Result<Value, String> {
     let Sexp::Atom(op) = head else {
         return Err("a term with no operator".to_string());
     };
-    if op == "bv2nat" {
+    if op == BV2NAT {
         return bv2nat(args.first().ok_or("bv2nat of nothing")?, env);
     }
-    let vals: Vec<Value> = match op.as_str() {
-        // `ite` reads the branch it takes alone; `and` and `or` read every operand, below.
-        "ite" | "and" | "or" => Vec::new(),
-        _ => args
-            .iter()
+    let named = Op::named(op);
+    // `ite` reads the branch it takes alone; `and` and `or` read every operand, below.
+    let vals: Vec<Value> = if matches!(named, Some(Op::Ite | Op::And | Op::Or)) {
+        Vec::new()
+    } else {
+        args.iter()
             .map(|a| eval(a, env))
-            .collect::<Result<_, _>>()?,
+            .collect::<Result<_, _>>()?
     };
     let two_ints = |vals: Vec<Value>| -> Result<(Big, Big), String> {
         let mut it = vals.into_iter();
@@ -305,64 +310,67 @@ pub fn eval(s: &Sexp, env: &HashMap<String, Value>) -> Result<Value, String> {
             _ => Err(format!("`{}` takes two operands", op)),
         }
     };
-    Ok(match op.as_str() {
-        "+" => Value::Int(
+    let Some(named) = named else {
+        return Err(format!("an unknown operation `{}`", op));
+    };
+    Ok(match named {
+        Op::Add => Value::Int(
             vals.into_iter()
                 .try_fold(Big::zero(), |acc, v| int(v).map(|x| acc.add(&x)))?,
         ),
-        "-" => match vals.len() {
+        Op::Sub => match vals.len() {
             1 => Value::Int(int(vals.into_iter().next().ok_or("")?)?.neg()),
             _ => {
                 let (a, b) = two_ints(vals)?;
                 Value::Int(a.sub(&b))
             }
         },
-        "*" => {
+        Op::Mul => {
             let (a, b) = two_ints(vals)?;
             Value::Int(a.mul(&b))
         }
-        "div" => {
+        Op::Div => {
             let (a, b) = two_ints(vals)?;
             Value::Int(a.div_mod(&b).map_or(Big::zero(), |(q, _)| q))
         }
-        "mod" => {
+        Op::Mod => {
             let (a, b) = two_ints(vals)?;
             Value::Int(a.div_mod(&b).map_or(Big::zero(), |(_, r)| r))
         }
-        "<=" => {
+        Op::Le => {
             let (a, b) = two_ints(vals)?;
             Value::Bool(a <= b)
         }
-        "<" => {
+        Op::Lt => {
             let (a, b) = two_ints(vals)?;
             Value::Bool(a < b)
         }
-        "=" => {
+        Op::Eq => {
             let mut it = vals.into_iter().map(normal);
             match (it.next(), it.next(), it.next()) {
                 (Some(a), Some(b), None) => Value::Bool(a == b),
                 _ => return Err("`=` takes two operands".to_string()),
             }
         }
-        "not" => match vals.as_slice() {
+        Op::Not => match vals.as_slice() {
             [Value::Bool(b)] => Value::Bool(!*b),
             _ => return Err("`not` takes one boolean".to_string()),
         },
-        "and" => {
+        Op::And => {
             let mut all = true;
             for a in args {
                 all &= boolean(eval(a, env)?)?;
             }
             Value::Bool(all)
         }
-        "or" => {
+        Op::Or => {
             let mut any = false;
             for a in args {
                 any |= boolean(eval(a, env)?)?;
             }
             Value::Bool(any)
         }
-        "ite" => {
+        Op::Ite => {
             let [c, a, b] = args else {
                 return Err("`ite` takes three operands".to_string());
             };
@@ -372,14 +380,14 @@ pub fn eval(s: &Sexp, env: &HashMap<String, Value>) -> Result<Value, String> {
                 eval(b, env)?
             }
         }
-        "select" => {
+        Op::Select => {
             let mut it = vals.into_iter();
             match (it.next(), it.next()) {
                 (Some(a), Some(i)) => element(a, &int(i)?)?,
                 _ => return Err("`select` takes two operands".to_string()),
             }
         }
-        "store" => {
+        Op::Store => {
             let mut it = vals.into_iter();
             match (it.next(), it.next(), it.next()) {
                 (Some(Value::Array(default, mut items)), Some(i), Some(v)) => {
@@ -389,7 +397,8 @@ pub fn eval(s: &Sexp, env: &HashMap<String, Value>) -> Result<Value, String> {
                 _ => return Err("`store` takes an array, an index and a value".to_string()),
             }
         }
-        other => return Err(format!("an unknown operation `{}`", other)),
+        // `Op::named` names no bit operation: one is read under `bv2nat`, above.
+        Op::Bits(..) => return Err(format!("`{}` read outside `bv2nat`", op)),
     })
 }
 
@@ -561,5 +570,220 @@ mod tests {
                 q
             );
         }
+    }
+
+    /// The comparisons, `div` and `mod` read every pair of signs as SMT-LIB defines them, at zero
+    /// and at the limits of `i128`: Rust's own arithmetic on `i128` is the oracle, Euclid's for
+    /// `div` and `mod`, and a divisor of zero gives 0.
+    #[test]
+    fn test_comparisons_div_and_mod_read_each_pair_of_signs_as_smt_lib_defines_them() {
+        let none = HashMap::new();
+        assert_eq!(holds("(assert (not (<= 0 (- 1))))\n", &none), Ok(true));
+        assert_eq!(holds("(assert (< (- 1) 0))\n", &none), Ok(true));
+        let edges = [i128::MIN, -7, -2, -1, 0, 1, 2, 7, i128::MAX];
+        for x in edges {
+            for y in edges {
+                let read = |op: &str| {
+                    let text = format!(
+                        "({} {} {})",
+                        op,
+                        Big::from_i128(x).smt(),
+                        Big::from_i128(y).smt()
+                    );
+                    eval(&parse(&text).unwrap()[0], &none)
+                };
+                assert_eq!(read("<="), Ok(Value::Bool(x <= y)), "{} <= {}", x, y);
+                assert_eq!(read("<"), Ok(Value::Bool(x < y)), "{} < {}", x, y);
+                assert_eq!(read("="), Ok(Value::Bool(x == y)), "{} = {}", x, y);
+                let (q, r) = match (x.checked_div_euclid(y), x.checked_rem_euclid(y)) {
+                    (Some(q), Some(r)) => (Big::from_i128(q), Big::from_i128(r)),
+                    _ if y == 0 => (Big::zero(), Big::zero()),
+                    _ => (Big::pow2(127), Big::zero()),
+                };
+                assert_eq!(read("div"), Ok(Value::Int(q)), "{} div {}", x, y);
+                assert_eq!(read("mod"), Ok(Value::Int(r)), "{} mod {}", x, y);
+            }
+        }
+    }
+
+    /// Each operation the terms write reads back with its value, under inputs that tell it from
+    /// its neighbours: `div` from `mod` with a negative operand and a remainder, `<=` from `<` at
+    /// equal operands, `ite`'s branches apart, and the bit operations over a negative operand whose
+    /// bits overlap the other's. The text of each definition is written out.
+    #[test]
+    fn test_each_operation_the_terms_write_reads_back_with_its_value() {
+        use crate::term::{Sort, Terms, T};
+        struct Case {
+            term: (Terms, T),
+            line: &'static str,
+            inputs: Vec<(&'static str, Value)>,
+            assertion: &'static str,
+        }
+        // Inputs p.x and p.y of a sort, and the term `f` builds of them.
+        fn two(sort: Sort, f: impl FnOnce(&mut Terms, T, T) -> T) -> (Terms, T) {
+            let mut t = Terms::default();
+            let x = t.input("p.x".into(), sort.clone());
+            let y = t.input("p.y".into(), sort);
+            let r = f(&mut t, x, y);
+            (t, r)
+        }
+        let n = |v: i128| Value::Int(Big::from_i128(v));
+        let ints = |x: i128, y: i128| vec![("p.x", n(x)), ("p.y", n(y))];
+        let bools = |x: bool, y: bool| vec![("p.x", Value::Bool(x)), ("p.y", Value::Bool(y))];
+        // Exhaustive, with no wildcard: a new operation does not build until its case is here.
+        let case = |op: Op| match op {
+            Op::Add => Case {
+                term: two(Sort::Int, Terms::add),
+                line: "(define-fun t2 () Int (+ p.x p.y))",
+                inputs: ints(-7, 2),
+                assertion: "(assert (= t2 (- 5)))",
+            },
+            Op::Sub => Case {
+                term: two(Sort::Int, Terms::sub),
+                line: "(define-fun t2 () Int (- p.x p.y))",
+                inputs: ints(-7, 2),
+                assertion: "(assert (= t2 (- 9)))",
+            },
+            Op::Mul => Case {
+                term: two(Sort::Int, Terms::mul),
+                line: "(define-fun t2 () Int (* p.x p.y))",
+                inputs: ints(-7, 2),
+                assertion: "(assert (= t2 (- 14)))",
+            },
+            Op::Div => Case {
+                term: two(Sort::Int, Terms::div),
+                line: "(define-fun t2 () Int (div p.x p.y))",
+                inputs: ints(-7, 2),
+                assertion: "(assert (= t2 (- 4)))",
+            },
+            Op::Mod => Case {
+                term: two(Sort::Int, Terms::modulo),
+                line: "(define-fun t2 () Int (mod p.x p.y))",
+                inputs: ints(-7, 2),
+                assertion: "(assert (= t2 1))",
+            },
+            Op::Le => Case {
+                term: two(Sort::Int, Terms::le),
+                line: "(define-fun t2 () Bool (<= p.x p.y))",
+                inputs: ints(-2, -2),
+                assertion: "(assert t2)",
+            },
+            Op::Lt => Case {
+                term: two(Sort::Int, Terms::lt),
+                line: "(define-fun t2 () Bool (< p.x p.y))",
+                inputs: ints(-2, -2),
+                assertion: "(assert (not t2))",
+            },
+            Op::Eq => Case {
+                term: two(Sort::Int, Terms::eq),
+                line: "(define-fun t2 () Bool (= p.x p.y))",
+                inputs: ints(0, -1),
+                assertion: "(assert (not t2))",
+            },
+            Op::Not => Case {
+                term: two(Sort::Bool, |t, x, y| {
+                    let c = t.not(x);
+                    t.and2(c, y)
+                }),
+                line: "(define-fun t3 () Bool (and t2 p.y))",
+                inputs: bools(false, true),
+                assertion: "(assert (and t3 t2 (not p.x)))",
+            },
+            Op::And => Case {
+                term: two(Sort::Bool, Terms::and2),
+                line: "(define-fun t2 () Bool (and p.x p.y))",
+                inputs: bools(true, false),
+                assertion: "(assert (not t2))",
+            },
+            Op::Or => Case {
+                term: two(Sort::Bool, Terms::or2),
+                line: "(define-fun t2 () Bool (or p.x p.y))",
+                inputs: bools(false, true),
+                assertion: "(assert t2)",
+            },
+            Op::Ite => Case {
+                term: two(Sort::Int, |t, x, y| {
+                    let c = t.lt(x, y);
+                    t.ite(c, x, y)
+                }),
+                line: "(define-fun t3 () Int (ite t2 p.x p.y))",
+                inputs: ints(5, 3),
+                assertion: "(assert (= t3 3))",
+            },
+            Op::Select => Case {
+                term: two(Sort::Int, |t, x, y| {
+                    let a = t.konst(y);
+                    t.select(a, x)
+                }),
+                line: "(define-fun t3 () Int (select t2 p.x))",
+                inputs: ints(1, -4),
+                assertion: "(assert (= t3 (- 4)))",
+            },
+            Op::Store => Case {
+                term: two(Sort::Int, |t, x, y| {
+                    let zero = t.int(0);
+                    let a = t.konst(zero);
+                    t.store(a, x, y)
+                }),
+                line: "(define-fun t4 () (Array Int Int) (store t3 p.x p.y))",
+                inputs: ints(1, -4),
+                assertion: "(assert (and (= (select t4 1) (- 4)) (= (select t4 0) 0)))",
+            },
+            Op::Bits(Bits::And, _) => Case {
+                term: two(Sort::Int, |t, x, y| t.bits(Bits::And, 8, vec![x, y])),
+                line:
+                    "(define-fun t2 () Int (bv2nat (bvand ((_ int2bv 8) p.x) ((_ int2bv 8) p.y))))",
+                inputs: ints(-3, 6),
+                assertion: "(assert (= t2 4))",
+            },
+            Op::Bits(Bits::Or, _) => Case {
+                term: two(Sort::Int, |t, x, y| t.bits(Bits::Or, 8, vec![x, y])),
+                line:
+                    "(define-fun t2 () Int (bv2nat (bvor ((_ int2bv 8) p.x) ((_ int2bv 8) p.y))))",
+                inputs: ints(-3, 6),
+                assertion: "(assert (= t2 255))",
+            },
+            Op::Bits(Bits::Xor, _) => Case {
+                term: two(Sort::Int, |t, x, y| t.bits(Bits::Xor, 8, vec![x, y])),
+                line:
+                    "(define-fun t2 () Int (bv2nat (bvxor ((_ int2bv 8) p.x) ((_ int2bv 8) p.y))))",
+                inputs: ints(-3, 6),
+                assertion: "(assert (= t2 251))",
+            },
+            Op::Bits(Bits::Not, _) => Case {
+                term: two(Sort::Int, |t, x, y| {
+                    let b = t.bits(Bits::Not, 8, vec![x]);
+                    t.add(b, y)
+                }),
+                line: "(define-fun t3 () Int (+ t2 p.y))",
+                inputs: ints(-3, 0),
+                assertion: "(assert (and (= t3 2) (= t2 2)))",
+            },
+        };
+        for op in Op::NAMED
+            .into_iter()
+            .chain(Bits::ALL.map(|b| Op::Bits(b, 8)))
+        {
+            let Case {
+                term: (t, root),
+                line,
+                inputs,
+                assertion,
+            } = case(op);
+            let mut text = String::new();
+            t.write(&[root], &mut text);
+            assert_eq!(text.lines().last(), Some(line), "{:?}:\n{}", op, text);
+            text.push_str(assertion);
+            text.push('\n');
+            assert_eq!(holds_with(&text, &inputs), Ok(true), "{:?}:\n{}", op, text);
+        }
+    }
+
+    /// `bvor` keeps each bit either operand sets, where the two overlap too, and `<` is strict.
+    #[test]
+    fn test_an_or_of_overlapping_bits_and_a_strict_comparison_read_as_smt_lib_defines_them() {
+        let q = "(define-fun t1 () Int (bv2nat (bvor ((_ int2bv 4) 6) ((_ int2bv 4) 3))))\n\
+                 (assert (and (= t1 7) (not (< 3 3)) (< 2 3)))\n";
+        assert_eq!(holds_with(q, &[]), Ok(true));
     }
 }

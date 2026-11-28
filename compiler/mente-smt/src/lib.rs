@@ -1,13 +1,19 @@
-//! `mente-smt` — the independent SMT encoding of the checks Tier 1 proves
+//! `mente-smt` — the term layer of the independent SMT encoding of the checks Tier 1 proves
 //! ([`smt-independent-encoding`](../../docs/design-review.md#smt-independent-encoding)).
 //!
 //! Tier 1 erases a run-time check where it proves the check never fails, and the SMT cross-check
 //! of `mente_sema::tier1::smt` writes each such proof as a query built from the very facts Tier 1
 //! decided it on. That checks the decision, not the facts: a wrong fact at a loop's head passed
-//! it. This crate encodes each check from the program itself, as the reference interpreter runs
-//! it (`spec/core-calculus.md`, items 2 to 10, and the stack budget of item 25), and asks whether
-//! some input reaches the check and fails it. A solver's `sat` is a counterexample to Tier 1's proof, which `mn smt --confirm`
-//! runs on the interpreter.
+//! it. The independent encoding is to encode each check from the program itself, as the reference
+//! interpreter runs it (`spec/core-calculus.md`, items 2 to 10, and the stack budget of item 25),
+//! and ask whether some input reaches the check and fails it.
+//!
+//! This crate holds what that encoding writes with: the terms of a query and their SMT-LIB text
+//! ([`term`]), exact integers of any size ([`num`]), an evaluator of the queries it writes
+//! ([`eval`]), and the types an encoding fills, a module of functions ([`Module`]), each check
+//! site ([`Site`]) and a function's encoding, which writes one query for the sites that share an
+//! obligation and a trap ([`Encoding::query`]). The encoding of a function's paths is still to
+//! come.
 //!
 //! Its independence is held by the crate graph: it depends on `mente-syntax` alone, so it can
 //! name nothing of Tier 1, its octagons or its facts (`test_crates_depend_only_on_allowed_crates`).
@@ -16,24 +22,13 @@
 //! run's stack budget ([`Function::frame`], [`Module::budget`]), as the checker computes them for
 //! every execution path to read.
 //!
-//! The encoding follows every path of a function from its entry, its inputs any values its
-//! parameters' types, refinements and `requires` admit:
-//!
-//! - integers are exact, and each narrowing point, operator check, index, divisor and shift
-//!   amount is checked as the interpreter checks it, in its order; a failed check ends its path;
-//! - each loop runs at most [`ROUNDS`] rounds, and each function stands at most [`ROUNDS`] times
-//!   on the stack of calls; a path that needs more is cut off;
-//! - a call runs the callee's body, never its contract alone, so every path followed is one the
-//!   program takes;
-//! - a construct the encoding lacks ([`UNENCODED`]) cuts its path off, and is listed.
-//!
-//! So the encoding under-approximates the program: an input that satisfies a query is a run of
-//! the program that fails the check, and the solver's `unsat` means only that no input does so
-//! within the bounds, which is weaker than a proof.
+//! The bounds the encoding is to keep are defined here: each loop at most [`ROUNDS`] rounds, each
+//! function at most [`ROUNDS`] times on the stack of calls, and the constructs it lacks listed
+//! ([`UNENCODED`]).
 //!
 //! Each check site carries two places: the obligation Tier 1 records for it ([`Site::kind`],
 //! [`Site::span`], [`Site::tag`]), which says whether Tier 1 proved it, and the trap the
-//! interpreter reports when it fails ([`Site::trap`]), which `mn smt --confirm` expects.
+//! interpreter reports when it fails ([`Site::trap`]).
 
 // A match over an enum names every variant, so that a construct added to the grammar does not
 // compile until the encoding decides what it does with it.
@@ -54,7 +49,7 @@ use mente_syntax::Span;
 
 pub use exec::{encode, encode_within, TERMS};
 use num::Big;
-use term::{Terms, T};
+use term::{Op, Terms, T};
 
 /// How many rounds of each loop a path runs, and how many times a function stands on the stack
 /// of calls, before the path is cut off.
@@ -228,7 +223,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The kind as one word, as `mn smt` names a query.
+    /// The kind as one word, as a query's header names it.
     pub fn name(self) -> &'static str {
         match self {
             Kind::Refinement => "refinement",
@@ -442,18 +437,23 @@ pub fn fragment(query: &str) -> &'static str {
             eval::Sexp::Atom(a) => a.bytes().all(|b| b.is_ascii_digit()),
             eval::Sexp::List(l) => {
                 matches!(l.as_slice(), [eval::Sexp::Atom(m), eval::Sexp::Atom(n)]
-                if m == "-" && n.bytes().all(|b| b.is_ascii_digit()))
+                if m == Op::Sub.name() && n.bytes().all(|b| b.is_ascii_digit()))
             }
         };
-        match items.as_slice() {
-            [eval::Sexp::Atom(op), a, b] if op == "*" => {
-                *nonlinear |= !numeral(a) && !numeral(b);
+        // Each operation by the one table of names (`Op::named`), never a spelling of its own.
+        if let [eval::Sexp::Atom(op), args @ ..] = items.as_slice() {
+            let named = Op::named(op);
+            if named == Some(Op::Mul) {
+                if let [a, b] = args {
+                    *nonlinear |= !numeral(a) && !numeral(b);
+                }
+            } else if matches!(named, Some(Op::Div | Op::Mod)) {
+                if let [_, b] = args {
+                    *nonlinear |= !numeral(b);
+                }
+            } else if op == term::BV2NAT {
+                *bits = true;
             }
-            [eval::Sexp::Atom(op), _, b] if op == "div" || op == "mod" => {
-                *nonlinear |= !numeral(b);
-            }
-            [eval::Sexp::Atom(op), ..] if op == "bv2nat" => *bits = true,
-            _ => {}
         }
         for item in items {
             walk(item, nonlinear, bits);
@@ -606,5 +606,164 @@ mod tests {
             col: 3,
         };
         assert_eq!(tag_text(Tag::Clause(s)), " of the clause at 2:3");
+    }
+
+    /// A module finds each function by its name, at its place in the module, and none it does
+    /// not hold.
+    #[test]
+    fn test_a_module_finds_each_function_by_its_name() {
+        let src = "module m\nfn a() -> u8 = 1\nfn b() -> u8 = 2\nfn c() -> u8 = 3\n";
+        let file = mente_syntax::parse_module(src).unwrap();
+        let (functions, errors) = mente_syntax::parse_functions(src, &file);
+        assert!(errors.is_empty(), "{errors:?}");
+        let module = Module {
+            functions: functions
+                .iter()
+                .map(|syntax| {
+                    Some(Function {
+                        syntax,
+                        facts: Facts::default(),
+                        frame: 0,
+                    })
+                })
+                .collect(),
+            budget: 0,
+        };
+        assert_eq!(
+            ["a", "b", "c", "z"].map(|name| module.index(name)),
+            [Some(0), Some(1), Some(2), None]
+        );
+    }
+
+    /// Each kind of check names itself in one word, as a query's comment writes it.
+    #[test]
+    fn test_each_kind_names_itself_as_a_query_writes_it() {
+        let kinds = [
+            Kind::Refinement,
+            Kind::Range,
+            Kind::Index,
+            Kind::Divisor,
+            Kind::Shift,
+            Kind::Requires,
+            Kind::Ensures,
+            Kind::Invariant,
+            Kind::Decreases,
+        ];
+        assert_eq!(
+            kinds.map(Kind::name),
+            [
+                "refinement",
+                "range",
+                "index",
+                "divisor",
+                "shift",
+                "requires",
+                "ensures",
+                "invariant",
+                "decreases"
+            ]
+        );
+    }
+
+    /// An obligation is named by its kind, its place and its tag, from a site as from its key.
+    #[test]
+    fn test_an_obligation_is_named_by_its_kind_place_and_tag() {
+        let span = Span {
+            start: 0,
+            end: 1,
+            line: 4,
+            col: 19,
+        };
+        let mut t = Terms::default();
+        let site = Site {
+            kind: Kind::Range,
+            span,
+            tag: Tag::Into("i32"),
+            trap: Trap {
+                kind: "range",
+                span,
+            },
+            fails: t.bool(false),
+            beyond_bound: false,
+            beyond_lacked: false,
+        };
+        assert_eq!(site.obligation(), "range at 4:19 into `i32`");
+        assert_eq!(
+            obligation_text((Kind::Divisor, span, Tag::None)),
+            "divisor at 4:19"
+        );
+    }
+
+    /// A query names its function, its obligation and its trap, asserts the condition its sites
+    /// fail under, and asks for each input it reads; where no input fails its sites, there is
+    /// none.
+    #[test]
+    fn test_a_query_names_its_check_asserts_its_condition_and_asks_for_its_inputs() {
+        let span = Span {
+            start: 0,
+            end: 1,
+            line: 4,
+            col: 19,
+        };
+        let mut t = Terms::default();
+        let x = t.input("p.x".to_string(), term::Sort::Int);
+        let zero = t.int(0);
+        let fails = t.lt(x, zero);
+        let never = t.bool(false);
+        let site = |fails| Site {
+            kind: Kind::Range,
+            span,
+            tag: Tag::None,
+            trap: Trap {
+                kind: "range",
+                span,
+            },
+            fails,
+            beyond_bound: false,
+            beyond_lacked: false,
+        };
+        let mut enc = Encoding {
+            function: "f".to_string(),
+            terms: t,
+            params: Vec::new(),
+            sites: vec![site(fails), site(never)],
+            unencoded: Vec::new(),
+            overflowed: Vec::new(),
+            admitted: never,
+            cut: never,
+            cut_past_bound: false,
+            cut_at_lacked: false,
+            returns: never,
+            result: None,
+            finals: Vec::new(),
+        };
+        let query = enc.query(&[0]).unwrap();
+        assert_eq!(
+            query,
+            "; function: f\n\
+             ; obligation: range at 4:19\n\
+             ; trap: range at 4:19\n\
+             (declare-const p.x Int)\n\
+             (define-fun t2 () Bool (< p.x 0))\n\
+             (assert t2)\n\
+             (check-sat)\n\
+             (get-value (p.x))\n"
+        );
+        assert_eq!(
+            enc.assertion(fails),
+            "(declare-const p.x Int)\n(define-fun t2 () Bool (< p.x 0))\n(assert t2)\n"
+        );
+        // Its condition, by meaning as well as by spelling: the inputs that fail the site satisfy
+        // it, and no other.
+        let at = |v: i128| {
+            std::collections::HashMap::from([(
+                "p.x".to_string(),
+                eval::Value::Int(Big::from_i128(v)),
+            )])
+        };
+        assert_eq!(eval::holds(&query, &at(-1)), Ok(true));
+        assert_eq!(eval::holds(&query, &at(0)), Ok(false));
+        assert_eq!(enc.query(&[1]), None);
+        assert_eq!(enc.query(&[]), None);
     }
 }

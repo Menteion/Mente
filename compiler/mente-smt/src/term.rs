@@ -35,6 +35,11 @@ impl Sort {
     }
 }
 
+/// SMT-LIB's names for the conversions between integers and bit-vectors, which a bit operation is
+/// written through, each defined once for the terms, the evaluator and [`crate::fragment`].
+pub const BV2NAT: &str = "bv2nat";
+pub const INT2BV: &str = "int2bv";
+
 /// A bit operation on two's-complement bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Bits {
@@ -45,13 +50,23 @@ pub enum Bits {
 }
 
 impl Bits {
-    fn smt(self) -> &'static str {
+    /// Every bit operation, each once.
+    pub const ALL: [Bits; 4] = [Bits::And, Bits::Or, Bits::Xor, Bits::Not];
+
+    /// The one name SMT-LIB gives the operation, which the terms write and the evaluator reads
+    /// ([`Bits::named`]).
+    pub fn name(self) -> &'static str {
         match self {
             Bits::And => "bvand",
             Bits::Or => "bvor",
             Bits::Xor => "bvxor",
             Bits::Not => "bvnot",
         }
+    }
+
+    /// The bit operation SMT-LIB names `name`, read from the one table of names.
+    pub fn named(name: &str) -> Option<Bits> {
+        Bits::ALL.into_iter().find(|b| b.name() == name)
     }
 }
 
@@ -79,24 +94,51 @@ pub enum Op {
 }
 
 impl Op {
-    fn smt(self) -> String {
+    /// Every operation SMT-LIB names by an atom of its own, each once: all but the bit
+    /// operations, which are written under `bv2nat` and named by [`Bits`].
+    pub const NAMED: [Op; 14] = [
+        Op::Add,
+        Op::Sub,
+        Op::Mul,
+        Op::Div,
+        Op::Mod,
+        Op::Le,
+        Op::Lt,
+        Op::Eq,
+        Op::Not,
+        Op::And,
+        Op::Or,
+        Op::Ite,
+        Op::Select,
+        Op::Store,
+    ];
+
+    /// The one name SMT-LIB gives the operation, which the terms write and the evaluator reads
+    /// ([`Op::named`]), so that the two cannot name an operation apart.
+    pub fn name(self) -> &'static str {
         match self {
-            Op::Add => "+".into(),
-            Op::Sub => "-".into(),
-            Op::Mul => "*".into(),
-            Op::Div => "div".into(),
-            Op::Mod => "mod".into(),
-            Op::Le => "<=".into(),
-            Op::Lt => "<".into(),
-            Op::Eq => "=".into(),
-            Op::Not => "not".into(),
-            Op::And => "and".into(),
-            Op::Or => "or".into(),
-            Op::Ite => "ite".into(),
-            Op::Select => "select".into(),
-            Op::Store => "store".into(),
-            Op::Bits(b, _) => b.smt().into(),
+            Op::Add => "+",
+            Op::Sub => "-",
+            Op::Mul => "*",
+            Op::Div => "div",
+            Op::Mod => "mod",
+            Op::Le => "<=",
+            Op::Lt => "<",
+            Op::Eq => "=",
+            Op::Not => "not",
+            Op::And => "and",
+            Op::Or => "or",
+            Op::Ite => "ite",
+            Op::Select => "select",
+            Op::Store => "store",
+            Op::Bits(b, _) => b.name(),
         }
+    }
+
+    /// The operation SMT-LIB names `name`, read from the one table of names; a bit operation is
+    /// none, since it is read under `bv2nat` ([`Bits::named`]).
+    pub fn named(name: &str) -> Option<Op> {
+        Op::NAMED.into_iter().find(|op| op.name() == name)
     }
 }
 
@@ -406,13 +448,13 @@ impl Terms {
     fn body(&self, t: T) -> String {
         match self.node(t) {
             Node::App(Op::Bits(b, width), args) => {
-                let bv = |x: &T| format!("((_ int2bv {}) {})", width, self.atom(*x));
+                let bv = |x: &T| format!("((_ {} {}) {})", INT2BV, width, self.atom(*x));
                 let inner: Vec<String> = args.iter().map(bv).collect();
-                format!("(bv2nat ({} {}))", b.smt(), inner.join(" "))
+                format!("({} ({} {}))", BV2NAT, b.name(), inner.join(" "))
             }
             Node::App(op, args) => {
                 let inner: Vec<String> = args.iter().map(|a| self.atom(*a)).collect();
-                format!("({} {})", op.smt(), inner.join(" "))
+                format!("({} {})", op.name(), inner.join(" "))
             }
             Node::Const(elem, v) => format!(
                 "((as const {}) {})",
@@ -550,5 +592,113 @@ mod tests {
         let mut part = String::new();
         t.write(&[c], &mut part);
         assert!(!part.contains("p.b") && part.ends_with("(define-fun t10 () Bool (< t8 t9))\n"));
+    }
+
+    /// Each operation is named as SMT-LIB spells it, written out here from its theories (Core,
+    /// Ints, ArraysEx and FixedSizeBitVectors), never read from the table, and its name names it
+    /// alone.
+    #[test]
+    fn test_each_operation_is_named_as_smt_lib_spells_it() {
+        // Exhaustive, with no wildcard: a new operation does not build until its spelling is here.
+        let spelled = |op: Op| match op {
+            Op::Add => "+",
+            Op::Sub => "-",
+            Op::Mul => "*",
+            Op::Div => "div",
+            Op::Mod => "mod",
+            Op::Le => "<=",
+            Op::Lt => "<",
+            Op::Eq => "=",
+            Op::Not => "not",
+            Op::And => "and",
+            Op::Or => "or",
+            Op::Ite => "ite",
+            Op::Select => "select",
+            Op::Store => "store",
+            Op::Bits(Bits::And, _) => "bvand",
+            Op::Bits(Bits::Or, _) => "bvor",
+            Op::Bits(Bits::Xor, _) => "bvxor",
+            Op::Bits(Bits::Not, _) => "bvnot",
+        };
+        for op in Op::NAMED {
+            assert_eq!(op.name(), spelled(op), "{:?}", op);
+            assert_eq!(Op::named(spelled(op)), Some(op), "{:?}", op);
+        }
+        for b in Bits::ALL {
+            assert_eq!(b.name(), spelled(Op::Bits(b, 8)), "{:?}", b);
+            assert_eq!(Op::Bits(b, 8).name(), spelled(Op::Bits(b, 8)), "{:?}", b);
+            assert_eq!(Bits::named(spelled(Op::Bits(b, 8))), Some(b), "{:?}", b);
+        }
+        assert_eq!((BV2NAT, INT2BV), ("bv2nat", "int2bv"));
+        assert_eq!(Op::named("bvand"), None);
+        assert_eq!(Bits::named("+"), None);
+        assert_eq!(Op::named("distinct"), None);
+    }
+
+    /// A comparison or an operation of two constants folds to its exact value over every pair of
+    /// signs at zero and at the limits of `i128`: Rust's own arithmetic on `i128` is the oracle,
+    /// Euclid's for `div` and `mod`; a divisor of zero, which SMT-LIB leaves to the model, folds
+    /// nothing.
+    #[test]
+    fn test_constants_fold_exactly_over_every_pair_of_signs() {
+        let edges = [i128::MIN, -7, -2, -1, 0, 1, 2, 7, i128::MAX];
+        for x in edges {
+            for y in edges {
+                let mut t = Terms::default();
+                let (a, b) = (t.int(x), t.int(y));
+                let (le, lt, eq) = (t.le(a, b), t.lt(a, b), t.eq(a, b));
+                assert_eq!(
+                    [le, lt, eq].map(|c| t.as_bool(c)),
+                    [Some(x <= y), Some(x < y), Some(x == y)],
+                    "{} and {}",
+                    x,
+                    y
+                );
+                let folded = [t.add(a, b), t.sub(a, b), t.mul(a, b)];
+                for (f, exact) in
+                    folded
+                        .into_iter()
+                        .zip([x.checked_add(y), x.checked_sub(y), x.checked_mul(y)])
+                {
+                    if let Some(v) = exact {
+                        assert_eq!(t.as_num(f), Some(&Big::from_i128(v)), "{} and {}", x, y);
+                    }
+                }
+                let (div, modulo) = (t.div(a, b), t.modulo(a, b));
+                match (x.checked_div_euclid(y), x.checked_rem_euclid(y)) {
+                    (Some(q), Some(r)) => {
+                        assert_eq!(t.as_num(div), Some(&Big::from_i128(q)), "{} div {}", x, y);
+                        assert_eq!(
+                            t.as_num(modulo),
+                            Some(&Big::from_i128(r)),
+                            "{} mod {}",
+                            x,
+                            y
+                        );
+                    }
+                    _ if y == 0 => assert_eq!([t.as_num(div), t.as_num(modulo)], [None, None]),
+                    _ => assert_eq!(t.as_num(div), Some(&Big::pow2(127))),
+                }
+            }
+        }
+    }
+
+    /// The terms count each distinct term once, and a comparison of two constants folds to its
+    /// value, either way.
+    #[test]
+    fn test_the_terms_count_each_distinct_term_once_and_fold_a_comparison_of_constants() {
+        let mut t = Terms::default();
+        let before = t.len();
+        let one = t.int(1);
+        let two = t.int(2);
+        let _ = t.int(1);
+        assert_eq!(t.len(), before + 2);
+        let less = t.lt(one, two);
+        let more = t.lt(two, one);
+        let same = t.lt(one, one);
+        assert_eq!(
+            [less, more, same].map(|c| t.as_bool(c)),
+            [Some(true), Some(false), Some(false)]
+        );
     }
 }
