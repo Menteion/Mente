@@ -56,8 +56,12 @@ pub const GROUP: &str = "all-cores";
 /// | the lowering | 772 | 1,476 | 2,948 | about 11.4 KiB |
 /// | the native build | 196 | 196 | 196 | none |
 ///
-/// The stack is the limit times the costliest level, the lowering's, rounded up to 12 KiB, which
-/// is [`MEASURED_STACK`], times a margin of four, 12 MiB. A program at the limit runs through
+/// The lowering's 11.4 KiB a level, rounded up to 12 KiB, held a program at the limit on x86-64
+/// Linux and Windows but not on AArch64 Linux, whose debug frames are larger: there 3 MiB
+/// overflowed (CI of pull request 225's fourth round). So the cost per level is set past every
+/// platform CI builds, 16 KiB, and the stack is the limit times it, [`MEASURED_STACK`], 4 MiB,
+/// times a margin of four, 16 MiB. Half the measured stack, 2 MiB, overflowed on all three
+/// platforms in that pull request's first round. A program at the limit runs through
 /// every phase and execution path on the measured stack alone, without the margin, in a test
 /// (`test_a_program_at_the_nesting_limit_runs_on_the_measured_stack` in mente-cli), on every
 /// platform CI builds, so that a phase whose cost per level outgrows the measure fails there
@@ -70,8 +74,9 @@ pub const WORK_STACK: usize = MEASURED_STACK * MARGIN;
 /// holds the measure runs on it ([`Stack::Measured`]).
 pub const MEASURED_STACK: usize = mente_syntax::body::NESTING_LIMIT as usize * COST_PER_LEVEL;
 
-/// The costliest phase's stack per level of nesting, the lowering's in a debug build, rounded up.
-const COST_PER_LEVEL: usize = 12 << 10;
+/// The costliest phase's stack per level of nesting, the lowering's in a debug build, set past
+/// every platform CI builds.
+const COST_PER_LEVEL: usize = 16 << 10;
 
 /// How many times the measured stack the work stack holds.
 const MARGIN: usize = 4;
@@ -376,7 +381,7 @@ mod tests {
         assert_eq!(WORK_STACK, MEASURED_STACK * MARGIN);
         assert_eq!(
             MEASURED_STACK,
-            mente_syntax::body::NESTING_LIMIT as usize * (12 << 10)
+            mente_syntax::body::NESTING_LIMIT as usize * (16 << 10)
         );
         assert_eq!(Stack::Segment(65_536).bytes(), 65_536);
         assert_eq!(Stack::Fuzz(1 << 20).bytes(), 1 << 20);
