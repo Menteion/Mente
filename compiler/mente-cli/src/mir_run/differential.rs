@@ -454,10 +454,10 @@ struct Report {
     timing: (std::time::Duration, std::time::Duration),
     /// Each program with findings: its name, its text and what was found.
     failures: Vec<(String, String, Vec<Finding>)>,
-    /// How many functions were generated again for a narrowing Tier 1 proved always traps
-    /// (`E0508`), and each such claim with its seed and what the reference interpreter saw
-    /// of it.
-    regenerated: usize,
+    /// The functions written and generated again, by why (`generate::Regenerated`), and each
+    /// narrowing Tier 1 proved always traps (`E0508`) with its seed and what the reference
+    /// interpreter saw of it.
+    regenerated: generate::Regenerated,
     claims: Vec<(u64, generate::AlwaysTraps)>,
     /// What no generated program may show (`generate::Checked::problems`).
     problems: Vec<String>,
@@ -525,9 +525,9 @@ impl Report {
                 rejected.join(", ")
             ));
         }
-        if self.regenerated > 0 {
+        if self.regenerated.written() > 0 {
             s.push('\n');
-            s.push_str(&generate::claims_summary(self.regenerated, &self.claims));
+            s.push_str(&generate::claims_summary(&self.regenerated, &self.claims));
         }
         for p in &self.problems {
             s.push_str(&format!("\nproblem: {}", p));
@@ -607,7 +607,7 @@ fn first_checked(first: u64, count: u64, checked: u64) -> u64 {
 /// (`generate::Checked::problems`), with the bars of every run of `count` programs.
 fn check_generated(first: u64, count: u64) -> (String, Vec<String>) {
     let outcomes = parallel((first..first + count).collect(), generate::checked);
-    let (mut accepted, mut regenerated) = (0, 0);
+    let (mut accepted, mut regenerated) = (0, generate::Regenerated::default());
     let mut claims = Vec::new();
     let mut problems = Vec::new();
     for c in outcomes {
@@ -617,10 +617,10 @@ fn check_generated(first: u64, count: u64) -> (String, Vec<String>) {
         problems.extend(c.problems);
         claims.extend(c.claims.into_iter().map(|a| (seed, a)));
     }
-    problems.extend(generate::beyond_the_bars(count, regenerated, &claims));
+    problems.extend(generate::beyond_the_bars(&regenerated, &claims));
     let line = format!(
         "{} more programs generated and checked, not run, seeds {} ..= {}: {} pass every check; \
-         {} functions generated again for a narrowing that always traps (E0508) or their depth",
+         {}",
         count,
         first,
         (first + count).saturating_sub(1),
@@ -666,7 +666,7 @@ fn run_generated(first: u64, count: u64, plan: CallPlan, natively: bool) -> Repo
             .extend(c.claims.into_iter().map(|a| (p.seed, a)));
     }
     // Whatever its size, a run is held to the bars of its claims.
-    let beyond = generate::beyond_the_bars(count, report.regenerated, &report.claims);
+    let beyond = generate::beyond_the_bars(&report.regenerated, &report.claims);
     report.problems.extend(beyond);
     report
 }
@@ -863,14 +863,13 @@ mod tests {
     /// a second or more in a debug build. That some seed has a function generated again, and so
     /// a program replayed from its attempts, the coverage test asserts over its own seeds.
     fn well_typed_and_replayable(seeds: std::ops::Range<u64>) {
-        let count = seeds.end - seeds.start;
         // Each seed on its own, on as many threads as the machine has: the program that checks,
         // what Tier 1 proves of it, and whether the same text comes of the seed again.
         let programs = parallel(seeds.collect(), |seed| {
             let c = generate::checked(seed);
             let first = generate::program(seed).text;
             assert_eq!(first, generate::program(seed).text, "seed {}", seed);
-            if c.regenerated > 0 {
+            if c.regenerated.total() > 0 {
                 let text = &c.program.text;
                 assert_eq!(
                     *text,
@@ -901,16 +900,16 @@ mod tests {
             (c.program.seed, proven, c.regenerated, c.claims)
         });
         let mut proven = 0;
-        let mut functions = 0;
+        let mut regenerated = generate::Regenerated::default();
         let mut claims = Vec::new();
-        for (seed, proved, count, claimed) in programs {
+        for (seed, proved, again, claimed) in programs {
             proven += proved;
-            functions += count;
+            regenerated += again;
             claims.extend(claimed.into_iter().map(|c| (seed, c)));
         }
         // These programs are held to the bars of every run.
         assert_eq!(
-            generate::beyond_the_bars(count, functions, &claims),
+            generate::beyond_the_bars(&regenerated, &claims),
             Vec::<String>::new()
         );
         assert!(proven >= 100, "Tier 1 proves only {} obligations", proven);
