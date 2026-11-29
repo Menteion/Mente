@@ -846,24 +846,33 @@ mod refusal {
     }
 
     /// What the recording pass has seen of one check that may be refused: whether some reached
-    /// state lets it through, so that it is never refused; and, where some state traps it, the
-    /// hull of what those states prove, the refusal's wording, and the note of each loop head
-    /// they stood under, one for each loop.
+    /// state lets it through, so that it is never refused, and what the states that trap it show.
     pub(super) struct Seen {
         check: Check,
         passed: bool,
-        trapped: Option<(Hull, Wording, Vec<(Span, String)>)>,
+        trapped: Option<Trapped>,
+    }
+
+    /// What the states where one check traps show: the hull of what they prove, the refusal's
+    /// wording, built at the first of them, and the note of each loop head they stood under, one
+    /// for each loop.
+    struct Trapped {
+        hull: Hull,
+        wording: Wording,
+        notes: Vec<(Span, String)>,
     }
 
     /// Where `verdict` says the check traps, nothing after it is reached in `st`, which is
     /// emptied: the one definition of a trap ending its path ([`Fx::settle`]). Returns whether it
     /// traps.
     fn ends(st: &mut Octagon, verdict: &Verdict) -> bool {
-        let traps = matches!(verdict, Verdict::Traps(_));
-        if traps {
-            st.set_empty();
+        match verdict {
+            Verdict::Traps(_) => {
+                st.set_empty();
+                true
+            }
+            Verdict::Unreached | Verdict::Passes => false,
         }
-        traps
     }
 
     impl Fx<'_> {
@@ -884,35 +893,52 @@ mod refusal {
             verdict: Verdict,
             word: impl FnOnce(&mut Self) -> Wording,
         ) -> bool {
-            if self.recording && verdict != Verdict::Unreached {
-                let k = match self.seen.iter().position(|s| s.check == check) {
-                    Some(k) => k,
-                    None => {
-                        self.seen.push(Seen {
-                            check,
-                            passed: false,
-                            trapped: None,
-                        });
-                        self.seen.len() - 1
+            if self.recording {
+                match verdict {
+                    Verdict::Unreached => {}
+                    Verdict::Passes => {
+                        let k = self.seen_index(check);
+                        self.seen[k].passed = true;
                     }
-                };
-                if let Verdict::Traps(bound) = verdict {
-                    let note = self.head_note();
-                    let trapped = match self.seen[k].trapped.take() {
-                        Some((hull, wording, mut notes)) => {
-                            if let Some(n) = note.filter(|n| notes.iter().all(|m| m.0 != n.0)) {
-                                notes.push(n);
+                    Verdict::Traps(bound) => {
+                        let k = self.seen_index(check);
+                        let note = self.head_note();
+                        let trapped = match self.seen[k].trapped.take() {
+                            Some(mut t) => {
+                                if let Some(n) = note.filter(|n| t.notes.iter().all(|m| m.0 != n.0))
+                                {
+                                    t.notes.push(n);
+                                }
+                                t.hull = t.hull.join(bound);
+                                t
                             }
-                            (hull.join(bound), wording, notes)
-                        }
-                        None => (Hull::of(bound), word(self), note.into_iter().collect()),
-                    };
-                    self.seen[k].trapped = Some(trapped);
-                } else {
-                    self.seen[k].passed = true;
+                            None => Trapped {
+                                hull: Hull::of(bound),
+                                wording: word(self),
+                                notes: note.into_iter().collect(),
+                            },
+                        };
+                        self.seen[k].trapped = Some(trapped);
+                    }
                 }
             }
             ends(st, &verdict)
+        }
+
+        /// The index of what the recording pass has seen of `check`, a record of nothing yet
+        /// where it is new.
+        fn seen_index(&mut self, check: Check) -> usize {
+            match self.seen.iter().position(|s| s.check == check) {
+                Some(k) => k,
+                None => {
+                    self.seen.push(Seen {
+                        check,
+                        passed: false,
+                        trapped: None,
+                    });
+                    self.seen.len() - 1
+                }
+            }
         }
 
         /// Writes one `E0508` for each check that some state trapped and none let through, from
@@ -920,7 +946,15 @@ mod refusal {
         /// ended: the one place an `E0508` is written, after every other diagnostic of the walk.
         pub(super) fn refuse_settled(&mut self) {
             for seen in std::mem::take(&mut self.seen) {
-                let (false, Some((hull, wording, notes))) = (seen.passed, seen.trapped) else {
+                let (
+                    false,
+                    Some(Trapped {
+                        hull,
+                        wording,
+                        notes,
+                    }),
+                ) = (seen.passed, seen.trapped)
+                else {
                     continue;
                 };
                 let message = format!("{}{}{}", wording.before, hull.claim(), wording.after);
@@ -4907,8 +4941,9 @@ impl<'a> Fx<'a> {
         let syntax = self.syntax;
         // A run evaluates the routed clauses in order, each past the ones before it, so they are
         // walked in one state: where an earlier one traps, a later one is not reached. None is
-        // assumed to hold after it, since `@prove` trusts a clause it does not check.
-        let mut routed = out.copy(self.steps);
+        // assumed to hold after it, since `@prove` trusts a clause it does not check. The state is
+        // copied at the first of them, so a function with none copies nothing.
+        let mut routed: Option<Octagon> = None;
         for c in &syntax.contracts {
             if c.kind != ContractKind::Ensures {
                 continue;
@@ -4916,11 +4951,16 @@ impl<'a> Fx<'a> {
             if !self.proves_at_returns(c) {
                 // The oracle makes no claim inside it (`Self::unwalked`), so nothing of it is
                 // written for the oracle either.
+                let mut s = match routed.take() {
+                    Some(s) => s,
+                    None => out.copy(self.steps),
+                };
                 let states = self.states.take();
                 let was = std::mem::replace(&mut self.clause, true);
-                self.cond(&mut routed, c.expr);
+                self.cond(&mut s, c.expr);
                 self.clause = was;
                 self.states = states;
+                routed = Some(s);
                 continue;
             }
             let mut s = out.copy(self.steps);
