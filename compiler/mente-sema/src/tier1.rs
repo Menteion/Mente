@@ -1163,20 +1163,36 @@ fn int_of(t: &Ty) -> Option<IntTy> {
     }
 }
 
-/// `v` narrowed into `t`: its bounds within the type's. A value wholly outside the type is one
-/// whose narrowing Tier 1 predicts always traps, which ends no proof (`refusal::ends`): it keeps
-/// its bounds, never an interval of no integer, which would prove what follows vacuously.
+/// `v` narrowed into `t`: its bounds within the type's, or the whole type where no value of
+/// `v` lies in it ([`whole`]).
 fn clamp_to(v: Val, t: Option<IntTy>, st: &Octagon) -> Val {
     match t {
+        Some(t) if outside(st, &v, t) => whole(t),
         Some(t) => {
             let ((lo, hi), (tlo, thi)) = (interval(st, &v), int_range(t));
-            if hi < tlo || lo > thi {
-                return v;
-            }
             Val::Itv(lo.max(tlo), hi.min(thi))
         }
         None => v,
     }
+}
+
+/// Whether no value Tier 1 gives `v` in the reachable `st` lies in the integer type `t`: a
+/// narrowing of it into `t` that always traps.
+fn outside(st: &Octagon, v: &Val, t: IntTy) -> bool {
+    let ((lo, hi), (tlo, thi)) = (interval(st, v), int_range(t));
+    !st.is_empty() && (hi < tlo || lo > thi)
+}
+
+/// Every value of the integer type `t`: what Tier 1 knows of a value past an operation of type
+/// `t` or a narrowing into it that it predicts always traps. Such a trap ends no proof
+/// (`refusal::ends`): a run past it, were the prediction false, holds a value of the type, and
+/// Tier 1 knows nothing more of it. Never an interval of no integer, which would prove what
+/// follows vacuously, nor one outside the type, which the join of the trapping path with a live
+/// one would carry, so that a narrowing past the join that no run fails, a `match`'s of its
+/// scrutinee into its own type, could not be proven.
+fn whole(t: IntTy) -> Val {
+    let (lo, hi) = int_range(t);
+    Val::Itv(lo, hi)
 }
 
 /// The smallest `2^k - 1` at or above `v`.
@@ -4488,15 +4504,15 @@ impl<'a> Fx<'a> {
 
     /// Adds the facts a scalar shape gives `var`. Where no value of `var` lies in its integer
     /// type, its narrowing is one Tier 1 predicts always traps, which ends no proof
-    /// (`refusal::ends`): the state is marked trapped for the refusals and keeps its bounds.
+    /// (`refusal::ends`): the state is marked trapped for the refusals, and `var` holds the
+    /// whole of its type past it ([`whole`]).
     fn facts(&mut self, st: &mut Octagon, var: usize, shape: &Shape) {
         if let Shape::Int { int, refine } = shape {
             if let Some(t) = int {
                 let (lo, hi) = int_range(*t);
-                let (vlo, vhi) = interval(st, &var_val(var));
-                if !st.is_empty() && (vhi < lo || vlo > hi) {
+                if outside(st, &var_val(var), *t) {
                     st.set_trapped();
-                    return;
+                    st.forget(var);
                 }
                 constrain_offset(st, var, &[], (0, lo, hi), self.steps);
                 // The ends of a 128-bit type lie beyond the octagon's reach, and are kept
@@ -5986,7 +6002,8 @@ impl<'a> Fx<'a> {
                 // A narrowing Tier 1 leaves to run time, even where it always traps. Where it does,
                 // that is a trap Tier 1 predicts: the state is marked trapped, so that the
                 // narrowing after it of the same value is refused nowhere, as on main, and the value
-                // keeps its bounds (`clamp_to`), on which the proofs past it are decided.
+                // past it is the whole of its type (`whole`), on which the proofs past it are
+                // decided.
                 match self.fits(st, &v, lt, span) {
                     Verdict::Traps(_) => st.set_trapped(),
                     Verdict::Unreached | Verdict::Passes => {}
@@ -6030,10 +6047,11 @@ impl<'a> Fx<'a> {
                     })
                 });
                 // A predicted trap ends no proof (`refusal::ends`): the quotient is one Tier 1
-                // knows nothing of, never one of no integer, which would prove what follows
-                // vacuously, and the operation goes on to its own narrowing below.
+                // knows nothing of but its type (`whole`), never one of no integer,
+                // which would prove what follows vacuously, and the operation goes on to its own
+                // narrowing below.
                 if traps {
-                    TOP
+                    lt.or(rt).map_or(TOP, whole)
                 } else {
                     // A dividend smaller in magnitude than every divisor, one beyond the octagon's
                     // reach included, has a quotient of 0 and is its own remainder.
@@ -12324,6 +12342,32 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
                 }
             }
         }
+    }
+
+    /// A value past a narrowing or an operation that Tier 1 predicts always traps is the whole of
+    /// its type (`whole`): the join of its path with a live one is no wider than the
+    /// type, so that a `match` past the join, which narrows its scrutinee into its own type,
+    /// is proven there. Each program is a shape the generator wrote that Tier 1 refused with
+    /// `E0502` while such a value kept its bounds outside the type: a shift's result, a
+    /// quotient and a remainder by 0, and a value held in a variable, in a field and by a compound
+    /// assignment.
+    #[test]
+    fn test_a_value_past_a_predicted_trap_lies_in_its_type() {
+        let arms = "{\n    0 => 1\n    _ => 2\n  }\n}";
+        let programs: [(String, &[&str]); 6] = [
+            (format!("pub fn f(c: bool) -> u8 {{\n  match (if c {{ 1_u8 }} else {{ 11_u8 << 5 }}) {}", arms), &[]),
+            (format!("pub fn f(c: bool, p: u8) -> u8 {{\n  val z: u8 = 0\n  match (if c {{ p / z }} else {{ 69_u8 }}) {}", arms), &["E0508"]),
+            (format!("pub fn f(c: bool, p: u8) -> u8 {{\n  val z: u8 = 0\n  match (if c {{ 5_u8 }} else {{ p % z }}) {}", arms), &["E0508"]),
+            (format!("pub fn f(c: bool, p: u16) -> u8 {{\n  var x: u8 = 1\n  if c {{\n    x = p + 300\n  }}\n  match (if c {{ x }} else {{ 1_u8 }}) {}", arms), &["E0508"]),
+            (format!("pub struct S {{\n  a: u8\n}}\npub fn f(c: bool, p: u16) -> u8 {{\n  var s = S(a: 1)\n  if c {{\n    s = S(a: p + 300)\n  }}\n  match (if c {{ s.a }} else {{ 1_u8 }}) {}", arms), &["E0508"]),
+            (format!("pub fn f(c: bool) -> u8 {{\n  var x: u8 = 100\n  if c {{\n    x += 200\n  }}\n  match (if c {{ x }} else {{ 1_u8 }}) {}", arms), &["E0508"]),
+        ];
+        let wrong: Vec<String> = programs
+            .iter()
+            .filter(|(src, want)| codes(src) != *want)
+            .map(|(src, want)| format!("{:?}, not {:?}, in\n{}", codes(src), want, src))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
     /// A `return` inside a routed `ensures`, which Tier 1 walks at each return, ends the clause's
