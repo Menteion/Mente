@@ -597,7 +597,7 @@ impl<'m> Machine<'m> {
             Ok(h) => h.carried(host::here()),
             Err(why) => return Err(stopped(Stop::BadArguments(why.to_string()))),
         };
-        let started = mente_threads::alone(None, Some(host::SEGMENT), || {
+        let started = mente_threads::alone(None, mente_threads::Stack::SEGMENT, || {
             let outer = std::mem::replace(&mut self.host, Host::start(carried));
             let outcome = match self.host {
                 Ok(_) => step(self),

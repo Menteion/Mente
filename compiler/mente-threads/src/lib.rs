@@ -41,6 +41,79 @@ use std::thread::JoinHandle;
 /// The test group of `.config/nextest.toml` whose tests run alone, given every core.
 pub const GROUP: &str = "all-cores";
 
+/// The stack every thread that runs a phase of the compiler takes: `mn`'s work, the workers of
+/// [`parallel`] and [`concurrently`], and the tests'. Every phase after the parser recurses over
+/// a function's tree, which the parser cuts at the nesting limit (`NESTING_LIMIT`, `grammar.md`
+/// item 8), so the stack a phase needs is bounded by the limit times its cost per level. Measured
+/// in a debug build on Windows, on a chain of `+` of 64, 128 and 255 links, run on a thread of
+/// the least stack it passes on:
+///
+/// | Phase | 64 links | 128 | 255 | Per level |
+/// |---|---|---|---|---|
+/// | the parser | 20 KiB | 20 | 20 | none: it reads in loops |
+/// | names and types | 132 | 324 | 580 | about 2.3 KiB |
+/// | the whole check, Tier 1 included | 324 | 580 | 1,092 | about 4 KiB |
+/// | the lowering | 772 | 1,476 | 2,948 | about 11.4 KiB |
+/// | the native build | 196 | 196 | 196 | none |
+///
+/// The lowering's 11.4 KiB a level, rounded up to 12 KiB, held a program at the limit on x86-64
+/// Linux and Windows but not on AArch64 Linux, whose debug frames are larger: there 3 MiB
+/// overflowed (CI of pull request 225's fourth round). So the cost per level is set past every
+/// platform CI builds, 16 KiB, and the stack is the limit times it, [`MEASURED_STACK`], 4 MiB,
+/// times a margin of four, 16 MiB. Half the measured stack, 2 MiB, overflowed on all three
+/// platforms in that pull request's first round. A program at the limit runs through
+/// every phase and execution path on the measured stack alone, without the margin, in a test
+/// (`test_a_program_at_the_nesting_limit_runs_on_the_measured_stack` in mente-cli), on every
+/// platform CI builds, so that a phase whose cost per level outgrows the measure fails there
+/// before it eats the margin users run with. The default stack of a thread, 2 MiB, held none of
+/// the lowering's 2,948 KiB at the limit, on any of the three platforms.
+pub const WORK_STACK: usize = MEASURED_STACK * MARGIN;
+
+/// The stack a program at the nesting limit needs by the measure [`WORK_STACK`] is derived from:
+/// the limit times the costliest phase's stack per level, with no margin. Only the test that
+/// holds the measure runs on it ([`Stack::MEASURED`]).
+pub const MEASURED_STACK: usize = mente_syntax::body::NESTING_LIMIT as usize * COST_PER_LEVEL;
+
+/// The costliest phase's stack per level of nesting, the lowering's in a debug build, set past
+/// every platform CI builds.
+const COST_PER_LEVEL: usize = 16 << 10;
+
+/// How many times the measured stack the work stack holds.
+const MARGIN: usize = 4;
+
+/// The stack of each thread the reference interpreter runs on, a segment of its run: room for
+/// 1024 of its steps, each at most 48 KiB of host stack in the build that takes the most, which
+/// `mente-interp`'s `host` measures (`STEP`) and holds this size to, so that a deep run starts
+/// few segments: 1024 times 48 KiB, 48 MiB, written as the number itself so that no mutant of an
+/// operator here leaves the interpreter a segment it cannot even build with (its margin is taken
+/// from it at compile time); `test_a_segment_is_room_for_1024_steps` there and
+/// `test_each_stack_names_its_bytes` here hold it. It runs no phase of the compiler, so it takes
+/// no [`WORK_STACK`].
+pub const SEGMENT_STACK: usize = 50_331_648;
+
+/// The stack of a thread [`alone`] starts: one of the named stacks below, each of a size this
+/// crate states with its reason. There is no default and no other size, since no caller can make
+/// one: a thread that runs a phase of the compiler takes the work stack, and the interpreter's
+/// segments take theirs, so that no phase is started on the system's default stack, which held
+/// none of a program at the nesting limit, nor on a size a caller made up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stack(usize);
+
+impl Stack {
+    /// [`WORK_STACK`]: every thread that runs a phase of the compiler, the fuzzer's included.
+    pub const WORK: Stack = Stack(WORK_STACK);
+    /// [`MEASURED_STACK`], the work stack without its margin: only for the test that holds a
+    /// program at the nesting limit to the cost per level the work stack is derived from.
+    pub const MEASURED: Stack = Stack(MEASURED_STACK);
+    /// [`SEGMENT_STACK`]: a segment of the reference interpreter's run.
+    pub const SEGMENT: Stack = Stack(SEGMENT_STACK);
+
+    /// The bytes of the stack.
+    pub fn bytes(self) -> usize {
+        self.0
+    }
+}
+
 /// A child process's standard output or error, the only things the readers read: a type whose
 /// `read` did work would run that work beside the caller, so no other type may implement this.
 pub trait Pipe: sealed::Sealed + Read + Send + 'static {}
@@ -84,7 +157,15 @@ pub fn concurrently<U: Send>(
     }
     let f = &f;
     std::thread::scope(|s| {
-        let handles: Vec<_> = (0..threads).map(|k| s.spawn(move || f(k))).collect();
+        let handles: Vec<_> = (0..threads)
+            .map(|k| {
+                let worker = std::thread::Builder::new().stack_size(WORK_STACK);
+                match worker.spawn_scoped(s, move || f(k)) {
+                    Ok(handle) => handle,
+                    Err(e) => panic!("could not start a worker: {}", e),
+                }
+            })
+            .collect();
         handles.into_iter().map(|h| h.join()).collect()
     })
 }
@@ -123,24 +204,21 @@ pub fn parallel<T: Send, U: Send>(items: Vec<T>, f: impl Fn(T) -> U + Sync) -> V
     done.into_iter().map(|(_, u)| u).collect()
 }
 
-/// `f` on a thread of its own, named `name` and with a stack of `stack` bytes if given, which the
-/// caller waits for: what `f` returned or its panic, or why the thread could not start. Only one
-/// of the two threads works at a time, so no test needs the group for it.
+/// `f` on a thread of its own, named `name` and on the stack `stack` names, which the caller waits
+/// for: what `f` returned or its panic, or why the thread could not start. Only one of the two
+/// threads works at a time, so no test needs the group for it.
 #[expect(
     clippy::disallowed_methods,
     reason = "the one place that starts a thread the caller waits for"
 )]
 pub fn alone<T: Send>(
     name: Option<&str>,
-    stack: Option<usize>,
+    stack: Stack,
     f: impl FnOnce() -> T + Send,
 ) -> std::io::Result<std::thread::Result<T>> {
-    let mut builder = std::thread::Builder::new();
+    let mut builder = std::thread::Builder::new().stack_size(stack.bytes());
     if let Some(name) = name {
         builder = builder.name(name.to_string());
-    }
-    if let Some(stack) = stack {
-        builder = builder.stack_size(stack);
     }
     std::thread::scope(|s| builder.spawn_scoped(s, f).map(|handle| handle.join()))
 }
@@ -283,6 +361,34 @@ mod tests {
         }
     }
 
+    /// The workers of [`concurrently`] and [`parallel`] run on the work stack: one item's work
+    /// holds an array of 3 MiB, which a thread's default stack of 2 MiB would not.
+    #[test]
+    fn test_the_workers_run_on_the_work_stack() {
+        let held = parallel(vec![1u8], |b| {
+            let big = [b; 3 << 20];
+            std::hint::black_box(&big)
+                .iter()
+                .map(|&x| usize::from(x))
+                .sum::<usize>()
+        });
+        assert_eq!(held, vec![3 << 20]);
+    }
+
+    /// Each stack names its bytes: the work stack is the measured stack times the margin, and the
+    /// interpreter's segment is room for 1024 of its steps.
+    #[test]
+    fn test_each_stack_names_its_bytes() {
+        assert_eq!(Stack::WORK.bytes(), WORK_STACK);
+        assert_eq!(Stack::MEASURED.bytes(), MEASURED_STACK);
+        assert_eq!(WORK_STACK, MEASURED_STACK * MARGIN);
+        assert_eq!(
+            MEASURED_STACK,
+            mente_syntax::body::NESTING_LIMIT as usize * (16 << 10)
+        );
+        assert_eq!(Stack::SEGMENT.bytes(), 48 << 20);
+    }
+
     #[test]
     fn test_a_panic_of_the_work_is_raised_once_every_thread_has_stopped() {
         // One item, so that the test needs no group: the panic comes back through the join.
@@ -295,8 +401,8 @@ mod tests {
     #[test]
     fn test_a_thread_alone_has_its_name_and_stack_and_is_waited_for() {
         let mut written = 0;
-        let named = alone(Some("worker"), Some(4 << 20), || {
-            // A stack of 4 MiB holds an array of 3 MiB, which the default 2 MiB would not.
+        let named = alone(Some("worker"), Stack::WORK, || {
+            // The work stack holds an array of 3 MiB, which the default 2 MiB would not.
             let big = [1u8; 3 << 20];
             written = big.iter().map(|&b| b as usize).sum::<usize>();
             std::thread::current().name().map(str::to_string)
@@ -306,8 +412,10 @@ mod tests {
         assert_eq!(named.as_deref(), Some("worker"));
         // The caller waited: what the thread wrote is there.
         assert_eq!(written, 3 << 20);
-        assert!(alone(None, None, || panic!("planted")).unwrap().is_err());
-        assert_eq!(alone(None, None, || 5).unwrap().unwrap(), 5);
+        assert!(alone(None, Stack::WORK, || panic!("planted"))
+            .unwrap()
+            .is_err());
+        assert_eq!(alone(None, Stack::MEASURED, || 5).unwrap().unwrap(), 5);
     }
 
     /// This test binary run as a child: `--list` prints its tests to standard output, and an
