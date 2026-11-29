@@ -2278,6 +2278,9 @@ struct Fx<'a> {
     count: usize,
     report: Report,
     recording: bool,
+    /// The places of the operations and narrowings some reached state lets through, by their
+    /// span: none of them is refused, wherever else Tier 1 reaches it (`Fx::may_not_trap`).
+    passed: std::collections::BTreeSet<(usize, usize)>,
     /// The obligations decided unproven so far, recorded or not: a loop's candidate holds only
     /// where evaluating it adds none ([`Fx::refute_cand`]).
     unproven: usize,
@@ -2711,6 +2714,7 @@ impl<'a> Fx<'a> {
             steps,
             report: Report::default(),
             recording: true,
+            passed: std::collections::BTreeSet::new(),
             unproven: 0,
             loops: Vec::new(),
             scope: Vec::new(),
@@ -4120,12 +4124,36 @@ impl<'a> Fx<'a> {
         }
     }
 
-    /// Whether an `E0508` is already reported at `span`: a routed `ensures`, walked at each return
-    /// ([`Self::ensures`]), reaches its operations once for each, and one refusal is told once.
-    fn refused_at(&self, span: Span) -> bool {
-        self.report.diagnostics.iter().any(|d| {
-            d.code == "E0508" && (d.primary.start, d.primary.end) == (span.start, span.end)
-        })
+    /// Whether the operation or the narrowing at `span` may be refused (`E0508`) in the state it
+    /// traps in: it always traps only where it traps in every state Tier 1 reaches it in, so none
+    /// is refused once a reached state lets it through ([`Self::may_not_trap`]), and one already
+    /// refused in another state is told once. Most sites are reached in one state; a routed
+    /// `ensures` is reached at each return ([`Self::ensures`]), and the outcome is the same
+    /// whatever the order of the states.
+    fn refusable(&self, span: Span) -> bool {
+        let at = (span.start, span.end);
+        !self.passed.contains(&at)
+            && !self
+                .report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0508" && (d.primary.start, d.primary.end) == at)
+    }
+
+    /// What every site of an operation or a narrowing reports where it does not refuse it in
+    /// `st`: a state that reaches it and lets it through, so that it does not always trap. A
+    /// refusal reported in another state is withdrawn, and none is reported after
+    /// ([`Self::refusable`]). A state no path reaches says nothing.
+    fn may_not_trap(&mut self, st: &Octagon, span: Span) {
+        if !self.recording || st.is_empty() {
+            return;
+        }
+        let at = (span.start, span.end);
+        if self.passed.insert(at) {
+            self.report
+                .diagnostics
+                .retain(|d| !(d.code == "E0508" && (d.primary.start, d.primary.end) == at));
+        }
     }
 
     /// `E0508`: a narrowing Tier 1 proves always traps where it is reached
@@ -4139,7 +4167,7 @@ impl<'a> Fx<'a> {
         span: Span,
         what: &str,
     ) {
-        if self.refused_at(span) {
+        if !self.refusable(span) {
             return;
         }
         let message = format!(
@@ -4169,7 +4197,7 @@ impl<'a> Fx<'a> {
     ///
     /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
     fn operation_traps(&mut self, trap: Trap) {
-        if self.refused_at(trap.operand) {
+        if !self.refusable(trap.operand) {
             return;
         }
         let text = self
@@ -4219,6 +4247,7 @@ impl<'a> Fx<'a> {
         what: Option<&Guarded>,
     ) -> bool {
         let Some(side) = self.fits(st, v, Some(t), span) else {
+            self.may_not_trap(st, span);
             return false;
         };
         let shown = what.map_or("the value".to_string(), |w| format!("`{}`", w.0));
@@ -4575,6 +4604,8 @@ impl<'a> Fx<'a> {
                 reason: "indexes past its array",
             });
             st.set_empty();
+        } else {
+            self.may_not_trap(st, span);
         }
     }
 
@@ -4583,8 +4614,9 @@ impl<'a> Fx<'a> {
     /// `@checked` or trusted by `@prove`, is evaluated at this return by a run all the same, so it
     /// is walked here as every other expression a run evaluates is: what each of its operations
     /// needs is recorded, and one Tier 1 proves always traps is refused (`E0508`,
-    /// [`typed-operations-that-always-trap`]). It is assumed nowhere: a fact it states is no fact
-    /// of Tier 1's.
+    /// [`typed-operations-that-always-trap`]), where it traps at every return that reaches it,
+    /// since one site reached at several returns traps always only where it traps at each
+    /// ([`Self::refusable`]). It is assumed nowhere: a fact it states is no fact of Tier 1's.
     ///
     /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
     fn ensures(
@@ -5396,6 +5428,7 @@ impl<'a> Fx<'a> {
                     st.set_empty();
                     return Val::Itv(bounds::NONE.0, bounds::NONE.1);
                 }
+                self.may_not_trap(st, rspan);
                 let v = shift_vals(st, op, l, r, None);
                 self.fits(st, &v, lt, span);
                 return clamp_to(v, lt, st);
@@ -5435,6 +5468,7 @@ impl<'a> Fx<'a> {
                     st.set_empty();
                     return Val::Itv(bounds::NONE.0, bounds::NONE.1);
                 }
+                self.may_not_trap(st, rspan);
                 // A dividend smaller in magnitude than every divisor, one beyond the octagon's
                 // reach included, has a quotient of 0 and is its own remainder.
                 match (op, self.below_divisor(st, l, r)) {
@@ -5666,9 +5700,11 @@ impl<'a> Fx<'a> {
         let what = self.guarded(scrutinee);
         if settled {
             // Nothing to prove.
+            self.may_not_trap(st, span);
         } else if let Some(side) = self.fits(st, value, Some(t), span) {
             self.always_traps(&side, (t, None), span, &format!("`{}`", what.0));
         } else if !within(st, value, t) {
+            self.may_not_trap(st, span);
             // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one.
             let control = kind.is_choice();
             let was = std::mem::replace(&mut self.unfollowed, control);
@@ -6221,6 +6257,8 @@ impl<'a> Fx<'a> {
                     };
                     let shown = format!("`{}`", self.guarded(args[k].value).0);
                     self.always_traps(&side, (*int, refine.as_deref()), at, &shown);
+                } else {
+                    self.may_not_trap(st, at);
                 }
             }
             Shape::Int { int: None, .. } | Shape::Array(..) | Shape::Struct(_) | Shape::Other => {
@@ -11209,7 +11247,7 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
     /// narrowing that always traps is ([`typed-operations-that-always-trap`]): a division or a
     /// remainder by a divisor that is 0, a shift by an amount outside its operand's width, and an
     /// index outside its array, an assigned place's too, and one in a routed `ensures`, which a
-    /// run evaluates at every return. The message names the operand and the rule, and the
+    /// run evaluates at every return, where it traps at each return that reaches it. The message names the operand and the rule, and the
     /// suggestion writes `unreachable` in the operation's place, after which the module checks.
     /// Nothing after it is reached, so nothing more is reported there, though what follows reads
     /// nothing of its value. The check itself is never proven, so it stays in MIR wherever a module
@@ -11362,6 +11400,13 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             "pub fn f(x: u8, xs: [4]u8) -> bool = x > 3 and x < 2 and xs[9] > 1",
             // A routed `ensures` whose operation may succeed.
             "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures b == 0 or a / b <= 255\n= a",
+            // A routed `ensures` whose operation traps at one return and not at another: one site,
+            // reached in two states, which lets it through in one, whichever return comes first.
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures a / b <= 255\n{\n  if b == 0 {\n    return 0\n  }\n  a\n}",
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures a / b <= 255\n{\n  if b != 0 {\n    return a\n  }\n  0\n}",
+            "@checked\npub fn f(a: u8, xs: [4]u8, i: usize) -> u8\n  ensures result <= xs[i]\n{\n  if i > 3 {\n    return 0\n  }\n  xs[i]\n}",
+            "@prove\npub fn f(a: u8, k: u8) -> u8\n  ensures (a << k) >= 0\n{\n  if k >= 8 {\n    return 1\n  }\n  a\n}",
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures a % b < 255\n{\n  guard b != 0 else {\n    return 7\n  }\n  a % b\n}",
         ] {
             assert!(!codes(src).contains(&"E0508"), "{}", src);
         }

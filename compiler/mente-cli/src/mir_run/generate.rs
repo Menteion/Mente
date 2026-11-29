@@ -5885,6 +5885,7 @@ impl Gen {
         let mut routed_requires = Vec::new();
         let mut routed_ensures = Vec::new();
         let mut fails_on: Option<(usize, Num)> = None;
+        let mut divides_by: Option<usize> = None;
         if let Some(attr) = route {
             let seen = seen(&params);
             if !seen.is_empty() && self.rng.chance(70) {
@@ -5926,6 +5927,21 @@ impl Gen {
                     routed_ensures.push(format!("ensures {}", c));
                 }
             }
+            // Under `@checked`, now and then an `ensures` that divides by a parameter whose range
+            // holds 0, and a `guard` that returns early where it is 0: the clause traps at that
+            // return and holds at the others. It is one place a run evaluates at each return,
+            // which always traps only where it traps at each (`typed-operations-that-always-trap`),
+            // so Tier 1 refuses none of it, and a refusal would be a claim the runs contradict.
+            let zeros: Vec<usize> = seen
+                .iter()
+                .filter(|(_, r)| r.lo <= Num::ZERO && Num::ZERO <= r.hi)
+                .map(|(i, _)| *i)
+                .collect();
+            if attr == "checked" && !zeros.is_empty() && self.rng.chance(25) {
+                let i = *self.rng.pick(&zeros);
+                routed_ensures.push(format!("ensures {0} / {0} <= 1", params[i].name));
+                divides_by = Some(i);
+            }
         }
         self.routed = route.is_some();
         self.current = Some(sig.clone());
@@ -5962,6 +5978,23 @@ impl Gen {
                     self.learn(&c.clone());
                 }
             }
+        }
+        // The early return the `ensures` that divides by a parameter traps at (above).
+        if let Some(i) = divides_by {
+            let p = E::name(&params[i].name);
+            if let Some(id) = self.root(&p) {
+                self.binds[id].read = true;
+            }
+            let cond = E::bin(Op::Ne, p, E::Lit("0".into()));
+            let leave = S::Return(ret.as_ref().map(|t| self.default_of(t, ret_range)));
+            first.push(S::Guard(
+                cond.clone(),
+                Block {
+                    stmts: vec![leave],
+                    tail: None,
+                },
+            ));
+            self.learn(&cond);
         }
         if self.routed {
             let lead = self.leading_loop();
@@ -9208,6 +9241,23 @@ mod tests {
             .collect();
         assert!(by_c5.is_empty(), "{:?}", by_c5);
         assert_eq!(checked(seed).problems, Vec::<String>::new());
+    }
+
+    /// The routed `ensures` the generator writes to divide by a parameter that a `guard` returns
+    /// early where it is 0 traps at that return alone: Tier 1 refuses none of it, and a refusal
+    /// would be a claim the runs contradict, since the calls that return at the end pass the
+    /// clause. So the claim check holds the rule that an operation reached in several states
+    /// always traps only where it traps in each.
+    #[test]
+    fn test_a_routed_ensures_that_traps_at_one_return_is_no_refusal() {
+        for body in [
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures b / b <= 1\n{\n  guard b != 0 else {\n    return 0\n  }\n  a\n}",
+            "@checked\npub fn f(a: i8, b: i16[-3..=3]) -> i8\n  ensures b / b <= 1\n{\n  guard b != 0 else {\n    return a\n  }\n  0\n}",
+        ] {
+            let (seen, problems) = claims(&written(body));
+            assert_eq!(problems, Vec::<String>::new(), "{}", body);
+            assert!(seen.is_empty(), "{}: {:?}", body, seen);
+        }
     }
 
     /// The claim of an operation that always traps is checked on its operand's values, each

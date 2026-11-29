@@ -25251,6 +25251,290 @@ t1: unreachable @32:4 ["unreachable reached: control left the code the checker a
 }
 == conformance/core-calculus/operands_beyond_128_bits.mn == (exit 2)
 == conformance/core-calculus/operation_in_a_routed_ensures.mn == (exit 2)
+== conformance/core-calculus/operation_in_a_routed_ensures_on_some_returns.mn ==
+mente-dump 3 mir
+f0: fn divided(u8, u8, effect) -> u8 frame 80 {
+block0(v0: u8, v1: u8, v2: effect):
+  v3: i64 = int 0 @13:11
+  v4: i64 = cast v1 @13:11
+  v5: bool = eq v4, v3 @13:11
+  branch v5, block1(v2), block2(v2)
+block1(v6: effect):
+  v9: i64 = int 0 @14:12
+  v10: i64 = assume within 0..=255 v9, v6 @14:12
+  v11: u8 = cast v10 @14:12
+  v12: i64 = cast v0 @11:11
+  v13: i64 = cast v1 @11:11
+  v14: i64 = int 0 @11:11
+  v15: bool = ne v13, v14 @11:11
+  v16: i64 = guard t0 nonzero v15, v13, v10 @11:11
+  v17: i64 = div v12, v16 @11:11
+  v18: i64 = int 255 @11:20
+  v19: bool = le v17, v18 @11:20
+  v20: unit = check t1 v19, v16 @14:12
+  return v11 after v20
+block2(v7: effect):
+  jump block3(v7)
+block3(v8: effect):
+  v22: i64 = cast v0 @11:11
+  v23: i64 = cast v1 @11:11
+  v24: i64 = int 0 @11:11
+  v25: bool = ne v23, v24 @11:11
+  v26: i64 = guard t2 nonzero v25, v23, v8 @11:11
+  v27: i64 = div v22, v26 @11:11
+  v28: i64 = int 255 @11:20
+  v29: bool = le v27, v28 @11:20
+  v30: unit = check t3 v29, v26 @16:3
+  return v0 after v30
+block4(v21: effect):
+  trap t4 after v21
+block5(v31: effect):
+  trap t4 after v31
+t0: division-by-zero @11:11 ["division by zero"]
+t1: ensures @14:12 ["`ensures (<= (/ a b) 255)` is false at this return"]
+t2: division-by-zero @11:11 ["division by zero"]
+t3: ensures @16:3 ["`ensures (<= (/ a b) 255)` is false at this return"]
+t4: unreachable @16:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn indexed(u8, addr, u64, effect) -> u8 frame 109 {
+block0(v0: u8, v1: addr, v2: u64, v3: effect):
+  v4: i64 = int 3 @23:10
+  v5: i128 = cast v2 @23:10
+  v6: i128 = cast v4 @23:10
+  v7: bool = gt v5, v6 @23:10
+  branch v7, block1(v3), block2(v3)
+block1(v8: effect):
+  v11: i64 = int 0 @24:12
+  v12: i64 = assume within 0..=255 v11, v8 @24:12
+  v13: u8 = cast v12 @24:12
+  v14: u64 = int 0 @21:21
+  v15: bool = ge v2, v14 @21:21
+  v16: u64 = int 4 @21:21
+  v17: bool = lt v2, v16 @21:21
+  v18: bool = and v15, v17 @21:21
+  v19: u64 = guard t0 within 0..=3 v18, v2, v2, v12 @21:21
+  v20: addr = elem 1 v1, v19 @21:21
+  v21: u8 = load v20, v19 @21:21
+  v22: bool = le v13, v21 @21:21
+  v23: unit = check t1 v22, v21 @24:12
+  return v13 after v23
+block2(v9: effect):
+  jump block3(v9)
+block3(v10: effect):
+  v25: u64 = assume within 0..=3 v2, v10 @26:3
+  v26: addr = elem 1 v1, v25 @26:3
+  v27: u8 = load v26, v25 @26:3
+  v28: u64 = int 0 @21:21
+  v29: bool = ge v2, v28 @21:21
+  v30: u64 = int 4 @21:21
+  v31: bool = lt v2, v30 @21:21
+  v32: bool = and v29, v31 @21:21
+  v33: u64 = guard t2 within 0..=3 v32, v2, v2, v27 @21:21
+  v34: addr = elem 1 v1, v33 @21:21
+  v35: u8 = load v34, v33 @21:21
+  v36: bool = le v27, v35 @21:21
+  v37: unit = check t3 v36, v35 @26:3
+  return v27 after v37
+block4(v24: effect):
+  trap t4 after v24
+block5(v38: effect):
+  trap t4 after v38
+t0: index-out-of-bounds @21:21 ["index ", " is outside an array of length 4"]
+t1: ensures @24:12 ["`ensures (<= result (index xs i))` is false at this return"]
+t2: index-out-of-bounds @21:21 ["index ", " is outside an array of length 4"]
+t3: ensures @26:3 ["`ensures (<= result (index xs i))` is false at this return"]
+t4: unreachable @26:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn shifted(u8, u8, effect) -> u8 frame 80 {
+block0(v0: u8, v1: u8, v2: effect):
+  v3: i64 = int 8 @33:11
+  v4: i64 = cast v1 @33:11
+  v5: bool = ge v4, v3 @33:11
+  branch v5, block1(v2), block2(v2)
+block1(v6: effect):
+  v9: i64 = int 1 @34:12
+  v10: i64 = assume within 0..=255 v9, v6 @34:12
+  v11: u8 = cast v10 @34:12
+  v12: u8 = int 0 @31:12
+  v13: bool = ge v1, v12 @31:12
+  v14: u8 = int 8 @31:12
+  v15: bool = lt v1, v14 @31:12
+  v16: bool = and v13, v15 @31:12
+  v17: u8 = guard t0 within 0..=7 v16, v1, v1, v10 @31:12
+  v18: u64 = cast v17 @31:12
+  v19: u8 = shl t1 v0, v18, v17 @31:12
+  v20: i64 = int 0 @31:23
+  v21: i64 = cast v19 @31:23
+  v22: bool = ge v21, v20 @31:23
+  v23: unit = check t2 v22, v19 @34:12
+  return v11 after v23
+block2(v7: effect):
+  jump block3(v7)
+block3(v8: effect):
+  v25: u8 = int 0 @31:12
+  v26: bool = ge v1, v25 @31:12
+  v27: u8 = int 8 @31:12
+  v28: bool = lt v1, v27 @31:12
+  v29: bool = and v26, v28 @31:12
+  v30: u8 = guard t3 within 0..=7 v29, v1, v1, v8 @31:12
+  v31: u64 = cast v30 @31:12
+  v32: u8 = shl t4 v0, v31, v30 @31:12
+  v33: i64 = int 0 @31:23
+  v34: i64 = cast v32 @31:23
+  v35: bool = ge v34, v33 @31:23
+  v36: unit = check t5 v35, v32 @36:3
+  return v0 after v36
+block4(v24: effect):
+  trap t6 after v24
+block5(v37: effect):
+  trap t6 after v37
+t0: shift-amount @31:12 ["shift amount ", " is outside 0 ..= 7"]
+t1: narrowing @31:12 ["", " does not fit in `u8`"]
+t2: ensures @34:12 ["`ensures (>= (<< a k) 0)` is false at this return"]
+t3: shift-amount @31:12 ["shift amount ", " is outside 0 ..= 7"]
+t4: narrowing @31:12 ["", " does not fit in `u8`"]
+t5: ensures @36:3 ["`ensures (>= (<< a k) 0)` is false at this return"]
+t6: unreachable @36:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn by_a_remainder(u8, u8, effect) -> u8 frame 80 {
+block0(v0: u8, v1: u8, v2: effect):
+  v3: i64 = int 0 @43:14
+  v4: i64 = cast v1 @43:14
+  v5: bool = ne v4, v3 @43:14
+  branch v5, block1(v2), block2(v2)
+block1(v6: effect):
+  v21: i64 = cast v0 @46:3
+  v22: i64 = cast v1 @46:3
+  v23: i64 = assume nonzero v22, v6 @46:3
+  v24: i64 = rem v21, v23 @46:3
+  v25: i64 = assume within 0..=255 v24, v23 @46:3
+  v26: u8 = cast v25 @46:3
+  v27: i64 = cast v0 @41:11
+  v28: i64 = cast v1 @41:11
+  v29: i64 = int 0 @41:11
+  v30: bool = ne v28, v29 @41:11
+  v31: i64 = guard t2 nonzero v30, v28, v25 @41:11
+  v32: i64 = rem v27, v31 @41:11
+  v33: i64 = int 255 @41:19
+  v34: bool = lt v32, v33 @41:19
+  v35: unit = check t3 v34, v31 @46:3
+  return v26 after v35
+block2(v7: effect):
+  v8: i64 = int 7 @44:12
+  v9: i64 = assume within 0..=255 v8, v7 @44:12
+  v10: u8 = cast v9 @44:12
+  v11: i64 = cast v0 @41:11
+  v12: i64 = cast v1 @41:11
+  v13: i64 = int 0 @41:11
+  v14: bool = ne v12, v13 @41:11
+  v15: i64 = guard t0 nonzero v14, v12, v9 @41:11
+  v16: i64 = rem v11, v15 @41:11
+  v17: i64 = int 255 @41:19
+  v18: bool = lt v16, v17 @41:19
+  v19: unit = check t1 v18, v15 @44:12
+  return v10 after v19
+block3(v20: effect):
+  trap t4 after v20
+block4(v36: effect):
+  trap t4 after v36
+t0: division-by-zero @41:11 ["division by zero"]
+t1: ensures @44:12 ["`ensures (< (% a b) 255)` is false at this return"]
+t2: division-by-zero @41:11 ["division by zero"]
+t3: ensures @46:3 ["`ensures (< (% a b) 255)` is false at this return"]
+t4: unreachable @46:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn divided_after(u8, u8, effect) -> u8 frame 80 {
+block0(v0: u8, v1: u8, v2: effect):
+  v3: i64 = int 0 @53:11
+  v4: i64 = cast v1 @53:11
+  v5: bool = ne v4, v3 @53:11
+  branch v5, block1(v2), block2(v2)
+block1(v6: effect):
+  v9: i64 = cast v0 @51:11
+  v10: i64 = cast v1 @51:11
+  v11: i64 = int 0 @51:11
+  v12: bool = ne v10, v11 @51:11
+  v13: i64 = guard t0 nonzero v12, v10, v6 @51:11
+  v14: i64 = div v9, v13 @51:11
+  v15: i64 = int 255 @51:20
+  v16: bool = le v14, v15 @51:20
+  v17: unit = check t1 v16, v13 @54:12
+  return v0 after v17
+block2(v7: effect):
+  jump block3(v7)
+block3(v8: effect):
+  v19: i64 = int 0 @56:3
+  v20: i64 = assume within 0..=255 v19, v8 @56:3
+  v21: u8 = cast v20 @56:3
+  v22: i64 = cast v0 @51:11
+  v23: i64 = cast v1 @51:11
+  v24: i64 = int 0 @51:11
+  v25: bool = ne v23, v24 @51:11
+  v26: i64 = guard t2 nonzero v25, v23, v20 @51:11
+  v27: i64 = div v22, v26 @51:11
+  v28: i64 = int 255 @51:20
+  v29: bool = le v27, v28 @51:20
+  v30: unit = check t3 v29, v26 @56:3
+  return v21 after v30
+block4(v18: effect):
+  trap t4 after v18
+block5(v31: effect):
+  trap t4 after v31
+t0: division-by-zero @51:11 ["division by zero"]
+t1: ensures @54:12 ["`ensures (<= (/ a b) 255)` is false at this return"]
+t2: division-by-zero @51:11 ["division by zero"]
+t3: ensures @56:3 ["`ensures (<= (/ a b) 255)` is false at this return"]
+t4: unreachable @56:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn enter divided(u8, u8, effect) -> u8 {
+block0(v0: u8, v1: u8, v2: effect):
+  v3: unit = enter f0 t0 v0, v1, v2 @10:8
+  v4: u8 = call f0 v0, v1, v3 @10:8
+  return v4 after v4
+t0: stack-overflow @10:8 ["the call stack ran out"]
+t1: unreachable @10:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f6: fn enter indexed(u8, addr, u64, effect) -> u8 {
+block0(v0: u8, v1: addr, v2: u64, v3: effect):
+  v4: unit = enter f1 t0 v0, v1, v2, v3 @20:8
+  v5: u8 = call f1 v0, v1, v2, v4 @20:8
+  return v5 after v5
+t0: stack-overflow @20:8 ["the call stack ran out"]
+t1: unreachable @20:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f7: fn enter shifted(u8, u8, effect) -> u8 {
+block0(v0: u8, v1: u8, v2: effect):
+  v3: unit = enter f2 t0 v0, v1, v2 @30:8
+  v4: u8 = call f2 v0, v1, v3 @30:8
+  return v4 after v4
+t0: stack-overflow @30:8 ["the call stack ran out"]
+t1: unreachable @30:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f8: fn enter by_a_remainder(u8, u8, effect) -> u8 {
+block0(v0: u8, v1: u8, v2: effect):
+  v3: unit = enter f3 t0 v0, v1, v2 @40:8
+  v4: u8 = call f3 v0, v1, v3 @40:8
+  return v4 after v4
+t0: stack-overflow @40:8 ["the call stack ran out"]
+t1: unreachable @40:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f9: fn enter divided_after(u8, u8, effect) -> u8 {
+block0(v0: u8, v1: u8, v2: effect):
+  v3: unit = enter f4 t0 v0, v1, v2 @50:8
+  v4: u8 = call f4 v0, v1, v3 @50:8
+  return v4 after v4
+t0: stack-overflow @50:8 ["the call stack ran out"]
+t1: unreachable @50:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/operation_that_always_traps.mn == (exit 2)
 == conformance/core-calculus/or_operand_that_passes_mut_inside_an_and.mn == (exit 2)
 == conformance/core-calculus/pattern_binding_assigned.mn == (exit 2)
