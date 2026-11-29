@@ -36,6 +36,13 @@ pub use steps::Steps;
 /// repository's corpus has 53 (Norman's decision, `tier1-variable-cap`).
 pub const RELATIONAL_LIMIT: usize = 128;
 
+/// Whether an octagon of `n` variables relates them, rather than holding each one's bounds
+/// alone as a box: at most [`RELATIONAL_LIMIT`] of them. Tier 1 and the program generator, which
+/// generates again a function written to relate two values past it, read this one definition.
+pub fn relational(n: usize) -> bool {
+    n <= RELATIONAL_LIMIT
+}
+
 /// The stamp of a variable whose value came from two evaluations, joined.
 pub const MIXED: u32 = u32::MAX;
 
@@ -229,8 +236,8 @@ impl Octagon {
     /// [`Octagon::new`], with a matrix whose limit is `inf`.
     pub fn within(n: usize, inf: i128, steps: &mut Steps) -> Octagon {
         let d = 2 * n;
-        steps.add(if n > RELATIONAL_LIMIT { d } else { d * d } as u64);
-        if n > RELATIONAL_LIMIT {
+        steps.add(if relational(n) { d * d } else { d } as u64);
+        if !relational(n) {
             return Octagon {
                 n,
                 m: vec![inf; d],
@@ -1076,6 +1083,8 @@ mod tests {
     /// which a constraint on two variables narrows by the other's bounds, once.
     #[test]
     fn test_past_the_limit_an_octagon_keeps_bounds_alone() {
+        // The one definition of the limit Tier 1 and the program generator read.
+        assert!(relational(128) && !relational(129));
         let n = RELATIONAL_LIMIT + 1;
         assert!(Octagon::new(RELATIONAL_LIMIT, &mut Steps::default()).is_relational());
         let mut b = Octagon::new(n, &mut Steps::default());
