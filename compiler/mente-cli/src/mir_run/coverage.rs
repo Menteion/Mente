@@ -2219,7 +2219,7 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
     let mut seeds: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut problems = Vec::new();
     let mut claims = Vec::new();
-    let mut regenerated = 0;
+    let mut regenerated = generate::Regenerated::default();
     // Each seed's program is checked on its own, on as many threads as the machine has.
     let programs = mente_threads::parallel((0..SEEDS).collect(), |seed| {
         let c = generate::checked(seed);
@@ -2267,7 +2267,9 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
         }
         // A program with a function generated again comes again from its seed and the attempt
         // each function is at, as the replay tests of `differential.rs` hold of their seeds.
-        if c.regenerated > 0 && generate::generated(seed, &c.attempts).text != c.program.text {
+        if c.regenerated.total() > 0
+            && generate::generated(seed, &c.attempts).text != c.program.text
+        {
             problems.push(format!(
                 "seed {}: its functions generated again give another program from the same attempts",
                 seed
@@ -2294,8 +2296,8 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
             seeds.entry(name).or_default().push(seed);
         }
     }
-    println!("{}", generate::claims_summary(regenerated, &claims));
-    problems.extend(generate::beyond_the_bars(SEEDS, regenerated, &claims));
+    println!("{}", generate::claims_summary(&regenerated, &claims));
+    problems.extend(generate::beyond_the_bars(&regenerated, &claims));
     // Of each class of routed clause, how many a run evaluates and how many of those leave a way
     // no run takes, which the derivation of its bar measures.
     for &(class, _, _) in UNTAKEN_BARS {
@@ -2311,7 +2313,7 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
     }
     problems.extend(routed_runs_problems(&routed));
     // Some function is generated again, so that a program replayed from its attempts is seen.
-    if regenerated == 0 {
+    if regenerated.total() == 0 {
         problems.push("no function of these seeds is generated again".to_string());
     }
     // Some bit operation of literals alone is written, so that the check of the type each takes
