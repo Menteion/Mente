@@ -333,6 +333,7 @@ dependencies = [
  "mente-mir",
  "mente-sema",
  "mente-syntax",
+ "mente-threads",
 ]
 
 [[package]]
@@ -374,6 +375,9 @@ dependencies = [
 [[package]]
 name = "mente-threads"
 version = "0.1.0"
+dependencies = [
+ "mente-syntax",
+]
 
 [[package]]
 name = "object"
