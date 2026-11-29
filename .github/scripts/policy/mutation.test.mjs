@@ -534,7 +534,7 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   // caught mutant's tests ended as nextest ends a failed run, a test failing in its log; an
   // unviable one's build failed with an error of the compiler. A stub that exits at once shows
   // neither.
-  const outcome = (name, summary, phases, log, diff = "", file = "compiler/x/src/lib.rs") => ({ scenario: { Mutant: { name, file } }, summary, log_path: `log/${name}.log`, diff_path: `diff/${name}.diff`, phase_results: phases, log, diff });
+  const outcome = (name, summary, phases, log, diff = "", file = "compiler/x/src/lib.rs", genre = undefined) => ({ scenario: { Mutant: { name, file, ...(genre ? { genre } : {}) } }, summary, log_path: `log/${name}.log`, diff_path: `diff/${name}.diff`, phase_results: phases, log, diff });
   // A mutant's diff as cargo-mutants writes it: line 12 of lib.rs, `0` replaced by
   // `Default::default()`, columns 9 to 26 of the new line.
   const DIFF = "--- compiler/x/src/lib.rs\n+++ replace f -> Foo with Default::default()\n@@ -11,3 +11,3 @@\n fn f() -> Foo {\n-        0\n+        Default::default()\n }\n";
@@ -594,6 +594,9 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
     // The review of 47f423d: an error outside the change, after another line's text on its line, as
     // a log interleaves a build's two streams; it counts, as an error no change can claim.
     outcome("unviable, an error after another line's text", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}   Compiling${diagnostic("E0080", [span(40, 15, 22)])}`, DIFF),
+    // A replaced operator's operands reach only to the brackets around it: an error past them is
+    // not the mutant's, however near.
+    outcome("unviable, past the brackets around a replaced operator", "Unviable", [build({ Failure: 101 })], diagnostic("E0308", [span(12, 16, 17)]), "@@ -12,1 +12,1 @@\n-    g(a + b) + c\n+    g(a * b) + c\n", "compiler/x/src/lib.rs", "BinaryOperator"),
     // A note of its own, not the error's, in the change: the review of 75e5eeb.
     outcome("unviable, a separate note in the change", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0080", [span(3, 64, 70)])}${diagnostic(null, [span(12, 9, 27)], [], "note")}`, DIFF),
   ];
@@ -613,9 +616,9 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   const refused = evidence(JSON.parse(read(`${e2e}/outcomes.json`)), (p) => read(`${e2e}/${p}`)).map((p) => p.slice(0, p.indexOf(": unviable")));
   assert.deepEqual(refused.sort(), [...ran.expect.refused].sort(), "the floor reads a real cargo-mutants run otherwise than its fixture expects");
   const fixtures = JSON.parse(read(".github/scripts/fixtures/unviable-rustc-1.97.1.json"));
-  assert.deepEqual(Object.keys(fixtures.cases), ["merged-assertion", "operator-indented", "erroneous-constant", "macro-check", "macro-three-levels"]);
+  assert.deepEqual(Object.keys(fixtures.cases), ["merged-assertion", "operator-indented", "erroneous-constant", "macro-check", "macro-three-levels", "operator-operand"]);
   for (const [id, c] of Object.entries(fixtures.cases)) {
-    const one = [outcome(id, "Unviable", [build({ Failure: 101 })], `*** cargo nextest run --no-run\n${c.log}*** result: Failure(101)\n`, c.diff, c.file)];
+    const one = [outcome(id, "Unviable", [build({ Failure: 101 })], `*** cargo nextest run --no-run\n${c.log}*** result: Failure(101)\n`, c.diff, c.file, c.genre)];
     assert.equal(evidence({ outcomes: one }, logs(one)).length, c.expect === "refused" ? 1 : 0, `${id}, from real rustc output, is not ${c.expect}: ${c.why}`);
   }
   assert.deepEqual(evidence({ outcomes: stubbed }, logs(stubbed)).map((p) => p.split(":")[0]), stubbed.map((o) => o.scenario.Mutant.name));

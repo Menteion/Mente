@@ -426,11 +426,56 @@ export function changedRegions(diff) {
   return out;
 }
 
+/// The text of each line a mutant's diff adds, by its number in the new file.
+export function addedLines(diff) {
+  const out = new Map();
+  let line = 0;
+  for (const l of String(diff).split("\n")) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    if (hunk) line = Number(hunk[1]);
+    else if (line === 0) continue;
+    else if (l.startsWith("+")) out.set(line++, l.slice(1));
+    else if (!l.startsWith("-")) line++;
+  }
+  return out;
+}
+
+/// A replaced binary operator's own region, on the mutated line `text`: the operands it joins as
+/// well as the operator, since whether the mutant builds turns on their types as much as on the
+/// operator (the run of 58ac59b: `budget * GRACE` over two `Duration`s, which rustc refuses at
+/// `GRACE`). cargo-mutants gives the operator's span alone, and rustc the operand it refuses, so
+/// the operands are read from the line: out from the operator to the nearest bracket it stands
+/// inside, or a `,` or `;` beside it. The region may be wider than the expression but never
+/// passes the brackets around it, so a macro called around the change still lies outside it. A
+/// bracket inside a string or a character literal is read as a bracket.
+export function operandGroup(region, text) {
+  if (region.from.line !== region.to.line || typeof text !== "string") return region;
+  const OPEN = "([{";
+  const CLOSE = ")]}";
+  const ends = (c) => c === "," || c === ";";
+  let from = region.from.column - 1;
+  for (let depth = 0; from > 0; from--) {
+    const c = text[from - 1];
+    if (CLOSE.includes(c)) depth++;
+    else if (OPEN.includes(c) && depth-- === 0) break;
+    else if (depth === 0 && ends(c)) break;
+  }
+  let to = region.to.column;
+  for (let depth = 0; to < text.length; to++) {
+    const c = text[to];
+    if (OPEN.includes(c)) depth++;
+    else if (CLOSE.includes(c) && depth-- === 0) break;
+    else if (depth === 0 && ends(c)) break;
+  }
+  return { from: { line: region.from.line, column: Math.min(from + 1, region.from.column) }, to: { line: region.to.line, column: Math.max(to, region.to.column) } };
+}
+
 /// Why a run's outcomes do not show the work they claim, one message a mutant: a mutant counts as
 /// caught only when its tests ran in the sandbox and one failed, nextest exiting 100 with a failing
 /// test in the log after its line that names the sandbox as its runner, and as unviable only when
 /// its build failed with errors of the compiler that each lie inside the mutant's own change, the
-/// lines and columns its diff changed: an error elsewhere is the change's, not the mutant's (the
+/// lines and columns its diff changed, and for a replaced binary operator its operands too
+/// (`operandGroup`): an error elsewhere is the change's, not the mutant's (the
 /// review of 41a54b6: a `const _: () = assert!(...)` over `include_str!` of the mutated file failed
 /// every mutant of it with a real E0080, and the floor counted them all as tested). A stub in place of
 /// nextest or cargo, which exits at once, would otherwise make every mutant caught or unviable,
@@ -458,7 +503,9 @@ export function evidence(outcomes, readLog) {
       const build = phase("Build");
       const errors = compilerErrors(log);
       const file = o.scenario.Mutant.file;
-      const regions = changedRegions(o.diff_path ? strip(readLog(o.diff_path)) : "");
+      const diff = o.diff_path ? strip(readLog(o.diff_path)) : "";
+      const lines = addedLines(diff);
+      const regions = changedRegions(diff).map((r) => (o.scenario.Mutant.genre === "BinaryOperator" ? operandGroup(r, lines.get(r.from.line)) : r));
       // An error is the mutant's when one of its primary spans, or a span of one of its own
       // children, meets the mutant's change, at the span or at a call site of a macro it came from.
       // A span itself meets the change by touching it; the call site of a macro it came from only
