@@ -198,10 +198,7 @@ pub fn output_with_input(command: &mut Command, input: &[u8]) -> io::Result<Outp
     let stderr = child.stderr.take().map(read_to_end_beside);
     // The input is written, then closed when `stdin` drops, before the child is waited for.
     let written = match child.stdin.take() {
-        Some(mut stdin) => match stdin.write_all(input) {
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-            written => written,
-        },
+        Some(mut stdin) => answered(stdin.write_all(input)),
         None => Ok(()),
     };
     if written.is_err() {
@@ -215,6 +212,15 @@ pub fn output_with_input(command: &mut Command, input: &[u8]) -> io::Result<Outp
         stdout: stdout?,
         stderr: stderr?,
     })
+}
+
+/// What a write of a child's input comes to: a broken pipe is the child having closed its input
+/// before it read it, its answer, and so no error; every other failure is one.
+fn answered(written: io::Result<()>) -> io::Result<()> {
+    match written {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written,
+    }
 }
 
 /// Starts `command` with its standard input, output and error piped, for a worker that reads its
@@ -306,6 +312,24 @@ mod tests {
     /// it: two MiB, more than any platform's pipe holds (a 64 KiB-page Linux kernel's holds one),
     /// so the write must outlast the child, and the broken pipe is the child's answer
     /// (`docs/escapes/child-input-race.md`). A child that does not start is the caller's error.
+    /// A broken pipe is the child's answer, and every other failure to write its input is an
+    /// error: one no child can be made to give, so it is held here.
+    #[test]
+    fn test_only_a_broken_pipe_is_taken_for_the_childs_answer() {
+        assert!(answered(Ok(())).is_ok());
+        assert!(answered(Err(io::Error::from(io::ErrorKind::BrokenPipe))).is_ok());
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::Other,
+            io::ErrorKind::WriteZero,
+        ] {
+            assert_eq!(
+                answered(Err(io::Error::from(kind))).map_err(|e| e.kind()),
+                Err(kind)
+            );
+        }
+    }
+
     #[test]
     fn test_a_child_that_ends_before_reading_its_input_gives_its_answer() {
         let exe = std::env::current_exe().unwrap();
