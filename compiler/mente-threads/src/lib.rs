@@ -465,8 +465,6 @@ mod tests {
         assert!(!listed.join().unwrap().unwrap().is_empty());
     }
 
-    /// A child run with its input closed gives its status and output, waited for or within a
-    /// limit; one that runs past its limit is stopped and gives none.
     /// A child that runs half a minute, printing as it goes on Windows.
     fn long() -> Command {
         if cfg!(windows) {
@@ -496,6 +494,8 @@ mod tests {
         );
     }
 
+    /// A child run with its input closed gives its status and output, waited for or within a
+    /// limit; one that runs past its limit is stopped and gives none.
     #[test]
     fn test_a_child_is_waited_for_or_stopped_at_its_limit() {
         let exe = std::env::current_exe().unwrap();
