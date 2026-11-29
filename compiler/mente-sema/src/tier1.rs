@@ -11514,6 +11514,26 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         ] {
             assert!(!codes(src).contains(&"E0508"), "{}", src);
         }
+        // A refusal withdrawn takes no other with it, not even one that reads alike: the body's
+        // division by `b`, where `b` is 0 and `a` is 7, stays refused when the routed `ensures`'s,
+        // refused at the second return, is withdrawn at the last.
+        let alike = "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures a / b <= 255\n{\n  if a == 7 and b == 0 {\n    return a / b\n  }\n  if b == 0 {\n    return 0\n  }\n  a\n}";
+        let d = diagnostics(alike);
+        assert_eq!(
+            d.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            ["Tier 1 proves `b` is 0 here, which no divisor may be, so this division always traps"]
+        );
+        assert_eq!(
+            Some(d[0].primary.start),
+            module(alike).find("return a / b").map(|k| k + 11)
+        );
+        // A check that passes only where Tier 1 evaluates with nothing recorded bars no refusal:
+        // the guard's condition, a candidate fact at the loop head, is evaluated there where `d`
+        // may be anything, while `d` is 0 wherever the guard runs.
+        assert_eq!(
+            codes("pub fn f(x: u8, n: u8) -> u8 {\n  var d: u8 = 1\n  var i: u8 = 0\n  while i < n {\n    d = 0\n    guard x / d <= x else {\n      return 0\n    }\n    i += 1\n  }\n  d\n}"),
+            ["E0508"]
+        );
     }
 
     /// A call whose callee's routed `ensures` divides by an argument the call makes 0 traps at
