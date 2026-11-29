@@ -143,17 +143,18 @@ Integers, `bool`, fixed-size arrays `[N]T`, functions with scalar parameter mode
   - [`interpreter-host-memory`](docs/design-review.md#interpreter-host-memory), by [`interpreter-explicit-stack`](docs/design-review.md#interpreter-explicit-stack) under its four conditions;
   - [`mir-exact-ranges`](docs/design-review.md#mir-exact-ranges) and [`mir-guard-justification`](docs/design-review.md#mir-guard-justification), before any MIR pass that moves instructions;
   - [`recursive-data-descent`](docs/design-review.md#recursive-data-descent), before `List<T>`;
+  - [`pool-mut-write`](docs/design-review.md#pool-mut-write), with `?T`: its narrowing serves every mutable `?T` place, not only M3's pools;
   - the agent benchmark measures each strict rule as it lands: how often it refuses an agent, and whether its diagnostic's suggestion fixes the code in one try. A rule agents keep failing on gets a better diagnostic, never a looser rule (axiom 6).
-- [ ] The decisions of 2026-11-29, in this order, so that `main` never loses a gate:
+- [ ] The decisions of 2026-11-29, in this order, so that `main` never loses a gate, as Norman ordered them on 2026-11-29, the smaller `CLAUDE.md` and the register split first:
   1. The gate holes: [`spec-guard-status-cannot-disable`](docs/design-review.md#spec-guard-status-cannot-disable) and [`evidence-runs-on-ci`](docs/design-review.md#evidence-runs-on-ci).
-  2. The register's entries of both days, written on 2026-11-29; then the philosophy edits of [`borrowed-spellings-keep-meaning`](docs/design-review.md#borrowed-spellings-keep-meaning) and [`philosophy-states-what-holds`](docs/design-review.md#philosophy-states-what-holds), which the code owner approves.
-  3. [`one-directive-evaluator`](docs/design-review.md#one-directive-evaluator).
+  2. The register's entries of both days, written on 2026-11-29; then the philosophy edits of [`borrowed-spellings-keep-meaning`](docs/design-review.md#borrowed-spellings-keep-meaning) and [`philosophy-states-what-holds`](docs/design-review.md#philosophy-states-what-holds), which the code owner approves, and one sweep over the spec's rationale rows, so that each borrowed spelling names its language and the meaning kept.
+  3. [`rulebook-evidence-file`](docs/design-review.md#rulebook-evidence-file), right after the register's entries, so that every session reads the smaller `CLAUDE.md` from then on; the part that goes with the organisation's charter follows the charter.
   4. [`register-one-file-per-entry`](docs/design-review.md#register-one-file-per-entry).
-  5. [`repository-tools-crate`](docs/design-review.md#repository-tools-crate), with [`exit-status-table`](docs/design-review.md#exit-status-table).
-  6. [`diagnostic-keys`](docs/design-review.md#diagnostic-keys), once the open changes to diagnostics have merged, with [`no-warnings`](docs/design-review.md#no-warnings).
-  7. The table of attributes, and [`prove-withdrawn`](docs/design-review.md#prove-withdrawn).
-  8. [`identifiers-are-keys`](docs/design-review.md#identifiers-are-keys) and [`expected-report-header`](docs/design-review.md#expected-report-header), with [`module-interface-naming`](docs/design-review.md#module-interface-naming).
-  9. [`rulebook-evidence-file`](docs/design-review.md#rulebook-evidence-file), with the organisation's charter.
+  5. [`one-directive-evaluator`](docs/design-review.md#one-directive-evaluator).
+  6. [`repository-tools-crate`](docs/design-review.md#repository-tools-crate), with [`exit-status-table`](docs/design-review.md#exit-status-table).
+  7. [`diagnostic-keys`](docs/design-review.md#diagnostic-keys), once the open changes to diagnostics have merged, with [`no-warnings`](docs/design-review.md#no-warnings).
+  8. The table of attributes, and [`prove-withdrawn`](docs/design-review.md#prove-withdrawn).
+  9. [`identifiers-are-keys`](docs/design-review.md#identifiers-are-keys) and [`expected-report-header`](docs/design-review.md#expected-report-header), with [`module-interface-naming`](docs/design-review.md#module-interface-naming).
   10. [`mn-test-reserved`](docs/design-review.md#mn-test-reserved).
   11. The language's changes, spec first, with M2's resumption: [`error-spelling`](docs/design-review.md#error-spelling), [`for-loops-and-ranges`](docs/design-review.md#for-loops-and-ranges), [`no-target-dependent-integers`](docs/design-review.md#no-target-dependent-integers), [`reserved-word-table`](docs/design-review.md#reserved-word-table), [`module-path-from-file`](docs/design-review.md#module-path-from-file), [`assertions-and-tests`](docs/design-review.md#assertions-and-tests), [`owning-value-equality`](docs/design-review.md#owning-value-equality), [`no-pipe`](docs/design-review.md#no-pipe), [`no-default-operator`](docs/design-review.md#no-default-operator), [`field-defaults-and-is-rejected`](docs/design-review.md#field-defaults-and-is-rejected), [`parallel-binds-names`](docs/design-review.md#parallel-binds-names) and [`bodiless-functions-only-extern-and-traits`](docs/design-review.md#bodiless-functions-only-extern-and-traits).
 
