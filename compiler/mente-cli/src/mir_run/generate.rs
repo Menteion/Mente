@@ -3842,6 +3842,12 @@ impl Gen {
 
     /// [`Gen::narrowed_range`], `joined` or as a whole value.
     fn narrowed_value(&mut self, t: IntT, depth: u32, joined: bool) -> (E, R) {
+        let g = self.narrowed_g(t, depth, joined);
+        (g.e, g.r)
+    }
+
+    /// [`Gen::narrowed_value`], with the operands' type of what it generates.
+    fn narrowed_g(&mut self, t: IntT, depth: u32, joined: bool) -> G {
         // Now and then a value computed at the edge of Tier 1's domain.
         let edge = self.rng.chance(6);
         for _ in 0..6 {
@@ -3861,12 +3867,37 @@ impl Gen {
                 && Self::closed(&g, joined)
                 && self.may_fit(&g.e, t)
             {
-                return (g.e, g.r);
+                return g;
             }
             self.restore(m);
         }
         let n = self.value_in(t.range());
-        (self.literal(n, None), R::point(n))
+        G {
+            e: self.literal(n, None),
+            cls: Cls::Lit,
+            r: R::point(n),
+            k: Some(n),
+            lit: None,
+        }
+    }
+
+    /// Whether the integers `items` of an array literal fit the literal's own type: where they
+    /// have one integer type, the literal narrows each into it as it is built
+    /// (`core-calculus.md`, item 4), a literal among them taking it too, so one wholly outside it
+    /// would always trap there (`E0508`); integers of different types, or literals alone, are
+    /// kept exact until the literal lands in its place, which each already meets.
+    fn own_type_fits(&self, items: &[G]) -> bool {
+        let Some(first) = items.first() else {
+            return true;
+        };
+        match items.iter().skip(1).fold(first.cls, |c, g| c.join(g.cls)) {
+            Cls::One(l) => items.iter().all(|g| {
+                g.r.meets(l.range())
+                    && g.k.is_none_or(|v| l.range().holds(v))
+                    && self.may_fit(&g.e, l)
+            }),
+            Cls::Lit | Cls::Mixed(_) => true,
+        }
     }
 
     fn array(&mut self, n: u32, elem: &Ty, depth: u32) -> E {
@@ -3944,14 +3975,11 @@ impl Gen {
             Ty::Int(t) if !repeat => {
                 for _ in 0..4 {
                     let m = self.mark();
-                    let items: Vec<(E, R)> =
-                        self.apart(|g| (0..n).map(|_| g.narrowed_range(*t, depth + 1)).collect());
-                    let hull = items
-                        .iter()
-                        .skip(1)
-                        .fold(items[0].1, |h, (_, r)| h.hull(*r));
-                    if hull.fits() {
-                        let items = items.into_iter().map(|(e, _)| e).collect();
+                    let items: Vec<G> =
+                        self.apart(|g| (0..n).map(|_| g.narrowed_g(*t, depth + 1, true)).collect());
+                    let hull = items.iter().skip(1).fold(items[0].r, |h, g| h.hull(g.r));
+                    if hull.fits() && self.own_type_fits(&items) {
+                        let items = items.into_iter().map(|g| g.e).collect();
                         return (E::Array(items), Some(hull));
                     }
                     self.restore(m);
@@ -3976,8 +4004,18 @@ impl Gen {
         // One value repeated: its integers fit a machine type by themselves.
         match elem {
             Ty::Int(t) => {
-                let (v, r) = self.apart(|g| g.narrowed_range(*t, depth + 1));
-                (E::Repeat(Box::new(v), n), Some(r))
+                let m = self.mark();
+                let g = self.apart(|g| g.narrowed_g(*t, depth + 1, true));
+                if self.own_type_fits(std::slice::from_ref(&g)) {
+                    return (E::Repeat(Box::new(g.e), n), Some(g.r));
+                }
+                // A literal in its place's type, which a repeat keeps exact until it lands.
+                self.restore(m);
+                let k = self.value_in(t.range());
+                (
+                    E::Repeat(Box::new(self.literal(k, None)), n),
+                    Some(R::point(k)),
+                )
             }
             Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Bool => {
                 let (mut items, hull) = self.elements(1, elem, depth);
@@ -7784,6 +7822,40 @@ fn compound_at(kept: &CheckedModule, name: &str, at: Span) -> Option<(usize, usi
     })
 }
 
+/// The spans of the assignment of function `name` whose place has an index at `at`, and of that
+/// indexing. A run checks such an index after the assignment's value has landed, or, for a
+/// compound assignment, once it reads the place (`core-calculus.md`, item 10), not as soon as the
+/// index is given, so a value given there is checked only where the run gets past what comes
+/// first.
+fn assigned_index(
+    kept: &CheckedModule,
+    name: &str,
+    at: Span,
+) -> Option<((usize, usize), (usize, usize))> {
+    let f = kept.functions.get(kept.index(name)?)?.as_ref()?;
+    let tree = &f.syntax.tree;
+    tree.stmts.iter().find_map(|s| {
+        let StmtKind::Assign { place, .. } = &s.kind else {
+            return None;
+        };
+        let mut e = *place;
+        loop {
+            match &tree.expr(e).kind {
+                ExprKind::Index { base, index } => {
+                    let i = tree.expr(*index).span;
+                    if (i.start, i.end) == (at.start, at.end) {
+                        let x = tree.expr(e).span;
+                        return Some(((s.span.start, s.span.end), (x.start, x.end)));
+                    }
+                    e = *base;
+                }
+                ExprKind::Field { base, .. } => e = *base,
+                _ => return None,
+            }
+        }
+    })
+}
+
 /// The integer literals of function `name`, each with the values beside it and its negation:
 /// what its conditions compare its arguments with, more often than chance finds.
 fn literals_of(kept: &CheckedModule, name: &str) -> Vec<Num> {
@@ -7914,6 +7986,11 @@ fn always_traps(
         return out;
     };
     let body = &program.functions[k].1;
+    // An index of an assignment's place is checked after the value has landed, or, for a
+    // compound assignment, once the place is read: not as soon as it is given.
+    let assigned = (operation == "index")
+        .then(|| assigned_index(kept, name, at))
+        .flatten();
     let literals = literals_of(kept, name);
     let mut rng = Rng::new(program.seed ^ 0x0E05_08C1_A135_7EED);
     let mut first = function_calls(&params, &mut rng, CLAIM_CALLS);
@@ -7958,13 +8035,20 @@ fn always_traps(
             let mut given: Vec<Int> = Vec::new();
             // The place of the last value given, before the trap that may end the run.
             let mut last: Option<(usize, usize)> = None;
+            // The value an assignment's index was last given, not yet seen checked: a run that
+            // gives it again has passed its check, and one that ends counts it unless it trapped
+            // inside the statement first, elsewhere than at that index (`core-calculus.md`,
+            // item 10).
+            let mut pending: Option<Int> = None;
             let end = calls.observed(
                 name,
                 values,
                 &mut |span: Span, x: Int, why: Shown| match why {
                     Shown::Given if (span.start, span.end) == watch => {
                         last = Some((span.start, span.end));
-                        if claim.immediate() {
+                        if assigned.is_some() {
+                            probe.values.extend(pending.replace(x));
+                        } else if claim.immediate() {
                             probe.values.push(x);
                         } else {
                             given.push(x);
@@ -7987,6 +8071,18 @@ fn always_traps(
                 Ok(_) => "it returns".to_string(),
                 Err(stop) => stop.to_string(),
             };
+            if let Some((statement, indexing)) = assigned {
+                let first = match &end {
+                    Err(mente_interp::Stop::Trap(t)) => {
+                        let at = (t.span.start, t.span.end);
+                        at != indexing && statement.0 <= at.0 && at.1 <= statement.1
+                    }
+                    Ok(_) | Err(_) => false,
+                };
+                if !first {
+                    probe.values.extend(pending.take());
+                }
+            }
             // An operation on a 128-bit operand is checked at its operator, so it traps there
             // and gives no value: the trap holds the exact result it computed. A compound
             // assignment's operation traps at its right side, the diagnostic's span, though the
@@ -9670,6 +9766,28 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             "{:?}",
             seen[0]
         );
+    }
+
+    /// An element assignment checks its index after its value has landed (`core-calculus.md`,
+    /// item 10), so a value given at the index counts only where the run is not stopped first
+    /// inside the statement: with `p` -1 the value divides by 0 before the index is checked,
+    /// which says nothing of a claim that `p` is at most -2, and a claim that it is at most -3
+    /// is caught where `p` is -2 and the value does not trap. The verification of 229 found the
+    /// check counting such a value as soon as it was given (seed 1099511630950).
+    #[test]
+    fn test_an_assigned_index_counts_once_its_value_has_landed() {
+        let program = written(
+            "pub fn f(x: i8, p: i8[-3..=-1]) -> i8 {
+  var xs: [2]i8 = [0, 0]
+  xs[p] = x % (x % p)
+  xs[0]
+}",
+        );
+        let (_, problems) = claimed(&program, "at most -1", "at most -2");
+        assert_eq!(problems, Vec::<String>::new());
+        let (_, problems) = claimed(&program, "at most -1", "at most -3");
+        assert_eq!(problems.len(), 1, "{:?}", problems);
+        assert!(problems[0].contains("-2 is above -3"), "{}", problems[0]);
     }
 
     /// The `E0508`s of `program` with `from` in their messages replaced by `to`: a claim

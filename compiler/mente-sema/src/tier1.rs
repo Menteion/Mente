@@ -1058,6 +1058,26 @@ fn same_plain(t: &Ty, shape: &Shape) -> bool {
     }
 }
 
+/// An element of an array literal as a run builds it: an expression that is no array literal,
+/// with its value, or a literal nested in it, a repeat among them, with its own elements, kept
+/// apart until the literal around it lands (`Fx::built_elements`).
+enum Built {
+    Value(ExprId, Val),
+    Literal(ExprId, Vec<Built>),
+}
+
+/// What Tier 1 keeps of each element of `built`, joined.
+fn joined_built(st: &Octagon, built: &[Built]) -> Val {
+    let vals: Vec<Val> = built
+        .iter()
+        .map(|b| match b {
+            Built::Value(_, v) => v.clone(),
+            Built::Literal(_, inner) => Val::Arr(Box::new(joined_built(st, inner))),
+        })
+        .collect();
+    joined(st, &vals)
+}
+
 /// The values of an array's elements, joined into what Tier 1 keeps of each.
 fn joined(st: &Octagon, vals: &[Val]) -> Val {
     let mut each: Option<Val> = None;
@@ -5520,19 +5540,11 @@ impl<'a> Fx<'a> {
                 let v = self.eval_into(st, *value, elem, &place);
                 Val::Arr(Box::new(summary_of(st, &v)))
             }
-            (ExprKind::Array(items), Shape::Array(_, elem)) => {
+            (ExprKind::Array(_) | ExprKind::Repeat { .. }, Shape::Array(_, elem)) => {
                 let place = format!("an element of {}", place);
-                let vals = self.literal_elements(st, e, items);
-                for (&i, v) in items.iter().zip(&vals) {
-                    self.land_value(st, i, v, elem, &place);
-                }
-                Val::Arr(Box::new(joined(st, &vals)))
-            }
-            (ExprKind::Repeat { value, .. }, Shape::Array(_, elem)) => {
-                let place = format!("an element of {}", place);
-                let v = self.literal_element(st, e, *value);
-                self.land_value(st, *value, &v, elem, &place);
-                Val::Arr(Box::new(summary_of(st, &v)))
+                let built = self.built_elements(st, e);
+                self.land_built(st, &built, elem, &place);
+                Val::Arr(Box::new(joined_built(st, &built)))
             }
             _ => {
                 let v = self.eval(st, e);
@@ -5556,19 +5568,80 @@ impl<'a> Fx<'a> {
         self.unfollowed = was;
     }
 
-    /// The elements of the array literal `e`, built as a run builds them (`core-calculus.md`,
-    /// item 4): each evaluated, left to right, and, where the literal's elements have one integer
-    /// type, narrowed into it before the next is evaluated; a nested literal follows the rule by
-    /// itself, and a literal of no one integer type keeps its elements exact until it lands.
-    fn literal_elements(&mut self, st: &mut Octagon, e: ExprId, items: &[ExprId]) -> Vec<Val> {
+    /// The elements of the array literal or repeat `e`, built as a run builds them
+    /// (`core-calculus.md`, item 4): each evaluated, left to right, and, where the literal's
+    /// elements have one integer type, narrowed into it before the next is evaluated; a literal
+    /// of no one integer type keeps its elements exact until it lands. A literal nested in it
+    /// follows the rule by itself, and is kept element by element ([`Built`]), so that each
+    /// integer lands at its own place, as lowering and the SMT encoding read it.
+    fn built_elements(&mut self, st: &mut Octagon, e: ExprId) -> Vec<Built> {
+        let items: Vec<ExprId> = match &self.tree.expr(e).kind {
+            ExprKind::Array(items) => items.clone(),
+            ExprKind::Repeat { value, .. } => vec![*value],
+            ExprKind::Int { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Name(_)
+            | ExprKind::Todo(_)
+            | ExprKind::Unreachable(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Variant { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Error => Vec::new(),
+        };
+        let rows = own_element_type(&self.typing.exprs[e.0 as usize]).is_none();
         items
-            .iter()
-            .map(|&i| self.literal_element(st, e, i))
+            .into_iter()
+            .map(|i| match &self.tree.expr(i).kind {
+                ExprKind::Array(_) | ExprKind::Repeat { .. } if rows => {
+                    Built::Literal(i, self.built_elements(st, i))
+                }
+                ExprKind::Array(_)
+                | ExprKind::Repeat { .. }
+                | ExprKind::Int { .. }
+                | ExprKind::Bool(_)
+                | ExprKind::Name(_)
+                | ExprKind::Todo(_)
+                | ExprKind::Unreachable(_)
+                | ExprKind::Unary { .. }
+                | ExprKind::Binary { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Construct { .. }
+                | ExprKind::Variant { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Error => Built::Value(i, self.literal_element(st, e, i)),
+            })
             .collect()
     }
 
+    /// Each element of `built` landed in a place whose elements have shape `elem`: each integer
+    /// at its own place, through the literals nested in it.
+    fn land_built(&mut self, st: &mut Octagon, built: &[Built], elem: &Shape, place: &str) {
+        for b in built {
+            match (b, elem) {
+                (Built::Value(i, v), _) => self.land_value(st, *i, v, elem, place),
+                (Built::Literal(_, inner), Shape::Array(_, e2)) => {
+                    let place = format!("an element of {}", place);
+                    self.land_built(st, inner, e2, &place);
+                }
+                (Built::Literal(i, inner), Shape::Int { .. } | Shape::Struct(_) | Shape::Other) => {
+                    let v = Val::Arr(Box::new(joined_built(st, inner)));
+                    self.land_value(st, *i, &v, elem, place);
+                }
+            }
+        }
+    }
+
     /// One element `item` of the array literal `e`, or the value of a repeat, built by the
-    /// literal's own rule ([`Self::literal_elements`]).
+    /// literal's own rule ([`Self::built_elements`]).
     fn literal_element(&mut self, st: &mut Octagon, e: ExprId, item: ExprId) -> Val {
         match own_element_type(&self.typing.exprs[e.0 as usize]) {
             Some(t) => {
@@ -5783,13 +5856,9 @@ impl<'a> Fx<'a> {
                 ..
             } => self.variant(st, enum_name, name, payload),
             ExprKind::Match { scrutinee, arms } => self.match_expr(st, e, *scrutinee, arms),
-            ExprKind::Array(items) => {
-                let vals = self.literal_elements(st, e, items);
-                Val::Arr(Box::new(joined(st, &vals)))
-            }
-            ExprKind::Repeat { value, .. } => {
-                let v = self.literal_element(st, e, *value);
-                Val::Arr(Box::new(summary_of(st, &v)))
+            ExprKind::Array(_) | ExprKind::Repeat { .. } => {
+                let built = self.built_elements(st, e);
+                Val::Arr(Box::new(joined_built(st, &built)))
             }
             ExprKind::If {
                 cond,

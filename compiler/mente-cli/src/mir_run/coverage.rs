@@ -966,15 +966,18 @@ const LATER_INVARIANT: &str = "invariant of a later loop of a routed function";
 ///
 /// The others are measured over seeds 0 to 2999, the most per hundred their share there rounded
 /// up, and the few more twice the standard deviation of the count at the coverage test's 300
-/// seeds, at that share, rounded up, so that only a change that takes ways away crosses it:
-/// - an `ensures` of the function called from outside: 124 of 523, 24 in a hundred, and 7 more for
-///   about 52 a run evaluates there: it holds at each return, and the calls on one side of its
-///   split may each trap in the body first;
-/// - a `requires` of the function the program calls: 4 of 686, 1 in a hundred, and 2 more for about
-///   69: its caller's call of every lowest value stops at the caller's own failing `requires` where
-///   it has one, so the values below the split come from the random calls alone;
-/// - an `ensures` of the function the program calls: 76 of 606, 13 in a hundred, and 6 more for
-///   about 61, as for the other `ensures`;
+/// seeds, at that share, rounded up, so that only a change that takes ways away crosses it. The
+/// three below were measured again for pull request 229, whose routed `ensures` that trap at one
+/// return had moved their shares, already at its head 41dc7f5 (143 of 559, 15 of 686 and 94 of
+/// 622):
+/// - an `ensures` of the function called from outside: 144 of 566, 26 in a hundred, and 7 more
+///   for about 57 a run evaluates there: it holds at each return, and the calls on one side of
+///   its split may each trap in the body first;
+/// - a `requires` of the function the program calls: 15 of 686, 3 in a hundred, and 3 more for
+///   about 69: its caller's call of every lowest value stops at the caller's own failing
+///   `requires` where it has one, so the values below the split come from the random calls alone;
+/// - an `ensures` of the function the program calls: 95 of 624, 16 in a hundred, and 6 more for
+///   about 62, as for the other `ensures`;
 /// - an invariant of a later loop, which leaves, traps or returns where its body says: 129 of 253,
 ///   51 in a hundred, and 5 more for about 25: a loop that goes round once takes both ways, and
 ///   one that leaves in its first round takes one; it cannot be made live by construction without
@@ -985,9 +988,9 @@ pub(super) const UNTAKEN_BARS: &[(&str, usize, usize)] = &[
     (ENTRY_FIRST_MEASURE, 0, 0),
     (CALLED_FIRST_INVARIANT, 0, 0),
     (CALLED_FIRST_MEASURE, 0, 0),
-    (ENTRY_ENSURES, 24, 7),
-    (CALLED_REQUIRES, 1, 2),
-    (CALLED_ENSURES, 13, 6),
+    (ENTRY_ENSURES, 26, 7),
+    (CALLED_REQUIRES, 3, 3),
+    (CALLED_ENSURES, 16, 6),
     (LATER_INVARIANT, 51, 5),
 ];
 

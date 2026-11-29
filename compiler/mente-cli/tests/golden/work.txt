@@ -10,8 +10,8 @@ core-calculus/array_literal_argument_built_before_the_next.mn 13398 17 - -
 core-calculus/array_literal_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_beyond_128_bits_beside_no_value.mn 0 0 - -
 core-calculus/array_literal_lands_after_its_last_element.mn 24055 38 530 25
-core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 27 915 0
-core-calculus/array_literal_of_array_literals.mn 2686 11 225 0
+core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 29 915 0
+core-calculus/array_literal_of_array_literals.mn 2686 15 225 0
 core-calculus/array_literal_of_array_literals_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_of_mixed_integers.mn 764 2 21 0
 core-calculus/array_of_no_type_in_every_position.mn 12894 35 455 36
@@ -87,7 +87,7 @@ core-calculus/field_the_struct_lacks.mn 0 0 - -
 core-calculus/frames_of_branches.mn 27842 33 451 23
 core-calculus/frames_of_calls_and_parameters.mn 26159 25 246 3
 core-calculus/frames_of_clauses.mn 102867 21 184 2000011  # interp: two countdowns from their argument's extreme run to the interpreter's step limit
-core-calculus/frames_of_statements.mn 62773 55 692 1000057  # interp: a loop as long as its argument runs to the interpreter's step limit on the type's extreme
+core-calculus/frames_of_statements.mn 62773 59 692 1000057  # interp: a loop as long as its argument runs to the interpreter's step limit on the type's extreme
 core-calculus/frames_of_values_kept.mn 28994 50 398 26
 core-calculus/function_as_value.mn 995 1 - -
 core-calculus/guard_condition_that_passes_mut_in_a_scrutinee.mn 2697 3 - -
@@ -161,8 +161,8 @@ core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 17083 12 231 16
 core-calculus/narrowing_refused_at_returns_on_either_side.mn 9514 6 - -
 core-calculus/narrowing_that_always_traps.mn 458 0 - -
 core-calculus/narrowing_that_may_trap.mn 1922 1 17 3
-core-calculus/nested_row_that_always_traps.mn 790 10 - -
-core-calculus/nested_rows_narrow_by_themselves.mn 4335 24 435 18
+core-calculus/nested_row_that_always_traps.mn 790 14 - -
+core-calculus/nested_rows_narrow_by_themselves.mn 4335 32 435 18
 core-calculus/one_type_needed_over_integers_no_type_holds.mn 634 0 - -
 core-calculus/operand_read_before_a_later_operand_changes_it.mn 15862 8 - -
 core-calculus/operand_that_leaves.mn 18957 11 107 19
