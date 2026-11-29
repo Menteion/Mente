@@ -1026,6 +1026,21 @@ mod tests {
     /// variable forgotten loses it, and a valuation respects it. A bound within reach goes in
     /// the matrix.
     #[test]
+    fn test_a_join_is_trapped_where_both_sides_are() {
+        let steps = &mut Steps::default();
+        let live = Octagon::new(1, steps);
+        let mut trapped = Octagon::new(1, steps);
+        trapped.set_trapped();
+        // A copy keeps the mark; a join keeps it only where both paths trapped, since a path
+        // that joins a live one is reached by a run that passed no trap.
+        assert!(trapped.copy(steps).is_trapped());
+        assert!(!trapped.join(&live, steps).is_trapped());
+        assert!(!live.join(&trapped, steps).is_trapped());
+        assert!(trapped.join(&trapped.copy(steps), steps).is_trapped());
+        assert!(!live.join(&live.copy(steps), steps).is_trapped());
+    }
+
+    #[test]
     fn test_bounds_beyond_the_matrix_are_kept_exactly() {
         let max = Exact::new(false, u128::MAX);
         let mut o = Octagon::new(2, &mut Steps::default());

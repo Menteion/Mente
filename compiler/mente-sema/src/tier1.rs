@@ -12299,16 +12299,31 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
             }
             all
         };
+        // Code of one path, no check of which traps without the plant: a planted trap there is
+        // refused at its own place and nowhere else, since nothing before it traps and nothing
+        // after it is refused, the state past it being trapped.
+        const STRAIGHT: &str = "pub fn f(x: u8, d: u8, i: usize, k: u8) -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  val q: u8 = x / d\n  xs[i] = q << k\n  val r: u8 = xs[i] + q\n  r\n}";
         let programs = [
             "pub fn takes0(xs: [0]u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1], xs: [4]u8) -> u16\n  ensures takes0([result; 0]) and xs[result - 10] >= 0\n{\n  if b == 0 {\n    return 10\n  }\n  300\n}",
             "pub fn takes(xs: [2]u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1], xs: [4]u8) -> u16\n  ensures takes([result, xs[result - 10]])\n{\n  if b == 0 {\n    return 10\n  }\n  300\n}",
             "pub fn g(x: u8, y: u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1], xs: [4]u8, d: u8) -> u8\n  ensures g(result + 200, xs[result - 10]) and d / (b + 1) < 255\n{\n  if b == 0 {\n    return 10\n  }\n  100\n}",
-            "pub fn f(x: u8, d: u8, i: usize, k: u8) -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  val q: u8 = x / d\n  xs[i] = q << k\n  val r: u8 = xs[i] + q\n  r\n}",
+            STRAIGHT,
             "pub fn f(n: u8, xs: [4]u8) -> u8 {\n  var i: u8 = 0\n  var s: u8 = 0\n  while i < n and i < 4 {\n    s = xs[i] / (i + 1)\n    i += 1\n  }\n  s\n}",
             "pub fn f(p: u8, xs: [4]u8) -> u8 {\n  val v: u8 = match p - 1 {\n    0 => xs[p]\n    _ => xs[0]\n  }\n  v\n}",
         ];
+        // Where a report refuses with `E0508`.
+        let refused = |r: &Report| -> Vec<(usize, usize)> {
+            r.diagnostics
+                .iter()
+                .filter(|d| d.code == "E0508")
+                .map(|d| (d.primary.start, d.primary.end))
+                .collect()
+        };
         for src in programs {
-            let base = erased(&report(src));
+            let whole = report(src);
+            let (base, base_refused) = (erased(&whole), refused(&whole));
+
+            let mut landed = 0;
             let sites: Vec<Key> = base
                 .iter()
                 .map(|(k, _)| *k)
@@ -12329,7 +12344,17 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
                     let mut steps = Steps::default();
                     walk(f, callees, text, (Ask::default(), plant), &mut steps).0
                 });
-                let planted = erased(&planted.last().cloned().unwrap_or_default());
+                let planted = planted.last().cloned().unwrap_or_default();
+                // The plant traps at its own place. A false prediction may add a refusal past a
+                // join, one that a state the plant marks no longer lets through, but on code of
+                // one path it adds the planted check's alone.
+                let planted_refused = refused(&planted);
+                if src == STRAIGHT {
+                    assert!(base_refused.is_empty(), "{:?}", base_refused);
+                    assert_eq!(planted_refused, vec![at], "a trap planted at {:?}", kind);
+                }
+                landed += usize::from(planted_refused.contains(&at));
+                let planted = erased(&planted);
                 for (key, gone) in &planted {
                     assert!(
                         !gone || base.iter().any(|(k, e)| k == key && *e),
@@ -12341,6 +12366,11 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
                     );
                 }
             }
+            assert!(
+                landed > 0,
+                "no planted trap is refused at its own place in {}",
+                src
+            );
         }
     }
 
@@ -12368,6 +12398,14 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
             .map(|(src, want)| format!("{:?}, not {:?}, in\n{}", codes(src), want, src))
             .collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+        // Nor is it a value of no integer, which would prove a divisor past it vacuously: the
+        // shift's result may be 0 to Tier 1, so the division keeps its run-time check.
+        let past = "pub fn f(p: u8[11..=11], q: u8) -> u8 = q / (p << 5)";
+        assert!(
+            obligations(past).contains(&(ObligationKind::Divisor, false, false)),
+            "{:?}",
+            obligations(past)
+        );
     }
 
     /// A `return` inside a routed `ensures`, which Tier 1 walks at each return, ends the clause's
