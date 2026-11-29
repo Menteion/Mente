@@ -18,7 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { SLOT_HELD, acquireSlot, gatesDir, mainCheckout } from "./local-limits.mjs";
+import { SLOT_HELD, acquireSlot, gatesDir } from "./local-limits.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -271,18 +271,13 @@ test("when a parent that is not node ends, the wrapper ends the command too", { 
  * hooks alone (local-limits.mjs, requireHooks), which they read from their own checkout after the
  * runner, so that this proof of the runner holds whatever this machine's hooks are.
  */
-/// Whether a copy of main's gates is installed here, which `current` says, not the entries a
-/// bootstrap writes first: until one is, the tools keep today's working-tree gates (FALLBACK, until
-/// the round's second pull request).
-const COPY = fs.existsSync(path.join(gatesDir(ROOT), "current"));
-/// The runner the tools require here: the gates' stable runner entry, or with no copy installed
-/// the main checkout's tools/capped.mjs.
-const ENTRY = (COPY ? path.join(gatesDir(ROOT), "entry", "capped.mjs") : path.join(mainCheckout(ROOT), "tools", "capped.mjs")).replace(/\\/g, "/");
-const RUNNER_TAIL = COPY ? String.raw`\/mente-gates\/entry\/capped\.mjs` : String.raw`\/tools\/capped\.mjs`;
+/// The runner the tools require here: the gates' stable runner entry.
+const ENTRY = path.join(gatesDir(ROOT), "entry", "capped.mjs").replace(/\\/g, "/");
+const RUNNER_TAIL = String.raw`\/mente-gates\/entry\/capped\.mjs`;
 
 const pastRunner = (r) => r.status === 0 || (r.status === 2 && /core\.hooksPath/.test(r.stderr) && !/cargo's runner|_RUNNER is set/.test(r.stderr));
 
-test("the tools refuse to run until cargo's runner is the gates' capped one, or today's while no copy is installed, and name the lines to add", { skip }, () => {
+test("the tools refuse to run until cargo's runner is the gates' capped one, and name the lines to add", { skip }, () => {
   // The review of round 4: CLAUDE.md called cargo's runner the wall, which nothing set or checked.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cargo-home-"));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER"));
@@ -291,12 +286,14 @@ test("the tools refuse to run until cargo's runner is the gates' capped one, or 
   assert.equal(none.status, 2, `${none.stdout}${none.stderr}`);
   assert.match(none.stderr, new RegExp(String.raw`\[target\.x86_64-pc-windows-msvc\]\nrunner = \["node", ".*${RUNNER_TAIL}", "--mente-only", "--"\]`));
   assert.ok(none.stderr.includes(path.join(home, "config.toml")), none.stderr);
+  assert.ok(none.stderr.includes("cargo's runner on this laptop is not set,"), none.stderr);
   // A runner of another place set by the file is told the file's line, which names the gates' entry.
   const fileLine = `Norman changes the runner line, under [target.x86_64-pc-windows-msvc] in ${path.join(home, "config.toml")}, to:\n\nrunner = ["node", "${path.join(gatesDir(ROOT), "entry", "capped.mjs").replace(/\\/g, "/")}", "--mente-only", "--"]\n`;
   for (const [runner, what, words, fact] of [
-    ['["node", "C:/nowhere/tools/capped.mjs", "--mente-only", "--"]', "a capped.mjs of another place", /cargo's runner names C:\/nowhere\/tools\/capped\.mjs, a runner of another place, not this repository's/, fileLine],
+    ['["node", "C:/nowhere/.git/mente-gates/entry/capped.mjs", "--mente-only", "--"]', "the gates' entry of another place", /cargo's runner names C:\/nowhere\/\.git\/mente-gates\/entry\/capped\.mjs, a runner of another place, not this repository's/, fileLine],
+    ['["node", "' + path.join(ROOT, "tools", "capped.mjs").replace(/\\/g, "/") + '", "--mente-only", "--"]', "the working tree's own capped.mjs", /cargo's runner on this laptop is .*the gates' capped one/],
     ['["node", "' + ENTRY + '", "--"]', "no --mente-only", /cargo's runner on this laptop is/],
-    ['"wine"', "another runner", /cargo's runner on this laptop is/],
+    ['"wine"', "another runner", /cargo's runner on this laptop is \["wine"\],/],
   ]) {
     fs.writeFileSync(path.join(home, "config.toml"), `[build]\njobs = 12\n\n[target.x86_64-pc-windows-msvc]\nrunner = ${runner}\n`);
     const refused = cargo();
