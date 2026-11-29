@@ -84,8 +84,12 @@ const MARGIN: usize = 4;
 /// The stack of each thread the reference interpreter runs on, a segment of its run: room for
 /// 1024 of its steps, each at most 48 KiB of host stack in the build that takes the most, which
 /// `mente-interp`'s `host` measures (`STEP`) and holds this size to, so that a deep run starts
-/// few segments. It runs no phase of the compiler, so it takes no [`WORK_STACK`].
-pub const SEGMENT_STACK: usize = 1024 * 49_152;
+/// few segments: 1024 times 48 KiB, 48 MiB, written as the number itself so that no mutant of an
+/// operator here leaves the interpreter a segment it cannot even build with (its margin is taken
+/// from it at compile time); `test_a_segment_is_room_for_1024_steps` there and
+/// `test_each_stack_names_its_bytes` here hold it. It runs no phase of the compiler, so it takes
+/// no [`WORK_STACK`].
+pub const SEGMENT_STACK: usize = 50_331_648;
 
 /// The stack of a thread [`alone`] starts: one of the named stacks below, each of a size this
 /// crate states with its reason. There is no default and no other size, since no caller can make

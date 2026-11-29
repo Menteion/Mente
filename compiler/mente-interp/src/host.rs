@@ -67,9 +67,6 @@ const _: () = assert!(MARGIN == 2 * STEP + THREAD_START + STACK_GUARANTEE + GUAR
 /// threads it starts on: room for 1024 steps, so that a deep run starts few segments.
 pub(crate) const SEGMENT: usize = mente_threads::SEGMENT_STACK;
 
-// The segment the thread crate states is room for 1024 of the steps measured here.
-const _: () = assert!(SEGMENT == 1024 * STEP);
-
 /// The most host stack one call takes besides its levels of nesting, from where it begins to the
 /// deepest point it reaches before a call it makes begins: in a build without optimisation, and
 /// in one with it. The shapes a call can stand in hold the build that runs them to its figure
@@ -384,6 +381,14 @@ mod tests {
             dive(base, MARGIN - STEP)
         });
         assert!(matches!(ran, Ok(Ok(7))));
+    }
+
+    /// The segment the thread crate states is room for 1024 of the steps measured here. A test, not
+    /// a compile-time assert, so that a change of the size in the thread crate fails a test there
+    /// and here rather than every build of this crate.
+    #[test]
+    fn test_a_segment_is_room_for_1024_steps() {
+        assert_eq!(SEGMENT, 1024 * STEP);
     }
 
     /// A segment is low once less than the margin is left of it, and not before.
