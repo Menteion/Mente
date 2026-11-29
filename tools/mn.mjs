@@ -17,10 +17,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { args, limits } = minutesFrom(process.argv.slice(2), PROBE);
 const gates = refreshGates({ cwd: ROOT });
 if (!gates) process.exit(2);
-// FALLBACK: with no copy installed, today's working-tree gates (local-limits.mjs, refreshGates).
-const fallback = gates === "fallback";
-if (!requireRunner({ root: ROOT, fallback })) process.exit(2);
-if (!requireHooks({ cwd: ROOT, fallback })) process.exit(2);
+if (!requireRunner({ root: ROOT })) process.exit(2);
+if (!requireHooks({ cwd: ROOT })) process.exit(2);
 const slot = acquireSlot(`mn ${args.join(" ")} (tools/mn.mjs)`);
 let status = runCapped(["cargo", "build", "--quiet", "--bin", "mn"], BUILD, { cwd: ROOT });
 if (status === 0) {

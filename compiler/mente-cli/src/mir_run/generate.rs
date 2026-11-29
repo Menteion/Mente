@@ -1452,8 +1452,6 @@ struct Gen {
     /// The functions generated so far that relate two values ([`Gen::relates`]), by their index
     /// among the program's functions.
     relating: Vec<usize>,
-    /// How many functions of its own the program has, and the routed functions it ends with by
-    /// their index among its functions.
     /// The routed function the program calls, once it is written, for the routed function called
     /// from outside to call ([`Role::Called`]).
     callee: Option<Callee>,
