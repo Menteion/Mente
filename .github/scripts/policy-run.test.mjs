@@ -1404,6 +1404,12 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     const both = [m("a.rs:1:1: replace f -> bool with true"), m("a.rs:2:1: replace g (x|y) with ()")];
     put("diff.json", JSON.stringify(both));
     put("none.json", "");
+    // The tree is a repository, as the checkout is: the floor's evidence reads the files git tracks
+    // there, and refuses a tree it cannot read so.
+    for (const args of [["init", "-q"], ["add", "-A"]]) {
+      const git = spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: 30000 });
+      assert.equal(git.status, 0, git.stderr);
+    }
     const planned = spawnSync(process.execPath, [".github/scripts/mutants-floor.mjs", "plan", "diff.json", "none.json", "100", "plan-made/plan"], { cwd: dir, encoding: "utf8", timeout: 30000 });
     assert.equal(planned.status, 0, planned.stderr);
     assert.match(planned.stdout, /^count=1$/m);
