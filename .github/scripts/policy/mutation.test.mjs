@@ -27,8 +27,10 @@ after(() => {
 /// The crate whose functions alone start threads (clippy.toml's disallowed-methods), and which
 /// alone does not inherit the workspace's lints.
 const THREADS_CRATE = "mente-threads";
-/// What clippy.toml bans outside it: the core count, every safe way std starts a thread, and the
-/// ways a test could hide from its check the variables the check reads.
+/// What clippy.toml bans outside it: the core count, every safe way std starts a thread, the
+/// ways a test could hide from its check the variables the check reads, and the ways to give a
+/// child its input outside the one writer, which takes a child that ends before reading it for its
+/// answer (docs/escapes/child-input-race.md).
 const THREAD_BANS = [
   "std::thread::available_parallelism",
   "std::thread::Scope::spawn",
@@ -38,6 +40,8 @@ const THREAD_BANS = [
   "std::env::set_var",
   "std::env::remove_var",
   "std::process::Command::env_clear",
+  "std::process::Command::stdin",
+  "std::io::pipe",
 ];
 
 /// .cargo/mutants.toml, as the few forms the policy reads: a bare key at the start of a line, then
