@@ -18,13 +18,21 @@
 //! process's standard output or error ([`Pipe`], which no other type can implement), so the
 //! only work they do is waiting for its bytes.
 //!
+//! It is also the one place a child process's standard input is piped and written:
+//! [`output_with_input`] runs a child with its input and takes a child that ends before it reads
+//! that input, as a program refusing its arguments does, for the child's answer, and
+//! [`spawn_with_input`] starts a worker that reads its input in a loop. A raw write of a child's
+//! input races the child's end, and so passes or fails by timing
+//! (`docs/escapes/child-input-race.md`).
+//!
 //! Clippy's `disallowed-methods` (clippy.toml) bans `std::thread::available_parallelism`,
 //! `std::thread::spawn` and the `spawn` methods of `std::thread::Builder` and `std::thread::Scope`,
 //! and the workspace forbids that lint (Cargo.toml), so that no `allow`, `expect` or lint group can
 //! lower it in any other crate; this crate alone denies it, and names each use with `#[expect]`.
 //! clippy.toml also bans `std::env::set_var`, `std::env::remove_var` and
 //! `std::process::Command::env_clear`, which could hide from a test, or from an `mn` it starts,
-//! the variables the group check reads.
+//! the variables the group check reads, and `std::process::Command::stdin` and `std::io::pipe`,
+//! which would give a child's input outside this crate.
 //!
 //! The check runs in every build of `mn`, not only in tests: under any nextest run, its own or
 //! another project's, `mn fuzz --jobs 2` or `mn test --mutate` over several programs panics with
@@ -32,8 +40,8 @@
 //! nextest it never fires. It counts threads, not processes: a test that starts several child
 //! processes before waiting for any runs work at once without it, which no test does today.
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{ChildStderr, ChildStdout};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -147,17 +155,81 @@ pub fn alone<T: Send>(
 
 /// Reads `pipe` to its end on a thread of its own, beside the caller, so that a child process
 /// printing more than a pipe holds is not stopped in its write while the caller waits for it.
-/// Joining the handle gives the bytes read; a read that fails ends them there.
+/// Joining the handle gives the bytes read, or the error of a read that failed.
 #[expect(
     clippy::disallowed_methods,
     reason = "the one place that starts a reader of a pipe"
 )]
-pub fn read_to_end_beside(mut pipe: impl Pipe) -> JoinHandle<Vec<u8>> {
+pub fn read_to_end_beside(mut pipe: impl Pipe) -> JoinHandle<io::Result<Vec<u8>>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        pipe.read_to_end(&mut bytes).ok();
-        bytes
+        pipe.read_to_end(&mut bytes).map(|_| bytes)
     })
+}
+
+/// The bytes a reader of [`read_to_end_beside`] gives, none where there was no pipe to read; a
+/// reader that panicked panics here.
+fn joined(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8>> {
+    match reader {
+        Some(r) => r
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Runs `command` with `input` on its standard input, and gives its status, output and error,
+/// read beside the write, so that a child that writes much before it reads all its input cannot
+/// stall it. A child may end before it reads its input, as a program refusing its arguments does,
+/// which closes the pipe: the write then breaks the pipe, and that is the child's answer, which
+/// its status and output give, never an error. Any other failure to write, which kills the child,
+/// or to read its output or error, is an error, given once the child has ended.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place a child's input is piped"
+)]
+pub fn output_with_input(command: &mut Command, input: &[u8]) -> io::Result<Output> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().map(read_to_end_beside);
+    let stderr = child.stderr.take().map(read_to_end_beside);
+    // The input is written, then closed when `stdin` drops, before the child is waited for.
+    let written = match child.stdin.take() {
+        Some(mut stdin) => match stdin.write_all(input) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            written => written,
+        },
+        None => Ok(()),
+    };
+    if written.is_err() {
+        child.kill().ok();
+    }
+    let status = child.wait();
+    let (stdout, stderr) = (joined(stdout), joined(stderr));
+    written?;
+    Ok(Output {
+        status: status?,
+        stdout: stdout?,
+        stderr: stderr?,
+    })
+}
+
+/// Starts `command` with its standard input, output and error piped, for a worker that reads its
+/// input in a loop and whose caller takes a failed write for the worker's end, as `mn fuzz`'s
+/// does. A child run once with its input goes through [`output_with_input`].
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place a child's input is piped"
+)]
+pub fn spawn_with_input(command: &mut Command) -> io::Result<Child> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
 }
 
 /// Reads `pipe` line by line on a thread of its own, beside the caller, sending each line as it
@@ -229,6 +301,30 @@ fn may_use_every_core(under_nextest: bool, group: Option<&str>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child that ends before it reads its input gives its answer however much input is fed
+    /// it: two MiB, more than any platform's pipe holds (a 64 KiB-page Linux kernel's holds one),
+    /// so the write must outlast the child, and the broken pipe is the child's answer
+    /// (`docs/escapes/child-input-race.md`). A child that does not start is the caller's error.
+    #[test]
+    fn test_a_child_that_ends_before_reading_its_input_gives_its_answer() {
+        let exe = std::env::current_exe().unwrap();
+        // The test binary's `--list` prints its tests and ends, reading nothing of its input.
+        let out =
+            output_with_input(Command::new(&exe).arg("--list"), &vec![b'x'; 2 << 20]).unwrap();
+        assert!(out.status.success(), "{:?}", out.status);
+        let listed = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            listed.contains("test_a_child_that_ends_before_reading_its_input_gives_its_answer"),
+            "{}",
+            listed
+        );
+        assert!(output_with_input(
+            &mut Command::new(exe.with_file_name("no-such-program")),
+            b"x"
+        )
+        .is_err());
+    }
 
     #[test]
     fn test_only_a_test_of_the_group_may_use_every_core_under_nextest() {
@@ -326,7 +422,7 @@ mod tests {
         let name = "test_the_readers_give_what_the_pipe_held";
         let mut listed = child("--list");
         let bytes = read_to_end_beside(listed.stdout.take().unwrap());
-        let bytes = String::from_utf8(bytes.join().unwrap()).unwrap();
+        let bytes = String::from_utf8(bytes.join().unwrap().unwrap()).unwrap();
         listed.wait().unwrap();
         assert!(bytes.contains(name), "{}", bytes);
         let mut listed = child("--list");

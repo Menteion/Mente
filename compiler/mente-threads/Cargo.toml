@@ -3,12 +3,12 @@ name = "mente-threads"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The one place the workspace starts threads: work spread over every core held to the nextest group that runs alone, a thread with a larger stack that the caller waits for, and readers of a child's pipes"
+description = "The one place the workspace starts threads: work spread over every core held to the nextest group that runs alone, a thread with a larger stack that the caller waits for, readers of a child's pipes, and the one writer of a child's input"
 
 [dependencies]
 
 # The workspace's lints, with one difference: the workspace forbids clippy's disallowed_methods,
-# so that no `allow` anywhere else can start a thread or read the core count, and this crate,
+# so that no `allow` anywhere else can start a thread, read the core count or pipe a child's input, and this crate,
 # whose functions are the only ones that may, denies it and names each use with `#[expect]`.
 # .github/scripts/policy/mutation.test.mjs holds this table equal to the workspace's but for that line.
 [lints.rust]

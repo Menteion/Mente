@@ -280,8 +280,15 @@ fn run_for(
         child.kill().ok();
         child.wait().ok();
     }
-    let stdout = stdout.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+    // A failed read gives no output, as a program that printed nothing.
+    let stdout = stdout
+        .and_then(|h| h.join().ok())
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let stderr = stderr
+        .and_then(|h| h.join().ok())
+        .and_then(Result::ok)
+        .unwrap_or_default();
     Ok(status.map(|status| std::process::Output {
         status,
         stdout,

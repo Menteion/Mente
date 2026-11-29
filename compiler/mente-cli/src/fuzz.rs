@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Once};
 use std::time::{Duration, Instant};
@@ -1774,13 +1774,10 @@ impl Worker {
 
     fn start(&mut self) -> Result<&mut Live, String> {
         if self.live.is_none() {
-            let mut child = Command::new(&self.exe)
-                .args(&self.args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("cannot start the worker {}: {}", self.exe.display(), e))?;
+            let mut child = mente_threads::spawn_with_input(
+                Command::new(&self.exe).args(&self.args),
+            )
+            .map_err(|e| format!("cannot start the worker {}: {}", self.exe.display(), e))?;
             let (Some(stdin), Some(stdout), Some(stderr)) =
                 (child.stdin.take(), child.stdout.take(), child.stderr.take())
             else {
