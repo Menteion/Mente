@@ -26,5 +26,8 @@ cranelift-native = "=0.137.2"
 # `write` brings `coff` and `pe` for Windows. test_gimli_and_object_are_cranelifts in
 # compiler/mente-cli holds the lock to one version of each, cranelift's.
 
+[dev-dependencies]
+mente-threads = { path = "../mente-threads" }
+
 [lints]
 workspace = true

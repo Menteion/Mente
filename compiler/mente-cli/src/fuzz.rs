@@ -20,7 +20,8 @@
 //!   different output; or an incremental re-check that reports otherwise than a whole check.
 //!   Diagnostics, refusals and traps are correct behaviour on bad input.
 //! - **Isolation**: the phases run in a worker process (`mn fuzz --worker`), on a thread with
-//!   the 256 MiB stack `mn` runs its work on, so a stack overflow found is one a user can hit.
+//!   the stack `mn` runs its work on (`mente_threads::WORK_STACK`), so a stack overflow found
+//!   is one a user can hit.
 //!   A worker that dies or stops answering is a crash or a hang of the last phase it named,
 //!   and is started again.
 //! - **Each failure is minimized** (delta debugging over lines, then tokens, then characters)
@@ -49,10 +50,6 @@ use mente_sema::CheckedModule;
 use mente_syntax::diagnostics::{render_json, render_text, Diagnostic, FileDiagnostics};
 use mente_syntax::TokenKind;
 
-/// The stack the phases run on: the one `mn` runs its work on, deep enough for the nesting
-/// limit (`E0127`) in a debug build.
-const STACK_BYTES: usize = crate::STACK;
-
 /// How long one phase may take on one input before it counts as a hang.
 const PHASE_SECONDS: u64 = 10;
 
@@ -61,7 +58,7 @@ const GRACE: Duration = Duration::from_secs(3);
 
 /// The largest input a mutation leaves, in bytes; deep nesting may go up to [`MAX_NESTED`],
 /// enough for a million levels, since only that overflows a recursion the nesting limit misses
-/// on [`STACK_BYTES`].
+/// on the work stack the phases run on (`mente_threads::WORK_STACK`).
 const MAX_INPUT: usize = 64 << 10;
 const MAX_NESTED: usize = 4 << 20;
 
@@ -972,8 +969,6 @@ impl Outcome {
 pub struct Phases {
     /// How long one phase may take on one input.
     pub budget: Duration,
-    /// The stack of the thread the phases run on.
-    pub stack: usize,
     /// Whether a module that checks gets an object for each target.
     pub objects: bool,
     /// A phase of the fuzzer's own tests, run right after the lexer, on the input and its edit
@@ -985,7 +980,6 @@ impl Default for Phases {
     fn default() -> Phases {
         Phases {
             budget: Duration::from_secs(PHASE_SECONDS),
-            stack: STACK_BYTES,
             objects: true,
             plant: None,
         }
@@ -1067,7 +1061,7 @@ impl Phases {
     /// as it happens.
     pub fn run(&self, case: &Case, sink: &mut (dyn FnMut(Event) + Send)) {
         install_hook();
-        let spawned = mente_threads::alone(Some(PHASE_THREAD), Some(self.stack), || {
+        let spawned = mente_threads::alone(Some(PHASE_THREAD), mente_threads::Stack::WORK, || {
             let mut run = Run {
                 budget: self.budget,
                 thorough: case.thorough,
@@ -1762,8 +1756,6 @@ impl Worker {
                 "--worker".into(),
                 "--phase-seconds".into(),
                 phases.budget.as_secs().to_string(),
-                "--stack-kib".into(),
-                (phases.stack >> 10).to_string(),
             ],
             budget: phases.budget,
             live: None,
@@ -2452,15 +2444,12 @@ fn head_of(git: Option<(bool, Vec<u8>)>) -> String {
     }
 }
 
-/// The flags a replay of a failure needs beside its file: `--phase-seconds` and `--stack-kib`
-/// where the campaign that found it set them otherwise than by default.
+/// The flags a replay of a failure needs beside its file: `--phase-seconds` where the campaign
+/// that found it set it otherwise than by default. The phases run on the work stack alone.
 fn replay_flags(phases: &Phases) -> String {
     let mut flags = String::new();
     if phases.budget != Duration::from_secs(PHASE_SECONDS) {
         flags.push_str(&format!(" --phase-seconds {}", phases.budget.as_secs()));
-    }
-    if phases.stack != STACK_BYTES {
-        flags.push_str(&format!(" --stack-kib {}", phases.stack >> 10));
     }
     flags
 }
@@ -2472,7 +2461,7 @@ fn replay_flags(phases: &Phases) -> String {
 fn record(opts: &Options, found: &Found, name: &str, checkout: &(String, &str)) -> String {
     let f = &found.failure;
     format!(
-        "{}\n{} {}\nkind: {}\n{} {}\nfound by: mn fuzz --seed {} --jobs {} --phase-seconds {} --stack-kib {}, job {}, run {}\ncheckout HEAD at run time: {}\ncheckout dirty at run time: {}\ninput: {} bytes, minimized to {} bytes\nreplay: mn fuzz --replay {}.mn{}\nkey: {}\nmessage: {}\n",
+        "{}\n{} {}\nkind: {}\n{} {}\nfound by: mn fuzz --seed {} --jobs {} --phase-seconds {}, job {}, run {}\ncheckout HEAD at run time: {}\ncheckout dirty at run time: {}\ninput: {} bytes, minimized to {} bytes\nreplay: mn fuzz --replay {}.mn{}\nkey: {}\nmessage: {}\n",
         RECORD_HEAD,
         PHASE_FIELD,
         f.phase,
@@ -2482,7 +2471,6 @@ fn record(opts: &Options, found: &Found, name: &str, checkout: &(String, &str)) 
         opts.seed,
         opts.jobs,
         opts.phases.budget.as_secs(),
-        opts.phases.stack >> 10,
         found.job,
         found.run,
         checkout.0,
@@ -2542,7 +2530,7 @@ pub fn seed_corpus(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
 // The command
 // -------------------------------------------------------------------------------------------
 
-const USAGE: &str = "Usage: mn fuzz [--seed N] [--seconds N | --runs N] [--jobs N] [--corpus <path>]... [--out <dir>] [--phase-seconds N] [--stack-kib N]\n       mn fuzz --replay <file.mn | dir>...";
+const USAGE: &str = "Usage: mn fuzz [--seed N] [--seconds N | --runs N] [--jobs N] [--corpus <path>]... [--out <dir>] [--phase-seconds N]\n       mn fuzz --replay <file.mn | dir>...";
 
 /// What a command line of `mn fuzz` asks for.
 #[derive(Clone, Debug)]
@@ -2586,7 +2574,6 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
             "--seconds" => opts.seconds = number(a)?,
             "--jobs" => opts.jobs = (number(a)? as usize).max(1),
             "--phase-seconds" => opts.phases.budget = Duration::from_secs(number(a)?.max(1)),
-            "--stack-kib" => opts.phases.stack = (number(a)? as usize).max(64) << 10,
             "--corpus" => match rest.next() {
                 Some(p) => request.corpus.push(PathBuf::from(p)),
                 None => return Err("error: `--corpus` takes a path".to_string()),
@@ -3711,10 +3698,9 @@ mod tests {
         );
         assert_eq!(r.opts.out, PathBuf::from("fuzz-out"));
         assert_eq!(r.opts.phases.budget, Duration::from_secs(PHASE_SECONDS));
-        assert_eq!(r.opts.phases.stack, STACK_BYTES);
         assert!(r.corpus.is_empty() && !r.worker && r.replay.is_none() && !r.opts.shallow);
         let r = parse_args(&args(
-            "--seed 7 --runs 5 --seconds 9 --jobs 3 --phase-seconds 2 --stack-kib 128 --corpus a --corpus b --out o",
+            "--seed 7 --runs 5 --seconds 9 --jobs 3 --phase-seconds 2 --corpus a --corpus b --out o",
         ))
         .unwrap();
         assert_eq!(
@@ -3722,13 +3708,13 @@ mod tests {
             (7, Some(5), 9, 3)
         );
         assert_eq!(r.opts.phases.budget, Duration::from_secs(2));
-        assert_eq!(r.opts.phases.stack, 128 << 10);
         assert_eq!(r.corpus, vec![PathBuf::from("a"), PathBuf::from("b")]);
         assert_eq!(r.opts.out, PathBuf::from("o"));
-        let r = parse_args(&args("--jobs 0 --phase-seconds 0 --stack-kib 1")).unwrap();
+        let r = parse_args(&args("--jobs 0 --phase-seconds 0")).unwrap();
         assert_eq!(r.opts.jobs, 1);
         assert_eq!(r.opts.phases.budget, Duration::from_secs(1));
-        assert_eq!(r.opts.phases.stack, 64 << 10);
+        // The phases run on the work stack alone, which no flag sizes.
+        assert!(parse_args(&args("--stack-kib 128")).is_err());
         assert!(
             parse_args(&args("--worker --phase-seconds 3"))
                 .unwrap()
@@ -3863,7 +3849,6 @@ mod tests {
             out: out.clone(),
             phases: Phases {
                 budget: Duration::from_secs(7),
-                stack: 512 << 10,
                 ..phases(None)
             },
             shallow: true,
@@ -3888,8 +3873,7 @@ mod tests {
         assert_eq!(lines[0], "mn fuzz found", "{}", text);
         assert_eq!(lines[3], format!("edit seed: {}", edit), "{}", text);
         assert_eq!(
-            lines[4],
-            "found by: mn fuzz --seed 3 --jobs 1 --phase-seconds 7 --stack-kib 512, job 0, run 9",
+            lines[4], "found by: mn fuzz --seed 3 --jobs 1 --phase-seconds 7, job 0, run 9",
             "{}",
             text
         );
@@ -3908,10 +3892,7 @@ mod tests {
         // The replay names the campaign's limits where they are not the defaults.
         assert_eq!(
             lines[8],
-            format!(
-                "replay: mn fuzz --replay {}.mn --phase-seconds 7 --stack-kib 512",
-                name
-            ),
+            format!("replay: mn fuzz --replay {}.mn --phase-seconds 7", name),
             "{}",
             text
         );
@@ -4191,7 +4172,7 @@ mod tests {
     #[test]
     fn test_each_caught_panic_keeps_its_own_message() {
         install_hook();
-        let failures = mente_threads::alone(Some(PHASE_THREAD), None, || {
+        let failures = mente_threads::alone(Some(PHASE_THREAD), mente_threads::Stack::WORK, || {
             let mut events = Vec::new();
             let mut sink = |e| events.push(e);
             let mut run = Run {

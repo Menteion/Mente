@@ -52,14 +52,13 @@ const CARD_WORD_BUDGET: usize = 2_000;
 mod latency;
 mod mir_mutants;
 mod mir_run;
-
-/// The stack `mn`'s work runs on: every phase recurses over a function's tree, as deep as the
-/// nesting limit allows (`E0127`), and a debug build's frames need more than a main thread's
-/// stack holds for that.
-const STACK: usize = 256 << 20;
+mod smt_independent;
 
 fn main() {
-    match mente_threads::alone(None, Some(STACK), run) {
+    // Every phase recurses over a function's tree, as deep as the nesting limit allows
+    // (`E0127`): `mn`'s work runs on the stack derived from it, as every thread that runs a
+    // phase does (`mente_threads::WORK_STACK`).
+    match mente_threads::alone(None, mente_threads::Stack::WORK, run) {
         Ok(work) => {
             if work.is_err() {
                 process::exit(101);
@@ -611,8 +610,17 @@ fn run_time_checks(src: &str) -> String {
 /// SMT-LIB 2 query, for an SMT solver to answer `unsat` (`mente_sema::tier1::smt`). Each goes in
 /// a file of its own, `<dir>/<the file's path without .mn>/<function>-<line>-<kind>.smt2`, whose
 /// first line is `; source: <file>:<line>:<col>`. An obligation no path reaches, which no query
-/// can check, is listed instead. Exits 2 when a file cannot be read or written.
+/// can check, is listed instead. Exits 2 when a file cannot be read or written. `mn smt
+/// --independent`, `--confirm`, `--compare` and `--encodes` are the independent cross-check
+/// (`smt_independent`).
 fn cmd_smt(args: &[String]) {
+    match args.first().map(String::as_str) {
+        Some("--independent") => return smt_independent::cmd_independent(&args[1..]),
+        Some("--confirm") => return smt_independent::cmd_confirm(&args[1..]),
+        Some("--compare") => return smt_independent::cmd_compare(&args[1..]),
+        Some("--encodes") => return smt_independent::cmd_encodes(&args[1..]),
+        _ => {}
+    }
     let mut out = None;
     let mut inputs = Vec::new();
     let mut words = args.iter();
@@ -640,9 +648,11 @@ fn cmd_smt(args: &[String]) {
         let relative: PathBuf = file
             .with_extension("")
             .components()
-            .filter_map(|c| match c {
-                std::path::Component::Normal(part) => Some(part),
-                _ => None,
+            .filter_map(|c| -> Option<&std::ffi::OsStr> {
+                match c {
+                    std::path::Component::Normal(part) => Some(part),
+                    _ => None,
+                }
             })
             .collect();
         let dir = out.join(relative);
@@ -1776,27 +1786,28 @@ mod tests {
             mn_files(&root.join(dir), &mut files);
         }
         assert!(files.len() > 500, "{}", files.len());
-        let (nested, compared, differing) = mente_threads::alone(None, Some(STACK), || {
-            let (mut nested, mut compared, mut differing) = (0, 0, Vec::new());
-            for file in &files {
-                let src = fs::read_to_string(file).unwrap_or_default();
-                // Only a loop inside another loop is met again outside the pass that records:
-                // a program without one has nothing to replay.
-                if !has_a_loop_inside_a_loop(&src) {
-                    continue;
-                }
-                nested += 1;
-                for (name, again, spans) in mente_sema::tier1_loop_replays(&src) {
-                    compared += again;
-                    for s in spans {
-                        differing.push(format!("{} `{}` at {}", file.display(), name, s.start));
+        let (nested, compared, differing) =
+            mente_threads::alone(None, mente_threads::Stack::WORK, || {
+                let (mut nested, mut compared, mut differing) = (0, 0, Vec::new());
+                for file in &files {
+                    let src = fs::read_to_string(file).unwrap_or_default();
+                    // Only a loop inside another loop is met again outside the pass that records:
+                    // a program without one has nothing to replay.
+                    if !has_a_loop_inside_a_loop(&src) {
+                        continue;
+                    }
+                    nested += 1;
+                    for (name, again, spans) in mente_sema::tier1_loop_replays(&src) {
+                        compared += again;
+                        for s in spans {
+                            differing.push(format!("{} `{}` at {}", file.display(), name, s.start));
+                        }
                     }
                 }
-            }
-            (nested, compared, differing)
-        })
-        .unwrap()
-        .unwrap();
+                (nested, compared, differing)
+            })
+            .unwrap()
+            .unwrap();
         assert!(nested > 30, "{}", nested);
         assert!(differing.is_empty(), "{}", differing.join("\n"));
         // The loops met again are many, so that the test compares something.

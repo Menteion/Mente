@@ -21,7 +21,7 @@ Mente (`.mn`) is a universal, statically verified, hardware-sympathetic programm
 
 1. **Universality by layers**: A single language syntax and type system MUST scale from high-level domain pipelines and network services down to 64-byte L1 cache-line structures and `@branchless` SIMD loops. It does so through a small core that is safe, strict and simple, and opt-in layers (layouts, `@branchless`, `@simd`, regions and pools, units, fixed-point numbers) that add guarantees or control without changing the meaning of core code. Reaching GPU/NPU compute through `@kernel` stays a hypothesis until it has an execution model (`hardware-contracts.md`).
 2. **Proof-erased safety with visible cost**: Every memory, bounds, dimensional unit, and precondition check (`requires` / `ensures`) MUST be discharged statically at compile time whenever Tier 1 proves it, and then emits no run-time branch and feeds its proven intervals into the optimizer (`Contract-Guided Optimization`). A check that stays is visible to the reader: `mn view` marks every run-time check Tier 1 leaves, from M1's checkpoint (b) ([`mn view --checks`](comptime-and-ffi.md#mn-view-checks)). No cost is hidden: no hidden control flow, allocation, conversion or copy.
-3. **Local reasoning from signatures and call sites**: Ownership (read-only by default, `mut`, `own`), mutation, error propagation (`!`), and side-effect capabilities (`with IO, Net`) MUST be explicit at function signatures and call sites without reference sigils (`&`, `&mut`, `*`) or viral lifetime parameters (`<'a>`).
+3. **Local reasoning from signatures and call sites**: Ownership (read-only by default, `mut`, `own`), mutation and error propagation (`!`) MUST be explicit at function signatures and call sites, and side-effect capabilities (`with IO, Net`) at function signatures, with no reference sigils (`&`, `&mut`, `*`) and no lifetime parameters (`<'a>`); a view carries the provenance of its sources instead ([`philosophy-states-what-holds`](../docs/design-review.md#philosophy-states-what-holds)).
 4. **Hardware mechanical sympathy as a static contract**: Data layout (`AoS`, `SoA`, `Tiled`, `@layout`, `bitstruct`) and micro-architectural execution constraints (`@branchless`, `@simd`, `@no_alloc`, `@max_stack`) are compile-time verified invariants, never silent compiler hints.
 5. **Canonical single-path representation**: Every semantic concept has exactly one canonical syntactic form, making `.mn` source code unambiguous for both human engineers and automated synthesis/verification agents.
 6. **Every rejection teaches**: Every error names the rule it enforces and carries a fix: machine-applicable where it is certain, a suggestion otherwise; a failed proof carries a counterexample and a `guard` (Engineering Guardrail #1, `diagnostics.md`). A rule whose violations cannot be explained this way is not added.
@@ -33,11 +33,11 @@ Safety and strictness come first, and performance is reached on top of them, nev
 1. **Safety**: no undefined behaviour, and no silently wrong value.
 2. **Strictness**: one meaning for each construct, and a mistake rejected as early as it can be found.
 3. **Predictable cost**: a reader sees what each construct costs (axiom 2).
-4. **Learnability of the core**: a small core with familiar spellings.
+4. **Learnability of the core**: a small core with familiar spellings, each keeping the meaning it has where it comes from.
 5. **Peak performance**: reached through the opt-in layers of axiom 1, so it never makes the core harder.
 6. **Brevity**.
 
-Convenience for agents comes from diagnostics, fixes and the language card (axiom 6), never from relaxing an earlier aim. Performance comes from what strictness makes possible: a check Tier 1 proves is erased, a `mut` argument of its parameter's exact type is passed by address, and a value that never changes is a `val`.
+Under aim 4, a set of words that work together is taken whole from one language, and the rationale of each borrowed spelling names the language and the meaning kept ([`borrowed-spellings-keep-meaning`](../docs/design-review.md#borrowed-spellings-keep-meaning)). Convenience for agents comes from diagnostics, fixes and the language card (axiom 6), never from relaxing an earlier aim. Performance comes from what strictness makes possible: a check Tier 1 proves is erased, a `mut` argument of its parameter's exact type is passed by address, and a value that never changes is a `val`.
 
 ### Non-goals
 
@@ -48,8 +48,8 @@ Each is decided in the spec file it names; a new one starts from an entry of the
 - No null: an optional value is `?T` (`algebraic-types-and-null.md`).
 - No macros: `comptime` instead (`comptime-and-ffi.md`).
 - No global mutable state (`capability-effects.md`).
-- No implicit conversions and no casts (`core-calculus.md`, item 2).
-- No references or lifetimes: parameter modes instead (`mutable-value-semantics.md`).
+- No conversion that changes a value, and no casts: a value that enters another integer type is checked against its range, and every narrowing is checked (`core-calculus.md`, item 2).
+- No reference sigils and no lifetime parameters: parameter modes instead (`mutable-value-semantics.md`), and views that carry the provenance of their sources (`core-calculus.md`, item 17).
 
 ### What does not change
 

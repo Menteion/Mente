@@ -6,6 +6,7 @@ license.workspace = true
 description = "The one place the workspace starts threads: work spread over every core held to the nextest group that runs alone, a thread with a larger stack that the caller waits for, readers of a child's pipes, and the one writer of a child's input"
 
 [dependencies]
+mente-syntax = { path = "../mente-syntax" }
 
 # The workspace's lints, with one difference: the workspace forbids clippy's disallowed_methods,
 # so that no `allow` anywhere else can start a thread, read the core count or pipe a child's input, and this crate,
