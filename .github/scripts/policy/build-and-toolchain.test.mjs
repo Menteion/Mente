@@ -234,7 +234,7 @@ check("as cargo reads the manifests and the lock, no package of the workspace ru
   // the same for every job that carries it, the Documentation job's too.
   // What the reading refuses, on what cargo reports: the plants of the review of pull request
   // 137, each of which the reader of the manifests' text lets through.
-  const member = (name, dir, kinds = ["lib"]) => ({ name, version: "0.1.0", source: null, manifest_path: path.join("/w", dir, "Cargo.toml"), targets: kinds.map((k) => ({ kind: [k] })) });
+  const member = (name, dir, kinds = ["lib"], src = "src/lib.rs") => ({ name, version: "0.1.0", source: null, manifest_path: path.join("/w", dir, "Cargo.toml"), targets: kinds.map((k) => ({ name, kind: [k], src_path: path.join("/w", dir, src) })) });
   const crate = (name, source = CRATES_IO, kinds = ["lib"]) => ({ name, version: "1.0.0", source, manifest_path: `/home/.cargo/registry/src/x/${name}-1.0.0/Cargo.toml`, targets: kinds.map((k) => ({ kind: [k] })) });
   const lockOf = (packages) => packages.map((p) => ({ name: p.name, version: p.version, source: p.source }));
   const found = (packages, listed = ["compiler/a", "compiler/b"]) => metadataProblems({ workspace_root: path.join("/w"), packages }, { listed, lock: lockOf(packages) });
@@ -242,6 +242,11 @@ check("as cargo reads the manifests and the lock, no package of the workspace ru
   assert.deepEqual(found([...own, crate("serde_derive", CRATES_IO, ["proc-macro"]), crate("libc", CRATES_IO, ["lib", "custom-build"])]), [], "an approved crate's own build script or macro is refused");
   assert.match(found([member("mente-a", "compiler/a", ["lib", "custom-build"]), own[1]])[0], /mente-a \(compiler\/a\) has a build script/);
   assert.match(found([member("mente-a", "compiler/a", ["proc-macro"]), own[1]])[0], /mente-a \(compiler\/a\) has a procedural macro/);
+  // A target from a file not named .rs, which the Mutants floor never reads (the first review of
+  // 8297b48: `[[test]] path = "tests/hidden.txt"`).
+  for (const src of ["tests/hidden.txt", "src/lib.RS", "src/lib"]) {
+    assert.match(found([member("mente-a", "compiler/a", ["test"], src), own[1]])[0] ?? "", /mente-a \(compiler\/a\) builds its target mente-a from .*, not a \.rs file/, src);
+  }
   const unlisted = found([...own, member("helper", "compiler/b/helper", ["lib", "custom-build"])]);
   assert.equal(unlisted.length, 2, unlisted.join("\n"));
   assert.match(unlisted[0], /cargo builds helper from compiler\/b\/helper, which the members of Cargo\.toml do not list/);
@@ -284,7 +289,7 @@ check("as cargo reads the manifests and the lock, no package of the workspace ru
     fs.writeFileSync(path.join(dir, ".config", "approved-crates.txt"), "top: top\n");
     fs.writeFileSync(path.join(dir, "Cargo.toml"), '[workspace]\nmembers = ["compiler/a"]\n');
     const report = (packages) => () => JSON.stringify({ workspace_root: dir, packages });
-    const a = (kinds) => ({ name: "mente-a", version: "0.1.0", source: null, manifest_path: path.join(dir, "compiler", "a", "Cargo.toml"), targets: kinds.map((k) => ({ kind: [k] })) });
+    const a = (kinds) => ({ name: "mente-a", version: "0.1.0", source: null, manifest_path: path.join(dir, "compiler", "a", "Cargo.toml"), targets: kinds.map((k) => ({ name: "mente-a", kind: [k], src_path: path.join(dir, "compiler", "a", "src", "lib.rs") })) });
     // The toolchain's check runs first, in a tree of its own: a cargo home with nothing in it, and a
     // walk up that stops at this directory, so that a configuration of the machine running the
     // policy does not count.

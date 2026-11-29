@@ -38,9 +38,11 @@
 // `evidence` prints each mutant whose outcome its log does not show: caught without nextest's exit
 // for a failed run, a failed test and nextest's own line, before the tests start, that it hands
 // them to the sandbox; unviable without a failed build with an error of the compiler, read from
-// rustc's JSON diagnostics in the log. First it prints each place where code of the tree judged,
-// the working directory, reads its own source as it compiles (`sourceReads`): with none, an error
-// of a mutant's build is the mutation's. What it stops, and
+// rustc's JSON diagnostics in the log, whose code is another than a constant's evaluation. First
+// it prints each place where code of the tree judged, the working directory, reads its own source,
+// where it stands or the environment as it compiles: by its tokens (`treeReads`), and by rustc's
+// own record of the files and variables each crate read, every dep-info file under DEP_INFO_DIR,
+// the build of the tree judged (`depInfoReads`); a build that left none fails. What it stops, and
 // what it does not: it catches a test tool that is missing or broken, and a stub
 // left in its place that exits at once. It does not stop code of the change that sets out to
 // defeat it, which runs with the job's rights: a stub that prints a failing test and exits as
@@ -315,10 +317,12 @@ const TESTS_START = /^\s*Starting \d+ tests? across /m;
 /// Each error rustc reported in a log, from the JSON diagnostics cargo forwards there (each run of
 /// mutants passes `--cargo-arg=--cargo-message-format=json`, which the policy requires): one
 /// `compiler-message` line each, at the level `error`, as rustc structures it, never its rendering
-/// for people. rustc's summary, "aborting due to ...", is none. cargo-mutants writes a build's
-/// stdout and stderr into one log, so a message may follow another line's text on its line (the
-/// review of 47f423d: `   Compiling{"reason":"compiler-message",...}`); it is read from where it
-/// starts. A message that does not parse whole is no error: an error counts only as rustc wrote it.
+/// for people, with its code or null. rustc's summary, "aborting due to ...", has none, so it makes no
+/// mutant count.
+/// cargo-mutants writes a build's stdout and stderr into one log, so a message may follow another
+/// line's text on its line (the review of 47f423d: `   Compiling{"reason":"compiler-message",...}`);
+/// it is read from where it starts. A message that does not parse whole is no error: an error
+/// counts only as rustc wrote it.
 export function compilerErrors(log) {
   const out = [];
   for (const line of String(log).split("\n")) {
@@ -331,26 +335,33 @@ export function compilerErrors(log) {
       continue;
     }
     if (m?.level !== "error") continue;
-    const spans = Array.isArray(m.spans) ? m.spans : [];
-    if (spans.length === 0 && /^aborting due to/.test(String(m.message))) continue;
-    out.push({ text: `error${m.code?.code ? `[${m.code.code}]` : ""}: ${m.message}` });
+    const code = typeof m.code?.code === "string" ? m.code.code : null;
+    out.push({ code, text: `error${code ? `[${code}]` : ""}: ${m.message}` });
   }
   return out;
 }
 
+/// rustc's code for an error in evaluating a constant. Every way code reads its own source, where it
+/// stands or the environment takes effect as it compiles through evaluation, so a mutant whose build
+/// fails only there, or only by errors with no code (`compile_error!`, which a macro arm that matches
+/// the mutated tokens would expand to), is no evidence that the mutation broke the build.
+export const CONSTANT_EVALUATION = "E0080";
+
 /// Why a run's outcomes do not show the work they claim, one message a mutant. A mutant counts as
 /// caught only when its tests ran in the sandbox and one failed: nextest exiting 100, with a failing
 /// test in the log after its line that names the sandbox as its runner. It counts as unviable only
-/// when its build failed with an error of the compiler. The tree without a mutant built: the step
-/// before the mutants runs its tests, and the job stops where it fails. With no code of the tree
-/// reading its own source as it compiles (`sourceReads`), an error of a mutant's build is the
-/// mutation's, wherever rustc places it. So no error is placed against the mutant's change: every
-/// rule that placed one guessed the mutation's effect from rustc's columns, and each was wrong
-/// once (the reviews of 41a54b6, 47f423d, 75e5eeb and da58409, and the run of #234 at 58ac59b,
-/// which refused `budget * GRACE` over two `Duration`s for an error at `GRACE`). A stub in place of
-/// nextest or cargo, which exits at once, would otherwise make every mutant caught or unviable, and
-/// the floor count them all as tested. Times cannot tell: a caught mutant's tests took 0.15 s in the
-/// runs of #120. `readLog` reads a log by the path the outcome names.
+/// when its build failed with an error of the compiler whose code is another than
+/// CONSTANT_EVALUATION; one whose errors are all that, or carry no code, stands as not tested. The
+/// tree without a mutant built: the step before the mutants runs its tests, and the job stops where
+/// it fails. No error is placed against the mutant's change: every rule that placed one guessed the
+/// mutation's effect from rustc's columns, and each was wrong once (the reviews of 41a54b6, 47f423d,
+/// 75e5eeb and da58409, and the run of #234 at 58ac59b, which refused `budget * GRACE` over two
+/// `Duration`s for an error at `GRACE`). What a fake still has, held by review only: a value a
+/// constant computes from its own source, position or environment that reaches a type and fails
+/// there, and a macro arm that matches the mutated tokens and expands to a type error. A stub in
+/// place of nextest or cargo, which exits at once, would otherwise make every mutant caught or
+/// unviable, and the floor count them all as tested. Times cannot tell: a caught mutant's tests took
+/// 0.15 s in the runs of #120. `readLog` reads a log by the path the outcome names.
 export function evidence(outcomes, readLog) {
   const found = [];
   const strip = (text) => String(text).replace(/\x1b\[[0-9;]*m/g, "");
@@ -371,8 +382,12 @@ export function evidence(outcomes, readLog) {
       }
     } else {
       const build = phase("Build");
+      const errors = compilerErrors(log);
       if (!build || build.process_status === "Success" || phase("Test")) found.push(`${name}: unviable, but its build did not fail`);
-      else if (compilerErrors(log).length === 0) found.push(`${name}: unviable, but no error of the compiler is in its log, as JSON diagnostics`);
+      else if (errors.length === 0) found.push(`${name}: unviable, but no error of the compiler is in its log, as JSON diagnostics`);
+      else if (!errors.some((e) => e.code !== null && e.code !== CONSTANT_EVALUATION)) {
+        found.push(`${name}: unviable, but every error of its build is a constant's evaluation (${CONSTANT_EVALUATION}) or has no code, as code that reads its own source, where it stands or the environment fails: it stands as not tested`);
+      }
     }
   }
   return found;
@@ -485,28 +500,35 @@ export const SOURCE_READERS = new Map([
 /// `const fn`, named by its last segment, however its type is named.
 const CALLER = "caller";
 
-/// Why code of the tree judged could read its own source as it compiles, one message a finding,
-/// each naming the file, the line and the token. `tracked` is the files git tracks, each
-/// `{ path, mode }`; `read` reads a tracked file's text. The set is NOT closed: the first review of
-/// 8297b48 reached a reader past it four ways (a metavariable or a repetition carrying a reader's
-/// name to a position this does not check, a target cargo builds from a file not named `.rs`, an
-/// environment the mutants' builds have and the baseline's does not, and a shebang line that hides
-/// code from this lexer), and its design stands revisited in pull request 239. What it refuses:
-/// - The macros of SOURCE_READERS, invoked by any path or as a raw identifier; renamed by `use`;
-///   or named by a metavariable (`$m!`, `Location::$f`), which a macro's caller can fill with one.
-///   `include_str!` and `include_bytes!` stay for data: one plain string literal, with no escape,
-///   naming a file git tracks, not a symbolic link, inside the tree, that is not a Rust source by
-///   its name (`.rs`, in any case).
+/// What code of the tree judged reads of its own source as it compiles, by its tokens: `found`, one
+/// message a finding, each naming the file, the line and the token; and `data`, the files an
+/// accepted `include_str!` or `include_bytes!` names, each a path in the tree. `tracked` is the files
+/// git tracks, each `{ path, mode }`; `read` reads a tracked file's text. What this reading refuses:
+/// - The macros of SOURCE_READERS, invoked by any path or as a raw identifier, and their names, or
+///   `caller`, in a `use` item. `include_str!` and `include_bytes!` stay for data: one string
+///   literal, with no escape, not absolute, naming a regular file git tracks, by a name that is not a
+///   Rust source's (`.rs`, in any case).
+/// - Every position where a macro's caller could put a reader's name: a metavariable or a `$( ... )`
+///   repetition before `!` or after `::`, and any metavariable in a `use` item or in an attribute's
+///   brackets (the first review of 8297b48: `$($t)*!("g.rs")`, `use core::{$n as rd}`, `#[$a]`).
+///   `$crate` names the macro's own crate, never a caller's tokens, and stays.
 /// - `Location::caller`, by any path that ends in it.
 /// - A `#[path]` attribute, alone or under `cfg_attr`, which makes a file of any name a module.
 /// - A symbolic link anywhere in the tree, which could give a Rust source another name.
+/// - A shebang line, which rustc strips unread (the same review: `#!/x /*` hid what followed from
+///   this lexer), and a frontmatter, which rustc 1.97.1 refuses and a later release may strip.
+/// What files rustc read, of any name, and what environment, the baseline's dep-info shows
+/// (`depInfoReads`). Held by review only: this lexer's agreement with a rustc release that adds
+/// syntax; a raise of rust-toolchain.toml lands in a pull request of its own.
 /// It rests on what other checks hold: no build script and no procedural macro in the workspace,
-/// no cargo configuration, and a pinned release (.github/scripts/build-time-code.mjs, the first
-/// step of every Mutants job), so no code of the tree runs as it compiles but rustc's own
-/// evaluation; a stable release, so no intrinsic that names a location; and the approved crates
-/// (dependency-approval), whose own macros and build scripts read nothing of the workspace.
-export function sourceReads(tracked, read) {
+/// no cargo configuration, a pinned release, and every target of the workspace built from a `.rs`
+/// file (.github/scripts/build-time-code.mjs, the first step of every Mutants job), so no code of
+/// the tree runs as it compiles but rustc's own evaluation; a stable release, so no intrinsic that
+/// names a location; and the approved crates (dependency-approval), whose own macros and build
+/// scripts read nothing of the workspace.
+export function treeReads(tracked, read) {
   const found = [];
+  const data = new Set();
   const modes = new Map(tracked.map((t) => [t.path, t.mode]));
   for (const { path: file, mode } of tracked) {
     if (mode === "120000") {
@@ -514,31 +536,57 @@ export function sourceReads(tracked, read) {
       continue;
     }
     if (!/\.rs$/i.test(file)) continue;
+    let text;
     let tokens;
     try {
-      tokens = rustTokens(read(file));
+      text = read(file);
+      tokens = rustTokens(text);
     } catch (e) {
       found.push(`${file}: a Rust source the floor cannot read: ${e.message}`);
       continue;
     }
-    const at = (k) => tokens[k] ?? { kind: "end", text: "", line: 0 };
     const refuse = (token, line, why) => found.push(`${file}:${line}: ${token}: ${why}`);
+    const start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+    if (text.startsWith("#!", start) && text.slice(start + 2).trimStart()[0] !== "[") refuse("#!", 1, "a shebang line, which rustc strips unread, so that this reading and rustc's could part after it");
+    const lead = text.slice(start).match(/^\s*/)[0];
+    if (text.startsWith("---", start + lead.length)) refuse("---", 1 + (lead.match(/\n/g) ?? []).length, "a frontmatter, which a release of rustc may strip unread, so that this reading and rustc's could part after it");
+    const at = (k) => tokens[k] ?? { kind: "end", text: "", line: 0 };
+    // A metavariable, or the close of a `$( ... )` repetition with its separator and operator, as the
+    // index of its last token; `$crate` aside.
+    const metaEnd = (k) => {
+      if (at(k).text !== "$") return -1;
+      if (at(k + 1).kind === "ident") return at(k + 1).text === "crate" ? -1 : k + 1;
+      if (at(k + 1).text !== "(") return -1;
+      let depth = 0;
+      let j = k + 1;
+      for (; j < tokens.length; j++) {
+        if (tokens[j].text === "(") depth++;
+        else if (tokens[j].text === ")" && --depth === 0) break;
+      }
+      if (["*", "+", "?"].includes(at(j + 1).text)) return j + 1;
+      return ["*", "+", "?"].includes(at(j + 2).text) ? j + 2 : j;
+    };
     for (let k = 0; k < tokens.length; k++) {
       const x = tokens[k];
+      const end = metaEnd(k);
       if (x.kind === "ident" && SOURCE_READERS.has(x.text) && at(k + 1).text === "!") {
-        const why = x.text === "include_str" || x.text === "include_bytes" ? dataFile(tokens, k, file, modes) : SOURCE_READERS.get(x.text);
-        if (why !== null) refuse(`${x.text}!`, x.line, why);
+        if (x.text === "include_str" || x.text === "include_bytes") {
+          const got = dataFile(tokens, k, file, modes);
+          if (got.refused) refuse(`${x.text}!`, x.line, got.refused);
+          else data.add(got.data);
+        } else refuse(`${x.text}!`, x.line, SOURCE_READERS.get(x.text));
       } else if (x.kind === "ident" && x.text === "use" && at(k + 1).text !== "<") {
         for (let j = k + 1; j < tokens.length && tokens[j].text !== ";"; j++) {
           const y = tokens[j];
           if (y.kind === "ident" && (SOURCE_READERS.has(y.text) || y.text === CALLER)) refuse(`use of ${y.text}`, y.line, "a reader of the source under another name");
+          else if (metaEnd(j) >= 0) refuse(`$ in use`, y.line, "a name in a use item from a macro's caller, which can rename a reader of the source");
         }
       } else if (x.text === "::" && at(k + 1).kind === "ident" && at(k + 1).text === CALLER) {
         refuse(`::${CALLER}`, x.line, "Location::caller names where it is called, which cargo-mutants' marker moves, in a constant as at run time");
-      } else if (x.text === "$" && at(k + 1).kind === "ident" && at(k + 2).text === "!") {
-        refuse(`$${at(k + 1).text}!`, x.line, "a macro named by a metavariable, which its caller can make a reader of the source");
-      } else if (x.text === "::" && at(k + 1).text === "$") {
-        refuse(`::$${at(k + 2).text}`, x.line, "a path segment named by a metavariable, which its caller can make Location::caller");
+      } else if (end >= 0 && at(end + 1).text === "!") {
+        refuse("$ before !", x.line, "a macro named by a macro's caller, who can make it a reader of the source");
+      } else if (x.text === "::" && metaEnd(k + 1) >= 0) {
+        refuse("$ after ::", x.line, "a path segment named by a macro's caller, who can make it Location::caller");
       } else if (x.text === "#" && (at(k + 1).text === "[" || (at(k + 1).text === "!" && at(k + 2).text === "["))) {
         let depth = 0;
         for (let j = at(k + 1).text === "[" ? k + 1 : k + 2; j < tokens.length; j++) {
@@ -546,33 +594,112 @@ export function sourceReads(tracked, read) {
           if (y.text === "[") depth++;
           else if (y.text === "]" && --depth === 0) break;
           else if (y.kind === "ident" && y.text === "path" && at(j + 1).text === "=") refuse("#[path]", y.line, "makes a file of any name a module, whose text a reader of data could then read");
+          else if (metaEnd(j) >= 0) refuse("$ in an attribute", y.line, "an attribute from a macro's caller, who can make it a #[path]");
         }
       }
     }
   }
-  return found;
+  return { found, data };
 }
 
-/// Why `include_str!` or `include_bytes!` at `tokens[k]`, in `file`, could read a Rust source, or
-/// null where it reads data: its one argument a string literal with no escape, which names a
-/// regular file git tracks inside the tree, by a name that is not a Rust source's in any case.
+/// The findings of `treeReads` alone.
+export const sourceReads = (tracked, read) => treeReads(tracked, read).found;
+
+/// Whether `include_str!` or `include_bytes!` at `tokens[k]`, in `file`, reads data: `{ data }`, the
+/// path in the tree it reads, where its one argument is a string literal with no escape, not
+/// absolute, which names a regular file git tracks by a name that is not a Rust source's in any
+/// case; `{ refused }`, why not, otherwise.
 function dataFile(tokens, k, file, modes) {
   const close = { "(": ")", "[": "]", "{": "}" }[tokens[k + 2]?.text];
   const literal = tokens[k + 3];
   const end = tokens[k + 4]?.text === "," ? tokens[k + 5] : tokens[k + 4];
   // A byte or C string rustc refuses here, so it reads nothing.
-  if (!close || literal?.kind !== "str" || end?.text !== close) return "an argument other than one plain string literal, which could name a Rust source";
+  if (!close || literal?.kind !== "str" || end?.text !== close) return { refused: "an argument other than one plain string literal, which could name a Rust source" };
   // rustc reads the literal's value, its escapes decoded, and an absolute path from the root: either
   // could name another file than a tracked one of the same spelling here.
-  if (literal.value.includes("\\")) return "a path with a backslash, an escape or a separator, which could spell a Rust source's name";
-  if (literal.value.startsWith("/")) return `"${literal.value}", a path outside the tree`;
+  if (literal.value.includes("\\")) return { refused: "a path with a backslash, an escape or a separator, which could spell a Rust source's name" };
+  if (literal.value.startsWith("/")) return { refused: `"${literal.value}", a path outside the tree` };
   // A path out of the tree names no tracked file, and is refused below.
   const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), literal.value));
-  if (/\.rs$/i.test(target)) return `"${literal.value}", a Rust source: a constant over its text can fail every mutant's build by the text, not the mutation`;
+  if (/\.rs$/i.test(target)) return { refused: `"${literal.value}", a Rust source: a constant over its text can fail every mutant's build by the text, not the mutation` };
   const mode = modes.get(target);
-  if (mode !== "100644" && mode !== "100755") return `"${literal.value}", ${mode === "120000" ? "a symbolic link" : "not a file git tracks"}`;
-  return null;
+  if (mode !== "100644" && mode !== "100755") return { refused: `"${literal.value}", ${mode === "120000" ? "a symbolic link" : "not a file git tracks"}` };
+  return { data: target };
 }
+
+/// The variables a crate of the workspace may read as it compiles (`env!`, `option_env!`), the
+/// tree's whole use: each is the same for the baseline's build and every mutant's. Any other could
+/// differ between them, as cargo-mutants sets INSTA_UPDATE and INSTA_FORCE_PASS for the mutants'
+/// builds alone (the first review of 8297b48), and a constant over it would fail every mutant's
+/// build, or a test compiled over it every mutant's tests.
+export const COMPILE_TIME_VARIABLES = new Set(["CARGO_BIN_EXE_mn", "CARGO_MANIFEST_DIR", "CARGO_PKG_VERSION", "CARGO_TARGET_TMPDIR"]);
+
+/// A dep-info file as rustc writes it: `deps`, every file named on the right of a rule, a space in a
+/// path escaped with a backslash and a backslash read as a separator; and `env`, the name of each
+/// `# env-dep:` line. A rule's colon is the first one followed by a space or the line's end, so a
+/// drive's colon on Windows stays in its path.
+export function depInfo(text) {
+  const deps = new Set();
+  const env = new Set();
+  for (const raw of String(text).split(/\r?\n/)) {
+    if (raw.startsWith("# env-dep:")) {
+      const v = raw.slice("# env-dep:".length);
+      env.add(v.includes("=") ? v.slice(0, v.indexOf("=")) : v);
+      continue;
+    }
+    if (raw.startsWith("#") || raw.trim() === "") continue;
+    const colon = raw.search(/:(?: |$)/);
+    if (colon < 0) throw new Error(`a dep-info line that is no rule: ${raw}`);
+    for (const m of raw.slice(colon + 1).matchAll(/(?:\\ |[^ ])+/g)) deps.add(m[0].replace(/\\ /g, " ").replace(/\\/g, "/"));
+  }
+  return { deps: [...deps], env: [...env] };
+}
+
+/// Why rustc's own record of the baseline's build shows a crate of the workspace reading what the
+/// floor did not judge: `files`, each dep-info file as `{ name, text }`; `root`, the tree's directory;
+/// `tracked` and `data` as `treeReads` gives them. A crate is the workspace's when it read a file git
+/// tracks: a crate of crates.io reads its own sources and its build script's output, under the
+/// target directory, which may lie in the tree, and no tracked file. Each file it read must be a Rust source git tracks, which `treeReads` read, or a data
+/// file an accepted `include_str!` or `include_bytes!` names; each variable it read must be one of
+/// COMPILE_TIME_VARIABLES. This sees what rustc read after expansion, whatever spelled it: a target
+/// built from a file of any name, and a `#[path]`, an `include!` or a variable reached through a
+/// macro. It cannot tell an include of a module's own file from the module, which dep-info lists once,
+/// nor see `line!`, `column!`, `file!`, `stringify!` or `Location::caller`, which read no file:
+/// `treeReads` refuses those by their tokens.
+export function depInfoReads(files, { root, tracked, data }) {
+  const found = [];
+  const modes = new Map(tracked.map((t) => [t.path, t.mode]));
+  const inTree = (p) => {
+    const rel = path.relative(root, path.resolve(root, p)).split(path.sep).join("/");
+    return rel === "" || rel.startsWith("../") || rel === ".." || path.isAbsolute(rel) ? null : rel;
+  };
+  for (const { name, text } of files) {
+    let info;
+    try {
+      info = depInfo(text);
+    } catch (e) {
+      found.push(`${name}: ${e.message}`);
+      continue;
+    }
+    if (!info.deps.some((p) => modes.has(inTree(p)))) continue;
+    for (const p of info.deps) {
+      const rel = inTree(p);
+      if (rel === null) found.push(`${name}: a crate of the workspace read ${p}, outside the tree`);
+      else if (/\.rs$/.test(rel) && (modes.get(rel) === "100644" || modes.get(rel) === "100755")) continue;
+      else if (!data.has(rel)) found.push(`${name}: a crate of the workspace read ${rel}, which is neither a Rust source git tracks nor a data file an include_str! or include_bytes! names`);
+    }
+    for (const v of info.env) {
+      if (!COMPILE_TIME_VARIABLES.has(v)) found.push(`${name}: a crate of the workspace read the variable ${v} as it compiled, which COMPILE_TIME_VARIABLES does not hold: it could differ between the baseline's build and a mutant's`);
+    }
+  }
+  return found;
+}
+
+/// Where the build of the tree judged leaves its dep-info, from the working directory: cargo's target
+/// directory for the dev profile, as every Mutants job builds, with no CARGO_TARGET_DIR. Read here,
+/// not named on the job's line, where a path into target/ reads as a run of a built binary to the
+/// sandbox's policy (.github/scripts/policy/sandbox.test.mjs).
+export const DEP_INFO_DIR = "target/debug";
 
 /// The CLI: returns what it prints. `tracked` gives the files git tracks in the working directory,
 /// each `{ path, mode }`, for `evidence`: .github/scripts/mutants-floor.mjs runs git for it, and
@@ -581,12 +708,17 @@ export function main(args, { tracked } = {}) {
   const [command, ...files] = args;
   const read = (f) => fs.readFileSync(f, "utf8");
   if (command === "evidence" && files.length > 0) {
-    // The tree judged first: where none of its code reads its own source as it compiles, an error
-    // of a mutant's build is the mutation's. Then each output directory of the run; one
-    // cargo-mutants did not write (no deleted lines) holds nothing to check.
+    // The tree judged first: its code's reads by its tokens, then rustc's record of what each crate
+    // read in the build. Then each output directory of the run; one cargo-mutants did not write (no
+    // deleted lines) holds nothing to check.
     if (typeof tracked !== "function") throw new Error("evidence needs the files git tracks, which its caller reads");
-    const found = sourceReads(tracked(), read);
-    for (const dir of files) {
+    const [target, outputs] = [DEP_INFO_DIR, files];
+    const tree = tracked();
+    const { found, data } = treeReads(tree, read);
+    const depFiles = fs.existsSync(target) ? fs.readdirSync(target, { recursive: true }).map(String).filter((f) => f.endsWith(".d") && fs.statSync(path.join(target, f)).isFile()) : [];
+    if (depFiles.length === 0) throw new Error(`no dep-info file under ${target}, which the build of the tree without a mutant writes there`);
+    found.push(...depInfoReads(depFiles.map((f) => ({ name: path.join(target, f).split(path.sep).join("/"), text: read(path.join(target, f)) })), { root: path.resolve("."), tracked: tree, data }));
+    for (const dir of outputs) {
       if (!fs.existsSync(`${dir}/outcomes.json`)) continue;
       found.push(...evidence(JSON.parse(read(`${dir}/outcomes.json`)), (log) => read(`${dir}/${log}`)));
     }

@@ -325,8 +325,11 @@ jobs:
           tested=$(cat "$out/caught.txt" "$out/missed.txt" "$out/timeout.txt" "$out/unviable.txt" 2>/dev/null | grep -c . || true)
           count "$tested" "the mutants tested"
           # Every mutant counted caught had a test fail under nextest, which had handed its tests
-          # to the sandbox, and every one counted unviable a build the compiler refused: its own
-          # log shows it (.github/scripts/mutants-floor.mjs).
+          # to the sandbox, and every one counted unviable a build the compiler refused, by an
+          # error other than a constant's evaluation: its own log shows it. And no code of the tree
+          # reads its own source, where it stands or the environment as it compiles: by its tokens,
+          # and by the dep-info of every crate the build of target/debug read
+          # (.github/scripts/mutants-floor.mjs).
           node .github/scripts/mutants-floor.mjs evidence "$out" > evidence.txt
           lacking=$(grep -c . evidence.txt || true)
           count "$lacking" "the mutants whose outcome their logs do not show"
