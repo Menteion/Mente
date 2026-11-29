@@ -7652,8 +7652,8 @@ mod tests {
         assert_eq!(codes(&with(10)), NONE);
         assert_eq!(codes(&with(70)), ["E0507"]);
         // The report says on which side of the limit a function lies.
-        assert!(report(&with(10)).variables <= RELATIONAL_LIMIT);
-        assert!(report(&with(70)).variables > RELATIONAL_LIMIT);
+        assert!(crate::octagon::relational(report(&with(10)).variables));
+        assert!(!crate::octagon::relational(report(&with(70)).variables));
         assert_eq!(report(&with(11)).variables, report(&with(10)).variables + 2);
         // Bounds alone still prove what bounds prove.
         assert_eq!(

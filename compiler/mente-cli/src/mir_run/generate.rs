@@ -31,6 +31,7 @@ use std::ops::Range;
 use std::panic;
 
 use mente_interp::{Int, Shown, Value};
+use mente_sema::octagon::RELATIONAL_LIMIT;
 use mente_sema::structs::Structs;
 use mente_sema::CheckedModule;
 use mente_syntax::diagnostics::Diagnostic;
@@ -1046,6 +1047,10 @@ pub struct Program {
     /// Each bit operation of literals alone the generator wrote (`E::Bits`), with where it lies
     /// in `text` and the type it was written in (`literals_as_written`).
     pub bits: Vec<(Range<usize>, IntT)>,
+    /// The functions generated to have a fact proven that relates two values ([`Gen::relates`]),
+    /// by their index in `functions`: each holds at most the variables Tier 1 relates, or is
+    /// generated again ([`checked`]).
+    pub relating: Vec<usize>,
 }
 
 /// The program `seed` generates, the same on every platform.
@@ -1066,6 +1071,7 @@ pub fn generated(seed: u64, attempts: &[u32]) -> Program {
         text,
         functions,
         bits,
+        relating: g.relating,
     }
 }
 
@@ -1387,6 +1393,9 @@ struct Gen {
     /// `@checked` or `@prove`, so that its loops may write such an invariant and measure
     /// ([`Gen::holding`], [`Gen::measure`]).
     routed: bool,
+    /// The functions generated so far that relate two values ([`Gen::relates`]), by their index
+    /// among the program's functions.
+    relating: Vec<usize>,
     /// The routed function the program calls, once it is written, for the routed function called
     /// from outside to call ([`Role::Called`]).
     callee: Option<Callee>,
@@ -1426,6 +1435,7 @@ impl Gen {
             helpers: Vec::new(),
             helper_bindings: 0,
             routed: false,
+            relating: Vec::new(),
             callee: None,
         }
     }
@@ -4459,7 +4469,8 @@ impl Gen {
     /// function writes, or two names a call passes to parameters its callee relates
     /// ([`Gen::arguments`]). Tier 1 relates the values of a function of at most
     /// `RELATIONAL_LIMIT` variables, and keeps each one's bounds alone past that
-    /// (`octagon.rs`), so such a function stays small.
+    /// (`octagon.rs`), so such a function stays small, and one that does not is generated
+    /// again ([`checked`]).
     fn relates(&self) -> bool {
         self.mode == Mode::Refined && (self.recursion.is_some() || self.small || self.routed)
     }
@@ -5927,6 +5938,9 @@ impl Gen {
             }
             Role::Entry => {}
         }
+        if self.relates() {
+            self.relating.push(index);
+        }
         self.current = None;
         self.routed = false;
 
@@ -6663,7 +6677,9 @@ pub struct Checked {
     pub attempts: Vec<u32>,
     /// What no generated program may show: a diagnostic other than `E0508`, which is a bug of
     /// the generator; an `E0508` the reference interpreter contradicts, which is a bug of
-    /// Tier 1; a program that still has one after [`MAX_ROUNDS`]; and a loop Tier 1 replays
+    /// Tier 1; a program that still has one, a function past the harnesses' allowance or a
+    /// function written to relate two values past the variables Tier 1 relates, after
+    /// [`MAX_ROUNDS`]; and a loop Tier 1 replays
     /// from its memo other than analysing it again gives (`mente_sema::tier1_loop_replays`).
     pub problems: Vec<String>,
     /// The most expressions and statements a function of any attempt held, and which function
@@ -6712,8 +6728,9 @@ const ROUTED_LANE: u64 = 4 << 32;
 const EDGE_OPERAND: u128 = 1 << 61;
 
 /// The most bindings a function that must prove a relation between two values declares
-/// ([`Gen::relates`]): with its calls' arguments and its fields they stay well within the
-/// variables Tier 1 relates.
+/// ([`Gen::relates`]), which keeps most such functions within the variables Tier 1 relates;
+/// one past them all the same, by its parameters' scalars and the places it indexes, is
+/// generated again ([`checked`]).
 const RELATED: usize = 30;
 
 /// The most arms a `match` writes each with an expression or a block of its own. Past them, as only a
@@ -6871,13 +6888,19 @@ pub fn checked(seed: u64) -> Checked {
 /// [`checked`], with `most` the bound on a function's size in place of
 /// [`MAX_FUNCTION_NODES`], so that a test can see the bound applied.
 fn checked_within(seed: u64, most: usize) -> Checked {
+    checked_with(seed, most, |attempts| generated(seed, attempts))
+}
+
+/// [`checked_within`] over the programs `generate` gives for each function's attempts, which
+/// the tests write by hand.
+fn checked_with(seed: u64, most: usize, generate: impl Fn(&[u32]) -> Program) -> Checked {
     let mut attempts: Vec<u32> = Vec::new();
     let mut claims = Vec::new();
     let mut regenerated = 0;
     let mut problems = Vec::new();
     let mut largest = (0, String::new());
     for round in 0.. {
-        let program = generated(seed, &attempts);
+        let program = generate(&attempts);
         // Every attempt the generator writes is held to the bound of a function's size, those
         // Tier 1 refuses among them, whose claims the reference interpreter checks.
         let (over, held) = too_large(&program, most);
@@ -6904,7 +6927,13 @@ fn checked_within(seed: u64, most: usize) -> Checked {
         let diagnostics = match panic::catch_unwind(|| mente_sema::check_program(&program.text)) {
             Ok(Ok(module)) => {
                 let deep = too_deep(&program, &module);
-                if deep.is_empty() {
+                let wide = past_the_relational_limit(&program, |name| {
+                    let f = module
+                        .index(name)
+                        .and_then(|i| module.functions[i].as_ref());
+                    f.map(|f| f.variables)
+                });
+                if deep.is_empty() && wide.is_empty() {
                     match panic::catch_unwind(|| mente_sema::tier1_loop_replays(&program.text)) {
                         Ok(replays) => {
                             for (name, _, spans) in replays {
@@ -6935,12 +6964,17 @@ fn checked_within(seed: u64, most: usize) -> Checked {
                     };
                 }
                 if round == MAX_ROUNDS {
-                    problems.push(deeper(seed));
+                    problems.push(if deep.is_empty() {
+                        wider(seed)
+                    } else {
+                        deeper(seed)
+                    });
                     return refused(program, claims, problems);
                 }
                 attempts.resize(program.functions.len(), 0);
-                regenerated += deep.len();
-                for k in deep {
+                let again: BTreeSet<usize> = deep.into_iter().chain(wide).collect();
+                regenerated += again.len();
+                for k in again {
                     attempts[k] += 1;
                 }
                 continue;
@@ -6966,8 +7000,30 @@ fn checked_within(seed: u64, most: usize) -> Checked {
             })
             .collect();
         if !others.is_empty() {
-            problems.extend(others);
-            return refused(program, claims, problems);
+            let reports = mente_sema::tier1_reports(&program.text);
+            let wide = past_the_relational_limit(&program, |name| {
+                let report = reports.iter().find(|(n, _)| n == name);
+                report.map(|(_, r)| r.variables)
+            });
+            if wide.is_empty() {
+                problems.extend(others);
+                return refused(program, claims, problems);
+            }
+            if round == MAX_ROUNDS {
+                problems.extend(others);
+                problems.push(wider(seed));
+                return refused(program, claims, problems);
+            }
+            // The refusals set aside here may hold one the box did not cause, in the wide
+            // function itself, which generating it again drops: the function is counted among
+            // those generated again, which a bar holds (`beyond_the_bars`), so a drop is never
+            // silent.
+            attempts.resize(program.functions.len(), 0);
+            regenerated += wide.len();
+            for k in wide {
+                attempts[k] += 1;
+            }
+            continue;
         }
         if round == MAX_ROUNDS {
             problems.push(format!(
@@ -7046,6 +7102,39 @@ fn too_deep(program: &Program, module: &CheckedModule) -> Vec<usize> {
         })
         .map(|(k, _)| k)
         .collect()
+}
+
+/// The functions of `program` written to have a fact proven that relates two values
+/// ([`Gen::relates`]) and holding more variables than Tier 1 relates (`RELATIONAL_LIMIT`), by
+/// their index among its functions, where `variables` gives the count Tier 1 gives a function by
+/// its name. Past the limit Tier 1 holds each variable's bounds alone and cannot prove the
+/// relation such a function was written to need, so each is generated again: the bound on its
+/// bindings (`RELATED`) keeps most within the limit, and the count Tier 1 gives, which also counts
+/// its parameters' scalars and the places it indexes, decides.
+fn past_the_relational_limit(
+    program: &Program,
+    variables: impl Fn(&str) -> Option<usize>,
+) -> Vec<usize> {
+    let past = |k: usize| {
+        let name = program.functions.get(k).map(|(name, _)| name.as_str());
+        name.and_then(&variables)
+            .is_some_and(|n| !mente_sema::octagon::relational(n))
+    };
+    program
+        .relating
+        .iter()
+        .copied()
+        .filter(|&k| past(k))
+        .collect()
+}
+
+/// A program with a function written to relate two values that still holds more variables than
+/// Tier 1 relates after every round of generating it again: a bug of the generator.
+fn wider(seed: u64) -> String {
+    format!(
+        "seed {}: a function written to relate two values still holds more than the {} variables Tier 1 relates after {} rounds of generating it again",
+        seed, RELATIONAL_LIMIT, MAX_ROUNDS
+    )
 }
 
 /// A program still beyond the harnesses' allowance after every round of generating its functions
@@ -7868,7 +7957,130 @@ mod tests {
             functions: vec![("f".to_string(), 0..text.len())],
             text,
             bits: Vec::new(),
+            relating: Vec::new(),
         }
+    }
+
+    /// `Program::relating` holds exactly the functions of a refined program written to relate two
+    /// values ([`Gen::relates`]): each that recurses, each small one and each routed one, and no
+    /// other. Seed 17's `f0` recurses, `f1` is small, `f2` and `f3` are neither, and `r4` and
+    /// `r5` are routed; seed 101's `f1` recurses, and `r3` and `r4` are routed, `r3` not small;
+    /// a program of another mode holds none.
+    #[test]
+    fn test_relating_holds_each_kind_of_function_that_relates() {
+        let names = |seed: u64| -> Vec<String> {
+            program(seed)
+                .functions
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5"]);
+        assert_eq!(program(17).relating, [0, 1, 4, 5]);
+        assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4"]);
+        assert_eq!(program(101).relating, [1, 3, 4]);
+        for (seed, mode) in [(0, Mode::Plain), (1, Mode::Guarded)] {
+            let p = program(seed);
+            assert_eq!((p.mode, p.relating), (mode, Vec::new()));
+        }
+    }
+
+    /// A function written to relate two values ([`Gen::relates`]) holds at most the variables
+    /// Tier 1 relates, by the count Tier 1 gives it (`RELATIONAL_LIMIT`), or is generated again:
+    /// where the program checks, and where Tier 1 refuses it, since past the limit Tier 1 cannot
+    /// prove the relation the function was written to need. One that never comes within it is a
+    /// problem after `MAX_ROUNDS`. A function at the limit, and one past it written to relate
+    /// nothing, stand as they are.
+    #[test]
+    fn test_a_relating_function_past_the_relational_limit_is_generated_again() {
+        // `f` of `n` parameters beside `x`, to which Tier 1 gives `n + 6` variables: 128 for
+        // 122. A refined result, which `x` may leave, makes Tier 1 refuse it (`E0502`).
+        let f = |n: usize, refused: bool, relating: bool| {
+            let params: String = (0..n).map(|k| format!("p{}: u8, ", k)).collect();
+            let result = if refused { "u8[0..=9]" } else { "u8" };
+            let mut p = written(&format!("pub fn f({}x: u8) -> {} = x", params, result));
+            if relating {
+                p.relating = vec![0];
+            }
+            p
+        };
+        let variables = |p: &Program| {
+            let reports = mente_sema::tier1_reports(&p.text);
+            reports.first().map(|(_, r)| r.variables)
+        };
+        assert_eq!(variables(&f(122, false, true)), Some(RELATIONAL_LIMIT));
+        assert_eq!(variables(&f(123, false, true)), Some(RELATIONAL_LIMIT + 1));
+        // Past the limit at its first attempt, within it at its second: generated again once,
+        // whether the program checks or Tier 1 refuses it.
+        for refused in [false, true] {
+            let c = checked_with(7, MAX_FUNCTION_NODES, |attempts| match attempts.first() {
+                Some(&a) if a > 0 => f(122, false, true),
+                _ => f(123, refused, true),
+            });
+            assert_eq!(c.problems, Vec::<String>::new(), "refused: {}", refused);
+            assert_eq!(
+                (c.regenerated, c.attempts),
+                (1, vec![1]),
+                "refused: {}",
+                refused
+            );
+            assert_eq!(c.program.text, f(122, false, true).text);
+        }
+        // At the limit, or past it written to relate nothing: as it is.
+        for p in [f(122, false, true), f(123, false, false)] {
+            let c = checked_with(7, MAX_FUNCTION_NODES, |_| p.clone());
+            assert_eq!((c.regenerated, c.problems), (0, Vec::new()));
+        }
+        let c = checked_with(7, MAX_FUNCTION_NODES, |_| f(123, true, false));
+        assert_eq!(c.regenerated, 0);
+        assert!(
+            c.problems.len() == 1 && c.problems[0].starts_with("seed 7: E0502"),
+            "{:?}",
+            c.problems
+        );
+        // Never within the limit: a problem after every round, beside what Tier 1 refused.
+        let c = checked_with(7, MAX_FUNCTION_NODES, |_| f(123, false, true));
+        assert_eq!((c.regenerated, c.problems), (MAX_ROUNDS, vec![wider(7)]));
+        let c = checked_with(7, MAX_FUNCTION_NODES, |_| f(123, true, true));
+        assert_eq!(c.regenerated, MAX_ROUNDS);
+        assert!(
+            c.problems.len() == 2
+                && c.problems[0].starts_with("seed 7: E0502")
+                && c.problems[1] == wider(7),
+            "{:?}",
+            c.problems
+        );
+        assert_eq!(
+            wider(7),
+            "seed 7: a function written to relate two values still holds more than the 128 \
+             variables Tier 1 relates after 12 rounds of generating it again"
+        );
+    }
+
+    /// The nightly's find (2026-11-23, at pull request 222's first round): seed 1099511643566 of
+    /// the checked set, its routed function `r5`, which proves a loop measure written as an `if`,
+    /// held 148 variables at its first attempt, by its parameter of two structs and the places
+    /// its body indexes, within the bound on its bindings (`RELATED`), and Tier 1 refused the
+    /// program (`E0507`). It is generated again within the limit, and the program checks.
+    #[test]
+    fn test_the_routed_function_of_seed_1099511643566_comes_within_the_relational_limit() {
+        let seed = 1_099_511_643_566;
+        let first = program(seed);
+        let k = first.functions.iter().position(|(name, _)| name == "r5");
+        let Some(k) = k else {
+            panic!("seed {} has a routed function r5", seed);
+        };
+        assert!(first.relating.contains(&k));
+        let variables = |p: &Program| {
+            let reports = mente_sema::tier1_reports(&p.text);
+            let r5 = reports.into_iter().find(|(name, _)| name == "r5");
+            r5.map(|(_, r)| r.variables)
+        };
+        assert_eq!(variables(&first), Some(148));
+        let c = checked(seed);
+        assert_eq!(c.problems, Vec::<String>::new());
+        assert!(c.attempts[k] > 0 && c.regenerated > 0);
+        assert!(variables(&c.program).is_some_and(mente_sema::octagon::relational));
     }
 
     /// The `E0508`s of `program`, each with what the reference interpreter saw of it, and the
@@ -8829,6 +9041,7 @@ mod tests {
             functions: Vec::new(),
             text: text.clone(),
             bits: vec![(at, IntT::named(t).unwrap_or(INTS[0]))],
+            relating: Vec::new(),
         };
         assert_eq!(
             literals_as_written(&written(start..start + 2, "u8"), &module),
@@ -8884,6 +9097,7 @@ mod tests {
             functions: Vec::new(),
             text: text.to_string(),
             bits: Vec::new(),
+            relating: Vec::new(),
         };
         let (over, largest) = too_large(&program, 3);
         assert_eq!(
