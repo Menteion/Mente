@@ -937,55 +937,55 @@ pub const ENCODING_PACKAGE: &str = "mente-smt";
 /// one only where this package depends on [`ENCODING_PACKAGE`].
 pub const CLI_PACKAGE: &str = "mente-cli";
 
-/// Whether the workspace at `tree` has the independent encoding's export to compare with: one of
-/// the members its `Cargo.toml` lists is [`ENCODING_PACKAGE`], wherever it lies, and the member
-/// that is [`CLI_PACKAGE`] depends on it. The package alone is not enough: its term layer landed
-/// before the encoding (#230), in a workspace whose `mn` wrote no export.
+/// Whether the workspace at `tree` has the independent encoding's export to compare with: its
+/// `Cargo.lock` holds [`ENCODING_PACKAGE`], and [`CLI_PACKAGE`], which builds `mn`, depends on it.
+/// The lock is cargo's own reading of every manifest, whatever spelling names a dependency there (a
+/// table of its own, a dotted key, the workspace's, a renamed package), so none of them is missed.
+/// The package alone is not enough: its term layer landed before the encoding (#230), in a
+/// workspace whose `mn` wrote no export. A dependency for `mente-cli`'s tests alone counts too,
+/// which fails closed: that base's `mn` has no export to write, and the job's step for it fails.
 pub fn encodes(tree: &Path) -> Result<bool, String> {
-    let manifest = tree.join("Cargo.toml");
-    let root = fs::read_to_string(&manifest)
-        .map_err(|e| format!("cannot read `{}`: {}", manifest.display(), e))?;
-    let Some(start) = root.find("members = [") else {
-        return Err(format!("`{}` lists no members", manifest.display()));
-    };
-    let list = &root[start + "members = [".len()..];
-    let list = &list[..list.find(']').unwrap_or(list.len())];
-    let mut package = false;
-    let mut cli = false;
-    for member in list.split('"').skip(1).step_by(2) {
-        let text = fs::read_to_string(tree.join(member).join("Cargo.toml")).unwrap_or_default();
-        let name = package_name(&text);
-        if name == Some(ENCODING_PACKAGE) {
-            package = true;
-        } else if name == Some(CLI_PACKAGE) {
-            cli = depends_on(&text, ENCODING_PACKAGE);
+    let lock = tree.join("Cargo.lock");
+    let text = fs::read_to_string(&lock)
+        .map_err(|e| format!("cannot read `{}`: {}", lock.display(), e))?;
+    let packages = lock_packages(&text);
+    if packages.is_empty() {
+        return Err(format!("`{}` holds no package", lock.display()));
+    }
+    let holds = packages.iter().any(|(name, _)| name == ENCODING_PACKAGE);
+    let built_on = packages
+        .iter()
+        .any(|(name, deps)| name == CLI_PACKAGE && deps.iter().any(|d| d == ENCODING_PACKAGE));
+    Ok(holds && built_on)
+}
+
+/// Each package a `Cargo.lock` holds, by its name, with the names of the packages it depends on:
+/// an entry of its `dependencies` is a name, then a version and a source where the lock holds
+/// more than one package of that name.
+fn lock_packages(lock: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for block in lock.split("[[package]]").skip(1) {
+        let name = block
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("name = \"")?.strip_suffix('"'));
+        let deps = block
+            .split_once("dependencies = [")
+            .map(|(_, rest)| rest.split(']').next().unwrap_or(""))
+            .unwrap_or("")
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|d| d.split(' ').next().unwrap_or(d).to_string())
+            .collect();
+        if let Some(name) = name {
+            out.push((name.to_string(), deps));
         }
     }
-    Ok(package && cli)
-}
-
-/// The lines of a manifest's table `header`, up to the next table.
-fn table<'a>(manifest: &'a str, header: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-    manifest
-        .lines()
-        .skip_while(move |l| l.trim() != header)
-        .skip(1)
-        .take_while(|l| !l.trim_start().starts_with('['))
-}
-
-/// The name a manifest's `[package]` table gives it.
-fn package_name(manifest: &str) -> Option<&str> {
-    table(manifest, "[package]").find_map(|l| l.trim().strip_prefix("name = \"")?.strip_suffix('"'))
-}
-
-/// Whether a manifest's `[dependencies]` table names `package`, which `mn` is then built with.
-fn depends_on(manifest: &str, package: &str) -> bool {
-    table(manifest, "[dependencies]")
-        .any(|l| l.split('=').next().is_some_and(|k| k.trim() == package))
+    out
 }
 
 /// `mn smt --encodes <dir>`: exits 0 when the workspace at `<dir>` has the independent
-/// encoding's export ([`encodes`]), 1 when it has none, and 2 when its manifest cannot be read.
+/// encoding's export ([`encodes`]), 1 when it has none, and 2 when its lock cannot be read.
 pub fn cmd_encodes(args: &[String]) {
     let [tree] = args else {
         eprintln!("Usage: mn smt --encodes <dir>");
@@ -2991,62 +2991,66 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A tree has the encoding's export where its workspace's manifest lists a member whose
-    /// package is mente-smt, wherever it lies, and the member mente-cli, which builds `mn`, depends
-    /// on it: moved, the package is still found; a crate of that path the workspace does not list
-    /// is not; and the package with no `mn` built on it, as the term layer alone stood (#230), has
-    /// no export, nor has a dependency for the tests alone.
+    /// A tree has the encoding's export where its `Cargo.lock` holds mente-smt and mente-cli, which
+    /// builds `mn`, depends on it, in either form of a lock's entry: a name, or a name with its
+    /// version where two versions stand. The package with no `mn` built on it, as the term layer
+    /// alone stood (#230), has none; a lock that cannot be read, or holds no package, is an error.
     #[test]
     fn test_the_base_has_the_export_where_mn_depends_on_the_encoding() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(encodes(&root), Ok(true));
         let dir = scratch("encodes");
-        let manifest = |at: &Path, name: &str, tables: &str| {
-            fs::create_dir_all(at).unwrap();
-            fs::write(
-                at.join("Cargo.toml"),
-                format!(
-                    "[package]\nname = \"{}\"\nversion = \"0.1.0\"\n\n{}",
-                    name, tables
-                ),
-            )
-            .unwrap();
+        let lock = |packages: &[(&str, &str)]| {
+            let text: String = packages
+                .iter()
+                .map(|(name, deps)| {
+                    format!(
+                        "[[package]]\nname = \"{}\"\nversion = \"0.1.0\"\n{}\n",
+                        name, deps
+                    )
+                })
+                .collect();
+            fs::write(dir.join("Cargo.lock"), format!("version = 4\n\n{}", text)).unwrap();
         };
-        let package = |at: &Path, name: &str| manifest(at, name, "[dependencies]\n");
-        let cli = |tables: &str| manifest(&dir.join("compiler/mente-cli"), "mente-cli", tables);
-        cli("[dependencies]\nmente-smt = { path = \"../../tools/smt\" }\n");
-        let workspace = |members: &str| {
-            fs::write(
-                dir.join("Cargo.toml"),
-                format!("[workspace]\nresolver = \"2\"\nmembers = [\n{}]\n", members),
-            )
-            .unwrap();
-        };
-        package(&dir.join("tools/smt"), "mente-smt");
-        package(&dir.join("compiler/mente-smt"), "mente-other");
-        package(&dir.join("compiler/mente-syntax"), "mente-syntax");
-        let with = |smt: &str| {
-            format!(
-                "    \"compiler/mente-syntax\",\n    \"{}\",\n    \"compiler/mente-cli\",\n",
-                smt
-            )
-        };
-        workspace(&with("tools/smt"));
+        let syntax = ("mente-syntax", "");
+        let smt = ("mente-smt", "dependencies = [\n \"mente-syntax\",\n]\n");
+        lock(&[
+            syntax,
+            smt,
+            (
+                "mente-cli",
+                "dependencies = [\n \"mente-smt\",\n \"mente-syntax\",\n]\n",
+            ),
+        ]);
         assert_eq!(encodes(&dir), Ok(true));
-        workspace(&with("compiler/mente-smt"));
-        assert_eq!(encodes(&dir), Ok(false));
+        lock(&[
+            syntax,
+            smt,
+            ("mente-cli", "dependencies = [\n \"mente-smt 0.1.0\",\n]\n"),
+        ]);
+        assert_eq!(encodes(&dir), Ok(true));
         // The package, and no `mn` built on it.
-        workspace("    \"compiler/mente-syntax\",\n    \"tools/smt\",\n");
+        lock(&[
+            syntax,
+            smt,
+            ("mente-cli", "dependencies = [\n \"mente-syntax\",\n]\n"),
+        ]);
         assert_eq!(encodes(&dir), Ok(false));
-        workspace(&with("tools/smt"));
-        cli("[dependencies]\nmente-syntax = { path = \"../mente-syntax\" }\n");
+        lock(&[
+            syntax,
+            ("mente-cli", "dependencies = [\n \"mente-smt\",\n]\n"),
+        ]);
         assert_eq!(encodes(&dir), Ok(false));
-        cli("[dev-dependencies]\nmente-smt = { path = \"../../tools/smt\" }\n");
+        // A package that names mente-smt among its own is not mente-cli.
+        lock(&[
+            syntax,
+            smt,
+            ("mente-other", "dependencies = [\n \"mente-smt\",\n]\n"),
+            ("mente-cli", ""),
+        ]);
         assert_eq!(encodes(&dir), Ok(false));
-        cli("[dependencies]\nmente-syntax = { path = \"../mente-syntax\" }\nmente-smt = { path = \"../../tools/smt\" }\n");
-        assert_eq!(encodes(&dir), Ok(true));
-        fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
-        assert!(encodes(&dir).unwrap_err().ends_with("lists no members"));
+        fs::write(dir.join("Cargo.lock"), "version = 4\n").unwrap();
+        assert!(encodes(&dir).unwrap_err().ends_with("holds no package"));
         let _ = fs::remove_dir_all(&dir);
         assert!(encodes(&dir).unwrap_err().starts_with("cannot read `"));
     }

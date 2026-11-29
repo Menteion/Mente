@@ -434,7 +434,7 @@ fn test_mn_smt_independent_writes_queries_and_confirm_reads_their_answers() {
 /// `mn smt --independent --keys` writes each check Tier 1 erased with what the encoding made of
 /// it, and `mn smt --compare` holds a run to its base's: a check verified less, unless a waiver
 /// names it, a waiver nothing needs, a program both hold unchanged left unread or no longer
-/// checked, each fails it. `mn smt --encodes` tells whether a tree's workspace holds the encoding.
+/// checked, each fails it. `mn smt --encodes` tells whether a tree's lock holds the encoding's export.
 #[test]
 fn test_mn_smt_compare_holds_a_run_to_its_base() {
     let dir = scratch("compare");
@@ -477,37 +477,22 @@ fn test_mn_smt_compare_holds_a_run_to_its_base() {
         "{}",
         head_text
     );
-    // A base tree whose workspace does not hold the encoding, and the waivers of no commit.
+    // A base tree whose lock holds no export of the encoding, and the waivers of no commit.
     let tree = dir.join("base-tree");
-    let package = |at: &str, name: &str| {
-        fs::create_dir_all(tree.join(at)).unwrap();
-        fs::write(
-            tree.join(at).join("Cargo.toml"),
-            format!("[package]\nname = \"{}\"\n", name),
-        )
-        .unwrap();
-    };
-    let workspace = |members: &[&str]| {
-        let listed: String = members
+    fs::create_dir_all(&tree).unwrap();
+    let lock = |packages: &[(&str, &str)]| {
+        let text: String = packages
             .iter()
-            .map(|m| format!("    \"{}\",\n", m))
+            .map(|(name, deps)| {
+                format!(
+                    "[[package]]\nname = \"{}\"\nversion = \"0.1.0\"\n{}\n",
+                    name, deps
+                )
+            })
             .collect();
-        fs::write(
-            tree.join("Cargo.toml"),
-            format!("[workspace]\nmembers = [\n{}]\n", listed),
-        )
-        .unwrap();
+        fs::write(tree.join("Cargo.lock"), format!("version = 4\n\n{}", text)).unwrap();
     };
-    package("compiler/mente-syntax", "mente-syntax");
-    package("tools/smt", "mente-smt");
-    // The package that builds `mn`, built on the encoding: with it listed, the base has an export.
-    fs::create_dir_all(tree.join("compiler/mente-cli")).unwrap();
-    fs::write(
-        tree.join("compiler/mente-cli/Cargo.toml"),
-        "[package]\nname = \"mente-cli\"\n\n[dependencies]\nmente-smt = { path = \"../../tools/smt\" }\n",
-    )
-    .unwrap();
-    workspace(&["compiler/mente-syntax"]);
+    lock(&[("mente-syntax", "")]);
     let waivers = dir.join("waivers.txt");
     fs::write(&waivers, "").unwrap();
     let compare = || {
@@ -677,9 +662,18 @@ fn test_mn_smt_compare_holds_a_run_to_its_base() {
     };
     assert_eq!(encodes(), Some(1));
     // The package with no `mn` built on it, as the term layer alone stood, has no export.
-    workspace(&["compiler/mente-syntax", "tools/smt"]);
+    let smt = ("mente-smt", "dependencies = [\n \"mente-syntax\",\n]\n");
+    lock(&[
+        ("mente-syntax", ""),
+        smt,
+        ("mente-cli", "dependencies = [\n \"mente-syntax\",\n]\n"),
+    ]);
     assert_eq!(encodes(), Some(1));
-    workspace(&["compiler/mente-syntax", "tools/smt", "compiler/mente-cli"]);
+    lock(&[
+        ("mente-syntax", ""),
+        smt,
+        ("mente-cli", "dependencies = [\n \"mente-smt\",\n]\n"),
+    ]);
     assert_eq!(encodes(), Some(0));
     let run = compare();
     let stdout = text(&run.stdout);
@@ -693,10 +687,10 @@ fn test_mn_smt_compare_holds_a_run_to_its_base() {
         "{}",
         stdout
     );
-    fs::remove_file(tree.join("Cargo.toml")).unwrap();
+    fs::remove_file(tree.join("Cargo.lock")).unwrap();
     assert_eq!(encodes(), Some(2));
     assert_eq!(compare().status.code(), Some(2));
-    workspace(&["compiler/mente-syntax"]);
+    lock(&[("mente-syntax", "")]);
     // Each flag misspelled alone, the command is a usage error.
     for k in 0..4 {
         let mut flags = ["--base-tree", "--base", "--head", "--waivers"];
