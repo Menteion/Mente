@@ -18,12 +18,13 @@
 //! process's standard output or error ([`Pipe`], which no other type can implement), so the
 //! only work they do is waiting for its bytes.
 //!
-//! It is also the one place a child process's standard input is piped and written:
+//! It is also the one place a child process's standard input is set, piped or closed:
 //! [`output_with_input`] runs a child with its input and takes a child that ends before it reads
-//! that input, as a program refusing its arguments does, for the child's answer, and
-//! [`spawn_with_input`] starts a worker that reads its input in a loop. A raw write of a child's
-//! input races the child's end, and so passes or fails by timing
-//! (`docs/escapes/child-input-race.md`).
+//! that input, as a program refusing its arguments does, for the child's answer; [`Fed`] holds a
+//! worker that reads its input in a loop, written only through [`Fed::send`], which tells that
+//! end apart the same way; and [`output_within`] runs a child with its input closed, waited for or
+//! stopped at a limit. A raw write of a child's input races the child's end, and so passes or fails
+//! by timing (`docs/escapes/child-input-race.md`).
 //!
 //! Clippy's `disallowed-methods` (clippy.toml) bans `std::thread::available_parallelism`,
 //! `std::thread::spawn` and the `spawn` methods of `std::thread::Builder` and `std::thread::Scope`,
@@ -41,10 +42,13 @@
 //! processes before waiting for any runs work at once without it, which no test does today.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStderr, ChildStdout, Command, Output, Stdio};
+use std::process::{
+    Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio,
+};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The test group of `.config/nextest.toml` whose tests run alone, given every core.
 pub const GROUP: &str = "all-cores";
@@ -198,7 +202,7 @@ pub fn output_with_input(command: &mut Command, input: &[u8]) -> io::Result<Outp
     let stderr = child.stderr.take().map(read_to_end_beside);
     // The input is written, then closed when `stdin` drops, before the child is waited for.
     let written = match child.stdin.take() {
-        Some(mut stdin) => answered(stdin.write_all(input)),
+        Some(mut stdin) => delivered(stdin.write_all(input)).map(|_| ()),
         None => Ok(()),
     };
     if written.is_err() {
@@ -214,28 +218,120 @@ pub fn output_with_input(command: &mut Command, input: &[u8]) -> io::Result<Outp
     })
 }
 
-/// What a write of a child's input comes to: a broken pipe is the child having closed its input
-/// before it read it, its answer, and so no error; every other failure is one.
-fn answered(written: io::Result<()>) -> io::Result<()> {
+/// What a write of a child's input comes to: `true` where the child took it; `false` where the
+/// pipe broke, the child having closed its input before it read it, which is its answer or its
+/// end and so no error; and the error of every other failure.
+fn delivered(written: io::Result<()>) -> io::Result<bool> {
     match written {
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        written => written,
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
-/// Starts `command` with its standard input, output and error piped, for a worker that reads its
-/// input in a loop and whose caller takes a failed write for the worker's end, as `mn fuzz`'s
-/// does. A child run once with its input goes through [`output_with_input`].
+/// A child fed its input in a loop, a worker, as `mn fuzz`'s is. Its input is written only
+/// through [`Fed::send`], which tells a child that has closed its input from a failure, and no
+/// handle to it is given out; its output and error are given once, at [`Fed::spawn`], for the
+/// caller to read beside it.
+pub struct Fed {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Fed {
+    /// Starts `command` with its input, output and error piped, and gives the child with its
+    /// output and error.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place a child's input is piped"
+    )]
+    pub fn spawn(command: &mut Command) -> io::Result<(Fed, ChildStdout, ChildStderr)> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            child.kill().ok();
+            child.wait().ok();
+            return Err(io::Error::other("the child has no pipes"));
+        };
+        Ok((Fed { child, stdin }, stdout, stderr))
+    }
+
+    /// Writes `bytes` to the child's input and flushes it: `true` where the child took them,
+    /// `false` where it had closed its input, its end, and an error for any other failure.
+    pub fn send(&mut self, bytes: &[u8]) -> io::Result<bool> {
+        delivered(
+            self.stdin
+                .write_all(bytes)
+                .and_then(|()| self.stdin.flush()),
+        )
+    }
+
+    /// Closes the child's input and waits for it to end, as a worker ends at the end of its input.
+    pub fn finish(self) -> io::Result<ExitStatus> {
+        let Fed { mut child, stdin } = self;
+        drop(stdin);
+        child.wait()
+    }
+
+    /// Stops the child, and gives how it ended.
+    pub fn stop(self) -> io::Result<ExitStatus> {
+        let Fed { mut child, stdin } = self;
+        drop(stdin);
+        child.kill().ok();
+        child.wait()
+    }
+}
+
+/// Runs `command` with its input closed and its output and error read beside it, so that a child
+/// printing more than a pipe holds is not stopped in its write while this waits, and gives its
+/// status, output and error; with a `limit`, a child that runs longer is stopped and gives
+/// `None`. A failed read of its output or error is an error whichever way it is waited for, as for
+/// a child given its input ([`output_with_input`]).
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one place a child's input is piped"
+    reason = "the one place a child's input is set, here closed"
 )]
-pub fn spawn_with_input(command: &mut Command) -> io::Result<Child> {
-    command
-        .stdin(Stdio::piped())
+pub fn output_within(command: &mut Command, limit: Option<Duration>) -> io::Result<Option<Output>> {
+    let mut child = command
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn()?;
+    let stdout = child.stdout.take().map(read_to_end_beside);
+    let stderr = child.stderr.take().map(read_to_end_beside);
+    let status = match limit {
+        None => Some(child.wait()),
+        // A millisecond at a time, at most `limit` of them; sleeping can only make the wait longer.
+        Some(limit) => {
+            let mut status = None;
+            for _ in 0..limit.as_millis() {
+                status = child.try_wait().transpose();
+                if status.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if status.is_none() {
+                child.kill().ok();
+                child.wait().ok();
+            }
+            status
+        }
+    };
+    let (stdout, stderr) = (joined(stdout), joined(stderr));
+    let Some(status) = status else {
+        return Ok(None);
+    };
+    Ok(Some(Output {
+        status: status?,
+        stdout: stdout?,
+        stderr: stderr?,
+    }))
 }
 
 /// Reads `pipe` line by line on a thread of its own, beside the caller, sending each line as it
@@ -312,22 +408,98 @@ mod tests {
     /// it: two MiB, more than any platform's pipe holds (a 64 KiB-page Linux kernel's holds one),
     /// so the write must outlast the child, and the broken pipe is the child's answer
     /// (`docs/escapes/child-input-race.md`). A child that does not start is the caller's error.
-    /// A broken pipe is the child's answer, and every other failure to write its input is an
-    /// error: one no child can be made to give, so it is held here.
+    /// A write the child took is told from a broken pipe, the child's answer or end, and both
+    /// from every other failure to write its input: one no child can be made to give, so it is
+    /// held here.
     #[test]
     fn test_only_a_broken_pipe_is_taken_for_the_childs_answer() {
-        assert!(answered(Ok(())).is_ok());
-        assert!(answered(Err(io::Error::from(io::ErrorKind::BrokenPipe))).is_ok());
+        assert_eq!(delivered(Ok(())).map_err(|e| e.kind()), Ok(true));
+        assert_eq!(
+            delivered(Err(io::Error::from(io::ErrorKind::BrokenPipe))).map_err(|e| e.kind()),
+            Ok(false)
+        );
         for kind in [
             io::ErrorKind::PermissionDenied,
             io::ErrorKind::Other,
             io::ErrorKind::WriteZero,
         ] {
             assert_eq!(
-                answered(Err(io::Error::from(kind))).map_err(|e| e.kind()),
+                delivered(Err(io::Error::from(kind))).map_err(|e| e.kind()),
                 Err(kind)
             );
         }
+    }
+
+    /// A child that reads its input to its end and prints it: `cat`, or `findstr` on Windows.
+    fn echo() -> Command {
+        if cfg!(windows) {
+            let mut c = Command::new("findstr");
+            c.arg("^");
+            c
+        } else {
+            Command::new("cat")
+        }
+    }
+
+    /// A fed child takes what is sent while it reads, and ends at the end of its input; one that
+    /// has ended without reading is told by its closed input, however much is sent, never as a
+    /// failure.
+    #[test]
+    fn test_a_fed_child_takes_its_input_or_has_closed_it() {
+        let (mut fed, stdout, _stderr) = Fed::spawn(&mut echo()).unwrap();
+        let out = read_to_end_beside(stdout);
+        assert!(fed.send(b"fed\n").unwrap());
+        assert!(fed.finish().unwrap().success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.join().unwrap().unwrap()).trim(),
+            "fed"
+        );
+        let exe = std::env::current_exe().unwrap();
+        let (mut fed, stdout, _stderr) = Fed::spawn(Command::new(&exe).arg("--list")).unwrap();
+        let listed = read_to_end_beside(stdout);
+        assert!(!fed.send(&vec![b'x'; 2 << 20]).unwrap());
+        fed.stop().unwrap();
+        assert!(!listed.join().unwrap().unwrap().is_empty());
+    }
+
+    /// A child run with its input closed gives its status and output, waited for or within a
+    /// limit; one that runs past its limit is stopped and gives none.
+    #[test]
+    fn test_a_child_is_waited_for_or_stopped_at_its_limit() {
+        let exe = std::env::current_exe().unwrap();
+        let name = "test_a_child_is_waited_for_or_stopped_at_its_limit";
+        for limit in [None, Some(Duration::from_secs(60))] {
+            let out = output_within(Command::new(&exe).arg("--list"), limit)
+                .unwrap()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", limit);
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains(name),
+                "{:?}",
+                limit
+            );
+        }
+        // With its input closed, the echo ends at once, printing nothing.
+        let out = output_within(&mut echo(), None).unwrap().unwrap();
+        assert!(out.stdout.is_empty(), "{:?}", out);
+        let mut long = if cfg!(windows) {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let started = std::time::Instant::now();
+        assert!(output_within(&mut long, Some(Duration::from_millis(200)))
+            .unwrap()
+            .is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

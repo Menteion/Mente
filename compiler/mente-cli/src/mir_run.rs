@@ -251,49 +251,11 @@ fn run_for(
     k: usize,
     limit: Option<std::time::Duration>,
 ) -> Result<Option<std::process::Output>, String> {
-    use std::process::{Command, Stdio};
-    let fail = |e: std::io::Error| format!("{}: {}", exe.display(), e);
-    let mut command = Command::new(exe);
+    let mut command = std::process::Command::new(exe);
     command.arg(k.to_string());
-    let Some(limit) = limit else {
-        return command.output().map(Some).map_err(fail);
-    };
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(fail)?;
-    // Each pipe is read on a thread of its own, so that a program printing more than a pipe
-    // holds is not stopped in its write while this waits for it to end.
-    let stdout = child.stdout.take().map(mente_threads::read_to_end_beside);
-    let stderr = child.stderr.take().map(mente_threads::read_to_end_beside);
-    // A millisecond at a time, at most `limit` of them; sleeping can only make the wait longer.
-    let mut status = None;
-    for _ in 0..limit.as_millis() {
-        status = child.try_wait().map_err(fail)?;
-        if status.is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    if status.is_none() {
-        child.kill().ok();
-        child.wait().ok();
-    }
-    // A failed read gives no output, as a program that printed nothing.
-    let stdout = stdout
-        .and_then(|h| h.join().ok())
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    let stderr = stderr
-        .and_then(|h| h.join().ok())
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    Ok(status.map(|status| std::process::Output {
-        status,
-        stdout,
-        stderr,
-    }))
+    // Waited for or stopped at its limit by one function, so that both report a failed read alike.
+    mente_threads::output_within(&mut command, limit)
+        .map_err(|e| format!("{}: {}", exe.display(), e))
 }
 
 /// Native code for every call of `calls` on a lowered module, linked into the executable
