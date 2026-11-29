@@ -15,8 +15,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { PASSED, RUNNER_TARGET, RUNNER_VARIABLE, capped, runnerLine, workingTreeRunnerLine } from "./local-limits.mjs";
-import { ENTRIES, GIT_FAILED, INTERFACE, NODE_ENGINES, blobId, bootstrapLine, bootstrapText, filesOf, gateEnv, gitLocations, localMain, mainCheckoutWords, manifestText, mismatch, nodeMeetsFloor, nothingToRefresh, pendingCopy, readManifest, refusalWords, systemGit, verifyCopy } from "./gate-entries/verify.mjs";
+import { PASSED, RUNNER_TARGET, RUNNER_VARIABLE, capped, runnerLine } from "./local-limits.mjs";
+import { ENTRIES, GIT_FAILED, INTERFACE, NODE_ENGINES, blobId, bootstrapLine, bootstrapText, declaredUrl, filesOf, gateEnv, gitLocations, localMain, mainCheckoutWords, manifestText, mismatch, nodeMeetsFloor, nothingToRefresh, pendingCopy, readManifest, refusalWords, systemGit, verifyCopy } from "./gate-entries/verify.mjs";
 import { LOCK_FD_VARIABLE, TREE_RUNNER, lockHolder, takeLock } from "./gate-processes.mjs";
 import { GET_URL_MS, REFRESH_MS, REMEMBER_MS, REMOTE_MS, RETRY_MS, WAIT_MS, WRITE_MS, refresh } from "./gates.mjs";
 import { QUICK, prePush } from "./push.mjs";
@@ -960,6 +960,13 @@ test("each form of an entry's refusal names its own remedy, written out in the t
   assert.ok(said("bootstrap").startsWith(`mente-gates: a refusal; Norman runs the bootstrap, from the main checkout, ${WORDS_MAIN}, in his own terminal:\n\nthe bootstrap line, `), said("bootstrap"));
 });
 
+test("CLAUDE.md holds the bootstrap line the tools print, with the https URL main's gate set declares", () => {
+  const url = declaredUrl(TREE);
+  assert.ok(url.startsWith("https://"), url);
+  const claude = fs.readFileSync(path.join(TREE, "CLAUDE.md"), "utf8");
+  assert.ok(claude.includes(`\n  ${bootstrapLine(url)}\n`), "CLAUDE.md does not hold the bootstrap line the tools print");
+});
+
 test("a copy is refused by every entry where the repository holds no origin/main, told to fetch, and a fetch clears it", async () => {
   // The review of round 8: the fetch form of an entry's refusal, end to end.
   await withGates(async ({ work, git, seam, entry }) => {
@@ -1603,13 +1610,13 @@ test("no module the hooks or the settings' guard import has an effect at import"
 /// install was refused; and current.
 const COPY_STATES = ["absent", ...ENTRIES.map((name) => `early:${name}`), "halfway", "staged", "rename", "refused", "current"];
 
-/// What a start of quick, cargo or mn does.
+/// What a start of quick, cargo or mn does: with no fallback, it runs the copy only where both of
+/// Norman's lines name its entries.
 const START = {
-  fallback: { status: 0, out: "fallback", words: /WARNING: (no|a) copy of main's gates is installed[\s\S]*in this order/ },
-  copy: { status: 0, out: "copy", none: /WARNING/ },
+  copy: { status: 0, out: "true", none: /WARNING/ },
   bootstrap: { status: 2, words: /runs the bootstrap/ },
-  unwritten: { status: 2, words: /names the gates' runner entry, .* which no install has written yet[\s\S]*runs the bootstrap/ },
   "runner-line": { status: 2, words: /cargo's runner on this laptop is .*the gates' capped one[\s\S]*mente-gates\/entry\/capped\.mjs/ },
+  hooks: { status: 2, words: /core\.hooksPath is ".*", not the gates' stable hook entry[\s\S]*git config core\.hooksPath ".*\/mente-gates\/entry\/hooks"/, none: /WARNING/ },
 };
 /// What a test binary cargo starts through the runner line does: it runs, or is refused, naming the
 /// remedy, or dies on node's own error where the line names an entry no install has written, which
@@ -1618,7 +1625,6 @@ const BINARY = {
   runs: { status: 7 },
   bootstrap: { status: 2, words: /no copy of main's gates is installed[\s\S]*Norman runs the bootstrap/ },
   refresh: { status: 2, words: /was left half done[\s\S]*run node tools\/quick\.mjs/ },
-  half: { status: 2, words: /was left half done[\s\S]*Norman runs the bootstrap/ },
   node: { notStatus: [0, 7], words: /Cannot find module/ },
 };
 /// What a raw push of a commit main does not hold does: refused by today's working-tree hook or by
@@ -1636,53 +1642,53 @@ const PUSH = {
 };
 
 // copy state, R, H: a start, a test binary, a raw push. Off Windows cargo reads no runner line, so a
-// start refused for its runner goes on to the mode it reached (the test says so where it checks).
-// An install left half done is finished by a start only where H names the copy, and the entries
-// name that start there and the bootstrap elsewhere.
+// start refused for its runner goes on to the hooks, which it then refuses where H is old (the test
+// says so where it checks). A start refreshes the copy before either line is read, so it finishes an
+// install left half done whatever they name, and the entries name that start.
 const MATRIX = [
-  ["absent", "old", "old", "fallback", "runs", "today"],
+  ["absent", "old", "old", "bootstrap", "runs", "today"],
   ["absent", "old", "new", "bootstrap", "runs", "unguarded"],
-  ["absent", "new", "old", "unwritten", "node", "today"],
+  ["absent", "new", "old", "bootstrap", "node", "today"],
   ["absent", "new", "new", "bootstrap", "node", "unguarded"],
-  ["early:hooks/pre-push", "old", "old", "fallback", "runs", "today"],
+  ["early:hooks/pre-push", "old", "old", "bootstrap", "runs", "today"],
   ["early:hooks/pre-push", "old", "new", "bootstrap", "runs", "sh"],
-  ["early:hooks/pre-push", "new", "old", "unwritten", "node", "today"],
+  ["early:hooks/pre-push", "new", "old", "bootstrap", "node", "today"],
   ["early:hooks/pre-push", "new", "new", "bootstrap", "node", "sh"],
-  ["early:verify.mjs", "old", "old", "fallback", "runs", "today"],
+  ["early:verify.mjs", "old", "old", "bootstrap", "runs", "today"],
   ["early:verify.mjs", "old", "new", "bootstrap", "runs", "sh"],
-  ["early:verify.mjs", "new", "old", "unwritten", "node", "today"],
+  ["early:verify.mjs", "new", "old", "bootstrap", "node", "today"],
   ["early:verify.mjs", "new", "new", "bootstrap", "node", "sh"],
-  ["early:hook.mjs", "old", "old", "fallback", "runs", "today"],
+  ["early:hook.mjs", "old", "old", "bootstrap", "runs", "today"],
   ["early:hook.mjs", "old", "new", "bootstrap", "runs", "bootstrap"],
-  ["early:hook.mjs", "new", "old", "unwritten", "node", "today"],
+  ["early:hook.mjs", "new", "old", "bootstrap", "node", "today"],
   ["early:hook.mjs", "new", "new", "bootstrap", "node", "bootstrap"],
-  ["early:refresh.mjs", "old", "old", "fallback", "runs", "today"],
+  ["early:refresh.mjs", "old", "old", "bootstrap", "runs", "today"],
   ["early:refresh.mjs", "old", "new", "bootstrap", "runs", "bootstrap"],
-  ["early:refresh.mjs", "new", "old", "unwritten", "node", "today"],
+  ["early:refresh.mjs", "new", "old", "bootstrap", "node", "today"],
   ["early:refresh.mjs", "new", "new", "bootstrap", "node", "bootstrap"],
-  ["early:capped.mjs", "old", "old", "fallback", "runs", "today"],
+  ["early:capped.mjs", "old", "old", "bootstrap", "runs", "today"],
   ["early:capped.mjs", "old", "new", "bootstrap", "runs", "bootstrap"],
-  ["early:capped.mjs", "new", "old", "fallback", "bootstrap", "today"],
+  ["early:capped.mjs", "new", "old", "bootstrap", "bootstrap", "today"],
   ["early:capped.mjs", "new", "new", "bootstrap", "bootstrap", "bootstrap"],
-  ["halfway", "old", "old", "fallback", "runs", "today"],
+  ["halfway", "old", "old", "bootstrap", "runs", "today"],
   ["halfway", "old", "new", "bootstrap", "runs", "bootstrap"],
-  ["halfway", "new", "old", "fallback", "bootstrap", "today"],
+  ["halfway", "new", "old", "bootstrap", "bootstrap", "today"],
   ["halfway", "new", "new", "bootstrap", "bootstrap", "bootstrap"],
-  ["staged", "old", "old", "fallback", "runs", "today"],
+  ["staged", "old", "old", "runner-line", "runs", "today"],
   ["staged", "old", "new", "runner-line", "runs", "refresh"],
-  ["staged", "new", "old", "fallback", "half", "today"],
+  ["staged", "new", "old", "hooks", "refresh", "today"],
   ["staged", "new", "new", "copy", "refresh", "refresh"],
-  ["rename", "old", "old", "fallback", "runs", "today"],
+  ["rename", "old", "old", "runner-line", "runs", "today"],
   ["rename", "old", "new", "runner-line", "runs", "refresh"],
-  ["rename", "new", "old", "fallback", "half", "today"],
+  ["rename", "new", "old", "hooks", "refresh", "today"],
   ["rename", "new", "new", "copy", "refresh", "refresh"],
-  ["refused", "old", "old", "fallback", "runs", "today"],
+  ["refused", "old", "old", "bootstrap", "runs", "today"],
   ["refused", "old", "new", "bootstrap", "runs", "bootstrap"],
-  ["refused", "new", "old", "fallback", "bootstrap", "today"],
+  ["refused", "new", "old", "bootstrap", "bootstrap", "today"],
   ["refused", "new", "new", "bootstrap", "bootstrap", "bootstrap"],
-  ["current", "old", "old", "fallback", "runs", "today"],
+  ["current", "old", "old", "runner-line", "runs", "today"],
   ["current", "old", "new", "runner-line", "runs", "copy"],
-  ["current", "new", "old", "fallback", "runs", "today"],
+  ["current", "new", "old", "hooks", "runs", "today"],
   ["current", "new", "new", "copy", "runs", "copy"],
 ];
 
@@ -1691,9 +1697,8 @@ const MATRIX = [
 const START_LINES = [
   "const gates = refreshGates({ cwd: process.cwd() });",
   "if (!gates) process.exit(2);",
-  'const fallback = gates === "fallback";',
-  "if (!requireRunner({ fallback })) process.exit(2);",
-  "if (!requireHooks({ cwd: process.cwd(), fallback })) process.exit(2);",
+  "if (!requireRunner()) process.exit(2);",
+  "if (!requireHooks({ cwd: process.cwd() })) process.exit(2);",
 ];
 
 test("the rollout's transition matrix: each copy state under Norman's lines old or new, for a start, a test binary and a raw push, with the remedy each names", async () => {
@@ -1717,7 +1722,7 @@ test("the rollout's transition matrix: each copy state under Norman's lines old 
       const config = path.join(dir, ".cargo", "config.toml");
       fs.mkdirSync(path.dirname(config), { recursive: true });
       const runner = { old: path.join(work, "tools", "capped.mjs"), new: path.join(gates, "entry", "capped.mjs") };
-      const line = { old: workingTreeRunnerLine(work), new: runnerLine(gates) };
+      const line = { old: `runner = ["node", ${JSON.stringify(runner.old.replace(/\\/g, "/"))}, "--mente-only", "--"]`, new: runnerLine(gates) };
       const hooks = { old: path.join(work, "tools", "git-hooks"), new: path.join(gates, "entry", "hooks") };
       const startEnv = { ...Object.fromEntries(Object.entries(env).filter(([k]) => k !== RUNNER_VARIABLE)), CARGO_HOME: path.join(dir, "cargo-home") };
       const kept = (state) => path.join(dir, "states", state.replace(/[^A-Za-z0-9.-]/g, "_"));
@@ -1772,15 +1777,10 @@ test("the rollout's transition matrix: each copy state under Norman's lines old 
         }
         const before = listing(gates);
         const s = spawnSync(process.execPath, ["--input-type=module", "-e", startCode], { cwd: work, env: startEnv, encoding: "utf8" });
-        const reached = process.platform !== "win32" && (start === "unwritten" || start === "runner-line") ? (h === "old" ? "fallback" : "copy") : start;
+        const reached = process.platform !== "win32" && start === "runner-line" ? (h === "old" ? "hooks" : "copy") : start;
         check(cell, "a start", START[reached], s.status, s.stderr, s.stdout);
-        if (h === "old") {
-          // While the hooks are today's, a start says a copy is installed only where one is
-          // current, and writes the gates only to refresh a current copy: an install left half
-          // done waits for the copy mode or the bootstrap.
-          assert.match(s.stderr, state === "current" ? /WARNING: a copy of main's gates is installed/ : /WARNING: no copy of main's gates is installed/, `${cell}: ${s.stderr}`);
-          if (state !== "current") assert.deepEqual(listing(gates), before, `${cell}: a start wrote the gates while no copy is current`);
-        }
+        // A start that refuses for want of a copy writes none: the bootstrap does.
+        if (reached === "bootstrap" && !["staged", "rename"].includes(state)) assert.deepEqual(listing(gates), before, `${cell}: a start wrote the gates while no copy is current`);
       }
     },
     { patched: true },
@@ -2028,7 +2028,7 @@ test("every refusal of an entry prints the bootstrap line, from main's tools/gat
   });
 });
 
-test("a first install whose entry Windows refuses to replace names what finishes it: the bootstrap while Norman's lines name today's gates, a start once they name the copy", { skip: windowsOnly }, async () => {
+test("a first install whose entry Windows refuses to replace names what finishes it: a start of quick, cargo or mn, whatever Norman's lines name", { skip: windowsOnly }, async () => {
   await withGates(async ({ work, git, gates, said, seam, current, commit }) => {
     // The entries of an older commit stand, as a refused bootstrap left them, and no copy is current.
     for (const name of ENTRIES) {
@@ -2041,13 +2041,9 @@ test("a first install whose entry Windows refuses to replace names what finishes
     try {
       said.length = 0;
       assert.equal(await seam({ bootstrap: true }), 0);
-      assert.match(said.join("\n"), /Windows refused to replace the entries hooks\/pre-push, in use; Norman runs the bootstrap again/);
-      assert.doesNotMatch(said.join("\n"), /the next start/);
+      assert.match(said.join("\n"), /Windows refused to replace the entries hooks\/pre-push, in use; the next start of quick, cargo or mn tries again/);
+      assert.doesNotMatch(said.join("\n"), /Norman runs the bootstrap/);
       assert.throws(() => current(), "a copy became current with an entry not replaced");
-      git(work, "config", "core.hooksPath", path.join(gates, "entry", "hooks").replace(/\\/g, "/"));
-      said.length = 0;
-      assert.equal(await seam({ bootstrap: true }), 0);
-      assert.match(said.join("\n"), /in use; the next start of quick, cargo or mn tries again/);
     } finally {
       fs.closeSync(fd);
     }
