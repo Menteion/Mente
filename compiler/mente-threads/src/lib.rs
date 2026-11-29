@@ -205,12 +205,10 @@ pub fn output_with_input(command: &mut Command, input: &[u8]) -> io::Result<Outp
         Some(mut stdin) => delivered(stdin.write_all(input)).map(|_| ()),
         None => Ok(()),
     };
-    if written.is_err() {
-        child.kill().ok();
-    }
-    let status = child.wait();
+    // A child whose input failed is not waited for: `ended` stops it.
+    let status = written.and_then(|()| child.wait());
+    ended(child);
     let (stdout, stderr) = (joined(stdout), joined(stderr));
-    written?;
     Ok(Output {
         status: status?,
         stdout: stdout?,
@@ -226,6 +224,29 @@ fn delivered(written: io::Result<()>) -> io::Result<bool> {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(false),
         Err(e) => Err(e),
+    }
+}
+
+/// `child`'s status if it exits within `limit`, and `None` if it has not by then: a millisecond
+/// at a time, at most `limit` of them; sleeping can only make the wait longer.
+fn within(child: &mut Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+    for _ in 0..limit.as_millis() {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(None)
+}
+
+/// Gives up `child` once its wait is over, however it went. A child not seen to exit is stopped
+/// and waited for first: one past its limit, or whose input or wait failed. The child's own state
+/// decides, not the way its wait went, so that no reader of its output waits on a child left
+/// running. A child that exited keeps its status, which std holds from its wait.
+fn ended(mut child: Child) {
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        child.kill().ok();
+        child.wait().ok();
     }
 }
 
@@ -304,31 +325,17 @@ pub fn output_within(command: &mut Command, limit: Option<Duration>) -> io::Resu
         .spawn()?;
     let stdout = child.stdout.take().map(read_to_end_beside);
     let stderr = child.stderr.take().map(read_to_end_beside);
-    let status = match limit {
-        None => Some(child.wait()),
-        // A millisecond at a time, at most `limit` of them; sleeping can only make the wait longer.
-        Some(limit) => {
-            let mut status = None;
-            for _ in 0..limit.as_millis() {
-                status = child.try_wait().transpose();
-                if status.is_some() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            if status.is_none() {
-                child.kill().ok();
-                child.wait().ok();
-            }
-            status
-        }
+    let waited = match limit {
+        None => child.wait().map(Some),
+        Some(limit) => within(&mut child, limit),
     };
+    ended(child);
     let (stdout, stderr) = (joined(stdout), joined(stderr));
-    let Some(status) = status else {
+    let Some(status) = waited? else {
         return Ok(None);
     };
     Ok(Some(Output {
-        status: status?,
+        status,
         stdout: stdout?,
         stderr: stderr?,
     }))
@@ -404,10 +411,6 @@ fn may_use_every_core(under_nextest: bool, group: Option<&str>) -> Result<(), St
 mod tests {
     use super::*;
 
-    /// A child that ends before it reads its input gives its answer however much input is fed
-    /// it: two MiB, more than any platform's pipe holds (a 64 KiB-page Linux kernel's holds one),
-    /// so the write must outlast the child, and the broken pipe is the child's answer
-    /// (`docs/escapes/child-input-race.md`). A child that does not start is the caller's error.
     /// A write the child took is told from a broken pipe, the child's answer or end, and both
     /// from every other failure to write its input: one no child can be made to give, so it is
     /// held here.
@@ -464,6 +467,35 @@ mod tests {
 
     /// A child run with its input closed gives its status and output, waited for or within a
     /// limit; one that runs past its limit is stopped and gives none.
+    /// A child that runs half a minute, printing as it goes on Windows.
+    fn long() -> Command {
+        if cfg!(windows) {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        }
+    }
+
+    /// A child given up before it was seen to exit, as one whose wait failed is, is stopped, so
+    /// that the reader of its output ends at once rather than when the child would.
+    #[test]
+    fn test_a_child_given_up_without_exiting_is_stopped() {
+        let mut child = long().stdout(Stdio::piped()).spawn().unwrap();
+        let stdout = child.stdout.take().map(read_to_end_beside);
+        let started = std::time::Instant::now();
+        ended(child);
+        joined(stdout).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn test_a_child_is_waited_for_or_stopped_at_its_limit() {
         let exe = std::env::current_exe().unwrap();
@@ -482,17 +514,8 @@ mod tests {
         // With its input closed, the echo ends at once, printing nothing.
         let out = output_within(&mut echo(), None).unwrap().unwrap();
         assert!(out.stdout.is_empty(), "{:?}", out);
-        let mut long = if cfg!(windows) {
-            let mut c = Command::new("ping");
-            c.args(["-n", "30", "127.0.0.1"]);
-            c
-        } else {
-            let mut c = Command::new("sleep");
-            c.arg("30");
-            c
-        };
         let started = std::time::Instant::now();
-        assert!(output_within(&mut long, Some(Duration::from_millis(200)))
+        assert!(output_within(&mut long(), Some(Duration::from_millis(200)))
             .unwrap()
             .is_none());
         assert!(
@@ -502,6 +525,10 @@ mod tests {
         );
     }
 
+    /// A child that ends before it reads its input gives its answer however much input is fed
+    /// it: two MiB, more than any platform's pipe holds (a 64 KiB-page Linux kernel's holds one),
+    /// so the write must outlast the child, and the broken pipe is the child's answer
+    /// (`docs/escapes/child-input-race.md`). A child that does not start is the caller's error.
     #[test]
     fn test_a_child_that_ends_before_reading_its_input_gives_its_answer() {
         let exe = std::env::current_exe().unwrap();

@@ -414,6 +414,10 @@ check("git reads every change as text, and no source names mutants::skip, an att
   const clippy = read("clippy.toml").split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join("\n");
   const bans = clippy.slice(clippy.indexOf("disallowed-methods = ["), clippy.indexOf("]", clippy.indexOf("disallowed-methods = [") + 22));
   assert.deepEqual([...bans.matchAll(/path = "([^"]+)"/g)].map((m) => m[1]).sort(), [...THREAD_BANS].sort(), "clippy.toml's disallowed-methods are not THREAD_BANS");
+  // A ban's reason names what to use instead: an item mente-threads gives, never one it no longer
+  // has (the first verification of fe44be4, R3-1).
+  const given = new Set([...read(`compiler/${THREADS_CRATE}/src/lib.rs`).matchAll(/^pub (?:fn|struct) (\w+)/gm)].map((m) => m[1]));
+  for (const [, item] of bans.matchAll(/mente_threads::(\w+)/g)) assert.ok(given.has(item), `clippy.toml names mente_threads::${item}, which ${THREADS_CRATE} does not give`);
   for (const space of [0x85, 0x200e, 0x200f, 0x2028, 0x2029].map((c) => String.fromCharCode(c))) {
     assert.ok(RUST_SPACE_BEYOND_ASCII.test(`#[cfg_attr(miri, mutants${space}::skip)]`));
     assert.ok(namesMutantsSkip(`#[rustfmt::skip]\n#[cfg_attr(miri, mutants${space}::${space}skip)] fn f() {}`), `the mutants::skip rule lets through U+${space.codePointAt(0).toString(16)}`);

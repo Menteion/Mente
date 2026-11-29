@@ -24,6 +24,6 @@ disallowed-methods = [
   # A child's input is piped and written only in compiler/mente-threads, which takes a child that
   # ends before reading it for the child's answer: a raw write races the child's end
   # (docs/escapes/child-input-race.md).
-  { path = "std::process::Command::stdin", reason = "use mente_threads::output_with_input for a child run once with its input, or mente_threads::spawn_with_input for a worker; a raw write of a child's input races its end" },
-  { path = "std::io::pipe", reason = "give a child its input through mente_threads::output_with_input or spawn_with_input; a raw pipe races the child's end" },
+  { path = "std::process::Command::stdin", reason = "use mente_threads::output_with_input for a child run once with its input, or mente_threads::Fed for a worker; a raw write of a child's input races its end" },
+  { path = "std::io::pipe", reason = "give a child its input through mente_threads::output_with_input or mente_threads::Fed; a raw pipe races the child's end" },
 ]
