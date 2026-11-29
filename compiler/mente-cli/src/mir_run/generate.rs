@@ -5935,19 +5935,46 @@ impl Gen {
                 .filter(|(_, r)| r.lo <= Num::ZERO && Num::ZERO <= r.hi)
                 .map(|(i, _)| *i)
                 .collect();
-            // Beside it, where the parameter's type has no negative value, a `match` on it less 1,
+            // Before it, where the parameter's type has no negative value, a `match` on it less 1,
             // a narrowing into that type, which traps at that return alone too and is proven
             // within the type at the others; of a signed type, less 1 may leave the type at the
-            // others, which a refined program must prove it does not.
+            // others, which a refined program must prove it does not. A run evaluates the
+            // clauses in order, and one that traps at a return ends that return's path, so each
+            // comes before those it would end there.
             if attr == "checked" && !zeros.is_empty() && self.rng.chance(25) {
                 let i = *self.rng.pick(&zeros);
-                routed_ensures.push(format!("ensures {0} / {0} <= 1", params[i].name));
-                if matches!(params[i].ty, Ty::Int(t) if !t.signed) {
-                    routed_ensures.push(format!(
-                        "ensures (match {} - 1 {{\n    0 => true\n    _ => true\n  }})",
-                        params[i].name
-                    ));
+                if let Ty::Int(t) = params[i].ty {
+                    // Now and then, first, a shift of the parameter by itself times one more than
+                    // its type's width, less 1: an amount below 0 at the early return and past the
+                    // width at the others, a check that traps at every return, on either side of
+                    // what it needs. Tier 1 refuses it with a claim of both sides, `at most -1
+                    // or at least` the width, which the runs check (the final pass of 229 found
+                    // such a claim the first return's alone). Only in the function called from
+                    // outside, whose calls the runs make, so that they reach the claim, and which
+                    // no function of the program calls; and only in its first attempt, so that
+                    // generating it again writes a function Tier 1 accepts. Of a 128-bit type the
+                    // product would be narrowed first.
+                    let first = self.attempts.get(index).copied().unwrap_or(0) == 0;
+                    if role == Role::Entry
+                        && first
+                        && !t.signed
+                        && t.bits <= 64
+                        && self.rng.chance(12)
+                    {
+                        routed_ensures.push(format!(
+                            "ensures ({0} << ({0} * {1} - 1)) >= 0",
+                            params[i].name,
+                            t.bits + 1
+                        ));
+                    }
+                    if !t.signed {
+                        routed_ensures.push(format!(
+                            "ensures (match {} - 1 {{\n    0 => true\n    _ => true\n  }})",
+                            params[i].name
+                        ));
+                    }
                 }
+                routed_ensures.push(format!("ensures {0} / {0} <= 1", params[i].name));
                 divides_by = Some(i);
             }
         }
@@ -7528,12 +7555,15 @@ struct Claim {
     seen: bool,
 }
 
-/// The values an `E0508` claims: at most its bound, at least it, or it alone.
+/// The values an `E0508` claims: at most its bound, at least it, it alone, or either at most it or
+/// at least the bound `Either` holds, where the states that trap the check lie on both sides of
+/// what it needs, at two returns of a routed `ensures` say.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Side {
     AtMost,
     AtLeast,
     Is,
+    Either(i128),
 }
 
 /// What an operation needs of the value an `E0508` claims of.
@@ -7561,14 +7591,20 @@ impl Claim {
             }
             None => (None, left.strip_prefix("the value is ")?),
         };
-        let (side, bound) = match said.split_once(' ') {
-            Some(("at", rest)) => match rest.split_once(' ')? {
-                ("most", n) => (Side::AtMost, n.parse().ok()?),
-                ("least", n) => (Side::AtLeast, n.parse().ok()?),
-                _ => return None,
+        let (side, bound) = match said.split_once(" or at least ") {
+            Some((most, least)) => (
+                Side::Either(least.parse().ok()?),
+                most.strip_prefix("at most ")?.parse().ok()?,
+            ),
+            None => match said.split_once(' ') {
+                Some(("at", rest)) => match rest.split_once(' ')? {
+                    ("most", n) => (Side::AtMost, n.parse().ok()?),
+                    ("least", n) => (Side::AtLeast, n.parse().ok()?),
+                    _ => return None,
+                },
+                Some(_) => return None,
+                None => (Side::Is, said.parse().ok()?),
             },
-            Some(_) => return None,
-            None => (Side::Is, said.parse().ok()?),
         };
         let (rule, _) = right.split_once(", so this ")?;
         let needs = if rule == "which no divisor may be" {
@@ -7594,8 +7630,9 @@ impl Claim {
     }
 
     /// Whether the claim leaves the operation no value it needs: a bound outside the type on
-    /// the side it bounds, outside the bounds on that side, or 0 alone for a divisor. A claim of
-    /// any other kind does not say the operation always traps, whatever a run shows.
+    /// the side it bounds, outside the bounds on that side, both for a claim of either side, or 0
+    /// alone for a divisor. A claim of any other kind does not say the operation always traps,
+    /// whatever a run shows.
     fn traps(&self) -> bool {
         let bound = Int::from_i128(self.bound);
         match (self.needs, self.side) {
@@ -7605,6 +7642,17 @@ impl Claim {
             (Needs::Within(lo, _), Side::AtMost) => self.bound < lo,
             (Needs::Within(_, hi), Side::AtLeast) => self.bound > hi,
             (Needs::NonZero, Side::Is) => self.bound == 0,
+            (Needs::Type(_) | Needs::Within(..), Side::Either(least)) => {
+                let one = |side: Side, bound: i128| {
+                    Claim {
+                        side,
+                        bound,
+                        ..*self
+                    }
+                    .traps()
+                };
+                one(Side::AtMost, self.bound) && one(Side::AtLeast, least)
+            }
             (Needs::Type(_) | Needs::Within(..), Side::Is) | (Needs::NonZero, _) => false,
         }
     }
@@ -7612,7 +7660,7 @@ impl Claim {
     /// How far `x` lies past the claim, toward contradicting it: above its bound for one of an
     /// upper bound, below it for one of a lower bound, and away from it on either side for one of
     /// a value alone, which a value contradicts on both, a divisor of 0 by a negative divisor as
-    /// by a positive one.
+    /// by a positive one, and between the two bounds for one of either side, the nearer counting.
     fn toward(&self, x: Int) -> Int {
         // `a - b`, held at the greatest magnitude past which no value lies.
         let past = |a: Int, b: Int| {
@@ -7628,6 +7676,7 @@ impl Claim {
             Side::AtMost => past(x, bound),
             Side::AtLeast => past(bound, x),
             Side::Is => Int::from_u128(past(x, bound).magnitude()),
+            Side::Either(least) => past(x, bound).min(past(Int::from_i128(least), x)),
         }
     }
 
@@ -7643,6 +7692,7 @@ impl Claim {
             Side::AtMost => format!("at most {}", self.bound),
             Side::AtLeast => format!("at least {}", self.bound),
             Side::Is => self.bound.to_string(),
+            Side::Either(least) => format!("at most {} or at least {}", self.bound, least),
         }
     }
 
@@ -7677,7 +7727,10 @@ impl Claim {
             Side::AtMost if x > bound => Some(format!("{} is above {}", x, bound)),
             Side::AtLeast if x < bound => Some(format!("{} is below {}", x, bound)),
             Side::Is if x != bound => Some(format!("{} is not {}", x, bound)),
-            Side::AtMost | Side::AtLeast | Side::Is => None,
+            Side::Either(least) if x > bound && x < Int::from_i128(least) => {
+                Some(format!("{} is above {} and below {}", x, bound, least))
+            }
+            Side::AtMost | Side::AtLeast | Side::Is | Side::Either(_) => None,
         })
     }
 }
@@ -9225,6 +9278,34 @@ mod tests {
             read("pub fn f(xs: [3]u8, i: i8[-9..=-2]) -> u8 = xs[i]"),
             [claim(Side::AtMost, -2, Needs::Within(0, 2), true)]
         );
+        // Of a check that traps at two returns, on either side of what it needs.
+        let either = claim(Side::Either(300), -5, Needs::Type(ty("u8")), true);
+        assert_eq!(
+            read(
+                "fn g(x: u8) -> bool = true
+@checked
+pub fn f(a: u8, c: bool) -> i16
+  ensures g(result)
+{
+  if c {
+    return -5
+  }
+  300
+}"
+            ),
+            [either]
+        );
+        assert!(either.traps());
+        assert_eq!(either.said(), "at most -5 or at least 300");
+        assert_eq!(either.broken_by(Int::from_i128(-5)), None);
+        assert_eq!(either.broken_by(Int::from_i128(300)), None);
+        assert!(either.broken_by(Int::from_i128(7)).is_some());
+        // A value between the two bounds contradicts it, the deeper the nearer to neither.
+        assert!(either.toward(Int::from_i128(-6)) < either.toward(Int::from_i128(-4)));
+        assert!(either.toward(Int::from_i128(299)) > either.toward(Int::from_i128(301)));
+        assert!(Int::ZERO < either.toward(Int::from_i128(100)));
+        // A claim of either side that does not leave the operation every value says nothing.
+        assert!(!claim(Side::Either(200), -5, Needs::Type(ty("u8")), true).traps());
         assert_eq!(Claim::read("Tier 1 proves nothing here", "x"), None);
     }
 
@@ -9478,6 +9559,94 @@ mod tests {
         assert_eq!(seen[0].reached, seen[0].calls, "{:?}", seen[0]);
         // The least sum is the nearest to the type: 0 + 300.
         assert_eq!(seen[0].nearest.as_deref(), Some("300"));
+    }
+
+    /// The claim of a check that traps at two returns of a routed `ensures` is what both prove
+    /// together, which holds at each: `at least 256` where both lie above the type, and `at most
+    /// -5 or at least 300` where they lie on either side of it, or of an array's indexes. The final
+    /// pass of 229 found the first return's claim alone, which this check called wrong.
+    #[test]
+    fn test_a_claim_of_a_check_trapping_at_two_returns_holds_at_each() {
+        for (src, said) in [
+            (
+                "fn g(x: u8) -> bool = true
+@checked
+pub fn f(a: u8, c: bool) -> u16
+  ensures g(result)
+{
+  if c {
+    return 300
+  }
+  256
+}",
+                "is at least 256 here",
+            ),
+            (
+                "fn g(x: u8) -> bool = true
+@checked
+pub fn f(a: u8, c: bool) -> i16
+  ensures g(result)
+{
+  if c {
+    return -5
+  }
+  300
+}",
+                "is at most -5 or at least 300 here",
+            ),
+            (
+                "@checked
+pub fn f(xs: [4]u8, c: bool) -> i16
+  ensures xs[result] > 0
+{
+  if c {
+    return -5
+  }
+  300
+}",
+                "is at most -5 or at least 300 here",
+            ),
+        ] {
+            let (seen, problems) = claims(&written(src));
+            assert_eq!(problems, Vec::<String>::new(), "{}", src);
+            assert_eq!(seen.len(), 1, "{}", src);
+            assert!(seen[0].message.contains(said), "{}", seen[0].message);
+            assert!(seen[0].seen && seen[0].reached > 0, "{:?}", seen[0]);
+        }
+    }
+
+    /// The generator writes such a check: now and then, first in the `ensures` of the routed
+    /// function called from outside, in its first attempt, a shift of a parameter by itself times
+    /// one more than its type's width, less 1, which traps below 0 at the early return of its
+    /// `guard` and past the width at the end. Tier 1 refuses it with a claim of both sides, which
+    /// the runs reach and see hold, and the function's next attempt, without it, checks (seed
+    /// 299).
+    #[test]
+    fn test_the_generator_writes_a_check_trapping_on_either_side() {
+        let first = generated(299, &[]);
+        assert!(
+            first.text.contains("ensures (p1 << (p1 * 17 - 1)) >= 0"),
+            "{}",
+            first.text
+        );
+        let c = checked(299);
+        assert_eq!(c.problems, Vec::<String>::new());
+        let either: Vec<&AlwaysTraps> = c
+            .claims
+            .iter()
+            .filter(|cl| cl.message.contains("is at most -1 or at least 16 here"))
+            .collect();
+        assert_eq!(either.len(), 1, "{:?}", c.claims);
+        assert!(either[0].seen && either[0].reached > 0, "{:?}", either[0]);
+        assert!(
+            !c.program.text.contains(" - 1)) >= 0"),
+            "{}",
+            c.program.text
+        );
+        // Of a 64-bit type too.
+        assert!(generated(332, &[])
+            .text
+            .contains("ensures (p3 << (p3 * 65 - 1)) >= 0"));
     }
 
     /// A call narrows its arguments once all are evaluated (`core-calculus.md`, item 7), so a

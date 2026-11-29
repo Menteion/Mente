@@ -1,0 +1,38 @@
+// expect: E0508 E0508 E0508
+module conformance
+// A check that traps at two returns of a routed `ensures` is refused with what both returns prove
+// together, true at each (core-calculus.md, item 8; typed-operations-that-always-trap): `at least
+// 256` where both lie above `u8`, and `at most -5 or at least 300` where they lie on either side of
+// it, or of an array's indexes.
+
+fn fits(x: u8) -> bool = true
+
+@checked
+pub fn above(a: u8, c: bool) -> u16
+  ensures fits(result)
+{
+  if c {
+    return 300
+  }
+  256
+}
+
+@checked
+pub fn either(a: u8, c: bool) -> i16
+  ensures fits(result)
+{
+  if c {
+    return -5
+  }
+  300
+}
+
+@checked
+pub fn indexed(xs: [4]u8, c: bool) -> i16
+  ensures xs[result] > 0
+{
+  if c {
+    return -5
+  }
+  300
+}
