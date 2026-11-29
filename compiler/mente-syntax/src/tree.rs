@@ -40,12 +40,96 @@ pub struct Counts {
 }
 
 /// A node of a tree, by its index: an expression, a statement, a block or a type.
-#[derive(Clone, Copy)]
-enum Node {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Node {
     E(u32),
     S(u32),
     B(u32),
     T(u32),
+}
+
+impl Node {
+    /// The levels the node adds to what it holds: an expression, a block or a type one, and a
+    /// statement none, since it only wraps what it holds. The one definition of a level, which
+    /// [`Heights`] and [`Tree::cut`] read.
+    fn level(self) -> u32 {
+        u32::from(!matches!(self, Node::S(_)))
+    }
+}
+
+/// The height of each node of a tree, each computed once and without recursion: an expression, a
+/// block or a type counts one level and a statement none, since it only wraps what it holds. The
+/// one definition of a node's height, which [`Tree::too_deep`] asks of every node and the parser
+/// of each operand a loop nests one level deeper as the tree grows (`Parser::nests` in
+/// `body.rs`), so that the work of both stays linear in the tree.
+#[derive(Debug, Default)]
+pub(crate) struct Heights {
+    known: [Vec<Option<u32>>; 4],
+    /// A walk's nodes still to visit, and a node's children, kept from one walk to the next.
+    stack: Vec<(Node, bool)>,
+    kids: Vec<Node>,
+}
+
+impl Heights {
+    /// The height of `root`, working out each node below it not yet known and calling `known`
+    /// with each, children before their parent.
+    pub(crate) fn walk(
+        &mut self,
+        tree: &Tree,
+        root: Node,
+        mut known: impl FnMut(Node, u32),
+    ) -> u32 {
+        let sizes = [
+            tree.exprs.len(),
+            tree.stmts.len(),
+            tree.blocks.len(),
+            tree.types.len(),
+        ];
+        // A tree only grows while it is read, so this only adds the slots of its new nodes.
+        for (table, size) in self.known.iter_mut().zip(sizes) {
+            table.resize(size, None);
+        }
+        let mut stack = std::mem::take(&mut self.stack);
+        let mut kids = std::mem::take(&mut self.kids);
+        stack.clear();
+        stack.push((root, false));
+        while let Some((n, expanded)) = stack.pop() {
+            if self.get(n).is_some() {
+                continue;
+            }
+            tree.children(n, &mut kids);
+            if expanded {
+                let below = kids.iter().filter_map(|c| self.get(*c)).max().unwrap_or(0);
+                let h = below + n.level();
+                let (k, i) = Heights::slot(n);
+                self.known[k][i] = Some(h);
+                known(n, h);
+            } else {
+                stack.push((n, true));
+                for &c in &kids {
+                    if self.get(c).is_none() {
+                        stack.push((c, false));
+                    }
+                }
+            }
+        }
+        (self.stack, self.kids) = (stack, kids);
+        self.get(root).unwrap_or(0)
+    }
+
+    fn slot(n: Node) -> (usize, usize) {
+        match n {
+            Node::E(i) => (0, i as usize),
+            Node::S(i) => (1, i as usize),
+            Node::B(i) => (2, i as usize),
+            Node::T(i) => (3, i as usize),
+        }
+    }
+
+    fn get(&self, n: Node) -> Option<u32> {
+        let (k, i) = Heights::slot(n);
+        self.known[k].get(i).copied().flatten()
+    }
 }
 
 /// The nodes of a subtree ([`Tree::subtree`]), each kind in an order of its own.
@@ -543,7 +627,7 @@ impl Tree {
     }
 
     /// The nodes `n` holds directly, written into `out`: the one place the shape of the tree is
-    /// read node by node, for [`Tree::too_deep`] and [`Tree::subtree`].
+    /// read node by node, for [`Heights`] and [`Tree::subtree`].
     fn children(&self, n: Node, out: &mut Vec<Node>) {
         out.clear();
         match n {
@@ -659,71 +743,104 @@ impl Tree {
     /// `limit + 1`, the innermost that goes too deep. Computed without recursion, since it
     /// guards every phase that recurses over the tree.
     pub fn too_deep(&self, limit: u32) -> Option<Span> {
-        let mut heights: [Vec<Option<u32>>; 4] = [
-            vec![None; self.exprs.len()],
-            vec![None; self.stmts.len()],
-            vec![None; self.blocks.len()],
-            vec![None; self.types.len()],
+        let mut found = None;
+        let mut heights = Heights::default();
+        for root in self.nodes() {
+            heights.walk(self, root, |n, h| {
+                if h == limit + 1 && found.is_none() {
+                    found = Some(self.span_of(n));
+                }
+            });
+        }
+        found
+    }
+
+    /// Cuts the tree at `limit` levels, counted from each node no node holds as [`Heights`]
+    /// counts them: each expression, block or type at the limit that holds a level below it is
+    /// emptied, an expression or a type to `Error` and a block of its statements, and what it
+    /// held stands as a tree of its own, cut too. So no node is higher than the limit after it,
+    /// and none that was within it changes. The parser's own cut leaves exactly such a node, the
+    /// one it could not descend from, holding a placeholder below the limit (`Parser::deeper`),
+    /// which this empties. Returns the span of the first node emptied, or `None` when every node
+    /// was within the limit.
+    pub(crate) fn cut(&mut self, limit: u32) -> Option<Span> {
+        let mut held = [
+            vec![false; self.exprs.len()],
+            vec![false; self.stmts.len()],
+            vec![false; self.blocks.len()],
+            vec![false; self.types.len()],
         ];
-        let slot = |n: Node| match n {
-            Node::E(i) => (0, i as usize),
-            Node::S(i) => (1, i as usize),
-            Node::B(i) => (2, i as usize),
-            Node::T(i) => (3, i as usize),
-        };
-        let span = |n: Node| match n {
+        let mut kids = Vec::new();
+        for n in self.nodes() {
+            self.children(n, &mut kids);
+            for &c in &kids {
+                let (k, i) = Heights::slot(c);
+                held[k][i] = true;
+            }
+        }
+        let mut stack: Vec<(Node, u32)> = self
+            .nodes()
+            .filter(|&n| {
+                let (k, i) = Heights::slot(n);
+                !held[k][i]
+            })
+            .map(|n| (n, n.level()))
+            .collect();
+        let mut first = None;
+        while let Some((n, at)) = stack.pop() {
+            self.children(n, &mut kids);
+            if at == limit && n.level() == 1 && self.holds_a_level(&kids) {
+                first.get_or_insert(self.span_of(n));
+                self.empty(n);
+                stack.extend(kids.iter().map(|&c| (c, c.level())));
+                continue;
+            }
+            stack.extend(kids.iter().map(|&c| (c, at + c.level())));
+        }
+        first
+    }
+
+    /// Whether any of `kids` is a level, or holds one through statements alone.
+    fn holds_a_level(&self, kids: &[Node]) -> bool {
+        let mut todo = kids.to_vec();
+        let mut more = Vec::new();
+        while let Some(n) = todo.pop() {
+            if n.level() == 1 {
+                return true;
+            }
+            self.children(n, &mut more);
+            todo.extend_from_slice(&more);
+        }
+        false
+    }
+
+    /// Makes `n` hold nothing: an expression or a type becomes `Error`, a block loses its
+    /// statements.
+    fn empty(&mut self, n: Node) {
+        match n {
+            Node::E(i) => self.exprs[i as usize].kind = ExprKind::Error,
+            Node::B(i) => self.blocks[i as usize].stmts.clear(),
+            Node::T(i) => self.types[i as usize].kind = TypeKind::Error,
+            Node::S(_) => {}
+        }
+    }
+
+    /// Every node of the tree, each table in its order.
+    fn nodes(&self) -> impl Iterator<Item = Node> {
+        (0..self.exprs.len() as u32)
+            .map(Node::E)
+            .chain((0..self.stmts.len() as u32).map(Node::S))
+            .chain((0..self.blocks.len() as u32).map(Node::B))
+            .chain((0..self.types.len() as u32).map(Node::T))
+    }
+
+    fn span_of(&self, n: Node) -> Span {
+        match n {
             Node::E(i) => self.exprs[i as usize].span,
             Node::S(i) => self.stmts[i as usize].span,
             Node::B(i) => self.blocks[i as usize].span,
             Node::T(i) => self.types[i as usize].span,
-        };
-        let roots = (0..self.exprs.len() as u32)
-            .map(Node::E)
-            .chain((0..self.stmts.len() as u32).map(Node::S))
-            .chain((0..self.blocks.len() as u32).map(Node::B))
-            .chain((0..self.types.len() as u32).map(Node::T));
-        let mut found = None;
-        let mut stack: Vec<(Node, bool)> = Vec::new();
-        let mut kids = Vec::new();
-        for root in roots {
-            let (k, i) = slot(root);
-            if heights[k][i].is_some() {
-                continue;
-            }
-            stack.push((root, false));
-            while let Some((n, expanded)) = stack.pop() {
-                let (k, i) = slot(n);
-                if heights[k][i].is_some() {
-                    continue;
-                }
-                self.children(n, &mut kids);
-                if expanded {
-                    let below = kids
-                        .iter()
-                        .filter_map(|c| {
-                            let (ck, ci) = slot(*c);
-                            heights[ck][ci]
-                        })
-                        .max()
-                        .unwrap_or(0);
-                    // A statement only wraps what it holds; the rest are levels.
-                    let h = below + u32::from(!matches!(n, Node::S(_)));
-                    heights[k][i] = Some(h);
-                    if h == limit + 1 && found.is_none() {
-                        found = Some(span(n));
-                    }
-                } else {
-                    stack.push((n, true));
-                    for c in kids.clone() {
-                        let (ck, ci) = slot(c);
-                        if heights[ck][ci].is_none() {
-                            stack.push((c, false));
-                        }
-                    }
-                }
-            }
         }
-        found
     }
 
     pub fn push_expr(&mut self, kind: ExprKind, span: Span) -> ExprId {
