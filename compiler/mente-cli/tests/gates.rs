@@ -46,7 +46,7 @@ impl std::fmt::Display for Origin {
 /// each with where it comes from: a compiler crate depends only on the workspace's own crates;
 /// `mente-mir` depends on nothing; the reference interpreter never on `mente-mir` or
 /// `mente-codegen`; the independent SMT encoding's crate `mente-smt` on what SMT_MAY_USE allows,
-/// `mente-syntax` alone, so that it shares no code with Tier 1; only `mente-codegen` may add Cranelift, and
+/// `mente-syntax` alone, so that it shares no code with Tier 1, whose proofs it checks; only `mente-codegen` may add Cranelift, and
 /// `gimli` and `object` for its object files and debug information (Norman, 2026-11-10), from
 /// crates.io; and nothing comes from anywhere else. Returns each dependency outside the policy.
 fn dependency_policy_violations(krate: &str, deps: &[(String, Origin)]) -> Vec<String> {
