@@ -361,7 +361,7 @@ mod tests {
         // The programs nest as deep as the limit allows, which every phase recurses over: they
         // run on the stack derived from it.
         let all: Vec<(String, Work)> =
-            mente_threads::alone(None, mente_threads::Stack::Work, || {
+            mente_threads::alone(None, mente_threads::Stack::WORK, || {
                 programs()
                     .iter()
                     .map(|(name, src)| (name.clone(), work_of(name, src)))

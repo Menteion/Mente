@@ -71,7 +71,7 @@ pub const WORK_STACK: usize = MEASURED_STACK * MARGIN;
 
 /// The stack a program at the nesting limit needs by the measure [`WORK_STACK`] is derived from:
 /// the limit times the costliest phase's stack per level, with no margin. Only the test that
-/// holds the measure runs on it ([`Stack::Measured`]).
+/// holds the measure runs on it ([`Stack::MEASURED`]).
 pub const MEASURED_STACK: usize = mente_syntax::body::NESTING_LIMIT as usize * COST_PER_LEVEL;
 
 /// The costliest phase's stack per level of nesting, the lowering's in a debug build, set past
@@ -81,33 +81,32 @@ const COST_PER_LEVEL: usize = 16 << 10;
 /// How many times the measured stack the work stack holds.
 const MARGIN: usize = 4;
 
-/// The stack of a thread [`alone`] starts. There is no default and no free size: a thread that
-/// runs a phase of the compiler takes the work stack, and the few that run on another each name
-/// why, so that no phase is started on the system's default stack, which held none of a program
-/// at the nesting limit.
+/// The stack of each thread the reference interpreter runs on, a segment of its run: room for
+/// 1024 of its steps, each at most 48 KiB of host stack in the build that takes the most, which
+/// `mente-interp`'s `host` measures (`STEP`) and holds this size to, so that a deep run starts
+/// few segments. It runs no phase of the compiler, so it takes no [`WORK_STACK`].
+pub const SEGMENT_STACK: usize = 1024 * 49_152;
+
+/// The stack of a thread [`alone`] starts: one of the named stacks below, each of a size this
+/// crate states with its reason. There is no default and no other size, since no caller can make
+/// one: a thread that runs a phase of the compiler takes the work stack, and the interpreter's
+/// segments take theirs, so that no phase is started on the system's default stack, which held
+/// none of a program at the nesting limit, nor on a size a caller made up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stack {
-    /// [`WORK_STACK`]: every thread that runs a phase of the compiler.
-    Work,
-    /// [`MEASURED_STACK`], the work stack without its margin: only for the test that holds a
-    /// program at the nesting limit to the cost per level the work stack is derived from.
-    Measured,
-    /// A segment of the reference interpreter's run, of the bytes its host sizes from its own
-    /// allowance (`mente-interp`'s `host`).
-    Segment(usize),
-    /// The fuzzer's phase thread, of the bytes its options give: the work stack unless a test
-    /// shrinks it to find an overflow.
-    Fuzz(usize),
-}
+pub struct Stack(usize);
 
 impl Stack {
+    /// [`WORK_STACK`]: every thread that runs a phase of the compiler, the fuzzer's included.
+    pub const WORK: Stack = Stack(WORK_STACK);
+    /// [`MEASURED_STACK`], the work stack without its margin: only for the test that holds a
+    /// program at the nesting limit to the cost per level the work stack is derived from.
+    pub const MEASURED: Stack = Stack(MEASURED_STACK);
+    /// [`SEGMENT_STACK`]: a segment of the reference interpreter's run.
+    pub const SEGMENT: Stack = Stack(SEGMENT_STACK);
+
     /// The bytes of the stack.
     pub fn bytes(self) -> usize {
-        match self {
-            Stack::Work => WORK_STACK,
-            Stack::Measured => MEASURED_STACK,
-            Stack::Segment(bytes) | Stack::Fuzz(bytes) => bytes,
-        }
+        self.0
     }
 }
 
@@ -373,18 +372,17 @@ mod tests {
     }
 
     /// Each stack names its bytes: the work stack is the measured stack times the margin, and the
-    /// two of another size are the bytes their owners give.
+    /// interpreter's segment is room for 1024 of its steps.
     #[test]
     fn test_each_stack_names_its_bytes() {
-        assert_eq!(Stack::Work.bytes(), WORK_STACK);
-        assert_eq!(Stack::Measured.bytes(), MEASURED_STACK);
+        assert_eq!(Stack::WORK.bytes(), WORK_STACK);
+        assert_eq!(Stack::MEASURED.bytes(), MEASURED_STACK);
         assert_eq!(WORK_STACK, MEASURED_STACK * MARGIN);
         assert_eq!(
             MEASURED_STACK,
             mente_syntax::body::NESTING_LIMIT as usize * (16 << 10)
         );
-        assert_eq!(Stack::Segment(65_536).bytes(), 65_536);
-        assert_eq!(Stack::Fuzz(1 << 20).bytes(), 1 << 20);
+        assert_eq!(Stack::SEGMENT.bytes(), 48 << 20);
     }
 
     #[test]
@@ -399,7 +397,7 @@ mod tests {
     #[test]
     fn test_a_thread_alone_has_its_name_and_stack_and_is_waited_for() {
         let mut written = 0;
-        let named = alone(Some("worker"), Stack::Work, || {
+        let named = alone(Some("worker"), Stack::WORK, || {
             // The work stack holds an array of 3 MiB, which the default 2 MiB would not.
             let big = [1u8; 3 << 20];
             written = big.iter().map(|&b| b as usize).sum::<usize>();
@@ -410,10 +408,10 @@ mod tests {
         assert_eq!(named.as_deref(), Some("worker"));
         // The caller waited: what the thread wrote is there.
         assert_eq!(written, 3 << 20);
-        assert!(alone(None, Stack::Work, || panic!("planted"))
+        assert!(alone(None, Stack::WORK, || panic!("planted"))
             .unwrap()
             .is_err());
-        assert_eq!(alone(None, Stack::Measured, || 5).unwrap().unwrap(), 5);
+        assert_eq!(alone(None, Stack::MEASURED, || 5).unwrap().unwrap(), 5);
     }
 
     /// This test binary run as a child: `--list` prints its tests to standard output, and an

@@ -63,9 +63,12 @@ pub(crate) const MARGIN: usize = 249_856;
 // segment's thread, and what the platform keeps of that thread's stack: no build has another.
 const _: () = assert!(MARGIN == 2 * STEP + THREAD_START + STACK_GUARANTEE + GUARD_PAGE);
 
-/// The stack of each thread the interpreter runs on: room for many steps, so that a deep run
-/// starts few segments.
-pub(crate) const SEGMENT: usize = 1024 * STEP;
+/// The stack of each thread the interpreter runs on, `mente_threads::SEGMENT_STACK`, whose
+/// threads it starts on: room for 1024 steps, so that a deep run starts few segments.
+pub(crate) const SEGMENT: usize = mente_threads::SEGMENT_STACK;
+
+// The segment the thread crate states is room for 1024 of the steps measured here.
+const _: () = assert!(SEGMENT == 1024 * STEP);
 
 /// The most host stack one call takes besides its levels of nesting, from where it begins to the
 /// deepest point it reaches before a call it makes begins: in a build without optimisation, and
@@ -353,16 +356,16 @@ mod tests {
     }
 
     /// Recurses, a frame of a few hundred bytes at a time, until no more than `left` is left of a
-    /// segment of `size` begun at `base`, as `Host` measures it, and starts a segment there as
+    /// segment begun at `base`, as `Host` measures it, and starts a segment there as
     /// `Machine::segment` does, returning what the new segment returns.
     #[inline(never)]
-    fn dive(base: usize, size: usize, left: usize) -> u32 {
+    fn dive(base: usize, left: usize) -> u32 {
         let pad = [0u8; 256];
         black_box(&pad);
-        if size - base.saturating_sub(here()) > left {
-            dive(base, size, left) + black_box(0)
+        if SEGMENT - base.saturating_sub(here()) > left {
+            dive(base, left) + black_box(0)
         } else {
-            match mente_threads::alone(None, mente_threads::Stack::Segment(size), || 7u32) {
+            match mente_threads::alone(None, mente_threads::Stack::SEGMENT, || 7u32) {
                 Ok(Ok(v)) => v,
                 _ => 0,
             }
@@ -376,9 +379,9 @@ mod tests {
     /// left.
     #[test]
     fn test_a_segment_starts_from_the_least_a_switch_begins_with() {
-        let ran = mente_threads::alone(None, mente_threads::Stack::Segment(SEGMENT), || {
+        let ran = mente_threads::alone(None, mente_threads::Stack::SEGMENT, || {
             let base = here();
-            dive(base, SEGMENT, MARGIN - STEP)
+            dive(base, MARGIN - STEP)
         });
         assert!(matches!(ran, Ok(Ok(7))));
     }

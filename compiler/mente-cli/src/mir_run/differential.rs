@@ -1544,7 +1544,7 @@ mod tests {
             .join("../../conformance/grammar/chain_within_the_limit.mn");
         let src = fs::read_to_string(path).unwrap();
         let dir = scratch("at-the-limit");
-        let outcome = mente_threads::alone(None, mente_threads::Stack::Measured, || {
+        let outcome = mente_threads::alone(None, mente_threads::Stack::MEASURED, || {
             let module = mente_syntax::parse_module(&src).unwrap();
             let parsed = mente_syntax::parse_bodies(&src, &module);
             assert!(parsed.iter().all(|p| p.errors.is_empty()));
