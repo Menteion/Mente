@@ -28,7 +28,9 @@ leak-timeout = { period = "100ms", result = "fail" }
 # each call run in a process of its own. On the Rust jobs' runners they took 16 to 111 s, the
 # conformance suite on AArch64 the longest. The native constructs take 4 to 6 s on Linux and
 # 22 s on Windows, where linking and starting processes cost most, and passed the default stop
-# of 40 s on one Windows runner whose conformance suite also went from 68 to 98 s. Each test is
+# of 40 s on one Windows runner whose conformance suite also went from 68 to 98 s. The independent
+# encoding's cross-check of every module of the corpus, input by input, passed that stop on
+# Windows too. Each test is
 # named by its package and its whole path, so that the override holds for that test alone, not
 # for every test whose name contains it or a test of the same path in another crate.
 [[profile.default.overrides]]
@@ -43,6 +45,7 @@ filter = """
 | (package(mente-cli) & test(=mir_run::coverage::test_generated_programs_reach_every_construct_of_the_grammar))
 | (package(mente-interp) & test(=tests::test_a_program_tier1_proves_never_trips_its_checks))
 | (package(mente-cli) & test(=mir_run::tests::test_native_code_runs_each_construct_as_the_reference_interpreter_does))
+| (package(mente-cli) & test(=smt_independent::tests::test_each_query_of_the_corpus_holds_exactly_of_the_inputs_whose_run_traps_there))
 """
 slow-timeout = { period = "60s", terminate-after = 3 }
 

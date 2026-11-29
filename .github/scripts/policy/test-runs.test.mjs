@@ -76,6 +76,7 @@ const SLOW_TESTS = [
   ["mente-cli", "mir_run::coverage::test_generated_programs_reach_every_construct_of_the_grammar"],
   ["mente-interp", "tests::test_a_program_tier1_proves_never_trips_its_checks"],
   ["mente-cli", "mir_run::tests::test_native_code_runs_each_construct_as_the_reference_interpreter_does"],
+  ["mente-cli", "smt_independent::tests::test_each_query_of_the_corpus_holds_exactly_of_the_inputs_whose_run_traps_there"],
 ];
 /// The tests that run work on more than one thread at once (compiler/mente-threads),
 /// which the override of the group `all-cores` runs alone, each taking every test thread, so that

@@ -1,6 +1,7 @@
 //! An evaluator of the queries this crate writes, under values given for their inputs, as
-//! SMT-LIB defines their operations, so that a query can be checked input by input without a
-//! solver.
+//! SMT-LIB defines their operations: the tests check a query against the reference interpreter
+//! with it, input by input, without a solver, and `mn smt --confirm` checks that a solver's model
+//! satisfies the query it answered before it runs the model.
 //!
 //! It reads the text of a query, so a slip in the writing of its structure shows: its
 //! `declare-const`s, its `define-fun`s of no parameter, each read once in order, and its
