@@ -446,7 +446,7 @@ mod tests {
 
     /// A fed child takes what is sent while it reads, and ends at the end of its input; one that
     /// has ended without reading is told by its closed input, however much is sent, never as a
-    /// failure.
+    /// failure. A worker that fails gives its own status at its end.
     #[test]
     fn test_a_fed_child_takes_its_input_or_has_closed_it() {
         let (mut fed, stdout, _stderr) = Fed::spawn(&mut echo()).unwrap();
@@ -463,6 +463,10 @@ mod tests {
         assert!(!fed.send(&vec![b'x'; 2 << 20]).unwrap());
         fed.stop().unwrap();
         assert!(!listed.join().unwrap().unwrap().is_empty());
+        // A worker that fails gives its own status when it ends, not a success.
+        let (fed, _stdout, _stderr) =
+            Fed::spawn(Command::new(&exe).arg("--no-such-option")).unwrap();
+        assert!(!fed.finish().unwrap().success());
     }
 
     /// A child that runs half a minute, printing as it goes on Windows.
