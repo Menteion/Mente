@@ -1,4 +1,4 @@
-core-calculus/a_frame_past_the_budget_traps_at_its_call.mn 6566 4 101 2
+core-calculus/a_frame_past_the_budget_traps_at_its_call.mn 6566 6 91 2
 core-calculus/aggregate_of_no_value.mn 5120 9 105 27
 core-calculus/and_operand_that_passes_mut.mn 3406 4 - -
 core-calculus/arguments_keep_their_values.mn 24269 37 355 31
@@ -6,19 +6,21 @@ core-calculus/arguments_narrowed_once_all_are_evaluated.mn 13293 7 66 0
 core-calculus/array_beyond_4_gib.mn 0 0 - -
 core-calculus/array_length_assigned.mn 0 0 - -
 core-calculus/array_length_passed_as_mut.mn 992 0 - -
+core-calculus/array_literal_argument_built_before_the_next.mn 13398 17 - -
 core-calculus/array_literal_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_beyond_128_bits_beside_no_value.mn 0 0 - -
-core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 19 915 0
-core-calculus/array_literal_of_array_literals.mn 2686 15 225 0
+core-calculus/array_literal_lands_after_its_last_element.mn 24055 38 530 25
+core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 27 915 0
+core-calculus/array_literal_of_array_literals.mn 2686 11 225 0
 core-calculus/array_literal_of_array_literals_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_of_mixed_integers.mn 764 2 21 0
 core-calculus/array_of_no_type_in_every_position.mn 12894 35 455 36
-core-calculus/array_of_the_most_elements.mn 1199 1 46 0
+core-calculus/array_of_the_most_elements.mn 1199 2 41 0
 core-calculus/array_of_too_many_elements_in_a_body.mn 0 0 - -
 core-calculus/array_of_too_many_elements_in_a_field.mn 0 0 - -
 core-calculus/array_of_too_many_elements_in_a_signature.mn 0 0 - -
 core-calculus/array_within_4_gib.mn 1179 2 12 0
-core-calculus/arrays_meet_in_one_shape.mn 22052 25 1139 39
+core-calculus/arrays_meet_in_one_shape.mn 22052 56 1072 39
 core-calculus/arrays_that_meet_beyond_128_bits.mn 0 0 - -
 core-calculus/assign_to_a_field_of_a_val.mn 0 0 - -
 core-calculus/assign_to_val.mn 0 0 - -
@@ -31,14 +33,14 @@ core-calculus/binding_never_read.mn 0 0 - -
 core-calculus/binding_of_mixed_integers.mn 0 0 - -
 core-calculus/bit_operation_on_literals_into_a_narrower_place.mn 3754 6 - -
 core-calculus/bit_operation_on_two_types.mn 0 0 - -
-core-calculus/bit_operations_on_literals_alone.mn 75812 111 980 60
+core-calculus/bit_operations_on_literals_alone.mn 75812 113 980 60
 core-calculus/bool_scrutinee_that_passes_mut.mn 3406 4 - -
 core-calculus/bound_past_the_domain_may_fit.mn 22366 11 101 4
 core-calculus/bound_past_the_domain_of_tier1.mn 49293 24 163 13
 core-calculus/branch_with_a_return_in_an_operand_keeps_its_type.mn 2939 3 - -
 core-calculus/branch_with_an_operand_that_leaves.mn 4222 4 73 10
 core-calculus/branch_with_an_operand_that_leaves_keeps_its_type.mn 0 0 - -
-core-calculus/branches_of_no_value_leave_the_hull.mn 37467 12 605 22
+core-calculus/branches_of_no_value_leave_the_hull.mn 37467 27 605 22
 core-calculus/branches_of_two_aggregates_that_leave.mn 0 0 - -
 core-calculus/break_outside_a_loop.mn 0 0 - -
 core-calculus/call_in_a_routed_ensures_proven.mn 13984 12 90 8
@@ -58,6 +60,8 @@ core-calculus/condition_that_passes_mut_after_and.mn 3406 4 - -
 core-calculus/condition_that_passes_mut_in_a_comparison.mn 3406 4 - -
 core-calculus/contracts_used_modularly.mn 109373 11 90 14
 core-calculus/division_below_every_divisor.mn 9414 7 62 0
+core-calculus/element_assignment_checks_its_index_after_its_value.mn 7402 15 - -
+core-calculus/element_assignment_order.mn 6057 7 73 4
 core-calculus/else_if_condition_that_passes_mut.mn 2697 3 - -
 core-calculus/ensures_not_proven_at_a_return.mn 4316 3 - -
 core-calculus/enum_and_struct_of_one_name.mn 0 0 - -
@@ -83,7 +87,7 @@ core-calculus/field_the_struct_lacks.mn 0 0 - -
 core-calculus/frames_of_branches.mn 27842 33 451 23
 core-calculus/frames_of_calls_and_parameters.mn 26159 25 246 3
 core-calculus/frames_of_clauses.mn 102867 21 184 2000011  # interp: two countdowns from their argument's extreme run to the interpreter's step limit
-core-calculus/frames_of_statements.mn 62773 59 692 1000057  # interp: a loop as long as its argument runs to the interpreter's step limit on the type's extreme
+core-calculus/frames_of_statements.mn 62773 55 692 1000057  # interp: a loop as long as its argument runs to the interpreter's step limit on the type's extreme
 core-calculus/frames_of_values_kept.mn 28994 50 398 26
 core-calculus/function_as_value.mn 995 1 - -
 core-calculus/guard_condition_that_passes_mut_in_a_scrutinee.mn 2697 3 - -
@@ -157,15 +161,16 @@ core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 17083 12 231 16
 core-calculus/narrowing_refused_at_returns_on_either_side.mn 9514 6 - -
 core-calculus/narrowing_that_always_traps.mn 458 0 - -
 core-calculus/narrowing_that_may_trap.mn 1922 1 17 3
-core-calculus/nested_rows_narrow_by_themselves.mn 3877 21 435 6
+core-calculus/nested_row_that_always_traps.mn 790 10 - -
+core-calculus/nested_rows_narrow_by_themselves.mn 4335 24 435 18
 core-calculus/one_type_needed_over_integers_no_type_holds.mn 634 0 - -
 core-calculus/operand_read_before_a_later_operand_changes_it.mn 15862 8 - -
 core-calculus/operand_that_leaves.mn 18957 11 107 19
 core-calculus/operands_beyond_128_bits.mn 0 0 - -
 core-calculus/operation_in_a_routed_ensures.mn 6112 4 - -
 core-calculus/operation_in_a_routed_ensures_on_some_returns.mn 34093 17 204 20
-core-calculus/operation_past_a_narrowing_that_traps_at_one_return.mn 38082 22 484 16
-core-calculus/operation_refused_past_a_narrowing_that_traps_at_one_return.mn 6120 4 - -
+core-calculus/operation_past_a_narrowing_that_traps_at_one_return.mn 38082 30 474 16
+core-calculus/operation_refused_past_a_narrowing_that_traps_at_one_return.mn 6120 6 - -
 core-calculus/operation_that_always_traps.mn 15008 8 - -
 core-calculus/or_operand_that_passes_mut_inside_an_and.mn 6812 8 - -
 core-calculus/pattern_binding_assigned.mn 0 0 - -
@@ -201,10 +206,10 @@ core-calculus/return_from_an_expression_body.mn 13547 8 104 9
 core-calculus/shadowing.mn 0 0 - -
 core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn 62625 60 460 2
 core-calculus/slots_of_branches_share_the_stack.mn 15203 13 259 26
-core-calculus/slots_review_arrays.mn 63576 71 494 1060  # interp: a loop with a measure over arrays of a KiB, of as many rounds as its argument
+core-calculus/slots_review_arrays.mn 63576 71 494 1060
 core-calculus/slots_review_fragments.mn 9144 21 144 18
-core-calculus/slots_review_generated_35.mn 13893417 371 3091 266  # tier1: a generated program of the review of pull request 183: 93 variables over 16-element arrays and nested loops, whose state Tier 1 copies at each check
-core-calculus/slots_review_generated_9.mn 87147 133 1004 35
+core-calculus/slots_review_generated_35.mn 13893417 519 2636 266  # tier1: a generated program of the review of pull request 183: 93 variables over 16-element arrays and nested loops, whose state Tier 1 copies at each check
+core-calculus/slots_review_generated_9.mn 87147 186 829 35
 core-calculus/slots_review_values.mn 497917 85 769 1729  # interp: counters and measures over loops of up to their argument
 core-calculus/slots_review_variables.mn 145103 54 349 98
 core-calculus/struct_beyond_4_gib.mn 0 0 - -

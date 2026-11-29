@@ -1017,6 +1017,57 @@ fn verdict(st: &Octagon, (lo, hi): (i128, i128), needs: Needs) -> Verdict {
     }
 }
 
+/// The integer type an array literal of type `t` narrows each element into as it is built
+/// (`core-calculus.md`, item 4): its elements' one integer type, or none where they have
+/// different ones or are arrays or of no integer type, which it keeps as they are until it lands.
+fn own_element_type(t: &Ty) -> Option<IntTy> {
+    match t {
+        Ty::Array(_, elem) => match **elem {
+            Ty::Int(Int::One(t)) => Some(t),
+            Ty::Int(Int::Literal | Int::Mixed(_))
+            | Ty::Bool
+            | Ty::Array(..)
+            | Ty::Struct(_)
+            | Ty::Enum(_)
+            | Ty::Unit
+            | Ty::Any => None,
+        },
+        Ty::Int(_) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
+    }
+}
+
+/// Whether a value of type `t` lands in a place of shape `shape` with no narrowing: each
+/// integer, at every depth of its arrays, of the place's integer type already. An array literal
+/// of such a type narrows each element into the place's type as it is built.
+fn same_plain(t: &Ty, shape: &Shape) -> bool {
+    match (t, shape) {
+        (Ty::Int(Int::One(a)), Shape::Int { int: Some(b), .. }) => a.name == b.name,
+        (Ty::Array(n, a), Shape::Array(m, b)) => n == m && same_plain(a, b),
+        (Ty::Struct(a), Shape::Struct(b)) => a == b,
+        (Ty::Bool | Ty::Enum(_) | Ty::Unit, Shape::Other) => true,
+        (
+            Ty::Int(_)
+            | Ty::Array(..)
+            | Ty::Struct(_)
+            | Ty::Bool
+            | Ty::Enum(_)
+            | Ty::Unit
+            | Ty::Any,
+            _,
+        ) => false,
+    }
+}
+
+/// The values of an array's elements, joined into what Tier 1 keeps of each.
+fn joined(st: &Octagon, vals: &[Val]) -> Val {
+    let mut each: Option<Val> = None;
+    for v in vals {
+        let s = summary_of(st, v);
+        each = Some(each.map_or(s.clone(), |x| join_summary(&x, &s)));
+    }
+    each.unwrap_or(Val::Other)
+}
+
 /// A run-time check's identity, as MIR's lowering tells checks apart (`Lowerer::proven`): its
 /// kind, its place and its tag, so that two checks at one place, a compound division's divisor
 /// and its narrowing, are two.
@@ -5322,6 +5373,23 @@ impl<'a> Fx<'a> {
         }
     }
 
+    /// The checks of a place's indexes, each against the array it indexes, in order. A place
+    /// takes no `unreachable`; its index does.
+    fn index_checks(
+        &mut self,
+        st: &mut Octagon,
+        root: Option<usize>,
+        steps: &[Step],
+        indexes: &[(usize, ExprId, Val)],
+    ) {
+        for (k, i, iv) in indexes {
+            if let Shape::Array(n, _) = self.place_shape(root, &steps[..*k]) {
+                let at = self.span(*i);
+                self.index_check(st, iv, n, (at, at));
+            }
+        }
+    }
+
     fn assign_stmt(
         &mut self,
         st: &mut Octagon,
@@ -5330,15 +5398,23 @@ impl<'a> Fx<'a> {
     ) {
         let mut steps = Vec::new();
         let root = self.place_parts(place, &mut steps);
+        // The place's indexes are evaluated first, left to right. A compound assignment reads
+        // the place, so it checks them before its value; an element assignment checks them
+        // after its value has landed (`core-calculus.md`, item 10), with the values they had
+        // before it ran.
+        let mut indexes: Vec<(usize, ExprId, Val)> = Vec::new();
         for (k, step) in steps.iter().enumerate() {
-            if let Step::Index(i) = step {
-                let iv = self.eval(st, *i);
-                if let Shape::Array(n, _) = self.place_shape(root, &steps[..k]) {
-                    // A place takes no `unreachable`; its index does.
-                    let at = self.span(*i);
-                    self.index_check(st, &iv, n, (at, at));
+            match step {
+                Step::Index(i) => {
+                    let iv = self.eval(st, *i);
+                    indexes.push((k, *i, iv));
                 }
+                Step::Field(_) => {}
             }
+        }
+        match op {
+            AssignOp::Compound(_) => self.index_checks(st, root, &steps, &indexes),
+            AssignOp::Set => self.read_before(st, value, indexes.iter_mut().map(|(_, _, v)| v)),
         }
         let shape = self.place_shape(root, &steps);
         let scalar = root
@@ -5348,7 +5424,11 @@ impl<'a> Fx<'a> {
         let text = self.own_text(place);
         let place_name = format!("`{}`", text.0);
         let v = match op {
-            AssignOp::Set => self.eval_into(st, value, &shape, &place_name),
+            AssignOp::Set => {
+                let v = self.eval_into(st, value, &shape, &place_name);
+                self.index_checks(st, root, &steps, &indexes);
+                v
+            }
             AssignOp::Compound(bop) => {
                 // The place is read first, as the reference interpreter reads it.
                 let mut current = scalar.map_or_else(|| self.summary(st, &shape), var_val);
@@ -5417,22 +5497,41 @@ impl<'a> Fx<'a> {
         }
     }
 
-    /// Evaluates `e` into a place of shape `shape`, element by element for an array literal.
+    /// Evaluates `e` into a place of shape `shape`, in the order a run evaluates it
+    /// (`core-calculus.md`, items 4 and 10), on which a narrowing that traps ending its path
+    /// stands. An array literal is built by its own rule ([`Self::literal_elements`]) and lands
+    /// once its last element is evaluated, each element then narrowed into the place's element
+    /// type in order. Where its elements are of the place's types already, at every depth, that
+    /// landing narrows nothing, and building it narrows each element into the place's type as it
+    /// is built, the same narrowing, which Tier 1 walks in place, with the place's refinements.
     fn eval_into(&mut self, st: &mut Octagon, e: ExprId, shape: &Shape, place: &str) -> Val {
+        let in_place = same_plain(&self.typing.exprs[e.0 as usize], shape);
         match (&self.tree.expr(e).kind, shape) {
+            (ExprKind::Array(items), Shape::Array(_, elem)) if in_place => {
+                let place = format!("an element of {}", place);
+                let vals: Vec<Val> = items
+                    .iter()
+                    .map(|&i| self.eval_into(st, i, elem, &place))
+                    .collect();
+                Val::Arr(Box::new(joined(st, &vals)))
+            }
+            (ExprKind::Repeat { value, .. }, Shape::Array(_, elem)) if in_place => {
+                let place = format!("an element of {}", place);
+                let v = self.eval_into(st, *value, elem, &place);
+                Val::Arr(Box::new(summary_of(st, &v)))
+            }
             (ExprKind::Array(items), Shape::Array(_, elem)) => {
                 let place = format!("an element of {}", place);
-                let mut each: Option<Val> = None;
-                for &i in items {
-                    let v = self.eval_into(st, i, elem, &place);
-                    let s = summary_of(st, &v);
-                    each = Some(each.map_or(s.clone(), |x| join_summary(&x, &s)));
+                let vals = self.literal_elements(st, e, items);
+                for (&i, v) in items.iter().zip(&vals) {
+                    self.land_value(st, i, v, elem, &place);
                 }
-                Val::Arr(Box::new(each.unwrap_or(Val::Other)))
+                Val::Arr(Box::new(joined(st, &vals)))
             }
             (ExprKind::Repeat { value, .. }, Shape::Array(_, elem)) => {
                 let place = format!("an element of {}", place);
-                let v = self.eval_into(st, *value, elem, &place);
+                let v = self.literal_element(st, e, *value);
+                self.land_value(st, *value, &v, elem, &place);
                 Val::Arr(Box::new(summary_of(st, &v)))
             }
             _ => {
@@ -5440,14 +5539,48 @@ impl<'a> Fx<'a> {
                 // An expression of literals alone has one value, which Tier 1 narrows exactly,
                 // though its operations, `|` of a complement say, have no linear form.
                 let v = self.literal_value(e).unwrap_or(v);
-                let what = self.guarded(e);
-                // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one's
-                // value, whose variable is given anew where it is evaluated.
-                let control = self.tree.expr(e).kind.is_choice();
-                let was = std::mem::replace(&mut self.unfollowed, control);
-                self.narrow(st, &v, shape, (self.span(e), Tag::None), place, Some(what));
-                self.unfollowed = was;
+                self.land_value(st, e, &v, shape, place);
                 v
+            }
+        }
+    }
+
+    /// The value `v` of `e` narrowed into a place of shape `shape`, as `e` reads in a `guard`.
+    fn land_value(&mut self, st: &mut Octagon, e: ExprId, v: &Val, shape: &Shape, place: &str) {
+        let what = self.guarded(e);
+        // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one's
+        // value, whose variable is given anew where it is evaluated.
+        let control = self.tree.expr(e).kind.is_choice();
+        let was = std::mem::replace(&mut self.unfollowed, control);
+        self.narrow(st, v, shape, (self.span(e), Tag::None), place, Some(what));
+        self.unfollowed = was;
+    }
+
+    /// The elements of the array literal `e`, built as a run builds them (`core-calculus.md`,
+    /// item 4): each evaluated, left to right, and, where the literal's elements have one integer
+    /// type, narrowed into it before the next is evaluated; a nested literal follows the rule by
+    /// itself, and a literal of no one integer type keeps its elements exact until it lands.
+    fn literal_elements(&mut self, st: &mut Octagon, e: ExprId, items: &[ExprId]) -> Vec<Val> {
+        items
+            .iter()
+            .map(|&i| self.literal_element(st, e, i))
+            .collect()
+    }
+
+    /// One element `item` of the array literal `e`, or the value of a repeat, built by the
+    /// literal's own rule ([`Self::literal_elements`]).
+    fn literal_element(&mut self, st: &mut Octagon, e: ExprId, item: ExprId) -> Val {
+        match own_element_type(&self.typing.exprs[e.0 as usize]) {
+            Some(t) => {
+                let own = Shape::Int {
+                    int: Some(t),
+                    refine: None,
+                };
+                self.eval_into(st, item, &own, "an element of the literal")
+            }
+            None => {
+                let v = self.eval(st, item);
+                self.literal_value(item).unwrap_or(v)
             }
         }
     }
@@ -5651,16 +5784,11 @@ impl<'a> Fx<'a> {
             } => self.variant(st, enum_name, name, payload),
             ExprKind::Match { scrutinee, arms } => self.match_expr(st, e, *scrutinee, arms),
             ExprKind::Array(items) => {
-                let mut each: Option<Val> = None;
-                for &i in items {
-                    let v = self.eval(st, i);
-                    let s = summary_of(st, &v);
-                    each = Some(each.map_or(s.clone(), |x| join_summary(&x, &s)));
-                }
-                Val::Arr(Box::new(each.unwrap_or(Val::Other)))
+                let vals = self.literal_elements(st, e, items);
+                Val::Arr(Box::new(joined(st, &vals)))
             }
             ExprKind::Repeat { value, .. } => {
-                let v = self.eval(st, *value);
+                let v = self.literal_element(st, e, *value);
                 Val::Arr(Box::new(summary_of(st, &v)))
             }
             ExprKind::If {
@@ -11854,6 +11982,96 @@ pub fn f(p: u8) -> u8
         assert!(d[0].related.iter().all(|l| l
             .message
             .starts_with("at the head of this loop Tier 1 holds")));
+    }
+
+    /// Tier 1 walks the order a run evaluates (`core-calculus.md`, items 4 and 10), on which a
+    /// narrowing that traps ending its path stands: a check a run reaches past it there must not
+    /// be recorded in the empty state that follows, nor the trap named where a run traps first
+    /// elsewhere. An array literal is built by its own rule and lands in a place of another type
+    /// only once its last element is evaluated; an array literal argument is built before the
+    /// next argument is evaluated; and an element assignment checks its index after its value
+    /// has landed. The final pass's re-verification of 229 found an index and a divisor erased
+    /// past an element Tier 1 narrowed early.
+    #[test]
+    fn test_tier1_walks_the_order_a_run_evaluates() {
+        // The check of a place at `at` in `src` is kept, recorded where a state reaches it.
+        let kept = |src: &str, at: &str| {
+            let start = module(src).find(at).unwrap();
+            let r = report(src);
+            let mine: Vec<&Obligation> = r
+                .obligations
+                .iter()
+                .filter(|o| o.span.start == start)
+                .collect();
+            assert!(!mine.is_empty(), "no check at `{}` in {}", at, src);
+            mine.iter().any(|o| !o.proven)
+        };
+        let routed = |params: &str, clause: &str| {
+            format!(
+                "pub struct Q {{\n  xs: [2]u8\n}}\npub fn holdq(q: Q) -> bool = true\npub fn takes(xs: [2]u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1]{}) -> u16\n  ensures {}\n{{\n  if b == 0 {{\n    return 10\n  }}\n  300\n}}",
+                params, clause
+            )
+        };
+        // A literal of another type than its place, or of no one type, lands after its last
+        // element: at the second return the index and the divisor are reached before `result`,
+        // 300, traps landing in a `u8`.
+        for (src, at) in [
+            (routed(", xs: [4]u8", "holdq(Q(xs: [result, xs[result - 10]]))"), "result - 10]"),
+            (
+                routed(", xs: [4]u8", "(if b <= 1 {\n    val t: [2]u8 = [result, xs[result - 10]]\n    takes(t)\n  } else { true })"),
+                "result - 10]",
+            ),
+            (
+                routed(", ys: [4]u16", "(if b <= 1 {\n    val t: [2]u8 = [result, ys[result - 10]]\n    takes(t)\n  } else { true })"),
+                "result - 10]",
+            ),
+            (
+                routed("", "(if b <= 1 {\n    val t: [2]u8 = [result, 1 / (result - 300)]\n    takes(t)\n  } else { true })"),
+                "result - 300",
+            ),
+        ] {
+            assert_eq!(codes(&src), Vec::<&str>::new(), "{}", src);
+            assert!(kept(&src, at), "{}", src);
+        }
+        // A literal of the place's one type narrows each element as it is built, as a run does.
+        let built = routed(
+            ", xs: [4]u8",
+            "(if b <= 1 {\n    val t: [2]u8 = [(result - 10) * 0 + 200 + b * 100, xs[result - 10]]\n    takes(t)\n  } else { true })",
+        );
+        assert!(!codes(&built).contains(&"E0508"), "{}", built);
+        // An array literal argument is built, each element narrowed into its own type, before
+        // the next argument is evaluated: the narrowing that traps is named, not the index past
+        // it, and where it passes at one return the division after it is.
+        let call = |clause: &str| {
+            format!(
+                "pub fn g3(xs: [2]u8, y: u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1], xs: [4]u8) -> u8\n  ensures {}\n{{\n  if b == 0 {{\n    return 10\n  }}\n  100\n}}",
+                clause
+            )
+        };
+        assert_eq!(
+            messages(&call("b == 0 or g3([result + 200; 2], xs[result + 4])")),
+            ["Tier 1 proves `result + 200` is at least 300 here, outside `u8` (0 to 255), so this narrowing always traps"]
+        );
+        assert_eq!(
+            messages(&call("g3([result + 200; 2], 1 / (result - 10))")),
+            ["Tier 1 proves `result - 10` is 0 here, which no divisor may be, so this division always traps"]
+        );
+        // An element assignment evaluates its index, then its value, narrowed into the place,
+        // then checks its index: the division by 0 traps first.
+        assert_eq!(
+            messages("pub fn f(x: u8) -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  xs[4] = x / 0\n  xs[0]\n}"),
+            ["Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps"]
+        );
+        // A compound assignment reads its place first, so its index is checked before its value.
+        assert_eq!(
+            messages("pub fn f(x: u8) -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  xs[4] += x / 0\n  xs[0]\n}"),
+            ["Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps"]
+        );
+        // The index keeps the value it had before the value ran.
+        assert_eq!(
+            messages("fn bump(mut i: usize) -> u8 {\n  i = 0\n  1\n}\npub fn f() -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  var i: usize = 9\n  xs[i] = bump(mut i)\n  xs[0]\n}"),
+            ["Tier 1 proves `i` is at least 9 here, outside the indexes of an array of 4 (0 to 3), so this index always traps"]
+        );
     }
 
     /// A `return` inside a routed `ensures`, which Tier 1 walks at each return, ends the clause's

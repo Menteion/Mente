@@ -6,11 +6,13 @@ module conformance
 // literal around it lands. The nightly runs found MIR building such a row in the outer literal's
 // type, where the reference interpreter trapped.
 
-// The row of `i64`s narrows 18446744073709551615 into `i64`, which traps on every path.
-pub fn wide() -> [2][2]u128 = [[1_i64, 18446744073709551615], [0, 1_u128]]
+// The row of `i64`s narrows `9223372036854775806 + k` into `i64`, which traps where `k` is 2
+// or more, on every path. Where a row traps on every call, Tier 1 refuses it
+// (`nested_row_that_always_traps.mn`).
+pub fn wide(k: i64[0..=3]) -> [2][2]u128 = [[1_i64, 9223372036854775806 + k], [0, 1_u128]]
 
-// The row of `i32`s narrows `2147483647 * p0` into `i32`, which traps for every `p0` here.
-pub fn product(p0: i32[10..=15]) -> usize {
+// The row of `i32`s narrows `2147483647 * p0` into `i32`, which traps where `p0` is 2 or more.
+pub fn product(p0: i32[0..=15]) -> usize {
   val v2: [2][2]usize = [[p0, 2147483647 * p0], [16_u128 & 1_u128, p0]]
   v2[0][1]
 }
