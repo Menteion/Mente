@@ -705,17 +705,95 @@ fn mul_vals(st: &Octagon, l: &Val, r: &Val) -> Val {
     Val::Itv(lo, hi)
 }
 
-/// An operation Tier 1 proves always traps (`Fx::operation_traps`): its operand, what Tier 1
-/// proves of it and what the operation needs of it, as the message names them, the operation's
-/// name, the span its suggestion writes `unreachable` in, and the reason that `unreachable` gives.
+/// An operation Tier 1 proves always traps (`Fx::operation_traps`): its operand and what the
+/// operation needs of it, as the message names them, the operation's name, the span its
+/// suggestion writes `unreachable` in, and the reason that `unreachable` gives. What Tier 1
+/// proves of the operand comes with the [`Refusal`].
 struct Trap {
     operand: Span,
-    claim: String,
     rule: String,
     op: &'static str,
     whole: Span,
     reason: &'static str,
 }
+
+/// Where an `E0508` is decided, in a module of its own, so that the rest of this file reports
+/// one only through [`Fx::settle`] (`typed-operations-that-always-trap`).
+mod refusal {
+    use super::{Check, Fx, Verdict};
+
+    /// An `E0508` [`Fx::settle`] has decided to report: what Tier 1 proves of the value that
+    /// traps the check. Only `settle` builds one, since its field is private to this module, and
+    /// the two functions that report an `E0508`, `Fx::always_traps` and `Fx::operation_traps`,
+    /// each take one by value, so no site reports one without settling its check first, nor
+    /// reports one twice.
+    pub(super) struct Refusal {
+        claim: String,
+    }
+
+    impl Refusal {
+        /// What Tier 1 proves of the value that traps the check, as the message names it.
+        pub(super) fn claim(&self) -> &str {
+            &self.claim
+        }
+    }
+
+    impl Fx<'_> {
+        /// The one place where what a state shows of a check is recorded, which every site that
+        /// may refuse an operation or a narrowing (`E0508`) hands its
+        /// [`verdict`](super::verdict) to, whatever it is: an operation always traps only where
+        /// it traps in every state Tier 1 reaches it in
+        /// ([`typed-operations-that-always-trap`]). A state that lets the check through bars its
+        /// refusal and withdraws one made in another state; a state where it traps reports it,
+        /// by `refuse`, given a [`Refusal`] that holds what Tier 1 proves of the value, unless it
+        /// is barred or reported already; a state no path reaches says nothing. So the outcome
+        /// is the same whatever the order of the states, a routed `ensures`'s at each return
+        /// ([`Self::ensures`]) as any other. The checks are told apart by their identity
+        /// ([`Check`]), not their place alone. Returns whether the check traps in this state,
+        /// where the caller ends the path.
+        ///
+        /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
+        pub(super) fn settle(
+            &mut self,
+            check: Check,
+            verdict: Verdict,
+            refuse: impl FnOnce(&mut Self, Refusal),
+        ) -> bool {
+            match verdict {
+                Verdict::Unreached => false,
+                Verdict::Passes => {
+                    if self.recording && !self.passed.contains(&check) {
+                        self.passed.push(check);
+                        if let Some(k) = self.refused.iter().position(|(c, _, _)| *c == check) {
+                            let (_, at, message) = self.refused.remove(k);
+                            self.report.diagnostics.retain(|d| {
+                                !(d.code == "E0508"
+                                    && (d.primary.start, d.primary.end) == at
+                                    && d.message == message)
+                            });
+                        }
+                    }
+                    false
+                }
+                Verdict::Traps(claim) => {
+                    let barred = self.passed.contains(&check)
+                        || self.refused.iter().any(|(c, _, _)| *c == check);
+                    if self.recording && !barred {
+                        let before = self.report.diagnostics.len();
+                        refuse(self, Refusal { claim });
+                        if let Some(d) = self.report.diagnostics.get(before) {
+                            let told = ((d.primary.start, d.primary.end), d.message.clone());
+                            self.refused.push((check, told.0, told.1));
+                        }
+                    }
+                    true
+                }
+            }
+        }
+    }
+}
+
+use refusal::Refusal;
 
 /// What a run-time check needs of its value: to lie within `a` to `b`, as an index, a shift's
 /// amount and a value entering a type do, or not to be 0, as a divisor does.
@@ -4160,63 +4238,13 @@ impl<'a> Fx<'a> {
         verdict(st, (lo, hi), Needs::Within(tlo, thi))
     }
 
-    /// The one place where what a state shows of a check is recorded, which every site that may
-    /// refuse an operation or a narrowing (`E0508`) hands its [`verdict`] to, whatever it is: an
-    /// operation always traps only where it traps in every state Tier 1 reaches it in
-    /// ([`typed-operations-that-always-trap`]). A state that lets the check through bars its
-    /// refusal and withdraws one made in another state; a state where it traps reports it, by
-    /// `refuse`, given what Tier 1 proves of the value, unless it is barred or reported already; a
-    /// state no path reaches says nothing. So the outcome is the same whatever the order of the
-    /// states, a routed `ensures`'s at each return ([`Self::ensures`]) as any other. The checks are
-    /// told apart by their identity ([`Check`]), not their place alone. Returns whether the check
-    /// traps in this state, where the caller ends the path.
-    ///
-    /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
-    fn settle(
-        &mut self,
-        check: Check,
-        verdict: Verdict,
-        refuse: impl FnOnce(&mut Self, String),
-    ) -> bool {
-        match verdict {
-            Verdict::Unreached => false,
-            Verdict::Passes => {
-                if self.recording && !self.passed.contains(&check) {
-                    self.passed.push(check);
-                    if let Some(k) = self.refused.iter().position(|(c, _, _)| *c == check) {
-                        let (_, at, message) = self.refused.remove(k);
-                        self.report.diagnostics.retain(|d| {
-                            !(d.code == "E0508"
-                                && (d.primary.start, d.primary.end) == at
-                                && d.message == message)
-                        });
-                    }
-                }
-                false
-            }
-            Verdict::Traps(claim) => {
-                let barred = self.passed.contains(&check)
-                    || self.refused.iter().any(|(c, _, _)| *c == check);
-                if self.recording && !barred {
-                    let before = self.report.diagnostics.len();
-                    refuse(self, claim);
-                    if let Some(d) = self.report.diagnostics.get(before) {
-                        let told = ((d.primary.start, d.primary.end), d.message.clone());
-                        self.refused.push((check, told.0, told.1));
-                    }
-                }
-                true
-            }
-        }
-    }
-
     /// `E0508`: a narrowing Tier 1 proves always traps where it is reached
     /// ([`strict-defaults`]).
     ///
     /// [`strict-defaults`]: ../../docs/design-review.md#strict-defaults
     fn always_traps(
         &mut self,
-        side: &str,
+        refusal: Refusal,
         (t, refine): (IntTy, Option<&Refine>),
         span: Span,
         what: &str,
@@ -4224,7 +4252,7 @@ impl<'a> Fx<'a> {
         let message = format!(
             "Tier 1 proves {} is {} here, outside `{}` ({}), so this narrowing always traps",
             what,
-            side,
+            refusal.claim(),
             t.name,
             t.range_text()
         );
@@ -4240,21 +4268,24 @@ impl<'a> Fx<'a> {
     /// `E0508`: an operation Tier 1 proves traps wherever it is reached, as a narrowing that
     /// always traps is ([`typed-operations-that-always-trap`]): a division or a remainder whose
     /// divisor is 0, a shift whose amount lies outside the width of its shifted operand's type,
-    /// an index outside its array. `trap.operand` is the operand that traps it, `trap.claim` what
+    /// an index outside its array. `trap.operand` is the operand that traps it, `refusal` what
     /// Tier 1 proves of it and `trap.rule` what the operation needs of it, which the message
     /// names. Where the trap is meant, `unreachable` in the place of `trap.whole` says so and
     /// checks, which the diagnostic offers as its suggestion; otherwise the operand is to change.
     /// What follows is never reached, so the caller empties its state.
     ///
     /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
-    fn operation_traps(&mut self, trap: Trap) {
+    fn operation_traps(&mut self, refusal: Refusal, trap: Trap) {
         let text = self
             .src
             .get(trap.operand.start..trap.operand.end)
             .unwrap_or("the operand");
         let message = format!(
             "Tier 1 proves `{}` is {} here, {}, so this {} always traps",
-            text, trap.claim, trap.rule, trap.op
+            text,
+            refusal.claim(),
+            trap.rule,
+            trap.op
         );
         // A compound assignment's operation is its right side alone, which the suggestion writes
         // `unreachable` in place of.
@@ -4297,8 +4328,8 @@ impl<'a> Fx<'a> {
         let check = Check::new(ObligationKind::Range, span, Tag::Into(t.name));
         let found = self.fits(st, v, Some(t), span);
         let shown = what.map_or("the value".to_string(), |w| format!("`{}`", w.0));
-        self.settle(check, found, |fx, side| {
-            fx.always_traps(&side, (t, refine), span, &shown)
+        self.settle(check, found, |fx, refusal| {
+            fx.always_traps(refusal, (t, refine), span, &shown)
         })
     }
 
@@ -4644,15 +4675,17 @@ impl<'a> Fx<'a> {
         };
         let check = Check::new(ObligationKind::Index, span, Tag::None);
         let found = verdict(st, (lo, hi), Needs::Within(0, n - 1));
-        let traps = self.settle(check, found, |fx, claim| {
-            fx.operation_traps(Trap {
-                operand: span,
-                claim,
-                rule,
-                op: "index",
-                whole,
-                reason: "indexes past its array",
-            })
+        let traps = self.settle(check, found, |fx, refusal| {
+            fx.operation_traps(
+                refusal,
+                Trap {
+                    operand: span,
+                    rule,
+                    op: "index",
+                    whole,
+                    reason: "indexes past its array",
+                },
+            )
         });
         if traps {
             st.set_empty();
@@ -5470,19 +5503,21 @@ impl<'a> Fx<'a> {
                 let name = lt.map_or("", |t| t.name);
                 let check = Check::new(ObligationKind::Shift, rspan, Tag::None);
                 let found = verdict(st, (lo, hi), needs);
-                let traps = self.settle(check, found, |fx, claim| {
-                    fx.operation_traps(Trap {
-                        operand: rspan,
-                        claim,
-                        rule: format!(
-                            "outside the shift amounts of `{}` (0 to {})",
-                            name,
-                            width - 1
-                        ),
-                        op: "shift",
-                        whole: span,
-                        reason: "shifts past the width",
-                    })
+                let traps = self.settle(check, found, |fx, refusal| {
+                    fx.operation_traps(
+                        refusal,
+                        Trap {
+                            operand: rspan,
+                            rule: format!(
+                                "outside the shift amounts of `{}` (0 to {})",
+                                name,
+                                width - 1
+                            ),
+                            op: "shift",
+                            whole: span,
+                            reason: "shifts past the width",
+                        },
+                    )
                 });
                 if traps {
                     st.set_empty();
@@ -5517,15 +5552,17 @@ impl<'a> Fx<'a> {
                 };
                 let check = Check::new(ObligationKind::Divisor, rspan, Tag::None);
                 let found = verdict(st, (lo, hi), Needs::NonZero);
-                let traps = self.settle(check, found, |fx, claim| {
-                    fx.operation_traps(Trap {
-                        operand: rspan,
-                        claim,
-                        rule: "which no divisor may be".to_string(),
-                        op: name,
-                        whole: span,
-                        reason,
-                    })
+                let traps = self.settle(check, found, |fx, refusal| {
+                    fx.operation_traps(
+                        refusal,
+                        Trap {
+                            operand: rspan,
+                            rule: "which no divisor may be".to_string(),
+                            op: name,
+                            whole: span,
+                            reason,
+                        },
+                    )
                 });
                 if traps {
                     st.set_empty();
@@ -5768,8 +5805,8 @@ impl<'a> Fx<'a> {
         };
         let check = Check::new(ObligationKind::Range, span, Tag::Into(t.name));
         let shown = format!("`{}`", what.0);
-        let traps = self.settle(check, found, |fx, side| {
-            fx.always_traps(&side, (t, None), span, &shown)
+        let traps = self.settle(check, found, |fx, refusal| {
+            fx.always_traps(refusal, (t, None), span, &shown)
         });
         if !settled && !traps && !within(st, value, t) {
             // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one.
@@ -6319,13 +6356,13 @@ impl<'a> Fx<'a> {
             Shape::Int { int: Some(int), .. } => {
                 let check = Check::new(ObligationKind::Range, at, Tag::Into(int.name));
                 let found = self.fits(st, v, Some(*int), at);
-                self.settle(check, found, |fx, side| {
+                self.settle(check, found, |fx, refusal| {
                     let refine = match fx.callee_shape(c, site, args, t) {
                         Shape::Int { refine, .. } => refine,
                         Shape::Array(..) | Shape::Struct(_) | Shape::Other => None,
                     };
                     let shown = format!("`{}`", fx.guarded(args[k].value).0);
-                    fx.always_traps(&side, (*int, refine.as_deref()), at, &shown);
+                    fx.always_traps(refusal, (*int, refine.as_deref()), at, &shown);
                 });
             }
             Shape::Int { int: None, .. } | Shape::Array(..) | Shape::Struct(_) | Shape::Other => {
