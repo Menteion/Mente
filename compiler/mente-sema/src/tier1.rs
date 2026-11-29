@@ -1043,7 +1043,8 @@ fn same_plain(t: &Ty, shape: &Shape) -> bool {
     match (t, shape) {
         (Ty::Int(Int::One(a)), Shape::Int { int: Some(b), .. }) => a.name == b.name,
         (Ty::Array(n, a), Shape::Array(m, b)) => n == m && same_plain(a, b),
-        (Ty::Struct(a), Shape::Struct(b)) => a == b,
+        // The checker gives a value the struct of the place it lands in.
+        (Ty::Struct(_), Shape::Struct(_)) => true,
         (Ty::Bool | Ty::Enum(_) | Ty::Unit, Shape::Other) => true,
         (
             Ty::Int(_)
@@ -5594,16 +5595,14 @@ impl<'a> Fx<'a> {
             | ExprKind::If { .. }
             | ExprKind::Error => Vec::new(),
         };
-        let rows = own_element_type(&self.typing.exprs[e.0 as usize]).is_none();
+        // A literal nested in it makes it a literal of arrays, which has no one integer type.
         items
             .into_iter()
             .map(|i| match &self.tree.expr(i).kind {
-                ExprKind::Array(_) | ExprKind::Repeat { .. } if rows => {
+                ExprKind::Array(_) | ExprKind::Repeat { .. } => {
                     Built::Literal(i, self.built_elements(st, i))
                 }
-                ExprKind::Array(_)
-                | ExprKind::Repeat { .. }
-                | ExprKind::Int { .. }
+                ExprKind::Int { .. }
                 | ExprKind::Bool(_)
                 | ExprKind::Name(_)
                 | ExprKind::Todo(_)
@@ -12130,6 +12129,12 @@ pub fn f(p: u8) -> u8
         assert_eq!(
             messages("pub fn f(x: u8) -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  xs[4] = x / 0\n  xs[0]\n}"),
             ["Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps"]
+        );
+        // A repeat lands after its value too: built in its own type, `u8`, where it always traps,
+        // though `u16`, its place's, would hold it.
+        assert_eq!(
+            messages("pub fn f(a: u8[100..=200]) -> [2]u16 = [a + 200; 2]"),
+            ["Tier 1 proves `a + 200` is at least 300 here, outside `u8` (0 to 255), so this narrowing always traps"]
         );
         // A compound assignment reads its place first, so its index is checked before its value.
         assert_eq!(
