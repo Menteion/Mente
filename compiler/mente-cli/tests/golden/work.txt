@@ -6,10 +6,10 @@ core-calculus/arguments_narrowed_once_all_are_evaluated.mn 13293 7 66 0
 core-calculus/array_beyond_4_gib.mn 0 0 - -
 core-calculus/array_length_assigned.mn 0 0 - -
 core-calculus/array_length_passed_as_mut.mn 992 0 - -
-core-calculus/array_literal_argument_built_before_the_next.mn 16674 13 - -
+core-calculus/array_literal_argument_built_before_the_next.mn 17014 14 - -
 core-calculus/array_literal_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_beyond_128_bits_beside_no_value.mn 0 0 - -
-core-calculus/array_literal_lands_after_its_last_element.mn 26053 34 540 25
+core-calculus/array_literal_lands_after_its_last_element.mn 26053 35 530 25
 core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 29 915 0
 core-calculus/array_literal_of_array_literals.mn 2686 15 225 0
 core-calculus/array_literal_of_array_literals_beyond_128_bits.mn 0 0 - -
@@ -31,7 +31,7 @@ core-calculus/binding_named_like_a_struct.mn 0 0 - -
 core-calculus/binding_named_like_an_enum.mn 0 0 - -
 core-calculus/binding_never_read.mn 0 0 - -
 core-calculus/binding_of_mixed_integers.mn 0 0 - -
-core-calculus/bit_operation_on_literals_into_a_narrower_place.mn 7888 6 - -
+core-calculus/bit_operation_on_literals_into_a_narrower_place.mn 9614 8 - -
 core-calculus/bit_operation_on_two_types.mn 0 0 - -
 core-calculus/bit_operations_on_literals_alone.mn 75812 113 980 60
 core-calculus/bool_scrutinee_that_passes_mut.mn 3406 4 - -
@@ -60,7 +60,7 @@ core-calculus/condition_that_passes_mut_after_and.mn 3406 4 - -
 core-calculus/condition_that_passes_mut_in_a_comparison.mn 3406 4 - -
 core-calculus/contracts_used_modularly.mn 111725 11 90 14
 core-calculus/division_below_every_divisor.mn 9414 7 62 0
-core-calculus/element_assignment_checks_its_index_after_its_value.mn 12104 17 - -
+core-calculus/element_assignment_checks_its_index_after_its_value.mn 12104 18 - -
 core-calculus/element_assignment_order.mn 6057 7 73 4
 core-calculus/else_if_condition_that_passes_mut.mn 2697 3 - -
 core-calculus/ensures_not_proven_at_a_return.mn 4316 3 - -
@@ -157,9 +157,9 @@ core-calculus/mut_argument_of_val.mn 992 0 - -
 core-calculus/mut_fields_of_one_binding.mn 2941 3 - -
 core-calculus/mut_parameter_bounded_by_another.mn 12065 7 47 9
 core-calculus/named_arguments_to_a_function.mn 2315 0 - -
-core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 17719 12 231 16
-core-calculus/narrowing_refused_at_returns_on_either_side.mn 10478 6 - -
-core-calculus/narrowing_that_always_traps.mn 1266 0 - -
+core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 18045 12 231 16
+core-calculus/narrowing_refused_at_returns_on_either_side.mn 11782 6 - -
+core-calculus/narrowing_that_always_traps.mn 1892 1 - -
 core-calculus/narrowing_that_may_trap.mn 1922 1 17 3
 core-calculus/nested_row_that_always_traps.mn 2263 17 - -
 core-calculus/nested_rows_narrow_by_themselves.mn 4335 32 435 18
@@ -169,9 +169,9 @@ core-calculus/operand_that_leaves.mn 18957 11 107 19
 core-calculus/operands_beyond_128_bits.mn 0 0 - -
 core-calculus/operation_in_a_routed_ensures.mn 6778 4 - -
 core-calculus/operation_in_a_routed_ensures_on_some_returns.mn 35055 17 204 20
-core-calculus/operation_past_a_narrowing_that_traps_at_one_return.mn 44719 22 518 16
+core-calculus/operation_past_a_narrowing_that_traps_at_one_return.mn 45973 22 518 16
 core-calculus/operation_refused_past_a_narrowing_that_traps_at_one_return.mn 6890 5 - -
-core-calculus/operation_that_always_traps.mn 19165 6 - -
+core-calculus/operation_that_always_traps.mn 20105 9 - -
 core-calculus/or_operand_that_passes_mut_inside_an_and.mn 6812 8 - -
 core-calculus/pattern_binding_assigned.mn 0 0 - -
 core-calculus/pattern_binding_named_like_an_enum.mn 0 0 - -
@@ -281,7 +281,7 @@ ghost-contracts-and-totality/field_path_store_then_read.mn 10145 8 45 7
 ghost-contracts-and-totality/field_path_whole_assignment_resets.mn 15884 2 - -
 ghost-contracts-and-totality/invariant_not_preserved.mn 14525 3 - -
 ghost-contracts-and-totality/loop_candidate_that_always_leaves.mn 36201 3 - -
-ghost-contracts-and-totality/loop_candidate_that_always_traps.mn 28156 4 - -
+ghost-contracts-and-totality/loop_candidate_that_always_traps.mn 29122 4 - -
 ghost-contracts-and-totality/loop_candidate_that_assigns.mn 995 1 - -
 ghost-contracts-and-totality/loop_candidate_that_calls.mn 64858 5 75 8
 ghost-contracts-and-totality/loop_candidate_that_can_trap.mn 115789 12 166 42
