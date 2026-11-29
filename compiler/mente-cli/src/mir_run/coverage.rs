@@ -410,6 +410,11 @@ const TRAPPING_CALLED_REQUIRES: &str =
 /// Tier 1 once refused such a clause in the state of the first return that made it trap.
 const ENSURES_TRAPPING_AT_ONE_RETURN: &str =
     "ensures dividing by a parameter a guard returns early where it is 0, in a @checked function";
+/// And one that matches on that parameter less 1, a narrowing into its type, which traps at that
+/// return alone where the type has no negative value (the review of 229's third round found one
+/// such scrutinee refused falsely).
+const ENSURES_NARROWING_AT_ONE_RETURN: &str =
+    "ensures matching on a parameter less 1 a guard returns early where it is 0, in a @checked function";
 
 /// Every row the clauses of routed functions give: each kind, form and attribute, each way of
 /// each kind and form taken, and the `requires` that traps.
@@ -426,12 +431,14 @@ fn routed_rows() -> Vec<String> {
     rows.push(TRAPPING_REQUIRES.to_string());
     rows.push(TRAPPING_CALLED_REQUIRES.to_string());
     rows.push(ENSURES_TRAPPING_AT_ONE_RETURN.to_string());
+    rows.push(ENSURES_NARROWING_AT_ONE_RETURN.to_string());
     rows
 }
 
-/// Whether `f` has an `ensures` that divides by a parameter its body returns early where it is
-/// 0, by a `guard p != 0` ([`ENSURES_TRAPPING_AT_ONE_RETURN`]).
-fn ensures_trapping_at_one_return(f: &FnSyntax) -> bool {
+/// The rows of an `ensures` of `f` that traps at one return alone: one that divides by a parameter
+/// its body returns early where it is 0, by a `guard p != 0` ([`ENSURES_TRAPPING_AT_ONE_RETURN`]),
+/// and one that matches on that parameter less 1 ([`ENSURES_NARROWING_AT_ONE_RETURN`]).
+fn ensures_at_one_return(f: &FnSyntax) -> Vec<&'static str> {
     let tree = &f.tree;
     let param = |e: ExprId| match &tree.expr(e).kind {
         ExprKind::Name(n) if f.params.iter().any(|p| p.name == *n) => Some(n.clone()),
@@ -441,38 +448,72 @@ fn ensures_trapping_at_one_return(f: &FnSyntax) -> bool {
         let (a, b) = (tree.expr(e).span, tree.expr(root).span);
         b.start <= a.start && a.end <= b.end
     };
-    let divisors: Vec<String> = f
-        .contracts
-        .iter()
-        .filter(|c| c.kind == ContractKind::Ensures)
-        .flat_map(|c| {
-            (0..tree.exprs.len()).filter_map(move |i| {
-                let e = ExprId(i as u32);
-                match &tree.expr(e).kind {
-                    ExprKind::Binary {
-                        op: BinaryOp::Div,
-                        rhs,
-                        ..
-                    } if within(e, c.expr) => param(*rhs),
-                    _ => None,
-                }
+    // In each `ensures`, the parameters it divides by, and those it matches on less 1.
+    let found = |less_one: bool| -> Vec<String> {
+        f.contracts
+            .iter()
+            .filter(|c| c.kind == ContractKind::Ensures)
+            .flat_map(|c| {
+                (0..tree.exprs.len()).filter_map(move |i| {
+                    let e = ExprId(i as u32);
+                    if !within(e, c.expr) {
+                        return None;
+                    }
+                    match (&tree.expr(e).kind, less_one) {
+                        (
+                            ExprKind::Binary {
+                                op: BinaryOp::Div,
+                                rhs,
+                                ..
+                            },
+                            false,
+                        ) => param(*rhs),
+                        (ExprKind::Match { scrutinee, .. }, true) => {
+                            match &tree.expr(*scrutinee).kind {
+                                ExprKind::Binary {
+                                    op: BinaryOp::Sub,
+                                    lhs,
+                                    rhs,
+                                } if matches!(
+                                    tree.expr(*rhs).kind,
+                                    ExprKind::Int { value: 1, .. }
+                                ) =>
+                                {
+                                    param(*lhs)
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    }
+                })
             })
-        })
-        .collect();
-    tree.stmts.iter().any(|s| match &s.kind {
-        StmtKind::Guard { cond, .. } => match &tree.expr(*cond).kind {
-            ExprKind::Binary {
-                op: BinaryOp::Ne,
-                lhs,
-                rhs,
-            } => {
-                matches!(tree.expr(*rhs).kind, ExprKind::Int { value: 0, .. })
-                    && param(*lhs).is_some_and(|p| divisors.contains(&p))
-            }
+            .collect()
+    };
+    let guarded = |names: &[String]| {
+        tree.stmts.iter().any(|s| match &s.kind {
+            StmtKind::Guard { cond, .. } => match &tree.expr(*cond).kind {
+                ExprKind::Binary {
+                    op: BinaryOp::Ne,
+                    lhs,
+                    rhs,
+                } => {
+                    matches!(tree.expr(*rhs).kind, ExprKind::Int { value: 0, .. })
+                        && param(*lhs).is_some_and(|p| names.contains(&p))
+                }
+                _ => false,
+            },
             _ => false,
-        },
-        _ => false,
-    })
+        })
+    };
+    let mut rows = Vec::new();
+    if guarded(&found(false)) {
+        rows.push(ENSURES_TRAPPING_AT_ONE_RETURN);
+    }
+    if guarded(&found(true)) {
+        rows.push(ENSURES_NARROWING_AT_ONE_RETURN);
+    }
+    rows
 }
 
 /// What generated programs never hold, each with its reason.
@@ -1147,8 +1188,12 @@ fn reached_routed_runs(
         let (Some(f), true) = (f, routings[k].checked || routings[k].prove) else {
             continue;
         };
-        if routings[k].checked && ensures_trapping_at_one_return(&f.syntax) {
-            seen.insert(ENSURES_TRAPPING_AT_ONE_RETURN.to_string());
+        if routings[k].checked {
+            seen.extend(
+                ensures_at_one_return(&f.syntax)
+                    .into_iter()
+                    .map(String::from),
+            );
         }
         for c in routed_clauses(&f.syntax) {
             let text = f.syntax.tree.render_expr(c.clause);

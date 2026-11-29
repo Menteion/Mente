@@ -302,6 +302,8 @@
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/named_arguments_to_a_function.mn ==
 {"version":1,"diagnostics":[{"code":"E0227","severity":"error","message":"`add` is a function, whose arguments are positional; only the arguments that build a struct are named","primary":{"file":"named_arguments_to_a_function.mn","start":93,"end":108,"line":5,"column":22},"related":[],"fixes":[{"message":"pass the arguments by position, in the order of the parameters","applicability":"suggestion","edits":[{"span":{"file":"named_arguments_to_a_function.mn","start":97,"end":100,"line":5,"column":26},"replacement":""},{"span":{"file":"named_arguments_to_a_function.mn","start":103,"end":106,"line":5,"column":32},"replacement":""}]}]}],"todos":[],"trusted":[]}
+== core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/narrowing_that_always_traps.mn ==
 {"version":1,"diagnostics":[{"code":"E0508","severity":"error","message":"Tier 1 proves `x + 300` is at least 300 here, outside `u8` (0 to 255), so this narrowing always traps","primary":{"file":"narrowing_that_always_traps.mn","start":74,"end":81,"line":4,"column":15},"related":[],"fixes":[]}],"todos":[],"trusted":[]}
 == core-calculus/narrowing_that_may_trap.mn ==
@@ -563,7 +565,7 @@
 == ghost-contracts-and-totality/routed_clauses_called_inside.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[{"clause":"requires if x > 0 { ... } of quarter","span":{"file":"routed_clauses_called_inside.mn","start":821,"end":856,"line":28,"column":13}}]}
 == ghost-contracts-and-totality/routed_clauses_holding_blocks.mn ==
-{"version":1,"diagnostics":[],"todos":[],"trusted":[{"clause":"ensures match result { ... } of same","span":{"file":"routed_clauses_holding_blocks.mn","start":484,"end":540,"line":17,"column":12}}]}
+{"version":1,"diagnostics":[],"todos":[],"trusted":[{"clause":"ensures match result { ... } of same","span":{"file":"routed_clauses_holding_blocks.mn","start":529,"end":585,"line":18,"column":12}}]}
 == ghost-contracts-and-totality/stale_fact_in_a_guard.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == ghost-contracts-and-totality/total_while_without_decreases.mn ==

@@ -150,6 +150,7 @@ core-calculus/mut_argument_of_val.mn 992 0 - -
 core-calculus/mut_fields_of_one_binding.mn 2941 3 - -
 core-calculus/mut_parameter_bounded_by_another.mn 12065 7 47 9
 core-calculus/named_arguments_to_a_function.mn 2315 0 - -
+core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 18405 12 231 16
 core-calculus/narrowing_that_always_traps.mn 985 0 - -
 core-calculus/narrowing_that_may_trap.mn 1922 1 17 3
 core-calculus/nested_rows_narrow_by_themselves.mn 3877 21 435 6

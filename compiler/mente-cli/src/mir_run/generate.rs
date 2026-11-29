@@ -5935,9 +5935,19 @@ impl Gen {
                 .filter(|(_, r)| r.lo <= Num::ZERO && Num::ZERO <= r.hi)
                 .map(|(i, _)| *i)
                 .collect();
+            // Beside it, where the parameter's type has no negative value, a `match` on it less 1,
+            // a narrowing into that type, which traps at that return alone too and is proven
+            // within the type at the others; of a signed type, less 1 may leave the type at the
+            // others, which a refined program must prove it does not.
             if attr == "checked" && !zeros.is_empty() && self.rng.chance(25) {
                 let i = *self.rng.pick(&zeros);
                 routed_ensures.push(format!("ensures {0} / {0} <= 1", params[i].name));
+                if matches!(params[i].ty, Ty::Int(t) if !t.signed) {
+                    routed_ensures.push(format!(
+                        "ensures (match {} - 1 {{\n    0 => true\n    _ => true\n  }})",
+                        params[i].name
+                    ));
+                }
                 divides_by = Some(i);
             }
         }
