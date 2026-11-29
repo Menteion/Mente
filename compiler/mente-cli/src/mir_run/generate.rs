@@ -6005,6 +6005,28 @@ impl Gen {
                             t.bits + 1
                         ));
                     }
+                    // Now and then, there too, an array literal whose order a run fixes
+                    // (`core-calculus.md`, items 4 and 10): its first element lands in a `u8`
+                    // past every value at the end and fits at the early return, and its second
+                    // divides by the parameter, which traps at the early return alone. A run
+                    // evaluates both before it lands either, so the division passes at the end
+                    // and is no error, and the landing always traps where it is reached, which
+                    // Tier 1 refuses with a claim the runs see hold. Walked in another order,
+                    // the first element's narrowing would end the end's state for the refusals
+                    // before the division, and the division be refused with a claim the runs at
+                    // the end contradict (the verifications of 229 found Tier 1's order its own).
+                    if role == Role::Entry
+                        && first
+                        && !t.signed
+                        && (16..=64).contains(&t.bits)
+                        && self.rng.chance(12)
+                    {
+                        routed_ensures.push(format!(
+                            "ensures (if {0} <= {1} {{\n    val w: [2]u8 = [{0} * 300, 1 / {0}]\n    w[0] <= w[1]\n  }} else {{\n    true\n  }})",
+                            params[i].name,
+                            t.range().hi
+                        ));
+                    }
                     if !t.signed {
                         routed_ensures.push(format!(
                             "ensures (match {} - 1 {{\n    0 => true\n    _ => true\n  }})",
@@ -7718,6 +7740,15 @@ impl Claim {
         }
     }
 
+    /// Whether a narrowing into the type named `into` is the one the claim is of: a narrowing's
+    /// claim is of the type it names, which a place may narrow into after another.
+    fn narrowed_by(&self, into: &str) -> bool {
+        match self.needs {
+            Needs::Type(t) => t.name == into,
+            Needs::Within(..) | Needs::NonZero => true,
+        }
+    }
+
     /// Whether the value counts as soon as it is given: an operation's operand, which the
     /// operation checks next, where a narrowed value counts once its narrowing reads it.
     fn immediate(&self) -> bool {
@@ -8060,8 +8091,10 @@ fn always_traps(
                             probe.progress = probe.progress.max(span.start);
                         }
                     }
-                    Shown::Narrowed => {
-                        if span.start <= at.start && at.end <= span.end {
+                    // A narrowing into the claim's type: one place may narrow a value into
+                    // another first, an array literal's element into the literal's own type.
+                    Shown::Narrowed(into) => {
+                        if span.start <= at.start && at.end <= span.end && claim.narrowed_by(into) {
                             probe.values.extend(given.pop());
                         }
                     }
@@ -9743,6 +9776,41 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         assert!(generated(332, &[])
             .text
             .contains("ensures (p3 << (p3 * 65 - 1)) >= 0"));
+    }
+
+    /// The generator writes an array literal whose order a run fixes, in the `ensures` of the
+    /// routed function called from outside, in its first attempt: its first element lands in a
+    /// `u8` past every value at the end and fits at the early return, and its second divides by
+    /// the parameter, 0 at the early return alone. Built in the run's order, the division is no
+    /// error and the landing is refused with a claim the runs see hold (seed 590); walked with
+    /// the first element narrowed into the place as it is built, the division is refused, with a
+    /// claim the runs at the end contradict, which the check reports.
+    #[test]
+    fn test_the_generator_writes_a_literal_whose_order_a_run_fixes() {
+        let first = generated(590, &[]);
+        assert!(
+            first.text.contains("val w: [2]u8 = [p0 * 300, 1 / p0]"),
+            "{}",
+            first.text
+        );
+        let c = checked(590);
+        assert_eq!(c.problems, Vec::<String>::new());
+        let landing: Vec<&AlwaysTraps> = c
+            .claims
+            .iter()
+            .filter(|cl| cl.message.contains("`p0 * 300` is at least 300 here"))
+            .collect();
+        assert_eq!(landing.len(), 1, "{:?}", c.claims);
+        assert!(
+            landing[0].seen && landing[0].reached > 0,
+            "{:?}",
+            landing[0]
+        );
+        assert!(
+            !c.claims.iter().any(|cl| cl.operation == "division"),
+            "{:?}",
+            c.claims
+        );
     }
 
     /// A call narrows its arguments once all are evaluated (`core-calculus.md`, item 7), so a

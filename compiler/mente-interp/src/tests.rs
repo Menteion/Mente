@@ -154,7 +154,7 @@ fn test_an_observer_sees_each_integer_a_narrowing_point_narrows() {
                 let at = text[span.start..span.end].to_string();
                 match why {
                     Shown::Given => given.push(at),
-                    Shown::Narrowed => narrowed.push((at, x.to_string())),
+                    Shown::Narrowed(_) => narrowed.push((at, x.to_string())),
                 }
             },
         );

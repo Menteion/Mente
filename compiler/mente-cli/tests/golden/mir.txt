@@ -1455,13 +1455,13 @@ block1(v5: effect):
 block2(v6: effect):
   jump block3(v6)
 block3(v7: effect):
-  v61: i64 = int 300 @63:3
-  v62: i64 = assume within 0..=65535 v61, v7 @63:3
-  v63: u16 = cast v62 @63:3
-  v64: i64 = int 1 @55:20
-  v65: i64 = cast v0 @55:20
-  v66: bool = le v65, v64 @55:20
-  branch v66, block11(v62), block12(v62)
+  v66: i64 = int 300 @63:3
+  v67: i64 = assume within 0..=65535 v66, v7 @63:3
+  v68: u16 = cast v67 @63:3
+  v69: i64 = int 1 @55:20
+  v70: i64 = cast v0 @55:20
+  v71: bool = le v70, v69 @55:20
+  branch v71, block11(v67), block12(v67)
 block4(v14: effect):
   v18: addr = slot 4 @56:20
   v19: u64 = int 0 @56:21
@@ -1475,106 +1475,118 @@ block4(v14: effect):
   v27: bool = ne v25, v26 @56:29
   v28: i64 = guard t0 nonzero v27, v25, v21 @56:29
   v29: i64 = div v22, v28 @56:29
-  v30: i64 = assume within 0..=65535 v29, v28 @56:29
-  v31: u16 = cast v30 @56:29
-  v32: u64 = int 1 @56:29
-  v33: addr = elem 2 v18, v32 @56:29
-  v34: unit = store v33, v31, v30 @56:29
-  v35: addr = slot 2 @56:29
-  v40: u64 = int 0 @56:29
-  jump block7(v40, v34)
+  v30: i64 = int 0 @56:29
+  v31: bool = ge v29, v30 @56:29
+  v32: i64 = int 65535 @56:29
+  v33: bool = le v29, v32 @56:29
+  v34: bool = and v31, v33 @56:29
+  v35: i64 = guard t1 within 0..=65535 v34, v29, v29, v28 @56:20
+  v36: u16 = cast v35 @56:20
+  v37: u64 = int 1 @56:20
+  v38: addr = elem 2 v18, v37 @56:20
+  v39: unit = store v38, v36, v35 @56:20
+  v40: addr = slot 2 @56:20
+  v45: u64 = int 0 @56:20
+  jump block7(v45, v39)
 block5(v15: effect):
-  v58: bool = bool true @58:12
-  jump block6(v58, v15)
+  v63: bool = bool true @58:12
+  jump block6(v63, v15)
 block6(v16: bool, v17: effect):
-  v59: unit = check t3 v16, v17 @61:12
-  return v10 after v59
-block7(v36: u64, v37: effect):
-  v41: u64 = int 2 @56:29
-  v42: bool = lt v36, v41 @56:29
-  branch v42, block8(v37), block9(v37)
-block8(v38: effect):
-  v43: u64 = assume within 0..=1 v36, v38 @56:29
-  v44: addr = elem 2 v18, v43 @56:29
-  v45: addr = elem 1 v35, v43 @56:29
-  v46: u16 = load v44, v43 @56:29
-  v47: u16 = int 255 @56:29
-  v48: bool = le v46, v47 @56:29
-  v49: u16 = guard t1 within 0..=255 v48, v46, v46, v46 @56:20
-  v50: u8 = cast v49 @56:20
-  v51: unit = store v45, v50, v49 @56:20
-  v52: u64 = int 1 @56:20
-  v53: u64 = add v36, v52, v51 @56:20
-  jump block7(v53, v51)
-block9(v39: effect):
-  v54: addr = slot 2 @56:20
-  v55: unit = copy 2 v54, v35, v39 @56:20
-  v56: unit = enter f1 t2 v54, v55 @57:5
-  v57: bool = call f1 v54, v56 @57:5
-  jump block6(v57, v57)
-block10(v60: effect):
-  trap t8 after v60
-block11(v67: effect):
-  v71: addr = slot 4 @56:20
-  v72: u64 = int 0 @56:21
-  v73: addr = elem 2 v71, v72 @56:21
-  v74: unit = store v73, v63, v67 @56:21
-  v75: i64 = int 1 @56:29
-  v76: i64 = int 300 @56:43
-  v77: i64 = cast v63 @56:34
-  v78: i64 = sub v77, v76, v74 @56:34
-  v79: i64 = int 0 @56:29
-  v80: bool = ne v78, v79 @56:29
-  v81: i64 = guard t4 nonzero v80, v78, v74 @56:29
-  v82: i64 = div v75, v81 @56:29
-  v83: i64 = assume within 0..=65535 v82, v81 @56:29
-  v84: u16 = cast v83 @56:29
-  v85: u64 = int 1 @56:29
-  v86: addr = elem 2 v71, v85 @56:29
-  v87: unit = store v86, v84, v83 @56:29
-  v88: addr = slot 2 @56:29
-  v93: u64 = int 0 @56:29
-  jump block14(v93, v87)
-block12(v68: effect):
-  v111: bool = bool true @58:12
-  jump block13(v111, v68)
-block13(v69: bool, v70: effect):
-  v112: unit = check t7 v69, v70 @63:3
-  return v63 after v112
-block14(v89: u64, v90: effect):
-  v94: u64 = int 2 @56:29
-  v95: bool = lt v89, v94 @56:29
-  branch v95, block15(v90), block16(v90)
-block15(v91: effect):
-  v96: u64 = assume within 0..=1 v89, v91 @56:29
-  v97: addr = elem 2 v71, v96 @56:29
-  v98: addr = elem 1 v88, v96 @56:29
-  v99: u16 = load v97, v96 @56:29
-  v100: u16 = int 255 @56:29
-  v101: bool = le v99, v100 @56:29
-  v102: u16 = guard t5 within 0..=255 v101, v99, v99, v99 @56:20
-  v103: u8 = cast v102 @56:20
-  v104: unit = store v98, v103, v102 @56:20
-  v105: u64 = int 1 @56:20
-  v106: u64 = add v89, v105, v104 @56:20
-  jump block14(v106, v104)
-block16(v92: effect):
-  v107: addr = slot 2 @56:20
-  v108: unit = copy 2 v107, v88, v92 @56:20
-  v109: unit = enter f1 t6 v107, v108 @57:5
-  v110: bool = call f1 v107, v109 @57:5
-  jump block13(v110, v110)
-block17(v113: effect):
-  trap t8 after v113
+  v64: unit = check t4 v16, v17 @61:12
+  return v10 after v64
+block7(v41: u64, v42: effect):
+  v46: u64 = int 2 @56:20
+  v47: bool = lt v41, v46 @56:20
+  branch v47, block8(v42), block9(v42)
+block8(v43: effect):
+  v48: u64 = assume within 0..=1 v41, v43 @56:20
+  v49: addr = elem 2 v18, v48 @56:20
+  v50: addr = elem 1 v40, v48 @56:20
+  v51: u16 = load v49, v48 @56:20
+  v52: u16 = int 255 @56:20
+  v53: bool = le v51, v52 @56:20
+  v54: u16 = guard t2 within 0..=255 v53, v51, v51, v51 @56:20
+  v55: u8 = cast v54 @56:20
+  v56: unit = store v50, v55, v54 @56:20
+  v57: u64 = int 1 @56:20
+  v58: u64 = add v41, v57, v56 @56:20
+  jump block7(v58, v56)
+block9(v44: effect):
+  v59: addr = slot 2 @56:20
+  v60: unit = copy 2 v59, v40, v44 @56:20
+  v61: unit = enter f1 t3 v59, v60 @57:5
+  v62: bool = call f1 v59, v61 @57:5
+  jump block6(v62, v62)
+block10(v65: effect):
+  trap t10 after v65
+block11(v72: effect):
+  v76: addr = slot 4 @56:20
+  v77: u64 = int 0 @56:21
+  v78: addr = elem 2 v76, v77 @56:21
+  v79: unit = store v78, v68, v72 @56:21
+  v80: i64 = int 1 @56:29
+  v81: i64 = int 300 @56:43
+  v82: i64 = cast v68 @56:34
+  v83: i64 = sub v82, v81, v79 @56:34
+  v84: i64 = int 0 @56:29
+  v85: bool = ne v83, v84 @56:29
+  v86: i64 = guard t5 nonzero v85, v83, v79 @56:29
+  v87: i64 = div v80, v86 @56:29
+  v88: i64 = int 0 @56:29
+  v89: bool = ge v87, v88 @56:29
+  v90: i64 = int 65535 @56:29
+  v91: bool = le v87, v90 @56:29
+  v92: bool = and v89, v91 @56:29
+  v93: i64 = guard t6 within 0..=65535 v92, v87, v87, v86 @56:20
+  v94: u16 = cast v93 @56:20
+  v95: u64 = int 1 @56:20
+  v96: addr = elem 2 v76, v95 @56:20
+  v97: unit = store v96, v94, v93 @56:20
+  v98: addr = slot 2 @56:20
+  v103: u64 = int 0 @56:20
+  jump block14(v103, v97)
+block12(v73: effect):
+  v121: bool = bool true @58:12
+  jump block13(v121, v73)
+block13(v74: bool, v75: effect):
+  v122: unit = check t9 v74, v75 @63:3
+  return v68 after v122
+block14(v99: u64, v100: effect):
+  v104: u64 = int 2 @56:20
+  v105: bool = lt v99, v104 @56:20
+  branch v105, block15(v100), block16(v100)
+block15(v101: effect):
+  v106: u64 = assume within 0..=1 v99, v101 @56:20
+  v107: addr = elem 2 v76, v106 @56:20
+  v108: addr = elem 1 v98, v106 @56:20
+  v109: u16 = load v107, v106 @56:20
+  v110: u16 = int 255 @56:20
+  v111: bool = le v109, v110 @56:20
+  v112: u16 = guard t7 within 0..=255 v111, v109, v109, v109 @56:20
+  v113: u8 = cast v112 @56:20
+  v114: unit = store v108, v113, v112 @56:20
+  v115: u64 = int 1 @56:20
+  v116: u64 = add v99, v115, v114 @56:20
+  jump block14(v116, v114)
+block16(v102: effect):
+  v117: addr = slot 2 @56:20
+  v118: unit = copy 2 v117, v98, v102 @56:20
+  v119: unit = enter f1 t8 v117, v118 @57:5
+  v120: bool = call f1 v117, v119 @57:5
+  jump block13(v120, v120)
+block17(v123: effect):
+  trap t10 after v123
 t0: division-by-zero @56:29 ["division by zero"]
-t1: narrowing @56:20 ["", " does not fit in `u8`"]
-t2: stack-overflow @57:5 ["the call stack ran out"]
-t3: ensures @61:12 ["`ensures (if (<= b 1) {(val t [2]u8 [result (/ 1 (- result 300))]); (call takes t)} {true})` is false at this return"]
-t4: division-by-zero @56:29 ["division by zero"]
-t5: narrowing @56:20 ["", " does not fit in `u8`"]
-t6: stack-overflow @57:5 ["the call stack ran out"]
-t7: ensures @63:3 ["`ensures (if (<= b 1) {(val t [2]u8 [result (/ 1 (- result 300))]); (call takes t)} {true})` is false at this return"]
-t8: unreachable @63:3 ["unreachable reached: control left the code the checker allows"]
+t1: narrowing @56:20 ["", " does not fit in `u16`"]
+t2: narrowing @56:20 ["", " does not fit in `u8`"]
+t3: stack-overflow @57:5 ["the call stack ran out"]
+t4: ensures @61:12 ["`ensures (if (<= b 1) {(val t [2]u8 [result (/ 1 (- result 300))]); (call takes t)} {true})` is false at this return"]
+t5: division-by-zero @56:29 ["division by zero"]
+t6: narrowing @56:20 ["", " does not fit in `u16`"]
+t7: narrowing @56:20 ["", " does not fit in `u8`"]
+t8: stack-overflow @57:5 ["the call stack ran out"]
+t9: ensures @63:3 ["`ensures (if (<= b 1) {(val t [2]u8 [result (/ 1 (- result 300))]); (call takes t)} {true})` is false at this return"]
+t10: unreachable @63:3 ["unreachable reached: control left the code the checker allows"]
 }
 
 f6: fn enter holdq(addr, effect) -> bool {
@@ -8124,19 +8136,19 @@ block0(v0: u8, v1: effect):
   v4: bool = ne v3, v2 @13:14
   branch v4, block1(v1), block2(v1)
 block1(v5: effect):
-  v33: i64 = cast v0 @10:11
-  v34: i64 = cast v0 @10:11
-  v35: i64 = int 0 @10:11
-  v36: bool = ne v34, v35 @10:11
-  v37: i64 = guard t3 nonzero v36, v34, v5 @10:11
-  v38: i64 = div v33, v37 @10:11
-  v39: i64 = int 1 @10:20
-  v40: bool = le v38, v39 @10:20
-  v41: unit = check t4 v40, v37 @16:3
-  v42: i64 = int 0 @11:16
-  v43: i64 = cast v0 @11:16
-  v44: bool = ne v43, v42 @11:16
-  branch v44, block7(v44, v41), block6(v41)
+  v35: i64 = cast v0 @10:11
+  v36: i64 = cast v0 @10:11
+  v37: i64 = int 0 @10:11
+  v38: bool = ne v36, v37 @10:11
+  v39: i64 = guard t4 nonzero v38, v36, v5 @10:11
+  v40: i64 = div v35, v39 @10:11
+  v41: i64 = int 1 @10:20
+  v42: bool = le v40, v41 @10:20
+  v43: unit = check t5 v42, v39 @16:3
+  v44: i64 = int 0 @11:16
+  v45: i64 = cast v0 @11:16
+  v46: bool = ne v45, v44 @11:16
+  branch v46, block7(v46, v43), block6(v43)
 block2(v6: effect):
   v7: i64 = int 0 @14:12
   v8: i64 = assume within 0..=255 v7, v6 @14:12
@@ -8157,36 +8169,42 @@ block2(v6: effect):
 block3(v22: effect):
   v25: i64 = int 1 @11:21
   v26: i64 = cast v0 @11:21
-  v27: i64 = assume nonzero v26, v22 @11:21
-  v28: i64 = div v25, v27 @11:21
-  v29: i64 = int 0 @11:29
-  v30: bool = gt v28, v29 @11:29
-  jump block4(v30, v27)
+  v27: i64 = int 0 @11:21
+  v28: bool = ne v26, v27 @11:21
+  v29: i64 = guard t2 nonzero v28, v26, v22 @11:21
+  v30: i64 = div v25, v29 @11:21
+  v31: i64 = int 0 @11:29
+  v32: bool = gt v30, v31 @11:29
+  jump block4(v32, v29)
 block4(v23: bool, v24: effect):
-  v31: unit = check t2 v23, v24 @14:12
-  return v9 after v31
-block5(v32: effect):
-  trap t6 after v32
-block6(v45: effect):
-  v48: i64 = int 1 @11:21
-  v49: i64 = cast v0 @11:21
-  v50: i64 = assume nonzero v49, v45 @11:21
-  v51: i64 = div v48, v50 @11:21
-  v52: i64 = int 0 @11:29
-  v53: bool = gt v51, v52 @11:29
-  jump block7(v53, v50)
-block7(v46: bool, v47: effect):
-  v54: unit = check t5 v46, v47 @16:3
-  return v0 after v54
-block8(v55: effect):
-  trap t6 after v55
+  v33: unit = check t3 v23, v24 @14:12
+  return v9 after v33
+block5(v34: effect):
+  trap t8 after v34
+block6(v47: effect):
+  v50: i64 = int 1 @11:21
+  v51: i64 = cast v0 @11:21
+  v52: i64 = int 0 @11:21
+  v53: bool = ne v51, v52 @11:21
+  v54: i64 = guard t6 nonzero v53, v51, v47 @11:21
+  v55: i64 = div v50, v54 @11:21
+  v56: i64 = int 0 @11:29
+  v57: bool = gt v55, v56 @11:29
+  jump block7(v57, v54)
+block7(v48: bool, v49: effect):
+  v58: unit = check t7 v48, v49 @16:3
+  return v0 after v58
+block8(v59: effect):
+  trap t8 after v59
 t0: division-by-zero @10:11 ["division by zero"]
 t1: ensures @14:12 ["`ensures (<= (/ p p) 1)` is false at this return"]
-t2: ensures @14:12 ["`ensures (or (!= p 0) (> (/ 1 p) 0))` is false at this return"]
-t3: division-by-zero @10:11 ["division by zero"]
-t4: ensures @16:3 ["`ensures (<= (/ p p) 1)` is false at this return"]
-t5: ensures @16:3 ["`ensures (or (!= p 0) (> (/ 1 p) 0))` is false at this return"]
-t6: unreachable @16:3 ["unreachable reached: control left the code the checker allows"]
+t2: division-by-zero @11:21 ["division by zero"]
+t3: ensures @14:12 ["`ensures (or (!= p 0) (> (/ 1 p) 0))` is false at this return"]
+t4: division-by-zero @10:11 ["division by zero"]
+t5: ensures @16:3 ["`ensures (<= (/ p p) 1)` is false at this return"]
+t6: division-by-zero @11:21 ["division by zero"]
+t7: ensures @16:3 ["`ensures (or (!= p 0) (> (/ 1 p) 0))` is false at this return"]
+t8: unreachable @16:3 ["unreachable reached: control left the code the checker allows"]
 }
 
 f1: fn enter f(u8, effect) -> u8 {
@@ -26801,22 +26819,22 @@ block1(v6: effect):
 block2(v7: effect):
   jump block3(v7)
 block3(v8: effect):
-  v55: i64 = int 100 @27:3
-  v56: i64 = assume within 0..=255 v55, v8 @27:3
-  v57: u8 = cast v56 @27:3
-  v58: i64 = int 200 @22:27
-  v59: i64 = cast v57 @22:18
-  v60: i64 = add v59, v58, v56 @22:18
-  v61: i64 = int 0 @22:18
-  v62: bool = ge v60, v61 @22:18
-  v63: i64 = int 255 @22:18
-  v64: bool = le v60, v63 @22:18
-  v65: bool = and v62, v64 @22:18
-  v66: i64 = guard t4 within 0..=255 v65, v60, v60, v56 @22:17
-  v67: u8 = cast v66 @22:17
-  v68: addr = slot 2 @22:17
-  v73: u64 = int 0 @22:17
-  jump block12(v73, v66)
+  v60: i64 = int 100 @27:3
+  v61: i64 = assume within 0..=255 v60, v8 @27:3
+  v62: u8 = cast v61 @27:3
+  v63: i64 = int 200 @22:27
+  v64: i64 = cast v62 @22:18
+  v65: i64 = add v64, v63, v61 @22:18
+  v66: i64 = int 0 @22:18
+  v67: bool = ge v65, v66 @22:18
+  v68: i64 = int 255 @22:18
+  v69: bool = le v65, v68 @22:18
+  v70: bool = and v67, v69 @22:18
+  v71: i64 = guard t5 within 0..=255 v70, v65, v65, v61 @22:17
+  v72: u8 = cast v71 @22:17
+  v73: addr = slot 2 @22:17
+  v78: u64 = int 0 @22:17
+  jump block12(v78, v71)
 block4(v23: u64, v24: effect):
   v28: u64 = int 2 @22:17
   v29: bool = lt v23, v28 @22:17
@@ -26838,66 +26856,78 @@ block7(v37: effect):
   v42: bool = eq v41, v40 @22:46
   branch v42, block10(v42, v37), block9(v37)
 block8(v38: bool, v39: effect):
-  v53: unit = check t3 v38, v39 @25:12
-  return v11 after v53
+  v58: unit = check t4 v38, v39 @25:12
+  return v11 after v58
 block9(v43: effect):
   v46: i64 = int 250 @22:66
   v47: i64 = cast v11 @22:57
   v48: i64 = add v47, v46, v43 @22:57
   v49: unit = enter f2 t2 v48, v43 @22:51
-  v50: i64 = assume within 0..=255 v48, v49 @22:51
-  v51: u8 = cast v50 @22:51
-  v52: bool = call f2 v51, v50 @22:51
-  jump block10(v52, v52)
+  v50: i64 = int 0 @22:51
+  v51: bool = ge v48, v50 @22:51
+  v52: i64 = int 255 @22:51
+  v53: bool = le v48, v52 @22:51
+  v54: bool = and v51, v53 @22:51
+  v55: i64 = guard t3 within 0..=255 v54, v48, v48, v49 @22:57
+  v56: u8 = cast v55 @22:57
+  v57: bool = call f2 v56, v55 @22:51
+  jump block10(v57, v57)
 block10(v44: bool, v45: effect):
   jump block8(v44, v45)
-block11(v54: effect):
-  trap t8 after v54
-block12(v69: u64, v70: effect):
-  v74: u64 = int 2 @22:17
-  v75: bool = lt v69, v74 @22:17
-  branch v75, block13(v70), block14(v70)
-block13(v71: effect):
-  v76: u64 = assume within 0..=1 v69, v71 @22:17
-  v77: addr = elem 1 v68, v76 @22:17
-  v78: unit = store v77, v67, v76 @22:17
-  v79: u64 = int 1 @22:17
-  v80: u64 = add v69, v79, v78 @22:17
-  jump block12(v80, v78)
-block14(v72: effect):
-  v81: unit = enter f0 t5 v68, v72 @22:11
-  v82: bool = call f0 v68, v81 @22:11
-  branch v82, block15(v82), block16(v82, v82)
-block15(v83: effect):
-  v86: i64 = int 0 @22:46
-  v87: i64 = cast v1 @22:46
-  v88: bool = eq v87, v86 @22:46
-  branch v88, block18(v88, v83), block17(v83)
-block16(v84: bool, v85: effect):
-  v99: unit = check t7 v84, v85 @27:3
-  return v57 after v99
-block17(v89: effect):
-  v92: i64 = int 250 @22:66
-  v93: i64 = cast v57 @22:57
-  v94: i64 = add v93, v92, v89 @22:57
-  v95: unit = enter f2 t6 v94, v89 @22:51
-  v96: i64 = assume within 0..=255 v94, v95 @22:51
-  v97: u8 = cast v96 @22:51
-  v98: bool = call f2 v97, v96 @22:51
-  jump block18(v98, v98)
-block18(v90: bool, v91: effect):
-  jump block16(v90, v91)
-block19(v100: effect):
-  trap t8 after v100
+block11(v59: effect):
+  trap t10 after v59
+block12(v74: u64, v75: effect):
+  v79: u64 = int 2 @22:17
+  v80: bool = lt v74, v79 @22:17
+  branch v80, block13(v75), block14(v75)
+block13(v76: effect):
+  v81: u64 = assume within 0..=1 v74, v76 @22:17
+  v82: addr = elem 1 v73, v81 @22:17
+  v83: unit = store v82, v72, v81 @22:17
+  v84: u64 = int 1 @22:17
+  v85: u64 = add v74, v84, v83 @22:17
+  jump block12(v85, v83)
+block14(v77: effect):
+  v86: unit = enter f0 t6 v73, v77 @22:11
+  v87: bool = call f0 v73, v86 @22:11
+  branch v87, block15(v87), block16(v87, v87)
+block15(v88: effect):
+  v91: i64 = int 0 @22:46
+  v92: i64 = cast v1 @22:46
+  v93: bool = eq v92, v91 @22:46
+  branch v93, block18(v93, v88), block17(v88)
+block16(v89: bool, v90: effect):
+  v109: unit = check t9 v89, v90 @27:3
+  return v62 after v109
+block17(v94: effect):
+  v97: i64 = int 250 @22:66
+  v98: i64 = cast v62 @22:57
+  v99: i64 = add v98, v97, v94 @22:57
+  v100: unit = enter f2 t7 v99, v94 @22:51
+  v101: i64 = int 0 @22:51
+  v102: bool = ge v99, v101 @22:51
+  v103: i64 = int 255 @22:51
+  v104: bool = le v99, v103 @22:51
+  v105: bool = and v102, v104 @22:51
+  v106: i64 = guard t8 within 0..=255 v105, v99, v99, v100 @22:57
+  v107: u8 = cast v106 @22:57
+  v108: bool = call f2 v107, v106 @22:51
+  jump block18(v108, v108)
+block18(v95: bool, v96: effect):
+  jump block16(v95, v96)
+block19(v110: effect):
+  trap t10 after v110
 t0: narrowing @22:17 ["", " does not fit in `u8`"]
 t1: stack-overflow @22:11 ["the call stack ran out"]
 t2: stack-overflow @22:51 ["the call stack ran out"]
-t3: ensures @25:12 ["`ensures (and (call takes [(+ result 200); 2]) (or (== b 0) (call small (+ result 250))))` is false at this return"]
-t4: narrowing @22:17 ["", " does not fit in `u8`"]
-t5: stack-overflow @22:11 ["the call stack ran out"]
-t6: stack-overflow @22:51 ["the call stack ran out"]
-t7: ensures @27:3 ["`ensures (and (call takes [(+ result 200); 2]) (or (== b 0) (call small (+ result 250))))` is false at this return"]
-t8: unreachable @27:3 ["unreachable reached: control left the code the checker allows"]
+t3: narrowing @22:57 ["", " does not fit in `u8`"]
+t4: ensures @25:12 ["`ensures (and (call takes [(+ result 200); 2]) (or (== b 0) (call small (+ result 250))))` is false at this return"]
+t5: narrowing @22:17 ["", " does not fit in `u8`"]
+t6: stack-overflow @22:11 ["the call stack ran out"]
+t7: stack-overflow @22:51 ["the call stack ran out"]
+t8: narrowing @22:57 ["", " does not fit in `u8`"]
+t9: ensures @27:3 ["`ensures (and (call takes [(+ result 200); 2]) (or (== b 0) (call small (+ result 250))))` is false at this return"]
+t10: unreachable @27:3 ["unreachable reached: control left the code the checker allows"]
 }
 
 f4: fn field(u8, u8, effect) -> u8 frame 90 {
@@ -26936,83 +26966,95 @@ block1(v6: effect):
 block2(v7: effect):
   jump block3(v7)
 block3(v8: effect):
-  v52: i64 = int 100 @37:3
-  v53: i64 = assume within 0..=255 v52, v8 @37:3
-  v54: u8 = cast v53 @37:3
-  v55: addr = slot 2 @32:17
-  v56: i64 = int 200 @32:31
-  v57: i64 = cast v54 @32:22
-  v58: i64 = add v57, v56, v53 @32:22
-  v59: i64 = int 0 @32:22
-  v60: bool = ge v58, v59 @32:22
-  v61: i64 = int 255 @32:22
-  v62: bool = le v58, v61 @32:22
-  v63: bool = and v60, v62 @32:22
-  v64: i64 = guard t4 within 0..=255 v63, v58, v58, v53 @32:22
-  v65: u8 = cast v64 @32:22
-  v66: u64 = int 0 @32:22
-  v67: addr = elem 1 v55, v66 @32:22
-  v68: unit = store v67, v65, v64 @32:22
-  v69: i64 = int 0 @32:39
-  v70: i64 = assume within 0..=255 v69, v68 @32:39
-  v71: u8 = cast v70 @32:39
-  v72: u64 = int 1 @32:39
-  v73: addr = elem 1 v55, v72 @32:39
-  v74: unit = store v73, v71, v70 @32:39
-  v75: unit = enter f1 t5 v55, v74 @32:11
-  v76: bool = call f1 v55, v75 @32:11
-  branch v76, block9(v76), block10(v76, v76)
+  v57: i64 = int 100 @37:3
+  v58: i64 = assume within 0..=255 v57, v8 @37:3
+  v59: u8 = cast v58 @37:3
+  v60: addr = slot 2 @32:17
+  v61: i64 = int 200 @32:31
+  v62: i64 = cast v59 @32:22
+  v63: i64 = add v62, v61, v58 @32:22
+  v64: i64 = int 0 @32:22
+  v65: bool = ge v63, v64 @32:22
+  v66: i64 = int 255 @32:22
+  v67: bool = le v63, v66 @32:22
+  v68: bool = and v65, v67 @32:22
+  v69: i64 = guard t5 within 0..=255 v68, v63, v63, v58 @32:22
+  v70: u8 = cast v69 @32:22
+  v71: u64 = int 0 @32:22
+  v72: addr = elem 1 v60, v71 @32:22
+  v73: unit = store v72, v70, v69 @32:22
+  v74: i64 = int 0 @32:39
+  v75: i64 = assume within 0..=255 v74, v73 @32:39
+  v76: u8 = cast v75 @32:39
+  v77: u64 = int 1 @32:39
+  v78: addr = elem 1 v60, v77 @32:39
+  v79: unit = store v78, v76, v75 @32:39
+  v80: unit = enter f1 t6 v60, v79 @32:11
+  v81: bool = call f1 v60, v80 @32:11
+  branch v81, block9(v81), block10(v81, v81)
 block4(v34: effect):
   v37: i64 = int 0 @32:53
   v38: i64 = cast v1 @32:53
   v39: bool = eq v38, v37 @32:53
   branch v39, block7(v39, v34), block6(v34)
 block5(v35: bool, v36: effect):
-  v50: unit = check t3 v35, v36 @35:12
-  return v11 after v50
+  v55: unit = check t4 v35, v36 @35:12
+  return v11 after v55
 block6(v40: effect):
   v43: i64 = int 250 @32:73
   v44: i64 = cast v11 @32:64
   v45: i64 = add v44, v43, v40 @32:64
   v46: unit = enter f2 t2 v45, v40 @32:58
-  v47: i64 = assume within 0..=255 v45, v46 @32:58
-  v48: u8 = cast v47 @32:58
-  v49: bool = call f2 v48, v47 @32:58
-  jump block7(v49, v49)
+  v47: i64 = int 0 @32:58
+  v48: bool = ge v45, v47 @32:58
+  v49: i64 = int 255 @32:58
+  v50: bool = le v45, v49 @32:58
+  v51: bool = and v48, v50 @32:58
+  v52: i64 = guard t3 within 0..=255 v51, v45, v45, v46 @32:64
+  v53: u8 = cast v52 @32:64
+  v54: bool = call f2 v53, v52 @32:58
+  jump block7(v54, v54)
 block7(v41: bool, v42: effect):
   jump block5(v41, v42)
-block8(v51: effect):
-  trap t8 after v51
-block9(v77: effect):
-  v80: i64 = int 0 @32:53
-  v81: i64 = cast v1 @32:53
-  v82: bool = eq v81, v80 @32:53
-  branch v82, block12(v82, v77), block11(v77)
-block10(v78: bool, v79: effect):
-  v93: unit = check t7 v78, v79 @37:3
-  return v54 after v93
-block11(v83: effect):
-  v86: i64 = int 250 @32:73
-  v87: i64 = cast v54 @32:64
-  v88: i64 = add v87, v86, v83 @32:64
-  v89: unit = enter f2 t6 v88, v83 @32:58
-  v90: i64 = assume within 0..=255 v88, v89 @32:58
-  v91: u8 = cast v90 @32:58
-  v92: bool = call f2 v91, v90 @32:58
-  jump block12(v92, v92)
-block12(v84: bool, v85: effect):
-  jump block10(v84, v85)
-block13(v94: effect):
-  trap t8 after v94
+block8(v56: effect):
+  trap t10 after v56
+block9(v82: effect):
+  v85: i64 = int 0 @32:53
+  v86: i64 = cast v1 @32:53
+  v87: bool = eq v86, v85 @32:53
+  branch v87, block12(v87, v82), block11(v82)
+block10(v83: bool, v84: effect):
+  v103: unit = check t9 v83, v84 @37:3
+  return v59 after v103
+block11(v88: effect):
+  v91: i64 = int 250 @32:73
+  v92: i64 = cast v59 @32:64
+  v93: i64 = add v92, v91, v88 @32:64
+  v94: unit = enter f2 t7 v93, v88 @32:58
+  v95: i64 = int 0 @32:58
+  v96: bool = ge v93, v95 @32:58
+  v97: i64 = int 255 @32:58
+  v98: bool = le v93, v97 @32:58
+  v99: bool = and v96, v98 @32:58
+  v100: i64 = guard t8 within 0..=255 v99, v93, v93, v94 @32:64
+  v101: u8 = cast v100 @32:64
+  v102: bool = call f2 v101, v100 @32:58
+  jump block12(v102, v102)
+block12(v89: bool, v90: effect):
+  jump block10(v89, v90)
+block13(v104: effect):
+  trap t10 after v104
 t0: narrowing @32:22 ["", " does not fit in `u8`"]
 t1: stack-overflow @32:11 ["the call stack ran out"]
 t2: stack-overflow @32:58 ["the call stack ran out"]
-t3: ensures @35:12 ["`ensures (and (call holds (new P (x (+ result 200)) (y 0))) (or (== b 0) (call small (+ result 250))))` is false at this return"]
-t4: narrowing @32:22 ["", " does not fit in `u8`"]
-t5: stack-overflow @32:11 ["the call stack ran out"]
-t6: stack-overflow @32:58 ["the call stack ran out"]
-t7: ensures @37:3 ["`ensures (and (call holds (new P (x (+ result 200)) (y 0))) (or (== b 0) (call small (+ result 250))))` is false at this return"]
-t8: unreachable @37:3 ["unreachable reached: control left the code the checker allows"]
+t3: narrowing @32:64 ["", " does not fit in `u8`"]
+t4: ensures @35:12 ["`ensures (and (call holds (new P (x (+ result 200)) (y 0))) (or (== b 0) (call small (+ result 250))))` is false at this return"]
+t5: narrowing @32:22 ["", " does not fit in `u8`"]
+t6: stack-overflow @32:11 ["the call stack ran out"]
+t7: stack-overflow @32:58 ["the call stack ran out"]
+t8: narrowing @32:64 ["", " does not fit in `u8`"]
+t9: ensures @37:3 ["`ensures (and (call holds (new P (x (+ result 200)) (y 0))) (or (== b 0) (call small (+ result 250))))` is false at this return"]
+t10: unreachable @37:3 ["unreachable reached: control left the code the checker allows"]
 }
 
 f5: fn elements(u8, u8, effect) -> u8 frame 84 {
@@ -27042,96 +27084,120 @@ block1(v6: effect):
   v26: i64 = int 201 @42:41
   v27: i64 = cast v11 @42:32
   v28: i64 = add v27, v26, v25 @42:32
-  v29: i64 = assume within 0..=255 v28, v25 @42:32
-  v30: u8 = cast v29 @42:32
-  v31: u64 = int 1 @42:32
-  v32: addr = elem 1 v12, v31 @42:32
-  v33: unit = store v32, v30, v29 @42:32
-  v34: unit = enter f0 t1 v12, v33 @42:11
-  v35: bool = call f0 v12, v34 @42:11
-  branch v35, block4(v35), block5(v35, v35)
+  v29: i64 = int 0 @42:32
+  v30: bool = ge v28, v29 @42:32
+  v31: i64 = int 255 @42:32
+  v32: bool = le v28, v31 @42:32
+  v33: bool = and v30, v32 @42:32
+  v34: i64 = guard t1 within 0..=255 v33, v28, v28, v25 @42:17
+  v35: u8 = cast v34 @42:17
+  v36: u64 = int 1 @42:17
+  v37: addr = elem 1 v12, v36 @42:17
+  v38: unit = store v37, v35, v34 @42:17
+  v39: unit = enter f0 t2 v12, v38 @42:11
+  v40: bool = call f0 v12, v39 @42:11
+  branch v40, block4(v40), block5(v40, v40)
 block2(v7: effect):
   jump block3(v7)
 block3(v8: effect):
-  v54: i64 = int 10 @47:3
-  v55: i64 = assume within 0..=255 v54, v8 @47:3
-  v56: u8 = cast v55 @47:3
-  v57: addr = slot 2 @42:17
-  v58: i64 = int 200 @42:27
-  v59: i64 = cast v56 @42:18
-  v60: i64 = add v59, v58, v55 @42:18
-  v61: i64 = int 0 @42:18
-  v62: bool = ge v60, v61 @42:18
-  v63: i64 = int 255 @42:18
-  v64: bool = le v60, v63 @42:18
-  v65: bool = and v62, v64 @42:18
-  v66: i64 = guard t4 within 0..=255 v65, v60, v60, v55 @42:17
-  v67: u8 = cast v66 @42:17
-  v68: u64 = int 0 @42:17
-  v69: addr = elem 1 v57, v68 @42:17
-  v70: unit = store v69, v67, v66 @42:17
-  v71: i64 = int 201 @42:41
-  v72: i64 = cast v56 @42:32
-  v73: i64 = add v72, v71, v70 @42:32
-  v74: i64 = assume within 0..=255 v73, v70 @42:32
-  v75: u8 = cast v74 @42:32
-  v76: u64 = int 1 @42:32
-  v77: addr = elem 1 v57, v76 @42:32
-  v78: unit = store v77, v75, v74 @42:32
-  v79: unit = enter f0 t5 v57, v78 @42:11
-  v80: bool = call f0 v57, v79 @42:11
-  branch v80, block9(v80), block10(v80, v80)
-block4(v36: effect):
-  v39: i64 = int 1 @42:57
-  v40: i64 = cast v1 @42:57
-  v41: bool = eq v40, v39 @42:57
-  branch v41, block7(v41, v36), block6(v36)
-block5(v37: bool, v38: effect):
-  v52: unit = check t3 v37, v38 @45:12
-  return v11 after v52
-block6(v42: effect):
-  v45: i64 = int 250 @42:77
-  v46: i64 = cast v11 @42:68
-  v47: i64 = add v46, v45, v42 @42:68
-  v48: unit = enter f2 t2 v47, v42 @42:62
-  v49: i64 = assume within 0..=255 v47, v48 @42:62
-  v50: u8 = cast v49 @42:62
-  v51: bool = call f2 v50, v49 @42:62
-  jump block7(v51, v51)
-block7(v43: bool, v44: effect):
-  jump block5(v43, v44)
-block8(v53: effect):
-  trap t8 after v53
-block9(v81: effect):
-  v84: i64 = int 1 @42:57
-  v85: i64 = cast v1 @42:57
-  v86: bool = eq v85, v84 @42:57
-  branch v86, block12(v86, v81), block11(v81)
-block10(v82: bool, v83: effect):
-  v97: unit = check t7 v82, v83 @47:3
-  return v56 after v97
-block11(v87: effect):
-  v90: i64 = int 250 @42:77
-  v91: i64 = cast v56 @42:68
-  v92: i64 = add v91, v90, v87 @42:68
-  v93: unit = enter f2 t6 v92, v87 @42:62
-  v94: i64 = assume within 0..=255 v92, v93 @42:62
-  v95: u8 = cast v94 @42:62
-  v96: bool = call f2 v95, v94 @42:62
-  jump block12(v96, v96)
-block12(v88: bool, v89: effect):
-  jump block10(v88, v89)
-block13(v98: effect):
-  trap t8 after v98
+  v64: i64 = int 10 @47:3
+  v65: i64 = assume within 0..=255 v64, v8 @47:3
+  v66: u8 = cast v65 @47:3
+  v67: addr = slot 2 @42:17
+  v68: i64 = int 200 @42:27
+  v69: i64 = cast v66 @42:18
+  v70: i64 = add v69, v68, v65 @42:18
+  v71: i64 = int 0 @42:18
+  v72: bool = ge v70, v71 @42:18
+  v73: i64 = int 255 @42:18
+  v74: bool = le v70, v73 @42:18
+  v75: bool = and v72, v74 @42:18
+  v76: i64 = guard t6 within 0..=255 v75, v70, v70, v65 @42:17
+  v77: u8 = cast v76 @42:17
+  v78: u64 = int 0 @42:17
+  v79: addr = elem 1 v67, v78 @42:17
+  v80: unit = store v79, v77, v76 @42:17
+  v81: i64 = int 201 @42:41
+  v82: i64 = cast v66 @42:32
+  v83: i64 = add v82, v81, v80 @42:32
+  v84: i64 = int 0 @42:32
+  v85: bool = ge v83, v84 @42:32
+  v86: i64 = int 255 @42:32
+  v87: bool = le v83, v86 @42:32
+  v88: bool = and v85, v87 @42:32
+  v89: i64 = guard t7 within 0..=255 v88, v83, v83, v80 @42:17
+  v90: u8 = cast v89 @42:17
+  v91: u64 = int 1 @42:17
+  v92: addr = elem 1 v67, v91 @42:17
+  v93: unit = store v92, v90, v89 @42:17
+  v94: unit = enter f0 t8 v67, v93 @42:11
+  v95: bool = call f0 v67, v94 @42:11
+  branch v95, block9(v95), block10(v95, v95)
+block4(v41: effect):
+  v44: i64 = int 1 @42:57
+  v45: i64 = cast v1 @42:57
+  v46: bool = eq v45, v44 @42:57
+  branch v46, block7(v46, v41), block6(v41)
+block5(v42: bool, v43: effect):
+  v62: unit = check t5 v42, v43 @45:12
+  return v11 after v62
+block6(v47: effect):
+  v50: i64 = int 250 @42:77
+  v51: i64 = cast v11 @42:68
+  v52: i64 = add v51, v50, v47 @42:68
+  v53: unit = enter f2 t3 v52, v47 @42:62
+  v54: i64 = int 0 @42:62
+  v55: bool = ge v52, v54 @42:62
+  v56: i64 = int 255 @42:62
+  v57: bool = le v52, v56 @42:62
+  v58: bool = and v55, v57 @42:62
+  v59: i64 = guard t4 within 0..=255 v58, v52, v52, v53 @42:68
+  v60: u8 = cast v59 @42:68
+  v61: bool = call f2 v60, v59 @42:62
+  jump block7(v61, v61)
+block7(v48: bool, v49: effect):
+  jump block5(v48, v49)
+block8(v63: effect):
+  trap t12 after v63
+block9(v96: effect):
+  v99: i64 = int 1 @42:57
+  v100: i64 = cast v1 @42:57
+  v101: bool = eq v100, v99 @42:57
+  branch v101, block12(v101, v96), block11(v96)
+block10(v97: bool, v98: effect):
+  v117: unit = check t11 v97, v98 @47:3
+  return v66 after v117
+block11(v102: effect):
+  v105: i64 = int 250 @42:77
+  v106: i64 = cast v66 @42:68
+  v107: i64 = add v106, v105, v102 @42:68
+  v108: unit = enter f2 t9 v107, v102 @42:62
+  v109: i64 = int 0 @42:62
+  v110: bool = ge v107, v109 @42:62
+  v111: i64 = int 255 @42:62
+  v112: bool = le v107, v111 @42:62
+  v113: bool = and v110, v112 @42:62
+  v114: i64 = guard t10 within 0..=255 v113, v107, v107, v108 @42:68
+  v115: u8 = cast v114 @42:68
+  v116: bool = call f2 v115, v114 @42:62
+  jump block12(v116, v116)
+block12(v103: bool, v104: effect):
+  jump block10(v103, v104)
+block13(v118: effect):
+  trap t12 after v118
 t0: narrowing @42:17 ["", " does not fit in `u8`"]
-t1: stack-overflow @42:11 ["the call stack ran out"]
-t2: stack-overflow @42:62 ["the call stack ran out"]
-t3: ensures @45:12 ["`ensures (and (call takes [(+ result 200) (+ result 201)]) (or (== b 1) (call small (+ result 250))))` is false at this return"]
-t4: narrowing @42:17 ["", " does not fit in `u8`"]
-t5: stack-overflow @42:11 ["the call stack ran out"]
-t6: stack-overflow @42:62 ["the call stack ran out"]
-t7: ensures @47:3 ["`ensures (and (call takes [(+ result 200) (+ result 201)]) (or (== b 1) (call small (+ result 250))))` is false at this return"]
-t8: unreachable @47:3 ["unreachable reached: control left the code the checker allows"]
+t1: narrowing @42:17 ["", " does not fit in `u8`"]
+t2: stack-overflow @42:11 ["the call stack ran out"]
+t3: stack-overflow @42:62 ["the call stack ran out"]
+t4: narrowing @42:68 ["", " does not fit in `u8`"]
+t5: ensures @45:12 ["`ensures (and (call takes [(+ result 200) (+ result 201)]) (or (== b 1) (call small (+ result 250))))` is false at this return"]
+t6: narrowing @42:17 ["", " does not fit in `u8`"]
+t7: narrowing @42:17 ["", " does not fit in `u8`"]
+t8: stack-overflow @42:11 ["the call stack ran out"]
+t9: stack-overflow @42:62 ["the call stack ran out"]
+t10: narrowing @42:68 ["", " does not fit in `u8`"]
+t11: ensures @47:3 ["`ensures (and (call takes [(+ result 200) (+ result 201)]) (or (== b 1) (call small (+ result 250))))` is false at this return"]
+t12: unreachable @47:3 ["unreachable reached: control left the code the checker allows"]
 }
 
 f6: fn divided(u8, u8, effect) -> u8 frame 83 {
@@ -27160,22 +27226,22 @@ block1(v6: effect):
 block2(v7: effect):
   jump block3(v7)
 block3(v8: effect):
-  v56: i64 = int 100 @57:3
-  v57: i64 = assume within 0..=255 v56, v8 @57:3
-  v58: u8 = cast v57 @57:3
-  v59: i64 = int 200 @52:27
-  v60: i64 = cast v58 @52:18
-  v61: i64 = add v60, v59, v57 @52:18
-  v62: i64 = int 0 @52:18
-  v63: bool = ge v61, v62 @52:18
-  v64: i64 = int 255 @52:18
-  v65: bool = le v61, v64 @52:18
-  v66: bool = and v63, v65 @52:18
-  v67: i64 = guard t3 within 0..=255 v66, v61, v61, v57 @52:17
-  v68: u8 = cast v67 @52:17
-  v69: addr = slot 2 @52:17
-  v74: u64 = int 0 @52:17
-  jump block12(v74, v67)
+  v58: i64 = int 100 @57:3
+  v59: i64 = assume within 0..=255 v58, v8 @57:3
+  v60: u8 = cast v59 @57:3
+  v61: i64 = int 200 @52:27
+  v62: i64 = cast v60 @52:18
+  v63: i64 = add v62, v61, v59 @52:18
+  v64: i64 = int 0 @52:18
+  v65: bool = ge v63, v64 @52:18
+  v66: i64 = int 255 @52:18
+  v67: bool = le v63, v66 @52:18
+  v68: bool = and v65, v67 @52:18
+  v69: i64 = guard t4 within 0..=255 v68, v63, v63, v59 @52:17
+  v70: u8 = cast v69 @52:17
+  v71: addr = slot 2 @52:17
+  v76: u64 = int 0 @52:17
+  jump block12(v76, v69)
 block4(v23: u64, v24: effect):
   v28: u64 = int 2 @52:17
   v29: bool = lt v23, v28 @52:17
@@ -27197,66 +27263,72 @@ block7(v37: effect):
   v42: bool = eq v41, v40 @52:46
   branch v42, block10(v42, v37), block9(v37)
 block8(v38: bool, v39: effect):
-  v54: unit = check t2 v38, v39 @55:12
-  return v11 after v54
+  v56: unit = check t3 v38, v39 @55:12
+  return v11 after v56
 block9(v43: effect):
   v46: i64 = int 1 @52:60
   v47: i64 = cast v1 @52:56
   v48: i64 = sub v47, v46, v43 @52:56
   v49: i64 = cast v0 @52:51
-  v50: i64 = assume nonzero v48, v43 @52:51
-  v51: i64 = div v49, v50 @52:51
-  v52: i64 = int 9 @52:65
-  v53: bool = lt v51, v52 @52:65
-  jump block10(v53, v50)
+  v50: i64 = int 0 @52:51
+  v51: bool = ne v48, v50 @52:51
+  v52: i64 = guard t2 nonzero v51, v48, v43 @52:51
+  v53: i64 = div v49, v52 @52:51
+  v54: i64 = int 9 @52:65
+  v55: bool = lt v53, v54 @52:65
+  jump block10(v55, v52)
 block10(v44: bool, v45: effect):
   jump block8(v44, v45)
-block11(v55: effect):
-  trap t6 after v55
-block12(v70: u64, v71: effect):
-  v75: u64 = int 2 @52:17
-  v76: bool = lt v70, v75 @52:17
-  branch v76, block13(v71), block14(v71)
-block13(v72: effect):
-  v77: u64 = assume within 0..=1 v70, v72 @52:17
-  v78: addr = elem 1 v69, v77 @52:17
-  v79: unit = store v78, v68, v77 @52:17
-  v80: u64 = int 1 @52:17
-  v81: u64 = add v70, v80, v79 @52:17
-  jump block12(v81, v79)
-block14(v73: effect):
-  v82: unit = enter f0 t4 v69, v73 @52:11
-  v83: bool = call f0 v69, v82 @52:11
-  branch v83, block15(v83), block16(v83, v83)
-block15(v84: effect):
-  v87: i64 = int 0 @52:46
-  v88: i64 = cast v1 @52:46
-  v89: bool = eq v88, v87 @52:46
-  branch v89, block18(v89, v84), block17(v84)
-block16(v85: bool, v86: effect):
-  v101: unit = check t5 v85, v86 @57:3
-  return v58 after v101
-block17(v90: effect):
-  v93: i64 = int 1 @52:60
-  v94: i64 = cast v1 @52:56
-  v95: i64 = sub v94, v93, v90 @52:56
-  v96: i64 = cast v0 @52:51
-  v97: i64 = assume nonzero v95, v90 @52:51
-  v98: i64 = div v96, v97 @52:51
-  v99: i64 = int 9 @52:65
-  v100: bool = lt v98, v99 @52:65
-  jump block18(v100, v97)
-block18(v91: bool, v92: effect):
-  jump block16(v91, v92)
-block19(v102: effect):
-  trap t6 after v102
+block11(v57: effect):
+  trap t8 after v57
+block12(v72: u64, v73: effect):
+  v77: u64 = int 2 @52:17
+  v78: bool = lt v72, v77 @52:17
+  branch v78, block13(v73), block14(v73)
+block13(v74: effect):
+  v79: u64 = assume within 0..=1 v72, v74 @52:17
+  v80: addr = elem 1 v71, v79 @52:17
+  v81: unit = store v80, v70, v79 @52:17
+  v82: u64 = int 1 @52:17
+  v83: u64 = add v72, v82, v81 @52:17
+  jump block12(v83, v81)
+block14(v75: effect):
+  v84: unit = enter f0 t5 v71, v75 @52:11
+  v85: bool = call f0 v71, v84 @52:11
+  branch v85, block15(v85), block16(v85, v85)
+block15(v86: effect):
+  v89: i64 = int 0 @52:46
+  v90: i64 = cast v1 @52:46
+  v91: bool = eq v90, v89 @52:46
+  branch v91, block18(v91, v86), block17(v86)
+block16(v87: bool, v88: effect):
+  v105: unit = check t7 v87, v88 @57:3
+  return v60 after v105
+block17(v92: effect):
+  v95: i64 = int 1 @52:60
+  v96: i64 = cast v1 @52:56
+  v97: i64 = sub v96, v95, v92 @52:56
+  v98: i64 = cast v0 @52:51
+  v99: i64 = int 0 @52:51
+  v100: bool = ne v97, v99 @52:51
+  v101: i64 = guard t6 nonzero v100, v97, v92 @52:51
+  v102: i64 = div v98, v101 @52:51
+  v103: i64 = int 9 @52:65
+  v104: bool = lt v102, v103 @52:65
+  jump block18(v104, v101)
+block18(v93: bool, v94: effect):
+  jump block16(v93, v94)
+block19(v106: effect):
+  trap t8 after v106
 t0: narrowing @52:17 ["", " does not fit in `u8`"]
 t1: stack-overflow @52:11 ["the call stack ran out"]
-t2: ensures @55:12 ["`ensures (and (call takes [(+ result 200); 2]) (or (== b 0) (< (/ a (- b 1)) 9)))` is false at this return"]
-t3: narrowing @52:17 ["", " does not fit in `u8`"]
-t4: stack-overflow @52:11 ["the call stack ran out"]
-t5: ensures @57:3 ["`ensures (and (call takes [(+ result 200); 2]) (or (== b 0) (< (/ a (- b 1)) 9)))` is false at this return"]
-t6: unreachable @57:3 ["unreachable reached: control left the code the checker allows"]
+t2: division-by-zero @52:51 ["division by zero"]
+t3: ensures @55:12 ["`ensures (and (call takes [(+ result 200); 2]) (or (== b 0) (< (/ a (- b 1)) 9)))` is false at this return"]
+t4: narrowing @52:17 ["", " does not fit in `u8`"]
+t5: stack-overflow @52:11 ["the call stack ran out"]
+t6: division-by-zero @52:51 ["division by zero"]
+t7: ensures @57:3 ["`ensures (and (call takes [(+ result 200); 2]) (or (== b 0) (< (/ a (- b 1)) 9)))` is false at this return"]
+t8: unreachable @57:3 ["unreachable reached: control left the code the checker allows"]
 }
 
 f7: fn enter takes(addr, effect) -> bool {
@@ -27416,6 +27488,706 @@ t1: unreachable @15:8 ["unreachable reached: control left the code the checker a
 }
 == conformance/core-calculus/patterns_on_a_scrutinee_of_no_type.mn == (exit 2)
 == conformance/core-calculus/payload_field_declared_twice.mn == (exit 2)
+== conformance/core-calculus/place_of_no_elements_narrows_nothing.mn ==
+mente-dump 3 mir
+f0: fn takes0(addr, effect) -> bool frame 73 {
+block0(v0: addr, v1: effect):
+  v2: bool = bool true @9:36
+  return v2 after v1
+block1(v3: effect):
+  trap t0 after v3
+t0: unreachable @9:36 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn passed(u8, addr, effect) -> u16 frame 93 {
+block0(v0: u8, v1: addr, v2: effect):
+  v3: i64 = int 0 @15:11
+  v4: i64 = cast v0 @15:11
+  v5: bool = eq v4, v3 @15:11
+  branch v5, block1(v2), block2(v2)
+block1(v6: effect):
+  v9: i64 = int 10 @16:12
+  v10: i64 = assume within 0..=65535 v9, v6 @16:12
+  v11: u16 = cast v10 @16:12
+  v12: addr = slot 0 @13:19
+  v17: u64 = int 0 @13:19
+  jump block4(v17, v10)
+block2(v7: effect):
+  jump block3(v7)
+block3(v8: effect):
+  v66: i64 = int 300 @18:3
+  v67: i64 = assume within 0..=65535 v66, v8 @18:3
+  v68: u16 = cast v67 @18:3
+  v69: addr = slot 0 @13:19
+  v74: u64 = int 0 @13:19
+  jump block13(v74, v67)
+block4(v13: u64, v14: effect):
+  v18: u64 = int 0 @13:19
+  v19: bool = lt v13, v18 @13:19
+  branch v19, block5(v14), block6(v14)
+block5(v15: effect):
+  v20: u64 = assume within 0..=-1 v13, v15 @13:19
+  v21: addr = elem 2 v12, v20 @13:19
+  v22: unit = store v21, v11, v20 @13:19
+  v23: u64 = int 1 @13:19
+  v24: u64 = add v13, v23, v22 @13:19
+  jump block4(v24, v22)
+block6(v16: effect):
+  v25: unit = enter f0 t0 v12, v16 @13:11
+  v26: addr = slot 0 @13:11
+  v31: u64 = int 0 @13:11
+  jump block7(v31, v25)
+block7(v27: u64, v28: effect):
+  v32: u64 = int 0 @13:11
+  v33: bool = lt v27, v32 @13:11
+  branch v33, block8(v28), block9(v28)
+block8(v29: effect):
+  v34: u64 = assume within 0..=-1 v27, v29 @13:11
+  v35: addr = elem 2 v12, v34 @13:11
+  v36: addr = elem 1 v26, v34 @13:11
+  v37: u16 = load v35, v34 @13:11
+  v38: u16 = int 255 @13:11
+  v39: bool = le v37, v38 @13:11
+  v40: u16 = guard t1 within 0..=255 v39, v37, v37, v37 @13:18
+  v41: u8 = cast v40 @13:18
+  v42: unit = store v36, v41, v40 @13:18
+  v43: u64 = int 1 @13:18
+  v44: u64 = add v27, v43, v42 @13:18
+  jump block7(v44, v42)
+block9(v30: effect):
+  v45: bool = call f0 v26, v30 @13:11
+  branch v45, block10(v45), block11(v45, v45)
+block10(v46: effect):
+  v49: i64 = int 10 @13:47
+  v50: i64 = cast v11 @13:38
+  v51: i64 = sub v50, v49, v46 @13:38
+  v52: i64 = int 0 @13:35
+  v53: bool = ge v51, v52 @13:35
+  v54: i64 = int 4 @13:35
+  v55: bool = lt v51, v54 @13:35
+  v56: bool = and v53, v55 @13:35
+  v57: i64 = guard t2 within 0..=3 v56, v51, v51, v46 @13:35
+  v58: u64 = cast v57 @13:35
+  v59: addr = elem 1 v1, v58 @13:35
+  v60: u8 = load v59, v57 @13:35
+  v61: i64 = int 0 @13:54
+  v62: i64 = cast v60 @13:54
+  v63: bool = ge v62, v61 @13:54
+  jump block11(v63, v60)
+block11(v47: bool, v48: effect):
+  v64: unit = check t3 v47, v48 @16:12
+  return v11 after v64
+block12(v65: effect):
+  trap t8 after v65
+block13(v70: u64, v71: effect):
+  v75: u64 = int 0 @13:19
+  v76: bool = lt v70, v75 @13:19
+  branch v76, block14(v71), block15(v71)
+block14(v72: effect):
+  v77: u64 = assume within 0..=-1 v70, v72 @13:19
+  v78: addr = elem 2 v69, v77 @13:19
+  v79: unit = store v78, v68, v77 @13:19
+  v80: u64 = int 1 @13:19
+  v81: u64 = add v70, v80, v79 @13:19
+  jump block13(v81, v79)
+block15(v73: effect):
+  v82: unit = enter f0 t4 v69, v73 @13:11
+  v83: addr = slot 0 @13:11
+  v88: u64 = int 0 @13:11
+  jump block16(v88, v82)
+block16(v84: u64, v85: effect):
+  v89: u64 = int 0 @13:11
+  v90: bool = lt v84, v89 @13:11
+  branch v90, block17(v85), block18(v85)
+block17(v86: effect):
+  v91: u64 = assume within 0..=-1 v84, v86 @13:11
+  v92: addr = elem 2 v69, v91 @13:11
+  v93: addr = elem 1 v83, v91 @13:11
+  v94: u16 = load v92, v91 @13:11
+  v95: u16 = int 255 @13:11
+  v96: bool = le v94, v95 @13:11
+  v97: u16 = guard t5 within 0..=255 v96, v94, v94, v94 @13:18
+  v98: u8 = cast v97 @13:18
+  v99: unit = store v93, v98, v97 @13:18
+  v100: u64 = int 1 @13:18
+  v101: u64 = add v84, v100, v99 @13:18
+  jump block16(v101, v99)
+block18(v87: effect):
+  v102: bool = call f0 v83, v87 @13:11
+  branch v102, block19(v102), block20(v102, v102)
+block19(v103: effect):
+  v106: i64 = int 10 @13:47
+  v107: i64 = cast v68 @13:38
+  v108: i64 = sub v107, v106, v103 @13:38
+  v109: i64 = int 0 @13:35
+  v110: bool = ge v108, v109 @13:35
+  v111: i64 = int 4 @13:35
+  v112: bool = lt v108, v111 @13:35
+  v113: bool = and v110, v112 @13:35
+  v114: i64 = guard t6 within 0..=3 v113, v108, v108, v103 @13:35
+  v115: u64 = cast v114 @13:35
+  v116: addr = elem 1 v1, v115 @13:35
+  v117: u8 = load v116, v114 @13:35
+  v118: i64 = int 0 @13:54
+  v119: i64 = cast v117 @13:54
+  v120: bool = ge v119, v118 @13:54
+  jump block20(v120, v117)
+block20(v104: bool, v105: effect):
+  v121: unit = check t7 v104, v105 @18:3
+  return v68 after v121
+block21(v122: effect):
+  trap t8 after v122
+t0: stack-overflow @13:11 ["the call stack ran out"]
+t1: narrowing @13:18 ["", " does not fit in `u8`"]
+t2: index-out-of-bounds @13:35 ["index ", " is outside an array of length 4"]
+t3: ensures @16:12 ["`ensures (and (call takes0 [result; 0]) (>= (index xs (- result 10)) 0))` is false at this return"]
+t4: stack-overflow @13:11 ["the call stack ran out"]
+t5: narrowing @13:18 ["", " does not fit in `u8`"]
+t6: index-out-of-bounds @13:35 ["index ", " is outside an array of length 4"]
+t7: ensures @18:3 ["`ensures (and (call takes0 [result; 0]) (>= (index xs (- result 10)) 0))` is false at this return"]
+t8: unreachable @18:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn bound(u8, addr, effect) -> u16 frame 93 {
+block0(v0: u8, v1: addr, v2: effect):
+  v3: i64 = int 0 @28:11
+  v4: i64 = cast v0 @28:11
+  v5: bool = eq v4, v3 @28:11
+  branch v5, block1(v2), block2(v2)
+block1(v6: effect):
+  v9: i64 = int 10 @29:12
+  v10: i64 = assume within 0..=65535 v9, v6 @29:12
+  v11: u16 = cast v10 @29:12
+  v12: i64 = int 1 @23:20
+  v13: i64 = cast v0 @23:20
+  v14: bool = le v13, v12 @23:20
+  branch v14, block4(v10), block5(v10)
+block2(v7: effect):
+  jump block3(v7)
+block3(v8: effect):
+  v76: i64 = int 300 @31:3
+  v77: i64 = assume within 0..=65535 v76, v8 @31:3
+  v78: u16 = cast v77 @31:3
+  v79: i64 = int 1 @23:20
+  v80: i64 = cast v0 @23:20
+  v81: bool = le v80, v79 @23:20
+  branch v81, block16(v77), block17(v77)
+block4(v15: effect):
+  v19: addr = slot 0 @24:21
+  v24: u64 = int 0 @24:21
+  jump block7(v24, v15)
+block5(v16: effect):
+  v73: bool = bool true @26:12
+  jump block6(v73, v16)
+block6(v17: bool, v18: effect):
+  v74: unit = check t3 v17, v18 @29:12
+  return v11 after v74
+block7(v20: u64, v21: effect):
+  v25: u64 = int 0 @24:21
+  v26: bool = lt v20, v25 @24:21
+  branch v26, block8(v21), block9(v21)
+block8(v22: effect):
+  v27: u64 = assume within 0..=-1 v20, v22 @24:21
+  v28: addr = elem 2 v19, v27 @24:21
+  v29: unit = store v28, v11, v27 @24:21
+  v30: u64 = int 1 @24:21
+  v31: u64 = add v20, v30, v29 @24:21
+  jump block7(v31, v29)
+block9(v23: effect):
+  v32: addr = slot 0 @24:21
+  v37: u64 = int 0 @24:21
+  jump block10(v37, v23)
+block10(v33: u64, v34: effect):
+  v38: u64 = int 0 @24:21
+  v39: bool = lt v33, v38 @24:21
+  branch v39, block11(v34), block12(v34)
+block11(v35: effect):
+  v40: u64 = assume within 0..=-1 v33, v35 @24:21
+  v41: addr = elem 2 v19, v40 @24:21
+  v42: addr = elem 1 v32, v40 @24:21
+  v43: u16 = load v41, v40 @24:21
+  v44: u16 = int 255 @24:21
+  v45: bool = le v43, v44 @24:21
+  v46: u16 = guard t0 within 0..=255 v45, v43, v43, v43 @24:20
+  v47: u8 = cast v46 @24:20
+  v48: unit = store v42, v47, v46 @24:20
+  v49: u64 = int 1 @24:20
+  v50: u64 = add v33, v49, v48 @24:20
+  jump block10(v50, v48)
+block12(v36: effect):
+  v51: addr = slot 0 @24:20
+  v52: unit = copy 0 v51, v32, v36 @24:20
+  v53: unit = enter f0 t1 v51, v52 @25:5
+  v54: bool = call f0 v51, v53 @25:5
+  branch v54, block13(v54), block14(v54, v54)
+block13(v55: effect):
+  v58: i64 = int 10 @25:31
+  v59: i64 = cast v11 @25:22
+  v60: i64 = sub v59, v58, v55 @25:22
+  v61: i64 = int 0 @25:19
+  v62: bool = ge v60, v61 @25:19
+  v63: i64 = int 4 @25:19
+  v64: bool = lt v60, v63 @25:19
+  v65: bool = and v62, v64 @25:19
+  v66: i64 = guard t2 within 0..=3 v65, v60, v60, v55 @25:19
+  v67: u64 = cast v66 @25:19
+  v68: addr = elem 1 v1, v67 @25:19
+  v69: u8 = load v68, v66 @25:19
+  v70: i64 = int 0 @25:38
+  v71: i64 = cast v69 @25:38
+  v72: bool = ge v71, v70 @25:38
+  jump block14(v72, v69)
+block14(v56: bool, v57: effect):
+  jump block6(v56, v57)
+block15(v75: effect):
+  trap t8 after v75
+block16(v82: effect):
+  v86: addr = slot 0 @24:21
+  v91: u64 = int 0 @24:21
+  jump block19(v91, v82)
+block17(v83: effect):
+  v140: bool = bool true @26:12
+  jump block18(v140, v83)
+block18(v84: bool, v85: effect):
+  v141: unit = check t7 v84, v85 @31:3
+  return v78 after v141
+block19(v87: u64, v88: effect):
+  v92: u64 = int 0 @24:21
+  v93: bool = lt v87, v92 @24:21
+  branch v93, block20(v88), block21(v88)
+block20(v89: effect):
+  v94: u64 = assume within 0..=-1 v87, v89 @24:21
+  v95: addr = elem 2 v86, v94 @24:21
+  v96: unit = store v95, v78, v94 @24:21
+  v97: u64 = int 1 @24:21
+  v98: u64 = add v87, v97, v96 @24:21
+  jump block19(v98, v96)
+block21(v90: effect):
+  v99: addr = slot 0 @24:21
+  v104: u64 = int 0 @24:21
+  jump block22(v104, v90)
+block22(v100: u64, v101: effect):
+  v105: u64 = int 0 @24:21
+  v106: bool = lt v100, v105 @24:21
+  branch v106, block23(v101), block24(v101)
+block23(v102: effect):
+  v107: u64 = assume within 0..=-1 v100, v102 @24:21
+  v108: addr = elem 2 v86, v107 @24:21
+  v109: addr = elem 1 v99, v107 @24:21
+  v110: u16 = load v108, v107 @24:21
+  v111: u16 = int 255 @24:21
+  v112: bool = le v110, v111 @24:21
+  v113: u16 = guard t4 within 0..=255 v112, v110, v110, v110 @24:20
+  v114: u8 = cast v113 @24:20
+  v115: unit = store v109, v114, v113 @24:20
+  v116: u64 = int 1 @24:20
+  v117: u64 = add v100, v116, v115 @24:20
+  jump block22(v117, v115)
+block24(v103: effect):
+  v118: addr = slot 0 @24:20
+  v119: unit = copy 0 v118, v99, v103 @24:20
+  v120: unit = enter f0 t5 v118, v119 @25:5
+  v121: bool = call f0 v118, v120 @25:5
+  branch v121, block25(v121), block26(v121, v121)
+block25(v122: effect):
+  v125: i64 = int 10 @25:31
+  v126: i64 = cast v78 @25:22
+  v127: i64 = sub v126, v125, v122 @25:22
+  v128: i64 = int 0 @25:19
+  v129: bool = ge v127, v128 @25:19
+  v130: i64 = int 4 @25:19
+  v131: bool = lt v127, v130 @25:19
+  v132: bool = and v129, v131 @25:19
+  v133: i64 = guard t6 within 0..=3 v132, v127, v127, v122 @25:19
+  v134: u64 = cast v133 @25:19
+  v135: addr = elem 1 v1, v134 @25:19
+  v136: u8 = load v135, v133 @25:19
+  v137: i64 = int 0 @25:38
+  v138: i64 = cast v136 @25:38
+  v139: bool = ge v138, v137 @25:38
+  jump block26(v139, v136)
+block26(v123: bool, v124: effect):
+  jump block18(v123, v124)
+block27(v142: effect):
+  trap t8 after v142
+t0: narrowing @24:20 ["", " does not fit in `u8`"]
+t1: stack-overflow @25:5 ["the call stack ran out"]
+t2: index-out-of-bounds @25:19 ["index ", " is outside an array of length 4"]
+t3: ensures @29:12 ["`ensures (if (<= b 1) {(val t [0]u8 [result; 0]); (and (call takes0 t) (>= (index xs (- result 10)) 0))} {true})` is false at this return"]
+t4: narrowing @24:20 ["", " does not fit in `u8`"]
+t5: stack-overflow @25:5 ["the call stack ran out"]
+t6: index-out-of-bounds @25:19 ["index ", " is outside an array of length 4"]
+t7: ensures @31:3 ["`ensures (if (<= b 1) {(val t [0]u8 [result; 0]); (and (call takes0 t) (>= (index xs (- result 10)) 0))} {true})` is false at this return"]
+t8: unreachable @31:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn repeated(u16, effect) -> bool frame 69 {
+block0(v0: u16, v1: effect):
+  v2: addr = slot 0 @34:54
+  v7: u64 = int 0 @34:54
+  jump block1(v7, v1)
+block1(v3: u64, v4: effect):
+  v8: u64 = int 0 @34:54
+  v9: bool = lt v3, v8 @34:54
+  branch v9, block2(v4), block3(v4)
+block2(v5: effect):
+  v10: u64 = assume within 0..=-1 v3, v5 @34:54
+  v11: addr = elem 2 v2, v10 @34:54
+  v12: unit = store v11, v0, v10 @34:54
+  v13: u64 = int 1 @34:54
+  v14: u64 = add v3, v13, v12 @34:54
+  jump block1(v14, v12)
+block3(v6: effect):
+  v15: unit = enter f0 t0 v2, v6 @34:46
+  v16: addr = slot 0 @34:46
+  v21: u64 = int 0 @34:46
+  jump block4(v21, v15)
+block4(v17: u64, v18: effect):
+  v22: u64 = int 0 @34:46
+  v23: bool = lt v17, v22 @34:46
+  branch v23, block5(v18), block6(v18)
+block5(v19: effect):
+  v24: u64 = assume within 0..=-1 v17, v19 @34:46
+  v25: addr = elem 2 v2, v24 @34:46
+  v26: addr = elem 1 v16, v24 @34:46
+  v27: u16 = load v25, v24 @34:46
+  v28: u16 = int 255 @34:46
+  v29: bool = le v27, v28 @34:46
+  v30: u16 = guard t1 within 0..=255 v29, v27, v27, v27 @34:53
+  v31: u8 = cast v30 @34:53
+  v32: unit = store v26, v31, v30 @34:53
+  v33: u64 = int 1 @34:53
+  v34: u64 = add v17, v33, v32 @34:53
+  jump block4(v34, v32)
+block6(v20: effect):
+  v35: bool = call f0 v16, v20 @34:46
+  return v35 after v35
+block7(v36: effect):
+  trap t2 after v36
+t0: stack-overflow @34:46 ["the call stack ran out"]
+t1: narrowing @34:53 ["", " does not fit in `u8`"]
+t2: unreachable @34:46 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn handed(addr, effect) -> bool frame 81 {
+block0(v0: addr, v1: effect):
+  v2: unit = enter f0 t0 v0, v1 @36:48
+  v3: addr = slot 0 @36:48
+  v8: u64 = int 0 @36:48
+  jump block1(v8, v2)
+block1(v4: u64, v5: effect):
+  v9: u64 = int 0 @36:48
+  v10: bool = lt v4, v9 @36:48
+  branch v10, block2(v5), block3(v5)
+block2(v6: effect):
+  v11: u64 = assume within 0..=-1 v4, v6 @36:48
+  v12: addr = elem 2 v0, v11 @36:48
+  v13: addr = elem 1 v3, v11 @36:48
+  v14: u16 = load v12, v11 @36:48
+  v15: u16 = int 255 @36:48
+  v16: bool = le v14, v15 @36:48
+  v17: u16 = guard t1 within 0..=255 v16, v14, v14, v14 @36:55
+  v18: u8 = cast v17 @36:55
+  v19: unit = store v13, v18, v17 @36:55
+  v20: u64 = int 1 @36:55
+  v21: u64 = add v4, v20, v19 @36:55
+  jump block1(v21, v19)
+block3(v7: effect):
+  v22: bool = call f0 v3, v7 @36:48
+  return v22 after v22
+block4(v23: effect):
+  trap t2 after v23
+t0: stack-overflow @36:48 ["the call stack ran out"]
+t1: narrowing @36:55 ["", " does not fit in `u8`"]
+t2: unreachable @36:48 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn rows(addr, u16, effect) frame 70 {
+block0(v0: addr, v1: u16, v2: effect):
+  v3: addr = slot 0 @38:46
+  v4: addr = slot 0 @38:48
+  v9: u64 = int 0 @38:48
+  jump block1(v9, v2)
+block1(v5: u64, v6: effect):
+  v10: u64 = int 0 @38:48
+  v11: bool = lt v5, v10 @38:48
+  branch v11, block2(v6), block3(v6)
+block2(v7: effect):
+  v12: u64 = assume within 0..=-1 v5, v7 @38:48
+  v13: addr = elem 2 v4, v12 @38:48
+  v14: unit = store v13, v1, v12 @38:48
+  v15: u64 = int 1 @38:48
+  v16: u64 = add v5, v15, v14 @38:48
+  jump block1(v16, v14)
+block3(v8: effect):
+  v17: u64 = int 0 @38:48
+  v18: addr = elem 0 v3, v17 @38:48
+  v19: unit = copy 0 v18, v4, v8 @38:48
+  v20: addr = slot 0 @38:56
+  v25: u64 = int 0 @38:56
+  jump block4(v25, v19)
+block4(v21: u64, v22: effect):
+  v26: u64 = int 0 @38:56
+  v27: bool = lt v21, v26 @38:56
+  branch v27, block5(v22), block6(v22)
+block5(v23: effect):
+  v28: u64 = assume within 0..=-1 v21, v23 @38:56
+  v29: addr = elem 2 v20, v28 @38:56
+  v30: unit = store v29, v1, v28 @38:56
+  v31: u64 = int 1 @38:56
+  v32: u64 = add v21, v31, v30 @38:56
+  jump block4(v32, v30)
+block6(v24: effect):
+  v33: u64 = int 1 @38:56
+  v34: addr = elem 0 v3, v33 @38:56
+  v35: unit = copy 0 v34, v20, v24 @38:56
+  v36: addr = slot 0 @38:56
+  v41: u64 = int 0 @38:56
+  jump block7(v41, v35)
+block7(v37: u64, v38: effect):
+  v42: u64 = int 2 @38:56
+  v43: bool = lt v37, v42 @38:56
+  branch v43, block8(v38), block9(v38)
+block8(v39: effect):
+  v44: u64 = assume within 0..=1 v37, v39 @38:56
+  v45: addr = elem 0 v3, v44 @38:56
+  v46: addr = elem 0 v36, v44 @38:56
+  v47: addr = slot 0 @38:56
+  v52: u64 = int 0 @38:56
+  jump block10(v52, v44)
+block9(v40: effect):
+  v69: unit = copy 0 v0, v36, v40 @38:46
+  return after v69
+block10(v48: u64, v49: effect):
+  v53: u64 = int 0 @38:56
+  v54: bool = lt v48, v53 @38:56
+  branch v54, block11(v49), block12(v49)
+block11(v50: effect):
+  v55: u64 = assume within 0..=-1 v48, v50 @38:56
+  v56: addr = elem 2 v45, v55 @38:56
+  v57: addr = elem 1 v47, v55 @38:56
+  v58: u16 = load v56, v55 @38:56
+  v59: u16 = int 255 @38:56
+  v60: bool = le v58, v59 @38:56
+  v61: u16 = guard t0 within 0..=255 v60, v58, v58, v58 @38:46
+  v62: u8 = cast v61 @38:46
+  v63: unit = store v57, v62, v61 @38:46
+  v64: u64 = int 1 @38:46
+  v65: u64 = add v48, v64, v63 @38:46
+  jump block10(v65, v63)
+block12(v51: effect):
+  v66: unit = copy 0 v46, v47, v51 @38:46
+  v67: u64 = int 1 @38:46
+  v68: u64 = add v37, v67, v66 @38:46
+  jump block7(v68, v66)
+block13(v70: effect):
+  trap t1 after v70
+t0: narrowing @38:46 ["", " does not fit in `u8`"]
+t1: unreachable @38:46 ["unreachable reached: control left the code the checker allows"]
+}
+
+f6: fn repeated_rows(addr, u16, effect) frame 74 {
+block0(v0: addr, v1: u16, v2: effect):
+  v3: addr = slot 4 @40:56
+  v4: u64 = int 0 @40:57
+  v5: addr = elem 2 v3, v4 @40:57
+  v6: unit = store v5, v1, v2 @40:57
+  v7: i64 = int 1 @40:60
+  v8: i64 = assume within 0..=65535 v7, v6 @40:60
+  v9: u16 = cast v8 @40:60
+  v10: u64 = int 1 @40:60
+  v11: addr = elem 2 v3, v10 @40:60
+  v12: unit = store v11, v9, v8 @40:60
+  v13: addr = slot 0 @40:60
+  v18: u64 = int 0 @40:60
+  jump block1(v18, v12)
+block1(v14: u64, v15: effect):
+  v19: u64 = int 0 @40:60
+  v20: bool = lt v14, v19 @40:60
+  branch v20, block2(v15), block3(v15)
+block2(v16: effect):
+  v21: u64 = assume within 0..=-1 v14, v16 @40:60
+  v22: addr = elem 4 v13, v21 @40:60
+  v23: unit = copy 4 v22, v3, v21 @40:60
+  v24: u64 = int 1 @40:60
+  v25: u64 = add v14, v24, v23 @40:60
+  jump block1(v25, v23)
+block3(v17: effect):
+  v26: addr = slot 0 @40:60
+  v31: u64 = int 0 @40:60
+  jump block4(v31, v17)
+block4(v27: u64, v28: effect):
+  v32: u64 = int 0 @40:60
+  v33: bool = lt v27, v32 @40:60
+  branch v33, block5(v28), block6(v28)
+block5(v29: effect):
+  v34: u64 = assume within 0..=-1 v27, v29 @40:60
+  v35: addr = elem 4 v13, v34 @40:60
+  v36: addr = elem 2 v26, v34 @40:60
+  v37: addr = slot 2 @40:60
+  v42: u64 = int 0 @40:60
+  jump block7(v42, v34)
+block6(v30: effect):
+  v59: unit = copy 0 v0, v26, v30 @40:55
+  return after v59
+block7(v38: u64, v39: effect):
+  v43: u64 = int 2 @40:60
+  v44: bool = lt v38, v43 @40:60
+  branch v44, block8(v39), block9(v39)
+block8(v40: effect):
+  v45: u64 = assume within 0..=1 v38, v40 @40:60
+  v46: addr = elem 2 v35, v45 @40:60
+  v47: addr = elem 1 v37, v45 @40:60
+  v48: u16 = load v46, v45 @40:60
+  v49: u16 = int 255 @40:60
+  v50: bool = le v48, v49 @40:60
+  v51: u16 = guard t0 within 0..=255 v50, v48, v48, v48 @40:55
+  v52: u8 = cast v51 @40:55
+  v53: unit = store v47, v52, v51 @40:55
+  v54: u64 = int 1 @40:55
+  v55: u64 = add v38, v54, v53 @40:55
+  jump block7(v55, v53)
+block9(v41: effect):
+  v56: unit = copy 2 v36, v37, v41 @40:55
+  v57: u64 = int 1 @40:55
+  v58: u64 = add v27, v57, v56 @40:55
+  jump block4(v58, v56)
+block10(v60: effect):
+  trap t1 after v60
+t0: narrowing @40:55 ["", " does not fit in `u8`"]
+t1: unreachable @40:55 ["unreachable reached: control left the code the checker allows"]
+}
+
+f7: fn enter takes0(addr, effect) -> bool {
+block0(v0: addr, v1: effect):
+  v2: unit = enter f0 t0 v0, v1 @9:8
+  v3: bool = call f0 v0, v2 @9:8
+  return v3 after v3
+t0: stack-overflow @9:8 ["the call stack ran out"]
+t1: unreachable @9:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f8: fn enter passed(u8, addr, effect) -> u16 {
+block0(v0: u8, v1: addr, v2: effect):
+  v3: unit = enter f1 t0 v0, v1, v2 @12:8
+  v4: i64 = int 0 @12:8
+  v5: i64 = int 1 @12:8
+  v6: i64 = cast v0 @12:8
+  v7: bool = ge v6, v4 @12:8
+  v8: i64 = cast v0 @12:8
+  v9: bool = le v8, v5 @12:8
+  v10: bool = and v7, v9 @12:8
+  v11: unit = check t1 v10, v0, v4, v5, v3 @12:8
+  v12: u16 = call f1 v0, v1, v11 @12:8
+  return v12 after v12
+t0: stack-overflow @12:8 ["the call stack ran out"]
+t1: refinement @12:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: unreachable @12:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f9: fn enter bound(u8, addr, effect) -> u16 {
+block0(v0: u8, v1: addr, v2: effect):
+  v3: unit = enter f2 t0 v0, v1, v2 @22:8
+  v4: i64 = int 0 @22:8
+  v5: i64 = int 1 @22:8
+  v6: i64 = cast v0 @22:8
+  v7: bool = ge v6, v4 @22:8
+  v8: i64 = cast v0 @22:8
+  v9: bool = le v8, v5 @22:8
+  v10: bool = and v7, v9 @22:8
+  v11: unit = check t1 v10, v0, v4, v5, v3 @22:8
+  v12: u16 = call f2 v0, v1, v11 @22:8
+  return v12 after v12
+t0: stack-overflow @22:8 ["the call stack ran out"]
+t1: refinement @22:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: unreachable @22:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f10: fn enter repeated(u16, effect) -> bool {
+block0(v0: u16, v1: effect):
+  v2: unit = enter f3 t0 v0, v1 @34:8
+  v3: i64 = int 300 @34:8
+  v4: i64 = int 400 @34:8
+  v5: i64 = cast v0 @34:8
+  v6: bool = ge v5, v3 @34:8
+  v7: i64 = cast v0 @34:8
+  v8: bool = le v7, v4 @34:8
+  v9: bool = and v6, v8 @34:8
+  v10: unit = check t1 v9, v0, v3, v4, v2 @34:8
+  v11: bool = call f3 v0, v10 @34:8
+  return v11 after v11
+t0: stack-overflow @34:8 ["the call stack ran out"]
+t1: refinement @34:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: unreachable @34:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f11: fn enter handed(addr, effect) -> bool {
+block0(v0: addr, v1: effect):
+  v2: unit = enter f4 t0 v0, v1 @36:8
+  v7: u64 = int 0 @36:8
+  jump block1(v7, v2)
+block1(v3: u64, v4: effect):
+  v8: u64 = int 0 @36:8
+  v9: bool = lt v3, v8 @36:8
+  branch v9, block2(v4), block3(v4)
+block2(v5: effect):
+  v10: u64 = assume within 0..=-1 v3, v5 @36:8
+  v11: addr = elem 2 v0, v10 @36:8
+  v12: u16 = load v11, v10 @36:8
+  v13: i64 = int 300 @36:8
+  v14: i64 = int 400 @36:8
+  v15: i64 = cast v12 @36:8
+  v16: bool = ge v15, v13 @36:8
+  v17: i64 = cast v12 @36:8
+  v18: bool = le v17, v14 @36:8
+  v19: bool = and v16, v18 @36:8
+  v20: unit = check t1 v19, v12, v13, v14, v12 @36:8
+  v21: u64 = int 1 @36:8
+  v22: u64 = add v3, v21, v20 @36:8
+  jump block1(v22, v20)
+block3(v6: effect):
+  v23: bool = call f4 v0, v6 @36:8
+  return v23 after v23
+t0: stack-overflow @36:8 ["the call stack ran out"]
+t1: refinement @36:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: unreachable @36:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f12: fn enter rows(addr, u16, effect) {
+block0(v0: addr, v1: u16, v2: effect):
+  v3: unit = enter f5 t0 v0, v1, v2 @38:8
+  v4: i64 = int 300 @38:8
+  v5: i64 = int 400 @38:8
+  v6: i64 = cast v1 @38:8
+  v7: bool = ge v6, v4 @38:8
+  v8: i64 = cast v1 @38:8
+  v9: bool = le v8, v5 @38:8
+  v10: bool = and v7, v9 @38:8
+  v11: unit = check t1 v10, v1, v4, v5, v3 @38:8
+  v12: unit = call f5 v0, v1, v11 @38:8
+  return after v12
+t0: stack-overflow @38:8 ["the call stack ran out"]
+t1: refinement @38:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: unreachable @38:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f13: fn enter repeated_rows(addr, u16, effect) {
+block0(v0: addr, v1: u16, v2: effect):
+  v3: unit = enter f6 t0 v0, v1, v2 @40:8
+  v4: i64 = int 300 @40:8
+  v5: i64 = int 400 @40:8
+  v6: i64 = cast v1 @40:8
+  v7: bool = ge v6, v4 @40:8
+  v8: i64 = cast v1 @40:8
+  v9: bool = le v8, v5 @40:8
+  v10: bool = and v7, v9 @40:8
+  v11: unit = check t1 v10, v1, v4, v5, v3 @40:8
+  v12: unit = call f6 v0, v1, v11 @40:8
+  return after v12
+t0: stack-overflow @40:8 ["the call stack ran out"]
+t1: refinement @40:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: unreachable @40:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/quotient_by_a_divisor_that_touches_zero.mn ==
 mente-dump 3 mir
 f0: fn unsigned(u16, u16, effect) -> u16 frame 74 {

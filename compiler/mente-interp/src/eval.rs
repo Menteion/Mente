@@ -1956,7 +1956,7 @@ impl<'m> Machine<'m> {
         match int_ty(plain) {
             Some(t) => {
                 if let Some(seen) = self.seen.as_mut() {
-                    seen(span, x, Shown::Narrowed);
+                    seen(span, x, Shown::Narrowed(t.name));
                 }
                 fit(x, t, span).map(Value::Int)
             }
