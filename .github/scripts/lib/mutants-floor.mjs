@@ -487,13 +487,16 @@ const CALLER = "caller";
 
 /// Why code of the tree judged could read its own source as it compiles, one message a finding,
 /// each naming the file, the line and the token. `tracked` is the files git tracks, each
-/// `{ path, mode }`; `read` reads a tracked file's text. The set this closes:
+/// `{ path, mode }`; `read` reads a tracked file's text. The set is NOT closed: the first review of
+/// 8297b48 reached a reader past it four ways (a metavariable or a repetition carrying a reader's
+/// name to a position this does not check, a target cargo builds from a file not named `.rs`, an
+/// environment the mutants' builds have and the baseline's does not, and a shebang line that hides
+/// code from this lexer), and its design stands revisited in pull request 239. What it refuses:
 /// - The macros of SOURCE_READERS, invoked by any path or as a raw identifier; renamed by `use`;
 ///   or named by a metavariable (`$m!`, `Location::$f`), which a macro's caller can fill with one.
 ///   `include_str!` and `include_bytes!` stay for data: one plain string literal, with no escape,
 ///   naming a file git tracks, not a symbolic link, inside the tree, that is not a Rust source by
-///   its name (`.rs`, in any case). With no `#[path]` and no `include!`, a file of another name is
-///   never a module, so a mutant never changes it.
+///   its name (`.rs`, in any case).
 /// - `Location::caller`, by any path that ends in it.
 /// - A `#[path]` attribute, alone or under `cfg_attr`, which makes a file of any name a module.
 /// - A symbolic link anywhere in the tree, which could give a Rust source another name.
@@ -501,9 +504,7 @@ const CALLER = "caller";
 /// no cargo configuration, and a pinned release (.github/scripts/build-time-code.mjs, the first
 /// step of every Mutants job), so no code of the tree runs as it compiles but rustc's own
 /// evaluation; a stable release, so no intrinsic that names a location; and the approved crates
-/// (dependency-approval), whose own macros and build scripts read nothing of the workspace. Rust
-/// builds no macro's name from pieces without a procedural macro, so a name the tokens do not
-/// hold cannot be invoked.
+/// (dependency-approval), whose own macros and build scripts read nothing of the workspace.
 export function sourceReads(tracked, read) {
   const found = [];
   const modes = new Map(tracked.map((t) => [t.path, t.mode]));
