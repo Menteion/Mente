@@ -327,6 +327,38 @@ These are why the design scored 4 rather than 5. Each problem with a key is an e
 - changing the roadmap's scope or order;
 - deciding an `open` or `proposed` entry of `docs/design-review.md`.
 
+**Reviewing a pull request** ([`review-workflow`](design-review.md#review-workflow), [`review-rounds-verify-only`](design-review.md#review-rounds-verify-only); Norman, 2026-11-29). Every rule here is held by review only, unless it names its check.
+
+- **Who reviews.**
+  - A fresh reviewer hunts: a full review by someone who did not write the change.
+  - The same reviewer verifies the fixes within about an hour. After that, a fresh verifier does it, given the earlier report's file and the change since.
+  - On a pull request at a soundness or security boundary, Fable makes one final hunting pass, and Opus verifies the fixes of its findings. Fable verifies again only a finding of medium severity or higher about soundness.
+  - A pull request of documents alone is reviewed by the manager, with CI's spec-graph and spec-brief lint as its checks. Any change to code keeps an independent reviewer.
+  - Mechanical facts, a clean rebase, an identical diff, lines only deleted, a link added, are the manager's own git commands, not a reviewer's work.
+- **When.** The first hunting review starts only after CI's "Mutants plan" check passes. Verification rounds need not wait.
+- **The workspace.** The brief names the pull request, its head, the reviewer's scratch directory and what to look at. A reviewer:
+  - reads the head with `git show <sha>:<path>` and the change with `git diff origin/main...<sha>`;
+  - writes only in its scratch directory, with a detached worktree there, removed when done;
+  - deletes no path it did not create;
+  - never changes the main checkout's working tree, index, branches or `.git`.
+- **Running things.** A reviewer:
+  - builds and runs Rust only through the capped tools of `CLAUDE.md`, at four jobs;
+  - runs nothing pathological on the laptop, such as large counts of generated programs, native runs of the whole corpus or inputs of megabytes, since heavy runs belong on GitHub's runners and a reviewer does not dispatch them;
+  - restores every planted file and says so in the report;
+  - uses no Python, never touches the held-out set, never handles a token, and never pushes, comments or approves on GitHub.
+- **Reading.** Never read a large file or log whole, such as the register, `spec/core-calculus.md` or a CI log. Find the part first, with `grep -n`, `git diff --stat`, `git show <sha> -- <path>` or a line range, and read only that.
+- **Method.**
+  - Root cause first: each finding names its root cause, and whether a fix can remove it by structure (one definition, types, exhaustiveness, generated text) or only guard it.
+  - Plant to prove: where a test is claimed to hold something, plant the fault and see the test fail. A finding with a reproduction outweighs one from reading, and the report says which is which.
+  - Name the class of each problem, not only its instance.
+  - Claim no check that was not run.
+- **Verification rounds** only verify: the findings the brief lists, and whether their fixes broke anything; they do not hunt the rest of the pull request again. A new problem noticed anyway is marked either as in the pull request, for a finding of medium severity or higher, a regression a fix caused, or one of the pull request's own class, or as a brief, for any other low, which the manager queues.
+- **The report.** The full report goes to the file the brief names, in English:
+  - every finding with its severity (high, medium, low), its file and line, a concrete failure or reproduction, its root cause and whether it can be removed at the root;
+  - what was checked and found sound;
+  - what was run and what was not.
+  The reviewer's final message is a short summary: the verdict, each finding's one-line label with its severity, and the report's path.
+
 **Reporting**
 
 - Each report says what you verified and how, and what you did not do.
