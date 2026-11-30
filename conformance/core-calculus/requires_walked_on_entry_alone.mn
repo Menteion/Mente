@@ -1,0 +1,17 @@
+// expect: pass
+module conformance
+// Only an `ensures` is walked at a return (core-calculus.md, item 8): a routed `requires` holds on
+// entry, where it is walked, so the body's assignment after it breaks nothing.
+
+pub fn large(x: u8) -> bool
+  requires x > 3
+= true
+
+@checked
+pub fn f(x: u8, mut d: u8) -> u8
+  requires d > 3
+  requires large(d)
+{
+  d = 0
+  x
+}

@@ -198,6 +198,10 @@ pub struct Octagon {
     /// Whether it is a box, past [`RELATIONAL_LIMIT`] variables.
     boxed: bool,
     empty: bool,
+    /// Whether every run this state stands for has met a check Tier 1 predicts always traps: a
+    /// mark for its refusals alone (`typed-operations-that-always-trap`), which decide nothing
+    /// past such a check, while its bounds, on which the proofs are decided, stay as they were.
+    trapped: bool,
     /// Each variable's lower and upper bounds beyond the matrix's reach, kept exactly; none
     /// until one is added, so that an octagon stays small where no 128-bit bound arises.
     far: Option<Box<[FarBounds]>>,
@@ -243,6 +247,7 @@ impl Octagon {
                 m: vec![inf; d],
                 boxed: true,
                 empty: false,
+                trapped: false,
                 far: None,
                 inf,
                 stamps: None,
@@ -258,6 +263,7 @@ impl Octagon {
             m,
             boxed: false,
             empty: false,
+            trapped: false,
             far: None,
             inf,
             stamps: None,
@@ -452,6 +458,18 @@ impl Octagon {
 
     pub fn set_empty(&mut self) {
         self.empty = true;
+    }
+
+    /// Whether every run this state stands for has met a check Tier 1 predicts always traps,
+    /// past which it refuses nothing.
+    pub fn is_trapped(&self) -> bool {
+        self.trapped
+    }
+
+    /// Marks every run this state stands for as having met a check Tier 1 predicts always traps.
+    /// Its bounds stay as they were, so that no proof depends on the prediction.
+    pub fn set_trapped(&mut self) {
+        self.trapped = true;
     }
 
     /// Adds `V_j - V_i <= c` and its coherent twin, then restores tight closure, visiting only
@@ -709,6 +727,7 @@ impl Octagon {
             m,
             boxed: self.boxed,
             empty: false,
+            trapped: self.trapped && other.trapped,
             far,
             inf: self.inf,
             stamps: self.joined_stamps(other),
@@ -725,6 +744,7 @@ impl Octagon {
             && self.inf == other.inf
             && self.boxed == other.boxed
             && self.empty == other.empty
+            && self.trapped == other.trapped
             && self.m == other.m
             && (0..self.n).all(|v| self.far_of(v) == other.far_of(v))
     }
@@ -736,6 +756,7 @@ impl Octagon {
             m,
             boxed,
             empty,
+            trapped,
             far,
             inf,
             stamps,
@@ -747,6 +768,7 @@ impl Octagon {
             m: m.clone(),
             boxed: *boxed,
             empty: *empty,
+            trapped: *trapped,
             far: far.clone(),
             inf: *inf,
             stamps: stamps.clone(),
@@ -1003,6 +1025,21 @@ mod tests {
     /// contradiction with the matrix empties the octagon, a join keeps the weaker of two, a
     /// variable forgotten loses it, and a valuation respects it. A bound within reach goes in
     /// the matrix.
+    #[test]
+    fn test_a_join_is_trapped_where_both_sides_are() {
+        let steps = &mut Steps::default();
+        let live = Octagon::new(1, steps);
+        let mut trapped = Octagon::new(1, steps);
+        trapped.set_trapped();
+        // A copy keeps the mark; a join keeps it only where both paths trapped, since a path
+        // that joins a live one is reached by a run that passed no trap.
+        assert!(trapped.copy(steps).is_trapped());
+        assert!(!trapped.join(&live, steps).is_trapped());
+        assert!(!live.join(&trapped, steps).is_trapped());
+        assert!(trapped.join(&trapped.copy(steps), steps).is_trapped());
+        assert!(!live.join(&live.copy(steps), steps).is_trapped());
+    }
+
     #[test]
     fn test_bounds_beyond_the_matrix_are_kept_exactly() {
         let max = Exact::new(false, u128::MAX);

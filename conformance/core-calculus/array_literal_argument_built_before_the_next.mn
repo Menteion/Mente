@@ -1,0 +1,29 @@
+// expect: E0508 E0508
+module conformance
+// An array literal argument is built, each element narrowed into its own one type, before the
+// next argument is evaluated (core-calculus.md, items 4 and 7), so the error names what a run
+// traps on first: the narrowing where it traps at every return that reaches the call, not the
+// index past it, and the division where the narrowing passes at one return and traps at the
+// other.
+
+pub fn g3(xs: [2]u8, y: u8) -> bool = true
+
+@checked
+pub fn indexed(b: u8[0..=1], xs: [4]u8) -> u8
+  ensures b == 0 or g3([result + 200; 2], xs[result + 4])
+{
+  if b == 0 {
+    return 10
+  }
+  100
+}
+
+@checked
+pub fn divided(b: u8[0..=1]) -> u8
+  ensures g3([result + 200; 2], 1 / (result - 10))
+{
+  if b == 0 {
+    return 10
+  }
+  100
+}

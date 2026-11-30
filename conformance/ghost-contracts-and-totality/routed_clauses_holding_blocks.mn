@@ -1,8 +1,9 @@
 // expect: pass
 module conformance
 // Clauses that hold blocks: an `if` or a `match` with a block arm. Tier 1 walks a `requires`, a
-// routed invariant and a measure where it decides them, and walks a routed `ensures` nowhere,
-// though a run evaluates it; the containment oracle makes no claim inside the latter.
+// routed invariant and a measure where it decides them, and a routed `ensures` at each return,
+// for what its operations need alone, since a run evaluates it there; the containment oracle
+// makes no claim inside the latter.
 
 @checked
 pub fn halve(x: u8) -> u8

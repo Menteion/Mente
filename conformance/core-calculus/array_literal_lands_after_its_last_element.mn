@@ -1,0 +1,64 @@
+// expect: pass
+module conformance
+// An array literal of another type than its place, or of no one type, lands only once its last
+// element is evaluated (core-calculus.md, items 4 and 10): at the return of 300 each index and
+// the division below run before `result` traps landing in a `u8`, so each check stays, and the
+// three paths trap at the index or the division. Tier 1 once narrowed the first element before
+// evaluating the second, ended the path there and erased the check after it.
+
+pub struct Q {
+  xs: [2]u8
+}
+
+pub fn holdq(q: Q) -> bool = true
+
+pub fn takes(xs: [2]u8) -> bool = true
+
+@checked
+pub fn field(b: u8[0..=1], xs: [4]u8) -> u16
+  ensures holdq(Q(xs: [result, xs[result - 10]]))
+{
+  if b == 0 {
+    return 10
+  }
+  300
+}
+
+@checked
+pub fn binding(b: u8[0..=1], xs: [4]u8) -> u16
+  ensures (if b <= 1 {
+    val t: [2]u8 = [result, xs[result - 10]]
+    takes(t)
+  } else { true })
+{
+  if b == 0 {
+    return 10
+  }
+  300
+}
+
+@checked
+pub fn other_type(b: u8[0..=1], ys: [4]u16) -> u16
+  ensures (if b <= 1 {
+    val t: [2]u8 = [result, ys[result - 10]]
+    takes(t)
+  } else { true })
+{
+  if b == 0 {
+    return 10
+  }
+  300
+}
+
+@checked
+pub fn divided(b: u8[0..=1]) -> u16
+  ensures (if b <= 1 {
+    val t: [2]u8 = [result, 1 / (result - 300)]
+    takes(t)
+  } else { true })
+{
+  if b == 0 {
+    return 10
+  }
+  300
+}

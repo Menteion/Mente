@@ -1,0 +1,15 @@
+// expect: E0508 E0508
+module conformance
+// A row of an array literal whose elements have one integer type narrows each into it as it is
+// built (core-calculus.md, item 4), whatever the rows beside it hold; where that narrowing traps
+// on every call, Tier 1 proves it does and refuses it, as any narrowing that always traps
+// (strict-defaults). `nested_rows_narrow_by_themselves.mn` runs rows that trap on some calls.
+
+// The row of `i64`s narrows 18446744073709551615 into `i64`.
+pub fn wide() -> [2][2]u128 = [[1_i64, 18446744073709551615], [0, 1_u128]]
+
+// The row of `i32`s narrows `2147483647 * p0` into `i32`, outside it for every `p0` here.
+pub fn product(p0: i32[10..=15]) -> usize {
+  val v2: [2][2]usize = [[p0, 2147483647 * p0], [16_u128 & 1_u128, p0]]
+  v2[0][1]
+}

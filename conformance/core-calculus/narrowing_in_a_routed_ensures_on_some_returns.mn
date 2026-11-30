@@ -1,0 +1,58 @@
+// expect: pass
+module conformance
+// A narrowing in a routed `ensures`, a place a run evaluates at every return, always traps only
+// where it traps at each return that reaches it (core-calculus.md, item 8;
+// typed-operations-that-always-trap). Each of these traps at one return and not at the other, so
+// each is a run-time check, not an error: a `match`'s scrutinee that fits at the other return,
+// whichever comes first, one Tier 1 proves within its type there, and a call's argument.
+
+pub fn holds(x: u8) -> bool = true
+
+@checked
+pub fn trapping_first(a: u8) -> u8
+  ensures (match result + 200 {
+    0 => true
+    _ => false
+  })
+{
+  if a > 3 {
+    return 100
+  }
+  0
+}
+
+@checked
+pub fn trapping_last(a: u8) -> u8
+  ensures (match result + 200 {
+    0 => true
+    _ => false
+  })
+{
+  if a > 3 {
+    return 0
+  }
+  100
+}
+
+@checked
+pub fn proven_within_at_the_other(a: u8) -> u8
+  ensures (match result + 200 {
+    0 => true
+    _ => false
+  })
+{
+  if a > 3 {
+    return 100
+  }
+  a
+}
+
+@checked
+pub fn passed_on(a: u8) -> u8
+  ensures holds(result + 200)
+{
+  if a > 3 {
+    return 100
+  }
+  0
+}

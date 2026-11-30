@@ -1,0 +1,11 @@
+// expect: pass
+module conformance
+// An element assignment evaluates its index, then its value, then checks the index
+// (core-calculus.md, item 10): with `d` 0 the division traps first, whatever the index; with an
+// index past the array and `d` other than 0, the index does.
+
+pub fn stored(x: u8, d: u8, i: usize) -> u8 {
+  var xs: [4]u8 = [0, 0, 0, 0]
+  xs[i] = x / d
+  xs[0]
+}

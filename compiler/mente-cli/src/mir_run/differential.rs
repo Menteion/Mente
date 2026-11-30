@@ -92,6 +92,9 @@ struct Finding {
 struct Outcome {
     calls: u64,
     traps: u64,
+    /// The calls that trap, by the trap's kind as the reference interpreter names it, each alike
+    /// on the three paths where the call shows no finding.
+    trapped: BTreeMap<String, u64>,
     /// Calls left out because they did not end within the reference interpreter's steps.
     unfinished: u64,
     proven: u64,
@@ -262,6 +265,7 @@ fn compare_module(
     };
     let mut calls_run = 0;
     let mut traps = 0;
+    let mut trapped: BTreeMap<String, u64> = BTreeMap::new();
     for (k, ((f, args), expected)) in finished.into_iter().enumerate() {
         let call = show_call(f, args);
         // A broken reference run is the interpreter's fault, or the checks', whatever MIR prints.
@@ -279,8 +283,9 @@ fn compare_module(
         let checked = run_lowered(&every, f, args.clone());
         let got = run_lowered(&lowered, f, args.clone());
         calls_run += 1;
-        if trap_at(&expected).is_some() {
+        if let Some((kind, _, _)) = trap_at(&expected) {
             traps += 1;
+            *trapped.entry(kind).or_default() += 1;
         }
         if checked != expected {
             finding(
@@ -333,6 +338,7 @@ fn compare_module(
     }
     out.calls = calls_run;
     out.traps = traps;
+    out.trapped = trapped;
     out
 }
 
@@ -442,6 +448,9 @@ struct Report {
     rejected: BTreeMap<String, u64>,
     calls: u64,
     traps: u64,
+    /// The calls that trap, by kind (`Outcome::trapped`), and the programs with a call that
+    /// does.
+    trapped: BTreeMap<String, (u64, u64)>,
     unfinished: u64,
     /// The programs with calls left out unfinished, with how many.
     unfinished_in: BTreeMap<String, u64>,
@@ -481,6 +490,11 @@ impl Report {
                 entry.0 += 1;
                 self.calls += o.calls;
                 self.traps += o.traps;
+                for (kind, n) in o.trapped {
+                    let e = self.trapped.entry(kind).or_default();
+                    e.0 += n;
+                    e.1 += 1;
+                }
                 self.unfinished += o.unfinished;
                 if o.unfinished > 0 {
                     self.unfinished_in.insert(name.clone(), o.unfinished);
@@ -543,7 +557,7 @@ impl Report {
         }
         s.push_str(&format!(
             "\n{} calls compared on the reference interpreter, MIR with every check, MIR without \
-             the checks Tier 1 proved, and native code; {} of them trap; {} more left out, \
+             the checks Tier 1 proved, and native code; {} of them trap ({}); {} more left out, \
              unfinished within the reference interpreter's steps\n{} obligations proven by Tier \
              1, {} left to run time\n{} points and {} values of expressions the reference \
              interpreter reached, held against Tier 1's states there, in {:.1} s of traced \
@@ -551,6 +565,14 @@ impl Report {
              differences",
             self.calls,
             self.traps,
+            self.trapped
+                .iter()
+                .map(|(kind, (calls, programs))| format!(
+                    "{} {} in {} programs",
+                    kind, calls, programs
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
             self.unfinished,
             self.proven,
             self.unproven,
@@ -633,12 +655,13 @@ fn check_generated(first: u64, count: u64) -> (String, Vec<String>) {
     problems.extend(generate::beyond_the_bars(&regenerated, &claims));
     let line = format!(
         "{} more programs generated and checked, not run, seeds {} ..= {}: {} pass every check; \
-         {}; the largest function holds {} expressions and statements: {}",
+         {}: {}; the largest function holds {} expressions and statements: {}",
         count,
         first,
         (first + count).saturating_sub(1),
         accepted,
         regenerated,
+        generate::claims_counted(&claims),
         largest.0,
         largest.1
     );
@@ -683,10 +706,55 @@ fn run_generated(first: u64, count: u64, plan: CallPlan, natively: bool) -> Repo
             .claims
             .extend(c.claims.into_iter().map(|a| (p.seed, a)));
     }
-    // Whatever its size, a run is held to the bars of its claims.
+    // Whatever its size, a run is held to the bars of its claims, and to the floor of each trap
+    // an operation makes at run time.
     let beyond = generate::beyond_the_bars(&report.regenerated, &report.claims);
     report.problems.extend(beyond);
     report
+        .problems
+        .extend(below_the_floors(count, &report.trapped));
+    report
+}
+
+/// The traps of an operation at run time each run of generated programs must reach, each alike on
+/// the three paths, by the reference interpreter's name of it, and the least programs with a call
+/// that makes it for every hundred programs: a division or a remainder by zero, a shift past its
+/// width and an index past its array. Programs are counted, not calls, so that the floor holds
+/// whatever calls a program is given. Tier 1 refuses each of them where it proves the operation always traps
+/// (`typed-operations-that-always-trap`), and the program generator writes again a function it
+/// refuses, so the traps a run reaches are those of operands Tier 1 cannot prove, which the
+/// generator might stop writing without any other check failing. Over seeds 0 to 15999 on
+/// runners, with pull request 222's leaf arms, of every 4000 programs 464 to 476 reached a
+/// division or a remainder by zero, 218 to 265 an index past its array and 161 to 182 a shift past
+/// its width: 1,875, 947 and 688 of 16,000, 11.7, 5.9 and 4.3 in a hundred. Each floor stands a
+/// quarter below its rate, rounded down.
+pub const TRAP_FLOORS: [(&str, u64); 3] = [
+    ("division-by-zero", 8),
+    ("shift-amount", 3),
+    ("index-out-of-bounds", 4),
+];
+
+/// How many fewer programs than its share a run of few programs may have reach each trap.
+const TRAP_ROOM: u64 = 3;
+
+/// What the traps of a run of `programs` generated programs, by kind, with the calls and then the
+/// programs that reach each, show that none may: fewer programs reaching a trap of
+/// [`TRAP_FLOORS`] than its floor, less the few any run may lack.
+fn below_the_floors(programs: u64, trapped: &BTreeMap<String, (u64, u64)>) -> Vec<String> {
+    TRAP_FLOORS
+        .iter()
+        .filter_map(|&(kind, per_hundred)| {
+            let least = (per_hundred * programs / 100).saturating_sub(TRAP_ROOM);
+            let got = trapped.get(kind).map_or(0, |&(_, reaching)| reaching);
+            (got < least).then(|| {
+                format!(
+                    "{} programs trapped on {}, below the {} of {} programs that must: the \
+                     generator writes fewer of the operations that trap at run time",
+                    got, kind, least, programs
+                )
+            })
+        })
+        .collect()
 }
 
 /// Every conformance program marked `// expect: pass`, by its path under `conformance/`.
@@ -1546,6 +1614,77 @@ mod tests {
             Some(r) => println!("{:?}:\n{}", first[0], r),
             None => println!("no difference to reduce"),
         }
+    }
+
+    /// Each floor of a run-time trap is the figure its derivation names, a quarter below the share
+    /// of programs measured on runners that reach it, rounded down, under the name the reference
+    /// interpreter gives the trap: a floor moved off its derivation, or a kind misspelled so that
+    /// no run counts it, fails here.
+    #[test]
+    fn test_each_floor_of_a_trap_is_its_derivation() {
+        use mente_interp::{Int, TrapKind};
+        let quarter_below = |programs: u64, of: u64| programs * 100 * 3 / (of * 4);
+        assert_eq!(
+            TRAP_FLOORS,
+            [
+                ("division-by-zero", quarter_below(1_875, 16_000)),
+                ("shift-amount", quarter_below(688, 16_000)),
+                ("index-out-of-bounds", quarter_below(947, 16_000)),
+            ]
+        );
+        assert_eq!(
+            TRAP_FLOORS,
+            [
+                ("division-by-zero", 8),
+                ("shift-amount", 3),
+                ("index-out-of-bounds", 4)
+            ]
+        );
+        let named = [
+            TrapKind::DivisionByZero,
+            TrapKind::ShiftAmount {
+                amount: Int::ZERO,
+                width: 8,
+            },
+            TrapKind::IndexOutOfBounds {
+                index: Int::ZERO,
+                len: 0,
+            },
+        ];
+        for ((kind, _), trap) in TRAP_FLOORS.iter().zip(&named) {
+            assert_eq!(*kind, trap.name());
+        }
+    }
+
+    /// A run of generated programs reaches each run-time trap of an operation at least at its
+    /// floor (`TRAP_FLOORS`), less the few any run may lack: one program fewer reaching a trap
+    /// is a problem that names it, however many calls trap, and a run of few programs needs no
+    /// program to reach any.
+    #[test]
+    fn test_a_run_reaches_each_trap_of_an_operation_at_its_floor() {
+        let programs = 4000;
+        let at_the_floor: BTreeMap<String, (u64, u64)> = TRAP_FLOORS
+            .iter()
+            .map(|&(kind, per_hundred)| {
+                let least = (per_hundred * programs / 100).saturating_sub(TRAP_ROOM);
+                (kind.to_string(), (least, least))
+            })
+            .collect();
+        assert_eq!(
+            below_the_floors(programs, &at_the_floor),
+            Vec::<String>::new()
+        );
+        for &(kind, _) in &TRAP_FLOORS {
+            let mut short = at_the_floor.clone();
+            if let Some((calls, reaching)) = short.get_mut(kind) {
+                *calls += 1000;
+                *reaching -= 1;
+            }
+            let found = below_the_floors(programs, &short);
+            assert_eq!(found.len(), 1, "{:?}", found);
+            assert!(found[0].contains(kind), "{}", found[0]);
+        }
+        assert_eq!(below_the_floors(10, &BTreeMap::new()), Vec::<String>::new());
     }
 
     /// A program exactly at the nesting limit, `conformance/grammar/chain_within_the_limit.mn`,

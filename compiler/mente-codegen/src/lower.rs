@@ -4202,9 +4202,11 @@ pub fn lands(p: [1]i8, b: u128[35..=45]) -> [2][1]u8 = [[b], p]
     /// where the reference interpreter trapped (seeds 124647482 and 124661469).
     #[test]
     fn test_a_nested_literal_of_one_type_narrows_into_it_first() {
+        // A row that traps on every call is refused (`E0508`), since Tier 1 builds each row by
+        // its own rule too; these trap on some.
         let src = "module m
-pub fn f() -> [2][2]u128 = [[1_i64, 18446744073709551615], [0, 1_u128]]
-pub fn g(p0: i32[10..=15]) -> usize {
+pub fn f(k: i64[0..=3]) -> [2][2]u128 = [[1_i64, 9223372036854775806 + k], [0, 1_u128]]
+pub fn g(p0: i32[0..=15]) -> usize {
   val v2: [2][2]usize = [[p0, 2147483647 * p0], [16_u128 & 1_u128, p0]]
   v2[0][1]
 }
@@ -4212,15 +4214,15 @@ pub fn rows() -> [2][2]i64 = [[-1_i8, 5], [70000_u32, 1]]
 pub fn exact() -> [2][1]u64 = [[1], [12960978670946228878]]
 ";
         let lowered = lower(&mente_sema::check_program(src).unwrap()).unwrap();
-        // The row of `i64`s narrows its literal into `i64`, which traps.
+        // The row of `i64`s narrows `9223372036854775806 + k` into `i64`, which may trap.
         assert_eq!(checks(&lowered, "f"), ["narrowing"]);
         // The row of `i32`s narrows `2147483647 * p0` into `i32`, beside the narrowing of the
         // whole into `usize`, where it lands.
         assert_eq!(checks(&lowered, "g"), ["narrowing", "narrowing"]);
         // Rows of one type each narrow each element into it, `i8` and `u32`, as the reference
-        // interpreter does: Tier 1 records no obligation for a nested row's narrowing yet, so
-        // each is a check, and none is left where the literal lands, in `i64`, which holds them.
-        assert_eq!(checks(&lowered, "rows"), ["narrowing"; 4]);
+        // interpreter does; Tier 1 proves each fits, so none is a check, and none is left where
+        // the literal lands, in `i64`, which holds them.
+        assert_eq!(checks(&lowered, "rows"), Vec::<String>::new());
         // A row of literals alone keeps its integers exact, as before.
         assert_eq!(checks(&lowered, "exact"), Vec::<String>::new());
     }

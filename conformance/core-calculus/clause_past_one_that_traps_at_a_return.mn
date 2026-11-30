@@ -1,0 +1,17 @@
+// expect: pass
+module conformance
+// A run evaluates a function's routed `ensures` clauses in order at each return, so a clause past
+// one that traps there is not reached there (core-calculus.md, item 8;
+// typed-operations-that-always-trap): at the early return `p / p` traps, and `1 / p` runs where
+// `p` is not 0 alone, so neither is an error.
+
+@checked
+pub fn f(p: u8) -> u8
+  ensures p / p <= 1
+  ensures p != 0 or 1 / p > 0
+{
+  guard p != 0 else {
+    return 0
+  }
+  p
+}

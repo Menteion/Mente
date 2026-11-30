@@ -1,0 +1,58 @@
+// expect: pass
+module conformance
+// A narrowing that traps ends its path whatever the value it narrows, an array, an array
+// literal's element or a struct literal's field as a scalar (core-calculus.md, item 8;
+// typed-operations-that-always-trap): in each `ensures` below, the narrowing traps at the return
+// where `b` is 1, so the operation after it, which the return where `b` is 0 passes by, is
+// reached by no run, and no error.
+
+pub struct P {
+  x: u8
+  y: u8
+}
+
+pub fn takes(xs: [2]u8) -> bool = true
+
+pub fn holds(q: P) -> bool = true
+
+pub fn small(x: u8) -> bool = true
+
+@checked
+pub fn repeated(a: u8, b: u8[0..=1]) -> u8
+  ensures takes([result + 200; 2]) and (b == 0 or small(result + 250))
+{
+  if b == 0 {
+    return 10
+  }
+  100
+}
+
+@checked
+pub fn field(a: u8, b: u8[0..=1]) -> u8
+  ensures holds(P(x: result + 200, y: 0)) and (b == 0 or small(result + 250))
+{
+  if b == 0 {
+    return 10
+  }
+  100
+}
+
+@checked
+pub fn elements(a: u8, b: u8[0..=1]) -> u8
+  ensures takes([result + 200, result + 201]) and (b == 1 or small(result + 250))
+{
+  if b == 0 {
+    return 100
+  }
+  10
+}
+
+@checked
+pub fn divided(a: u8, b: u8[0..=1]) -> u8
+  ensures takes([result + 200; 2]) and (b == 0 or a / (b - 1) < 9)
+{
+  if b == 0 {
+    return 10
+  }
+  100
+}
