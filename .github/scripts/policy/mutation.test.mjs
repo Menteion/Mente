@@ -3,10 +3,11 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
-import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES } from "../lib/mutants-floor.mjs";
+import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros } from "../lib/mutants-floor.mjs";
 import { ROOT, read, strings, tracked, workspace } from "./repo.mjs";
 import { steps, workflows } from "./workflows.mjs";
 
@@ -618,7 +619,7 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
 check("the Mutants floor refuses code that reads its own source as it compiles, by its token, file and line", () => {
   // This repository holds none.
   const own = [...tracked()].map((f) => ({ path: f, mode: fs.lstatSync(path.join(ROOT, f)).isSymbolicLink() ? "120000" : "100644" }));
-  assert.deepEqual(sourceReads(own, read), []);
+  assert.deepEqual(sourceReads(own, read, allowedMacros(read(ALLOWED_MACROS))), []);
   // A file under test, beside the files git tracks around it.
   const FILE = "compiler/x/src/lib.rs";
   const trackedAround = [
@@ -649,7 +650,9 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
     assert.ok(at.includes(`${c.file}:${c.fake}: include_str!`) && at.every((p) => p.startsWith(`${c.file}:${c.fake}: `)), `${id}: ${found.join("; ")}`);
   }
   for (const [id, c] of Object.entries(fixtures.cases).filter(([, x]) => !x.fake && x.source !== undefined)) {
-    assert.deepEqual(sourceReads([{ path: c.file, mode: "100644" }], () => c.source), [], id);
+    // A real case reads nothing; its own macros, which no pin allows here, are all it is refused for.
+    const found = sourceReads([{ path: c.file, mode: "100644" }], () => c.source);
+    assert.ok(found.every((p) => p.split(": ")[1] === "macro_rules!"), `${id}: ${JSON.stringify(found)}`);
   }
   const ran = JSON.parse(read(".github/scripts/fixtures/cargo-mutants-27.1.0/crate.json"));
   const crate = Object.keys(ran.files).map((f) => ({ path: f, mode: "100644" }));
@@ -703,31 +706,31 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
     ["core::column!()", "column!"],
     ["stringify!(a + b)", "stringify!"],
     ["macro_rules! m { ($p:expr) => { include_str!($p) } }", "include_str!"],
-    ["macro_rules! m { ($f:ident) => { $f!() } }", "$ before !"],
-    ["macro_rules! m { ($f:ident) => { core::panic::Location::$f() } }", "$ after ::"],
+    ["macro_rules! m { ($f:ident) => { $f!() } }", "macro_rules!"],
+    ["macro_rules! m { ($f:ident) => { core::panic::Location::$f() } }", "macro_rules!"],
     // The first review of 8297b48: a caller's tokens carried by a repetition before `!`, into a
-    // use group, or as a whole attribute, each of which reached a reader past the names.
-    ['macro_rules! call { ($($t:tt)*) => { $($t)*!("g.rs") } }', "$ before !"],
-    ["macro_rules! at { ($($t:tt)*) => { $($t)* ! () } }", "$ before !"],
-    ["macro_rules! at { ($($t:tt),*) => { $($t),*!() } }", "$ before !"],
-    ["macro_rules! r { ($n:ident) => { use core::{$n as rd}; } }", "$ in use"],
-    ["macro_rules! r { ($($n:tt)*) => { use core::$($n)*; } }", "$ in use"],
-    ["macro_rules! m { ($a:meta) => { #[$a] mod hidden; } }", "$ in an attribute"],
-    ["macro_rules! m { ($a:tt) => { #[cfg_attr(all(), $a = \"x.txt\")] mod hidden; } }", "$ in an attribute"],
-    ["macro_rules! m { ($($f:tt)*) => { core::panic::Location::$($f)*() } }", "$ after ::"],
-    // The Fable pass over 5d26a39: a macro of the tree that joins its caller's tokens to its own
-    // separator, to another fragment, or to its next repetition, so that the reader's name stands next
-    // to no guarded position in the source. The name in the definition or the invocation is refused.
-    ["macro_rules! bang { ($($t:tt)*) => { $($t)!* } } const L: u32 = bang!(line ());", "line in a macro"],
-    ["macro_rules! p { ($($s:ident)*) => { $($s)::* } } const L: u32 = p!(core panic Location caller)().line();", "caller in a macro"],
-    ["macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } } const L: u32 = join!(line, !());", "line in a macro"],
-    ['macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } } const B: &[u8] = join!(include_bytes, !("g.rs"));', "include_bytes in a macro"],
-    ["macro_rules! tail { ($c:tt $a:ident) => { $c $a () } } const L: u32 = tail!((core::panic::Location::) caller).line();", "caller in a macro"],
-    ["macro_rules! lead { ($c:tt $a:ident) => { $a $c } } lead!((core::include_bytes as rd;) use);", "use in a macro"],
-    ["macro_rules! sep { ($($t:tt),*) => { $($t)* } } const L: u32 = sep!(line, !, ());", "line in a macro"],
-    ['macro_rules! jt { ($($t:tt)*) => { $($t)* } } jt!(#, [path = "hidden.txt"] pub mod hidden;);', "path in a macro"],
-    ["macro_rules! m { () => { use $crate::x; } }", "use in a macro"],
-    ["macro_rules! m { () => { core::column!() } }", "column in a macro"],
+    // use group, or as a whole attribute: each macro's definition is refused, as no pin allows it.
+    ['macro_rules! call { ($($t:tt)*) => { $($t)*!("g.rs") } }', "macro_rules!"],
+    ["macro_rules! at { ($($t:tt)*) => { $($t)* ! () } }", "macro_rules!"],
+    ["macro_rules! at { ($($t:tt),*) => { $($t),*!() } }", "macro_rules!"],
+    ["macro_rules! r { ($n:ident) => { use core::{$n as rd}; } }", "macro_rules!"],
+    ["macro_rules! r { ($($n:tt)*) => { use core::$($n)*; } }", "macro_rules!"],
+    ["macro_rules! m { ($a:meta) => { #[$a] mod hidden; } }", "macro_rules!"],
+    ["macro_rules! m { ($a:tt) => { #[cfg_attr(all(), $a = \"x.txt\")] mod hidden; } }", "macro_rules!"],
+    ["macro_rules! m { ($($f:tt)*) => { core::panic::Location::$($f)*() } }", "macro_rules!"],
+    // The Fable pass over 5d26a39: a macro that joins its caller's tokens to its own separator, to
+    // another fragment, or to its next repetition, so that the reader's name stands next to no
+    // guarded position in the source. Its definition is refused, as no pin allows it.
+    ["macro_rules! bang { ($($t:tt)*) => { $($t)!* } } const L: u32 = bang!(line ());", "macro_rules!"],
+    ["macro_rules! p { ($($s:ident)*) => { $($s)::* } } const L: u32 = p!(core panic Location caller)().line();", "macro_rules!"],
+    ["macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } } const L: u32 = join!(line, !());", "macro_rules!"],
+    ['macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } } const B: &[u8] = join!(include_bytes, !("g.rs"));', "macro_rules!"],
+    ["macro_rules! tail { ($c:tt $a:ident) => { $c $a () } } const L: u32 = tail!((core::panic::Location::) caller).line();", "macro_rules!"],
+    ["macro_rules! lead { ($c:tt $a:ident) => { $a $c } } lead!((core::include_bytes as rd;) use);", "macro_rules!"],
+    ["macro_rules! sep { ($($t:tt),*) => { $($t)* } } const L: u32 = sep!(line, !, ());", "macro_rules!"],
+    ['macro_rules! jt { ($($t:tt)*) => { $($t)* } } jt!(#, [path = "hidden.txt"] pub mod hidden;);', "macro_rules!"],
+    ["macro_rules! m { () => { use $crate::x; } }", "macro_rules!"],
+    ["macro_rules! m { () => { core::column!() } }", "macro_rules!"],
     ["use core::column as c;", "use of column"],
     ["use std::{include_str as read_it, fs};", "use of include_str"],
     ["pub use core::prelude::v1::file as here;", "use of file"],
@@ -746,9 +749,56 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
   // A symbolic link anywhere, a Rust source of any case, and a Rust source named on another line.
   assert.deepEqual(sourceReads([{ path: "docs/link.md", mode: "120000" }], () => ""), ["docs/link.md: a symbolic link, which could give a Rust source a name the floor's reading of its sources does not take for one"]);
   assert.deepEqual(sourceReads([{ path: "compiler/x/src/LIB.RS", mode: "100644" }], () => "fn f() {}\n\n  line!()\n").map((p) => p.split(": ").slice(0, 2).join(": ")), ["compiler/x/src/LIB.RS:3: line!"]);
-  // A macro the tree defines in one file and invokes in another: its invocation is held to the rule.
-  const two = { "compiler/x/src/lib.rs": "macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } }\n", "compiler/x/src/g.rs": "fn g() -> u32 {\n    join!(line, !())\n}\n" };
-  assert.deepEqual(sourceReads(Object.keys(two).map((p) => ({ path: p, mode: "100644" })), (f) => two[f]).map((p) => p.split(": ").slice(0, 2).join(": ")), ["compiler/x/src/g.rs:2: line in a macro"]);
+  // Every macro definition is refused but those ALLOWED_MACROS pins, by file, name and the digest of
+  // the definition's text (round eight: a rule over the tokens of a macro's expansion is a denylist,
+  // which each round found a way past).
+  const ONE = "fn f() {}\nmacro_rules! m { ($e:expr) => { $e + 1 } }\nconst N: u8 = m!(1);\n";
+  const ONE_TEXT = "macro_rules! m { ($e:expr) => { $e + 1 } }";
+  const digest = crypto.createHash("sha256").update(ONE_TEXT).digest("hex");
+  const only = (source, allowed = []) => sourceReads([{ path: FILE, mode: "100644" }], () => source, allowed);
+  assert.deepEqual(only(ONE), [`${FILE}:2: macro_rules!: the macro m, which ${ALLOWED_MACROS} does not pin with its text's digest ${digest}: a macro can join its caller's tokens into a reader of the source, so each is the code owner's to allow`]);
+  const pin = [{ file: FILE, name: "m", digest }];
+  assert.deepEqual(only(ONE, pin), [], "a pinned definition is refused");
+  // One character of a pinned definition changed, the same definition in another file or under
+  // another name, and a pin that names no definition.
+  assert.equal(only(ONE.replace("+ 1", "+ 2"), pin).length, 1, "a pinned definition changed by one character passes");
+  assert.equal(sourceReads([{ path: "compiler/x/src/other.rs", mode: "100644" }], () => ONE, pin).length, 2, "a pin of another file allows this one, or names nothing in vain");
+  assert.equal(only(ONE.replace("macro_rules! m", "macro_rules! n"), pin).length, 2, "a pin of another name allows this one, or names nothing in vain");
+  assert.deepEqual(only("fn f() {}\n", pin), [`${ALLOWED_MACROS}: ${FILE} m, which pins no macro the tree defines`]);
+  // A definition inside a definition, whatever pins the outer one, and one whose name its text does
+  // not write; and decl_macro, by any form.
+  const NESTED = "macro_rules! def { ($n:ident) => { macro_rules! $n { ($a:ident) => { $a } } } }";
+  const nestedPin = [{ file: FILE, name: "def", digest: crypto.createHash("sha256").update(NESTED).digest("hex") }];
+  assert.deepEqual(only(`${NESTED}\n`, nestedPin), [`${FILE}:1: macro_rules!: a macro defined inside a macro's definition, which no pin of the outer one holds to what it expands to`]);
+  assert.deepEqual(only("macro_rules! outer { () => { macro_rules! inner { () => { 1 } } } }\n", [{ file: FILE, name: "outer", digest: crypto.createHash("sha256").update("macro_rules! outer { () => { macro_rules! inner { () => { 1 } } } }").digest("hex") }]).map((p) => p.split(": ").slice(0, 3).join(": ")), [`${FILE}:1: macro_rules!: a macro defined inside a macro's definition, which no pin of the outer one holds to what it expands to`]);
+  assert.deepEqual(only("macro_rules! $n { () => { 1 } }\n").map((p) => p.split(": ").slice(0, 3).join(": ")), [`${FILE}:1: macro_rules!: a macro whose name its definition does not write, which no pin can name`]);
+  for (const decl of ["macro m($e:expr) { $e }", "pub macro m { ($e:expr) => { $e } }", "pub(crate) macro m() { 1 }"]) assert.deepEqual(only(`${decl}\n`).map((p) => p.split(": ").slice(0, 2).join(": ")), [`${FILE}:1: macro`], decl);
+  assert.deepEqual(only("let r#macro = 1;\nfn macro_like() {}\n"), []);
+  // The verification of c319eb6's three shapes past the name rule, each refused by its definition:
+  // a caller's `$` and specifier, a macro renamed by `use`, and a macro that defines its caller's.
+  for (const [shape, line] of [
+    ["macro_rules! j { ($d:tt $a:ident, $($c:tt)*) => { $a $($c)* } }\nconst L: u32 = j!($ line, !());", 1],
+    ["macro_rules! k { ($d:tt $x:ident : $n:ident, $($c:tt)*) => { $n $($c)* } }\nconst L: u32 = k!($ x : line, !());", 1],
+    ["macro_rules! join2 { ($a:ident, $($c:tt)*) => { $a $($c)* } }\nuse join2 as jj;\nconst L: u32 = jj!(line, !());", 1],
+    ["macro_rules! def { ($n:ident) => { macro_rules! $n { ($a:ident, $b:tt $c:tt) => { $a $b $c } } } }\ndef!(j3);\nconst L: u32 = j3!(line, !());", 1],
+  ]) {
+    const found = only(`${shape}\n`);
+    assert.ok(found.length > 0 && found.some((p) => p.startsWith(`${FILE}:${line}: macro_rules!: `)), `${shape}: ${JSON.stringify(found)}`);
+  }
+  // Definitions that read nothing pass once pinned.
+  for (const text of [
+    "macro_rules! m { ($e:expr) => { $e + 1 } }",
+    "macro_rules! m { ($($e:expr),*) => { [$($e),*] } }",
+    "macro_rules! m { () => { #[allow(unused)] fn f() -> u8 { $crate::n!() } } }",
+    "macro_rules! m { ($line:expr, $p:path, $use:ident) => { $line } }",
+    "macro_rules! m [ ($e:expr) => { $e } ];",
+  ]) {
+    const allowed = [{ file: FILE, name: "m", digest: crypto.createHash("sha256").update(text.replace(/;$/, "")).digest("hex") }];
+    assert.deepEqual(only(`${text}\nconst N: u8 = m!(1);\n`, allowed), [], text);
+  }
+  // The allowlist reads as its lines, each a file, a name and a digest.
+  assert.deepEqual(allowedMacros(`# c\n\n${FILE} m ${digest}\n`), pin);
+  for (const bad of [`${FILE} m`, `${FILE} m ${digest.toUpperCase()}`, `${FILE} 1m ${digest}`, `${FILE}  m ${digest}`]) assert.throws(() => allowedMacros(`${bad}\n`), /not "<file> <macro> <sha256>"/, bad);
   // A shebang line, which rustc strips unread (the same review: `#!/x /*` hid the line after it
   // from the lexer), and a frontmatter, which a later rustc may strip: each refused at its start.
   const atStart = (text) => scan(text).map((p) => p.split(": ").slice(0, 2).join(": "));
@@ -766,11 +816,6 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
   // comments and literals that hold the tokens, characters and lifetimes, `use<>`, `$crate`, and a
   // metavariable where it names no macro, import or attribute.
   const fine = [
-    "macro_rules! m { ($e:expr) => { $e + 1 } }",
-    "macro_rules! m { ($($e:expr),*) => { [$($e),*] } }",
-    "macro_rules! m { () => { #[allow(unused)] fn f() -> u8 { $crate::n!() } } }",
-    "macro_rules! m { ($line:expr, $p:path, $use:ident) => { $line } }",
-    "macro_rules! m { ($e:expr) => { $e } } const N: u8 = m!(1 + 2);",
     'const CARD: &str = include_str!("card.md");',
     'const CARD: &str = include_str!("../../../docs/card.md");',
     'const RUN: &[u8] = include_bytes!("../run.sh",);',
@@ -783,7 +828,6 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
     'let s = "include_str!(\\"lib.rs\\") file!()";\nlet r = r#"line!() "column!()" "#;',
     "let q = '\"'; let e = '\\''; let b = b'\"'; let s = \"ok\";",
     "fn f<'a>(x: &'a str) -> &'a str { 'outer: loop { break 'outer x; } }",
-    "macro_rules! m { () => { $crate::n!() } }",
     '#[serde(rename = "path")]\nstruct S { path: u8 }',
     "let path = 1;",
   ];

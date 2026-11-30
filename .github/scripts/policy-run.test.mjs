@@ -1409,6 +1409,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     // build of the tree without a mutant leaves under target/debug, which the evidence reads.
     put("compiler/a/src/lib.rs", "pub fn f() -> bool {\n    true\n}\n");
     put("Cargo.toml", '[workspace]\nmembers = ["compiler/a"]\n');
+    put(".config/allowed-macros.txt", "# none\n");
     const git = (...args) => {
       const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: 30000, input: args.includes("--stdin") ? "lib.rs" : undefined });
       assert.equal(r.status, 0, r.stderr);
@@ -1478,6 +1479,15 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     put("compiler/a/src/lib.rs", 'const _: () = assert!(include_str!("lib.rs").len() > 0);\npub fn f() -> bool {\n    true\n}\n');
     git("add", "-A");
     refused("a source that reads itself", /compiler\/a\/src\/lib\.rs:1: include_str!: "lib\.rs", a Rust source/);
+    put("compiler/a/src/lib.rs", "macro_rules! m { ($e:expr) => { $e } }\npub fn f() -> bool {\n    m!(true)\n}\n");
+    git("add", "-A");
+    refused("a macro no pin allows", /compiler\/a\/src\/lib\.rs:1: macro_rules!: the macro m, which \.config\/allowed-macros\.txt does not pin/);
+    // Pinned in the tree's allowlist, by the digest the refusal named, the macro passes.
+    put(".config/allowed-macros.txt", `compiler/a/src/lib.rs m ${crypto.createHash("sha256").update("macro_rules! m { ($e:expr) => { $e } }").digest("hex")}\n`);
+    git("add", "-A");
+    const pinned = run(mutate.run, {});
+    assert.equal(pinned.status, 0, `a run over a pinned macro fails: ${pinned.out}`);
+    put(".config/allowed-macros.txt", "# none\n");
     put("compiler/a/src/lib.rs", "pub fn f() -> bool {\n    true\n}\n");
     git("add", "-A");
     git("update-index", "--add", "--cacheinfo", `120000,${git("hash-object", "-w", "--stdin")},compiler/a/src/link.md`);
