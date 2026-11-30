@@ -6320,8 +6320,12 @@ impl<'a> Fx<'a> {
         self.settle(st, check, found, |fx| {
             fx.narrowing_wording((t, None), span, &shown)
         });
-        // Checked whatever the narrowing shows, as `narrow` checks a refinement.
-        if !settled && !within(st, value, t) {
+        // Decided on the value alone, never on what the narrowing shows, as `narrow` checks a
+        // refinement. Where no value of it lies in the type, the refinement, the type's own, is
+        // the narrowing's, whose run-time check `fits` records unproven, and no check of lowering
+        // reads it: it is not recorded there, as the encoding has no site for it.
+        let outside = outside(st, value, t);
+        if !settled && !outside && !within(st, value, t) {
             // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one.
             let control = kind.is_choice();
             let was = std::mem::replace(&mut self.unfollowed, control);
@@ -6339,7 +6343,7 @@ impl<'a> Fx<'a> {
         // reach, a 128-bit type's, is compared exactly. Where no value of it lies in the type,
         // the narrowing always traps and the state keeps its bounds (`refusal::mark`), which the
         // type's would empty.
-        if outside(st, value, t) {
+        if outside {
             return;
         }
         let r = type_refine(t);
