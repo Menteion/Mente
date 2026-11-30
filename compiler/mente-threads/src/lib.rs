@@ -18,13 +18,22 @@
 //! process's standard output or error ([`Pipe`], which no other type can implement), so the
 //! only work they do is waiting for its bytes.
 //!
+//! It is also the one place a child process's standard input is set, piped or closed:
+//! [`output_with_input`] runs a child with its input and takes a child that ends before it reads
+//! that input, as a program refusing its arguments does, for the child's answer; [`Fed`] holds a
+//! worker that reads its input in a loop, written only through [`Fed::send`], which tells that
+//! end apart the same way; and [`output_within`] runs a child with its input closed, waited for or
+//! stopped at a limit. A raw write of a child's input races the child's end, and so passes or fails
+//! by timing (`docs/escapes/child-input-race.md`).
+//!
 //! Clippy's `disallowed-methods` (clippy.toml) bans `std::thread::available_parallelism`,
 //! `std::thread::spawn` and the `spawn` methods of `std::thread::Builder` and `std::thread::Scope`,
 //! and the workspace forbids that lint (Cargo.toml), so that no `allow`, `expect` or lint group can
 //! lower it in any other crate; this crate alone denies it, and names each use with `#[expect]`.
 //! clippy.toml also bans `std::env::set_var`, `std::env::remove_var` and
 //! `std::process::Command::env_clear`, which could hide from a test, or from an `mn` it starts,
-//! the variables the group check reads.
+//! the variables the group check reads, and `std::process::Command::stdin` and `std::io::pipe`,
+//! which would give a child's input outside this crate.
 //!
 //! The check runs in every build of `mn`, not only in tests: under any nextest run, its own or
 //! another project's, `mn fuzz --jobs 2` or `mn test --mutate` over several programs panics with
@@ -32,11 +41,14 @@
 //! nextest it never fires. It counts threads, not processes: a test that starts several child
 //! processes before waiting for any runs work at once without it, which no test does today.
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{ChildStderr, ChildStdout};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::{
+    Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio,
+};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The test group of `.config/nextest.toml` whose tests run alone, given every core.
 pub const GROUP: &str = "all-cores";
@@ -225,17 +237,186 @@ pub fn alone<T: Send>(
 
 /// Reads `pipe` to its end on a thread of its own, beside the caller, so that a child process
 /// printing more than a pipe holds is not stopped in its write while the caller waits for it.
-/// Joining the handle gives the bytes read; a read that fails ends them there.
+/// Joining the handle gives the bytes read, or the error of a read that failed.
 #[expect(
     clippy::disallowed_methods,
     reason = "the one place that starts a reader of a pipe"
 )]
-pub fn read_to_end_beside(mut pipe: impl Pipe) -> JoinHandle<Vec<u8>> {
+pub fn read_to_end_beside(mut pipe: impl Pipe) -> JoinHandle<io::Result<Vec<u8>>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        pipe.read_to_end(&mut bytes).ok();
-        bytes
+        pipe.read_to_end(&mut bytes).map(|_| bytes)
     })
+}
+
+/// The bytes a reader of [`read_to_end_beside`] gives, none where there was no pipe to read; a
+/// reader that panicked panics here.
+fn joined(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8>> {
+    match reader {
+        Some(r) => r
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Runs `command` with `input` on its standard input, and gives its status, output and error,
+/// read beside the write, so that a child that writes much before it reads all its input cannot
+/// stall it. A child may end before it reads its input, as a program refusing its arguments does,
+/// which closes the pipe: the write then breaks the pipe, and that is the child's answer, which
+/// its status and output give, never an error. Any other failure to write, which kills the child,
+/// or to read its output or error, is an error, given once the child has ended.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place a child's input is piped"
+)]
+pub fn output_with_input(command: &mut Command, input: &[u8]) -> io::Result<Output> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().map(read_to_end_beside);
+    let stderr = child.stderr.take().map(read_to_end_beside);
+    // The input is written, then closed when `stdin` drops, before the child is waited for.
+    let written = match child.stdin.take() {
+        Some(mut stdin) => delivered(stdin.write_all(input)).map(|_| ()),
+        None => Ok(()),
+    };
+    // A child whose input failed is not waited for: `ended` stops it.
+    let status = written.and_then(|()| child.wait());
+    ended(child);
+    let (stdout, stderr) = (joined(stdout), joined(stderr));
+    Ok(Output {
+        status: status?,
+        stdout: stdout?,
+        stderr: stderr?,
+    })
+}
+
+/// What a write of a child's input comes to: `true` where the child took it; `false` where the
+/// pipe broke, the child having closed its input before it read it, which is its answer or its
+/// end and so no error; and the error of every other failure.
+fn delivered(written: io::Result<()>) -> io::Result<bool> {
+    match written {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// `child`'s status if it exits within `limit`, and `None` if it has not by then: a millisecond
+/// at a time, at most `limit` of them; sleeping can only make the wait longer.
+fn within(child: &mut Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+    for _ in 0..limit.as_millis() {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(None)
+}
+
+/// Gives up `child` once its wait is over, however it went. A child not seen to exit is stopped
+/// and waited for first: one past its limit, or whose input or wait failed. The child's own state
+/// decides, not the way its wait went, so that no reader of its output waits on a child left
+/// running. A child that exited keeps its status, which std holds from its wait.
+fn ended(mut child: Child) {
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        child.kill().ok();
+        child.wait().ok();
+    }
+}
+
+/// A child fed its input in a loop, a worker, as `mn fuzz`'s is. Its input is written only
+/// through [`Fed::send`], which tells a child that has closed its input from a failure, and no
+/// handle to it is given out; its output and error are given once, at [`Fed::spawn`], for the
+/// caller to read beside it.
+pub struct Fed {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Fed {
+    /// Starts `command` with its input, output and error piped, and gives the child with its
+    /// output and error.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place a child's input is piped"
+    )]
+    pub fn spawn(command: &mut Command) -> io::Result<(Fed, ChildStdout, ChildStderr)> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            child.kill().ok();
+            child.wait().ok();
+            return Err(io::Error::other("the child has no pipes"));
+        };
+        Ok((Fed { child, stdin }, stdout, stderr))
+    }
+
+    /// Writes `bytes` to the child's input and flushes it: `true` where the child took them,
+    /// `false` where it had closed its input, its end, and an error for any other failure.
+    pub fn send(&mut self, bytes: &[u8]) -> io::Result<bool> {
+        delivered(
+            self.stdin
+                .write_all(bytes)
+                .and_then(|()| self.stdin.flush()),
+        )
+    }
+
+    /// Closes the child's input and waits for it to end, as a worker ends at the end of its input.
+    pub fn finish(self) -> io::Result<ExitStatus> {
+        let Fed { mut child, stdin } = self;
+        drop(stdin);
+        child.wait()
+    }
+
+    /// Stops the child, and gives how it ended.
+    pub fn stop(self) -> io::Result<ExitStatus> {
+        let Fed { mut child, stdin } = self;
+        drop(stdin);
+        child.kill().ok();
+        child.wait()
+    }
+}
+
+/// Runs `command` with its input closed and its output and error read beside it, so that a child
+/// printing more than a pipe holds is not stopped in its write while this waits, and gives its
+/// status, output and error; with a `limit`, a child that runs longer is stopped and gives
+/// `None`. A failed read of its output or error is an error whichever way it is waited for, as for
+/// a child given its input ([`output_with_input`]).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place a child's input is set, here closed"
+)]
+pub fn output_within(command: &mut Command, limit: Option<Duration>) -> io::Result<Option<Output>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().map(read_to_end_beside);
+    let stderr = child.stderr.take().map(read_to_end_beside);
+    let waited = match limit {
+        None => child.wait().map(Some),
+        Some(limit) => within(&mut child, limit),
+    };
+    ended(child);
+    let (stdout, stderr) = (joined(stdout), joined(stderr));
+    let Some(status) = waited? else {
+        return Ok(None);
+    };
+    Ok(Some(Output {
+        status,
+        stdout: stdout?,
+        stderr: stderr?,
+    }))
 }
 
 /// Reads `pipe` line by line on a thread of its own, beside the caller, sending each line as it
@@ -307,6 +488,148 @@ fn may_use_every_core(under_nextest: bool, group: Option<&str>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write the child took is told from a broken pipe, the child's answer or end, and both
+    /// from every other failure to write its input: one no child can be made to give, so it is
+    /// held here.
+    #[test]
+    fn test_only_a_broken_pipe_is_taken_for_the_childs_answer() {
+        assert_eq!(delivered(Ok(())).map_err(|e| e.kind()), Ok(true));
+        assert_eq!(
+            delivered(Err(io::Error::from(io::ErrorKind::BrokenPipe))).map_err(|e| e.kind()),
+            Ok(false)
+        );
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::Other,
+            io::ErrorKind::WriteZero,
+        ] {
+            assert_eq!(
+                delivered(Err(io::Error::from(kind))).map_err(|e| e.kind()),
+                Err(kind)
+            );
+        }
+    }
+
+    /// A child that reads its input to its end and prints it: `cat`, or `findstr` on Windows.
+    fn echo() -> Command {
+        if cfg!(windows) {
+            let mut c = Command::new("findstr");
+            c.arg("^");
+            c
+        } else {
+            Command::new("cat")
+        }
+    }
+
+    /// A fed child takes what is sent while it reads, and ends at the end of its input; one that
+    /// has ended without reading is told by its closed input, however much is sent, never as a
+    /// failure. A worker that fails gives its own status at its end.
+    #[test]
+    fn test_a_fed_child_takes_its_input_or_has_closed_it() {
+        let (mut fed, stdout, _stderr) = Fed::spawn(&mut echo()).unwrap();
+        let out = read_to_end_beside(stdout);
+        assert!(fed.send(b"fed\n").unwrap());
+        assert!(fed.finish().unwrap().success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.join().unwrap().unwrap()).trim(),
+            "fed"
+        );
+        let exe = std::env::current_exe().unwrap();
+        let (mut fed, stdout, _stderr) = Fed::spawn(Command::new(&exe).arg("--list")).unwrap();
+        let listed = read_to_end_beside(stdout);
+        assert!(!fed.send(&vec![b'x'; 2 << 20]).unwrap());
+        fed.stop().unwrap();
+        assert!(!listed.join().unwrap().unwrap().is_empty());
+        // A worker that fails gives its own status when it ends, not a success.
+        let (fed, _stdout, _stderr) =
+            Fed::spawn(Command::new(&exe).arg("--no-such-option")).unwrap();
+        assert!(!fed.finish().unwrap().success());
+    }
+
+    /// A child that runs half a minute, printing as it goes on Windows.
+    fn long() -> Command {
+        if cfg!(windows) {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        }
+    }
+
+    /// A child given up before it was seen to exit, as one whose wait failed is, is stopped, so
+    /// that the reader of its output ends at once rather than when the child would.
+    #[test]
+    fn test_a_child_given_up_without_exiting_is_stopped() {
+        let mut child = long().stdout(Stdio::piped()).spawn().unwrap();
+        let stdout = child.stdout.take().map(read_to_end_beside);
+        let started = std::time::Instant::now();
+        ended(child);
+        joined(stdout).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A child run with its input closed gives its status and output, waited for or within a
+    /// limit; one that runs past its limit is stopped and gives none.
+    #[test]
+    fn test_a_child_is_waited_for_or_stopped_at_its_limit() {
+        let exe = std::env::current_exe().unwrap();
+        let name = "test_a_child_is_waited_for_or_stopped_at_its_limit";
+        for limit in [None, Some(Duration::from_secs(60))] {
+            let out = output_within(Command::new(&exe).arg("--list"), limit)
+                .unwrap()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", limit);
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains(name),
+                "{:?}",
+                limit
+            );
+        }
+        // With its input closed, the echo ends at once, printing nothing.
+        let out = output_within(&mut echo(), None).unwrap().unwrap();
+        assert!(out.stdout.is_empty(), "{:?}", out);
+        let started = std::time::Instant::now();
+        assert!(output_within(&mut long(), Some(Duration::from_millis(200)))
+            .unwrap()
+            .is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A child that ends before it reads its input gives its answer however much input is fed
+    /// it: two MiB, more than any platform's pipe holds (a 64 KiB-page Linux kernel's holds one),
+    /// so the write must outlast the child, and the broken pipe is the child's answer
+    /// (`docs/escapes/child-input-race.md`). A child that does not start is the caller's error.
+    #[test]
+    fn test_a_child_that_ends_before_reading_its_input_gives_its_answer() {
+        let exe = std::env::current_exe().unwrap();
+        // The test binary's `--list` prints its tests and ends, reading nothing of its input.
+        let out =
+            output_with_input(Command::new(&exe).arg("--list"), &vec![b'x'; 2 << 20]).unwrap();
+        assert!(out.status.success(), "{:?}", out.status);
+        let listed = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            listed.contains("test_a_child_that_ends_before_reading_its_input_gives_its_answer"),
+            "{}",
+            listed
+        );
+        assert!(output_with_input(
+            &mut Command::new(exe.with_file_name("no-such-program")),
+            b"x"
+        )
+        .is_err());
+    }
 
     #[test]
     fn test_only_a_test_of_the_group_may_use_every_core_under_nextest() {
@@ -434,7 +757,7 @@ mod tests {
         let name = "test_the_readers_give_what_the_pipe_held";
         let mut listed = child("--list");
         let bytes = read_to_end_beside(listed.stdout.take().unwrap());
-        let bytes = String::from_utf8(bytes.join().unwrap()).unwrap();
+        let bytes = String::from_utf8(bytes.join().unwrap().unwrap()).unwrap();
         listed.wait().unwrap();
         assert!(bytes.contains(name), "{}", bytes);
         let mut listed = child("--list");

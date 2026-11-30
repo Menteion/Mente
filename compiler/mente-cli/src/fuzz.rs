@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Once};
 use std::time::{Duration, Instant};
@@ -1741,8 +1741,7 @@ pub struct Worker {
 }
 
 struct Live {
-    child: Child,
-    stdin: ChildStdin,
+    fed: mente_threads::Fed,
     lines: mpsc::Receiver<String>,
     stderr: Arc<Mutex<String>>,
     stderr_reader: Option<std::thread::JoinHandle<()>>,
@@ -1766,18 +1765,10 @@ impl Worker {
 
     fn start(&mut self) -> Result<&mut Live, String> {
         if self.live.is_none() {
-            let mut child = Command::new(&self.exe)
-                .args(&self.args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("cannot start the worker {}: {}", self.exe.display(), e))?;
-            let (Some(stdin), Some(stdout), Some(stderr)) =
-                (child.stdin.take(), child.stdout.take(), child.stderr.take())
-            else {
-                return Err("the worker has no pipes".into());
-            };
+            let (fed, stdout, stderr) = mente_threads::Fed::spawn(
+                Command::new(&self.exe).args(&self.args),
+            )
+            .map_err(|e| format!("cannot start the worker {}: {}", self.exe.display(), e))?;
             let lines = mente_threads::lines_beside(stdout);
             // A worker keeps its panics quiet, and the fuzzer clears this before each case, so it
             // holds little more than a crash's last words.
@@ -1785,8 +1776,7 @@ impl Worker {
             let stderr_reader = mente_threads::append_beside(stderr, Arc::clone(&tail));
             self.restarts += 1;
             self.live = Some(Live {
-                child,
-                stdin,
+                fed,
                 lines,
                 stderr: tail,
                 stderr_reader: Some(stderr_reader),
@@ -1801,10 +1791,9 @@ impl Worker {
         let Some(mut live) = self.live.take() else {
             return (String::new(), String::new());
         };
-        let _ = live.child.kill();
         let status = live
-            .child
-            .wait()
+            .fed
+            .stop()
             .map(|s| s.to_string())
             .unwrap_or_else(|e| e.to_string());
         if let Some(reader) = live.stderr_reader.take() {
@@ -1838,12 +1827,12 @@ impl Executor for Worker {
                 case.edit,
                 u8::from(case.thorough)
             );
+            // A worker that has closed its input died after its last answer, as one that cannot
+            // be written to has.
             let wrote = live
-                .stdin
-                .write_all(header.as_bytes())
-                .and_then(|()| live.stdin.write_all(case.text.as_bytes()))
-                .and_then(|()| live.stdin.flush());
-            if wrote.is_ok() {
+                .fed
+                .send(&[header.as_bytes(), case.text.as_bytes()].concat());
+            if matches!(wrote, Ok(true)) {
                 sent = true;
                 break;
             }
