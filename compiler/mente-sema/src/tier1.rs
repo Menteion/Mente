@@ -748,11 +748,14 @@ mod refusal {
     /// reads nothing of it, and `settle` returns nothing. So no prediction reaches what a site
     /// proves: the proofs past a check are decided on the state's bounds, which no prediction
     /// changes, and every obligation is recorded whatever the prediction (Norman, 2026-11-30).
+    /// It derives no comparison and no `Debug`, so that a site cannot read it by comparing it
+    /// with `Verdict::PASSES` either: the plant replaces the verdict inside `settle`, which a site
+    /// that read its own would never see.
     #[must_use]
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy)]
     pub(super) struct Verdict(Outcome);
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy)]
     enum Outcome {
         Unreached,
         Passes,
@@ -12352,6 +12355,11 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
             // obligation the other return proves (the verification of 4918b1e, G).
             "@checked\npub fn f(b: u8[0..=1]) -> u16\n  ensures (if b <= 1 {\n    val t: u8[0..=20] = result\n    t >= 0\n  } else { true })\n{\n  if b == 0 {\n    return 10\n  }\n  30\n}",
             "pub struct P {\n  x: u8[0..=20]\n}\npub fn holdp(p: P) -> bool = true\n@checked\npub fn f(b: u8[0..=1]) -> u16\n  ensures (if b <= 1 { holdp(P(x: result)) } else { true })\n{\n  if b == 0 {\n    return 10\n  }\n  30\n}",
+            // A refinement and a check past an integer argument's narrowing, the argument path of
+            // a call, which no program above follows with anything a plant could erase (the
+            // verification of 4bb847e, J).
+            "pub fn takes(x: u8[0..=20]) -> bool = true\n@checked\npub fn f(b: u8[0..=1]) -> u16\n  ensures (if b <= 1 { takes(result) } else { true })\n{\n  if b == 0 {\n    return 10\n  }\n  30\n}",
+            "pub fn g(x: u8) -> u8 = x\npub fn f(p: u16, i: usize, xs: [4]u8) -> u8 = g(p) + xs[i]",
         ];
         // Where a report refuses with `E0508`.
         let refused = |r: &Report| -> Vec<(usize, usize)> {
