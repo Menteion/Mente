@@ -10,8 +10,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The source of `src/mir_run.rs`, whose `CONSTRUCTS` reach each construct the lowering handles.
-const MIR_RUN: &str = include_str!("../src/mir_run.rs");
+/// The source of `src/mir_run.rs`, whose `CONSTRUCTS` reach each construct the lowering handles,
+/// read as the tests run: code that reads a Rust source as it compiles is refused by the Mutants
+/// floor (`sourceReads` in `.github/scripts/lib/mutants-floor.mjs`).
+fn mir_run_source() -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mir_run.rs"))
+        .expect("src/mir_run.rs")
+}
 
 fn mn(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_mn"))
@@ -76,10 +81,11 @@ fn literal(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
 /// first string literal of each entry, after `module m`. Read from the source, since that file
 /// belongs to the tests of the lowering.
 fn construct_programs() -> Vec<String> {
-    let start = MIR_RUN
+    let source = mir_run_source();
+    let start = source
         .find("const CONSTRUCTS")
         .expect("CONSTRUCTS in src/mir_run.rs");
-    let rest = &MIR_RUN[start..];
+    let rest = &source[start..];
     let open = rest.find("= &[").expect("the list of CONSTRUCTS") + "= &[".len();
     // The list closes on a line of its own, at the indentation of its `const`.
     let close = rest

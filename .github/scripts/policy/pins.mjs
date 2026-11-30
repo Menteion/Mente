@@ -36,7 +36,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "97cd476f4185e30fbfffa9dfc6277436ad8776172007475c36bdaa73d468462b"],
+  [".github/scripts/policy/modules.json", "1099e9ffc69a166d6635c51321cb528d0a4585f00877767befef8c187360ddc8"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -62,7 +62,7 @@ export const PINNED_FILES = new Map([
   // The policy's collector, its run tests and the fixtures they run instead of a text handed to bash
   // (policy-runtime-judge): run by the Documentation job, pinned like every script it runs.
   [".github/scripts/policy-collect.mjs", "8594d53e73f3b014fff01ee9cc1014fa5575a9b3ee9b102fae33c03754b0f6af"],
-  [".github/scripts/policy-run.test.mjs", "0e12e92f47af98c5bea51930569b7fd9dbb78455bb66fff14733ae3b861cdd16"],
+  [".github/scripts/policy-run.test.mjs", "8fc45703e8b0cface6b17b005cb5a177299f35336c4cc8cfd196809a332ef18e"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -72,9 +72,9 @@ export const PINNED_FILES = new Map([
   // Mutants floor, the watch, the actions' pins and the YAML reader the policy reads every
   // workflow with.
   [".github/scripts/build-time-code.mjs", "874280f8818d786a0c6f0bca3a60ced4ae397c0f13169a1244303d4a436487ec"],
-  [".github/scripts/lib/build-time-code.mjs", "99b866cb2014b1a97c770819e4707fa06ef203da6bb7e2efc7c6cc3b65517b6a"],
-  [".github/scripts/mutants-floor.mjs", "4f1dfe8d84f6356750a2dbeb1af44b99a892f31a837be031f1df70a7783e01f7"],
-  [".github/scripts/lib/mutants-floor.mjs", "a72471818940af8684ce20935ebf5b8bae4c59e4c324e602ce93cfd7e6b42628"],
+  [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
+  [".github/scripts/mutants-floor.mjs", "7717e6eaa05a067ba3ba5f3f39e267826cf237021f73bcd9f0f71f5123a2041a"],
+  [".github/scripts/lib/mutants-floor.mjs", "7c5f128854d870772713359c559639fa30c4e9cddba74646d4284d7d0f2a36fa"],
   [".github/scripts/watch.mjs", "55168acde1c9d16a823db62389483640e24e745dfd39ad6e984cf88c3200a7d3"],
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
   [".github/scripts/action-pins.mjs", "83f1208532ba0bc01bc19a0546fd49b93520d464c22a3dc3a41f65cfce4db458"],
@@ -116,10 +116,10 @@ export const PINNED_FILES = new Map([
 export const PINNED_JOBS = new Map([
   ["ci.yml#rust", "3105565a83bb93bb4fbee08ec79b936931500637dc51afce73ddb51cc5dec303"],
   ["mutants.yml#plan", "a13a733683622b5149435a55f9f7b5f334383df878d1006b0a4093ee06a5b3bc"],
-  ["mutants.yml#shard", "17c2d55473d78fad9ca5fa76de14a74417f0ce17b1ca7c534a57f69aba63c885"],
+  ["mutants.yml#shard", "7b4acc14a621abbb15194109d0e9594e5f2417b79c053306cc8d9bfa3416d868"],
   ["mutants.yml#aggregate", "579f212be0eb40ba5b554285629ca1d61b5cc8f78d8e5aa56db6f8e26fa73ac4"],
   ["mutants-full.yml#build", "2c983a54519f8d1007516cc85819127a66bba1008c017d70a6fbf9bb5a4d437a"],
-  ["mutants-full.yml#full", "e1d21246b9c6b8e0bb849381d7f7a56fe717718ec3a0245f2fb13fb707aac996"],
+  ["mutants-full.yml#full", "d077e9115ded81b8c9a528e287804d51a035f2949d81009ed177a78b2f2226f5"],
   ["ci.yml#execution-paths", "ffb9b1d7eb4ab57c72f6cb75d3ab6c181f52c749b3a9e6e078ab1475405099cb"],
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "9795712883409606684a0f16d9234792a40a76376018d594dc5596673dcae5ed"],

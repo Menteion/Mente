@@ -1,14 +1,14 @@
 {
   "how": "cargo +1.97.1 mutants --test-tool=cargo -j1 --no-shuffle --baseline=skip --timeout 120 --exclude-re has_marker --cargo-arg=--message-format=json, cargo-mutants 27.1.0 on Windows; the CI runs take nextest's --cargo-message-format=json, which forwards the same cargo JSON. The local user's paths are replaced, nothing else.",
   "expect": {
-    "accepted": [
-      "src/lib.rs:5:5: replace f -> Foo with Default::default()"
-    ],
-    "refused": [
+    "evidence": [
       "src/g.rs:8:5: replace g -> u8 with 0",
       "src/g.rs:8:5: replace g -> u8 with 1",
       "src/g.rs:8:7: replace + with - in g",
       "src/g.rs:8:7: replace + with * in g"
+    ],
+    "scan": [
+      "src/g.rs:5: include_str!"
     ]
   },
   "files": {
