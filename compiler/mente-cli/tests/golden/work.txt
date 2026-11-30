@@ -6,10 +6,10 @@ core-calculus/arguments_narrowed_once_all_are_evaluated.mn 13293 7 66 0
 core-calculus/array_beyond_4_gib.mn 0 0 - -
 core-calculus/array_length_assigned.mn 0 0 - -
 core-calculus/array_length_passed_as_mut.mn 992 0 - -
-core-calculus/array_literal_argument_built_before_the_next.mn 17014 14 - -
+core-calculus/array_literal_argument_built_before_the_next.mn 18058 14 - -
 core-calculus/array_literal_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_beyond_128_bits_beside_no_value.mn 0 0 - -
-core-calculus/array_literal_lands_after_its_last_element.mn 26053 35 530 25
+core-calculus/array_literal_lands_after_its_last_element.mn 26921 36 530 25
 core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 29 915 0
 core-calculus/array_literal_of_array_literals.mn 2686 15 225 0
 core-calculus/array_literal_of_array_literals_beyond_128_bits.mn 0 0 - -
@@ -46,7 +46,7 @@ core-calculus/break_outside_a_loop.mn 0 0 - -
 core-calculus/call_in_a_routed_ensures_proven.mn 13984 12 90 8
 core-calculus/call_in_a_routed_ensures_unproven.mn 16371 10 - -
 core-calculus/call_without_body.mn 0 0 - -
-core-calculus/clause_past_one_that_traps_at_a_return.mn 6311 4 64 4
+core-calculus/clause_past_one_that_traps_at_a_return.mn 8048 4 64 4
 core-calculus/clauses_that_change_state.mn 1406 2 - -
 core-calculus/comparison_literal_outside_the_type_it_takes.mn 0 0 - -
 core-calculus/comparison_literal_takes_the_other_operands_type.mn 58737 42 716 44
@@ -60,7 +60,7 @@ core-calculus/condition_that_passes_mut_after_and.mn 3406 4 - -
 core-calculus/condition_that_passes_mut_in_a_comparison.mn 3406 4 - -
 core-calculus/contracts_used_modularly.mn 111725 11 90 14
 core-calculus/division_below_every_divisor.mn 9414 7 62 0
-core-calculus/element_assignment_checks_its_index_after_its_value.mn 12104 18 - -
+core-calculus/element_assignment_checks_its_index_after_its_value.mn 13259 18 - -
 core-calculus/element_assignment_order.mn 6057 7 73 4
 core-calculus/else_if_condition_that_passes_mut.mn 2697 3 - -
 core-calculus/ensures_not_proven_at_a_return.mn 4316 3 - -
@@ -157,7 +157,7 @@ core-calculus/mut_argument_of_val.mn 992 0 - -
 core-calculus/mut_fields_of_one_binding.mn 2941 3 - -
 core-calculus/mut_parameter_bounded_by_another.mn 12065 7 47 9
 core-calculus/named_arguments_to_a_function.mn 2315 0 - -
-core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 18045 12 231 16
+core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 24042 12 231 16
 core-calculus/narrowing_refused_at_returns_on_either_side.mn 11782 6 - -
 core-calculus/narrowing_that_always_traps.mn 1892 1 - -
 core-calculus/narrowing_that_may_trap.mn 1922 1 17 3
@@ -167,11 +167,11 @@ core-calculus/one_type_needed_over_integers_no_type_holds.mn 634 0 - -
 core-calculus/operand_read_before_a_later_operand_changes_it.mn 16662 8 - -
 core-calculus/operand_that_leaves.mn 18957 11 107 19
 core-calculus/operands_beyond_128_bits.mn 0 0 - -
-core-calculus/operation_in_a_routed_ensures.mn 6778 4 - -
-core-calculus/operation_in_a_routed_ensures_on_some_returns.mn 35055 17 204 20
-core-calculus/operation_past_a_narrowing_that_traps_at_one_return.mn 45973 22 518 16
-core-calculus/operation_refused_past_a_narrowing_that_traps_at_one_return.mn 6890 5 - -
-core-calculus/operation_that_always_traps.mn 20105 9 - -
+core-calculus/operation_in_a_routed_ensures.mn 11292 4 - -
+core-calculus/operation_in_a_routed_ensures_on_some_returns.mn 41380 17 204 20
+core-calculus/operation_past_a_narrowing_that_traps_at_one_return.mn 47132 22 518 16
+core-calculus/operation_refused_past_a_narrowing_that_traps_at_one_return.mn 8049 5 - -
+core-calculus/operation_that_always_traps.mn 25239 9 - -
 core-calculus/or_operand_that_passes_mut_inside_an_and.mn 6812 8 - -
 core-calculus/pattern_binding_assigned.mn 0 0 - -
 core-calculus/pattern_binding_named_like_an_enum.mn 0 0 - -
@@ -198,7 +198,7 @@ core-calculus/refinement_at_the_u128_limit_literal_outside.mn 3167 1 - -
 core-calculus/refinement_at_the_u128_limit_not_proven.mn 4085 0 - -
 core-calculus/refinement_not_proven.mn 2936 0 - -
 core-calculus/refinement_over_a_var.mn 0 0 - -
-core-calculus/refinement_past_a_division_a_return_lets_through.mn 15821 4 - -
+core-calculus/refinement_past_a_division_a_return_lets_through.mn 17526 4 - -
 core-calculus/refinement_proven_by_a_guard.mn 9233 9 59 9
 core-calculus/remainder_and_division_facts.mn 10204 6 36 0
 core-calculus/requires_not_proven_at_a_call.mn 6887 4 - -
