@@ -15,8 +15,9 @@
 //   no cargo configuration file is in the tree, above it or in CARGO_HOME: rustup installs what the
 //   first names, and cargo starts what the second names, before any manifest is read. This runs
 //   first in both forms, and alone in the first.
-// - A package cargo takes from a path is a member the root manifest lists, and has no build script
-//   and no procedural macro, but for those BUILD_TIME_CODE names.
+// - A package cargo takes from a path is a member the root manifest lists, has no build script
+//   and no procedural macro, but for those BUILD_TIME_CODE names, and builds every target from a
+//   .rs file in LEXED_EDITION.
 // - Every other package comes from crates.io and is in .config/approved-crates.txt.
 // - Cargo.lock holds only lines cargo writes, every source in it is crates.io, and every crate
 //   with a source is approved. This is read before cargo runs, so that cargo fetches from nowhere
@@ -35,6 +36,11 @@ export const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 /// macro, each with its reason. That code runs before the tests' limits and outside their sandbox,
 /// with the job's rights.
 export const BUILD_TIME_CODE = new Map([]);
+
+/// The edition the Mutants floor's lexer reads (`rustTokens` in .github/scripts/lib/mutants-floor.mjs):
+/// another lexes some tokens otherwise, `c"` and `cr#"` for an identifier before a string in
+/// edition 2018 (the Fable pass over 5d26a39). Every target of the workspace is built in it.
+export const LEXED_EDITION = "2021";
 
 /// The members the root manifest lists, as written: every string of `members = [...]`, in either
 /// quote, comments aside. A glob is refused, since cargo would expand it to members no one named.
@@ -130,6 +136,13 @@ export function metadataProblems(metadata, { listed, lock }) {
       const dir = path.relative(root, path.dirname(p.manifest_path)).split(path.sep).join("/");
       seen.add(dir);
       if (!listed.includes(dir)) problems.push(`cargo builds ${p.name} from ${dir || "the workspace's root"}, which the members of Cargo.toml do not list: a path dependency is a member too, and the policy reads only the members listed`);
+      // Every target from a .rs file: the Mutants floor reads the workspace's sources by their
+      // names, and a target of another name is code it never reads (the first review of 8297b48:
+      // a `[[test]] path = "tests/hidden.txt"` that cargo builds).
+      for (const t of p.targets ?? []) {
+        if (t.edition !== LEXED_EDITION) problems.push(`${p.name} (${dir}) builds its target ${t.name} in edition ${t.edition}, not ${LEXED_EDITION}: the Mutants floor reads the workspace's sources as that edition lexes them, whose string prefixes another edition reads otherwise (.github/scripts/lib/mutants-floor.mjs)`);
+        if (!String(t.src_path ?? "").endsWith(".rs")) problems.push(`${p.name} (${dir}) builds its target ${t.name} from ${t.src_path}, not a .rs file: the Mutants floor reads the sources of the workspace by their names (.github/scripts/lib/mutants-floor.mjs)`);
+      }
       for (const [kind, what] of [["custom-build", "a build script"], ["proc-macro", "a procedural macro"]]) {
         if (kinds.has(kind) && !BUILD_TIME_CODE.has(p.name)) {
           problems.push(`${p.name} (${dir}) has ${what}, code of the change that runs where cargo builds, outside the tests' sandbox and with the job's rights: BUILD_TIME_CODE in .github/scripts/lib/build-time-code.mjs names the packages allowed one`);

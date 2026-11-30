@@ -207,6 +207,31 @@ impl R {
     }
 }
 
+/// Whether comparing a value of `x` with one of `y` by `op` holds: true or false where it does
+/// so for every pair, none where the ranges leave it open.
+fn compared(op: Op, x: R, y: R) -> Option<bool> {
+    let lt = |a: R, b: R| {
+        (a.hi < b.lo)
+            .then_some(true)
+            .or((a.lo >= b.hi).then_some(false))
+    };
+    let le = |a: R, b: R| {
+        (a.hi <= b.lo)
+            .then_some(true)
+            .or((a.lo > b.hi).then_some(false))
+    };
+    match op {
+        Op::Lt => lt(x, y),
+        Op::Le => le(x, y),
+        Op::Gt => lt(y, x),
+        Op::Ge => le(y, x),
+        Op::Eq if x.lo == x.hi && y.lo == y.hi => Some(x.lo == y.lo),
+        Op::Eq => (x.hi < y.lo || y.hi < x.lo).then_some(false),
+        Op::Ne => compared(Op::Eq, x, y).map(|b| !b),
+        _ => None,
+    }
+}
+
 /// The static range of `a op b` for an arithmetic `op`, as `mente_sema::wide` computes it, or
 /// `None` when a bound reaches 2^128.
 fn arithmetic(op: Op, a: R, b: R) -> Option<R> {
@@ -1135,8 +1160,9 @@ struct Binding {
     range: Option<R>,
     /// What a run can know of an integer's value where generation stands, as Tier 1 follows
     /// it: its initializer's range, an assignment's, and what a `guard` or a loop leaves of
-    /// it. None for no more than its type and refinement say. Only what a narrowing may take
-    /// reads it ([`Gen::fact`]): nothing that must be proven rests on it.
+    /// it. None for no more than its type and refinement say. Only what a narrowing may take and
+    /// whether a condition holds read it ([`Gen::fact`], [`Gen::truth`]): nothing that must be
+    /// proven rests on it.
     known: Option<R>,
     /// The refinement of its elements, with literal bounds, when a pattern binds it to a field
     /// that is an array of refined integers: a `match` on one of its elements covers that
@@ -1818,8 +1844,9 @@ impl Gen {
     fn scrutinee(&mut self, ty: &Ty, depth: u32) -> Option<(E, Option<R>)> {
         // Now and then what a call that changes a place gives, which the arms then read as the
         // call left it. A call's result has its type's range, refined or not. Not for a `bool`,
-        // whose `match` decides as an `if` does and whose scrutinee changes nothing.
-        if self.rng.chance(60) && *ty != Ty::Bool {
+        // whose `match` decides as an `if` does and whose scrutinee changes nothing. 80 in a
+        // hundred, as [`Gen::read_ty`] says why.
+        if self.rng.chance(80) && *ty != Ty::Bool {
             if let Some((e, _)) = self.call_of(depth + 1, |t| t == ty, true) {
                 let range = match ty {
                     Ty::Int(t) => Some(t.range()),
@@ -1929,8 +1956,10 @@ impl Gen {
     /// integer.
     fn read_ty(&mut self) -> Ty {
         // Now and then the type a function with a `mut` parameter gives, so that a call of it
-        // can be what the `match` reads.
-        if self.rng.chance(15) {
+        // can be what the `match` reads ([`Gen::scrutinee`]): 30 in a hundred, where 15 were
+        // before Tier 1 refused an operation that always traps, whose functions written again
+        // took most such `match`es with them.
+        if self.rng.chance(30) {
             let given: Vec<Ty> = self
                 .sigs
                 .iter()
@@ -3667,6 +3696,30 @@ impl Gen {
             .unwrap_or(base)
     }
 
+    /// What the generator knows the condition `e` gives where it runs, from its literals and the
+    /// ranges it knows ([`Gen::fact`]): true or false where it holds either way, none otherwise.
+    fn truth(&self, e: &E) -> Option<bool> {
+        match e {
+            E::Lit(text) if text == "true" => Some(true),
+            E::Lit(text) if text == "false" => Some(false),
+            E::Not(x) => self.truth(x).map(|b| !b),
+            E::Bin(Op::And, a, b) => match (self.truth(a), self.truth(b)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            E::Bin(Op::Or, a, b) => match (self.truth(a), self.truth(b)) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
+            E::Bin(op @ (Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne), a, b) => {
+                compared(*op, self.fact(a)?, self.fact(b)?)
+            }
+            _ => None,
+        }
+    }
+
     /// What a run can know of the integer `e` gives, as Tier 1 follows it: a literal's value, a
     /// name's range where it stands, the sums, differences, products and negations of those,
     /// one shifted left by a literal, and a quotient of two that are never negative. None for
@@ -3789,6 +3842,12 @@ impl Gen {
 
     /// [`Gen::narrowed_range`], `joined` or as a whole value.
     fn narrowed_value(&mut self, t: IntT, depth: u32, joined: bool) -> (E, R) {
+        let g = self.narrowed_g(t, depth, joined);
+        (g.e, g.r)
+    }
+
+    /// [`Gen::narrowed_value`], with the operands' type of what it generates.
+    fn narrowed_g(&mut self, t: IntT, depth: u32, joined: bool) -> G {
         // Now and then a value computed at the edge of Tier 1's domain.
         let edge = self.rng.chance(6);
         for _ in 0..6 {
@@ -3808,12 +3867,37 @@ impl Gen {
                 && Self::closed(&g, joined)
                 && self.may_fit(&g.e, t)
             {
-                return (g.e, g.r);
+                return g;
             }
             self.restore(m);
         }
         let n = self.value_in(t.range());
-        (self.literal(n, None), R::point(n))
+        G {
+            e: self.literal(n, None),
+            cls: Cls::Lit,
+            r: R::point(n),
+            k: Some(n),
+            lit: None,
+        }
+    }
+
+    /// Whether the integers `items` of an array literal fit the literal's own type: where they
+    /// have one integer type, the literal narrows each into it as it is built
+    /// (`core-calculus.md`, item 4), a literal among them taking it too, so one wholly outside it
+    /// would always trap there (`E0508`); integers of different types, or literals alone, are
+    /// kept exact until the literal lands in its place, which each already meets.
+    fn own_type_fits(&self, items: &[G]) -> bool {
+        let Some(first) = items.first() else {
+            return true;
+        };
+        match items.iter().skip(1).fold(first.cls, |c, g| c.join(g.cls)) {
+            Cls::One(l) => items.iter().all(|g| {
+                g.r.meets(l.range())
+                    && g.k.is_none_or(|v| l.range().holds(v))
+                    && self.may_fit(&g.e, l)
+            }),
+            Cls::Lit | Cls::Mixed(_) => true,
+        }
     }
 
     fn array(&mut self, n: u32, elem: &Ty, depth: u32) -> E {
@@ -3891,14 +3975,11 @@ impl Gen {
             Ty::Int(t) if !repeat => {
                 for _ in 0..4 {
                     let m = self.mark();
-                    let items: Vec<(E, R)> =
-                        self.apart(|g| (0..n).map(|_| g.narrowed_range(*t, depth + 1)).collect());
-                    let hull = items
-                        .iter()
-                        .skip(1)
-                        .fold(items[0].1, |h, (_, r)| h.hull(*r));
-                    if hull.fits() {
-                        let items = items.into_iter().map(|(e, _)| e).collect();
+                    let items: Vec<G> =
+                        self.apart(|g| (0..n).map(|_| g.narrowed_g(*t, depth + 1, true)).collect());
+                    let hull = items.iter().skip(1).fold(items[0].r, |h, g| h.hull(g.r));
+                    if hull.fits() && self.own_type_fits(&items) {
+                        let items = items.into_iter().map(|g| g.e).collect();
                         return (E::Array(items), Some(hull));
                     }
                     self.restore(m);
@@ -3923,8 +4004,18 @@ impl Gen {
         // One value repeated: its integers fit a machine type by themselves.
         match elem {
             Ty::Int(t) => {
-                let (v, r) = self.apart(|g| g.narrowed_range(*t, depth + 1));
-                (E::Repeat(Box::new(v), n), Some(r))
+                let m = self.mark();
+                let g = self.apart(|g| g.narrowed_g(*t, depth + 1, true));
+                if self.own_type_fits(std::slice::from_ref(&g)) {
+                    return (E::Repeat(Box::new(g.e), n), Some(g.r));
+                }
+                // A literal in its place's type, which a repeat keeps exact until it lands.
+                self.restore(m);
+                let k = self.value_in(t.range());
+                (
+                    E::Repeat(Box::new(self.literal(k, None)), n),
+                    Some(R::point(k)),
+                )
             }
             Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Bool => {
                 let (mut items, hull) = self.elements(1, elem, depth);
@@ -5293,11 +5384,25 @@ impl Gen {
         }
         .filter(|r| r.lo <= r.hi);
         first.insert(0, step);
+        // A loop whose condition the generator knows is false on entry never runs, as Tier 1
+        // knows too: after it the counter holds its first value, and every binding what it held
+        // before the loop, whatever the body assigns. The body is written all the same.
+        let body_known = self.binds[id].known;
+        self.binds[id].known = Some(R::point(Num::new(false, u128::from(init))));
+        let never = self.truth(&cond) == Some(false);
+        let before: Vec<Option<R>> = self.binds.iter().map(|b| b.known).collect();
+        self.binds[id].known = body_known;
         let body = self.block(depth + 1, None, first, None);
-        self.binds[id].known = Some(R {
-            lo: Num::ZERO,
-            hi: most,
-        });
+        if never {
+            for (b, known) in self.binds.iter_mut().zip(before) {
+                b.known = known;
+            }
+        } else {
+            self.binds[id].known = Some(R {
+                lo: Num::ZERO,
+                hi: most,
+            });
+        }
         self.mult = mult;
         self.loops -= 1;
         self.safe.truncate(saved);
@@ -5816,6 +5921,7 @@ impl Gen {
         let mut routed_requires = Vec::new();
         let mut routed_ensures = Vec::new();
         let mut fails_on: Option<(usize, Num)> = None;
+        let mut divides_by: Option<usize> = None;
         if let Some(attr) = route {
             let seen = seen(&params);
             if !seen.is_empty() && self.rng.chance(70) {
@@ -5857,6 +5963,80 @@ impl Gen {
                     routed_ensures.push(format!("ensures {}", c));
                 }
             }
+            // Under `@checked`, now and then an `ensures` that divides by a parameter whose range
+            // holds 0, and a `guard` that returns early where it is 0: the clause traps at that
+            // return and holds at the others. It is one place a run evaluates at each return,
+            // which always traps only where it traps at each (`typed-operations-that-always-trap`),
+            // so Tier 1 refuses none of it, and a refusal would be a claim the runs contradict.
+            let zeros: Vec<usize> = seen
+                .iter()
+                .filter(|(_, r)| r.lo <= Num::ZERO && Num::ZERO <= r.hi)
+                .map(|(i, _)| *i)
+                .collect();
+            // Before it, where the parameter's type has no negative value, a `match` on it less 1,
+            // a narrowing into that type, which traps at that return alone too and is proven
+            // within the type at the others; of a signed type, less 1 may leave the type at the
+            // others, which a refined program must prove it does not. A run evaluates the
+            // clauses in order, and one that traps at a return ends that return's path, so each
+            // comes before those it would end there.
+            if attr == "checked" && !zeros.is_empty() && self.rng.chance(25) {
+                let i = *self.rng.pick(&zeros);
+                if let Ty::Int(t) = params[i].ty {
+                    // Now and then, first, a shift of the parameter by itself times one more than
+                    // its type's width, less 1: an amount below 0 at the early return and past the
+                    // width at the others, a check that traps at every return, on either side of
+                    // what it needs. Tier 1 refuses it with a claim of both sides, `at most -1
+                    // or at least` the width, which the runs check (the final pass of 229 found
+                    // such a claim the first return's alone). Only in the function called from
+                    // outside, whose calls the runs make, so that they reach the claim, and which
+                    // no function of the program calls; and only in its first attempt, so that
+                    // generating it again writes a function Tier 1 accepts. Of a 128-bit type the
+                    // product would be narrowed first.
+                    let first = self.attempts.get(index).copied().unwrap_or(0) == 0;
+                    if role == Role::Entry
+                        && first
+                        && !t.signed
+                        && t.bits <= 64
+                        && self.rng.chance(12)
+                    {
+                        routed_ensures.push(format!(
+                            "ensures ({0} << ({0} * {1} - 1)) >= 0",
+                            params[i].name,
+                            t.bits + 1
+                        ));
+                    }
+                    // Now and then, there too, an array literal whose order a run fixes
+                    // (`core-calculus.md`, items 4 and 10): its first element lands in a `u8`
+                    // past every value at the end and fits at the early return, and its second
+                    // divides by the parameter, which traps at the early return alone. A run
+                    // evaluates both before it lands either, so the division passes at the end
+                    // and is no error, and the landing always traps where it is reached, which
+                    // Tier 1 refuses with a claim the runs see hold. Walked in another order,
+                    // the first element's narrowing would end the end's state for the refusals
+                    // before the division, and the division be refused with a claim the runs at
+                    // the end contradict (the verifications of 229 found Tier 1's order its own).
+                    if role == Role::Entry
+                        && first
+                        && !t.signed
+                        && (16..=64).contains(&t.bits)
+                        && self.rng.chance(12)
+                    {
+                        routed_ensures.push(format!(
+                            "ensures (if {0} <= {1} {{\n    val w: [2]u8 = [{0} * 300, 1 / {0}]\n    w[0] <= w[1]\n  }} else {{\n    true\n  }})",
+                            params[i].name,
+                            t.range().hi
+                        ));
+                    }
+                    if !t.signed {
+                        routed_ensures.push(format!(
+                            "ensures (match {} - 1 {{\n    0 => true\n    _ => true\n  }})",
+                            params[i].name
+                        ));
+                    }
+                }
+                routed_ensures.push(format!("ensures {0} / {0} <= 1", params[i].name));
+                divides_by = Some(i);
+            }
         }
         self.routed = route.is_some();
         self.current = Some(sig.clone());
@@ -5893,6 +6073,23 @@ impl Gen {
                     self.learn(&c.clone());
                 }
             }
+        }
+        // The early return the `ensures` that divides by a parameter traps at (above).
+        if let Some(i) = divides_by {
+            let p = E::name(&params[i].name);
+            if let Some(id) = self.root(&p) {
+                self.binds[id].read = true;
+            }
+            let cond = E::bin(Op::Ne, p, E::Lit("0".into()));
+            let leave = S::Return(ret.as_ref().map(|t| self.default_of(t, ret_range)));
+            first.push(S::Guard(
+                cond.clone(),
+                Block {
+                    stmts: vec![leave],
+                    tail: None,
+                },
+            ));
+            self.learn(&cond);
         }
         if self.routed {
             let lead = self.leading_loop();
@@ -6733,6 +6930,10 @@ pub struct Regenerated {
     pub routed: usize,
     pub own_traps: usize,
     pub routed_traps: usize,
+    /// How many times a function was generated again for an operation Tier 1 proved always
+    /// traps, a division or a remainder by 0, a shift past its width or an index past its array
+    /// (`E0508`, `typed-operations-that-always-trap`), and for no narrowing, of either kind.
+    pub operations: usize,
     pub deep: usize,
     pub wide: usize,
 }
@@ -6750,7 +6951,7 @@ impl Regenerated {
 
     /// The functions generated again, for any reason.
     pub fn total(&self) -> usize {
-        self.traps() + self.deep + self.wide
+        self.traps() + self.operations + self.deep + self.wide
     }
 
     /// These counts, with the functions `program` holds as those written.
@@ -6769,6 +6970,7 @@ impl std::ops::AddAssign for Regenerated {
         self.routed += other.routed;
         self.own_traps += other.own_traps;
         self.routed_traps += other.routed_traps;
+        self.operations += other.operations;
         self.deep += other.deep;
         self.wide += other.wide;
     }
@@ -6786,8 +6988,9 @@ impl fmt::Display for Regenerated {
             f,
             "{} functions written, {} of the programs' own and {} routed; generated again for a \
              narrowing Tier 1 proved always traps (E0508) {} times of the own, {} in a hundred, \
-             and {} of the routed, {} in a hundred; past the harnesses' allowance {} times, {} in \
-             ten thousand, past the variables Tier 1 relates {}, {} in ten thousand",
+             and {} of the routed, {} in a hundred; for an operation that always traps {} times, \
+             {} in a hundred; past the harnesses' allowance {} times, {} in ten thousand, past the \
+             variables Tier 1 relates {}, {} in ten thousand",
             self.written(),
             self.own,
             self.routed,
@@ -6795,6 +6998,8 @@ impl fmt::Display for Regenerated {
             per_hundred(self.own_traps, self.own),
             self.routed_traps,
             per_hundred(self.routed_traps, self.routed),
+            self.operations,
+            per_hundred(self.operations, self.written()),
             self.deep,
             per_hundred(self.deep * 100, self.written()),
             self.wide,
@@ -6803,13 +7008,16 @@ impl fmt::Display for Regenerated {
     }
 }
 
-/// A narrowing Tier 1 proved always traps where it is reached (`E0508`), in a generated
-/// function, and the runs of that function that checked it.
+/// A narrowing or an operation Tier 1 proved always traps where it is reached (`E0508`), in a
+/// generated function, and the runs of that function that checked it.
 #[derive(Clone, Debug)]
 pub struct AlwaysTraps {
     pub function: String,
     pub line: u32,
     pub col: u32,
+    /// The operation, as Tier 1's message names it: `narrowing`, `division`, `remainder`,
+    /// `shift` or `index`.
+    pub operation: String,
     /// The claim, as Tier 1 words it.
     pub message: String,
     /// Whether the runs can see the value the claim is about: that of the expression it points
@@ -6824,6 +7032,14 @@ pub struct AlwaysTraps {
     /// How the call that served the check best ended: for a claim never reached, the call
     /// that came furthest toward it.
     pub furthest: String,
+}
+
+impl AlwaysTraps {
+    /// Whether the claim is a narrowing's, where an operation's is a division's, a remainder's,
+    /// a shift's or an index's.
+    fn narrowing(&self) -> bool {
+        self.operation == "narrowing"
+    }
 }
 
 /// The name of the routed function at place `k` of a program: `r` and its place, apart from the
@@ -6932,6 +7148,20 @@ const CLAIM_SEARCH: usize = 400;
 pub const MAX_REGENERATED_PER_HUNDRED: usize = 4;
 const REGENERATED_ROOM: usize = 6;
 
+/// The most times a run of generated programs generates a function again for an operation
+/// Tier 1 proves always traps, a division or a remainder by 0, a shift past its width or an
+/// index past its array (`E0508`, `typed-operations-that-always-trap`), for every hundred
+/// functions it writes, and the same few more as [`MAX_REGENERATED_PER_HUNDRED`]. Each such
+/// refusal's claim is checked by runs, which share nothing with Tier 1, and its function
+/// generated again, as a narrowing's is. The generator writes most of them on purpose, to trap
+/// at run time, through operands Tier 1 now knows; the rest it writes where Tier 1 knows a
+/// value it does not, such as a loop's counter after a loop that runs to its end. Over seeds 0
+/// to 15999 and their checked sets on runners, with pull request 222's leaf arms, 9,551 of
+/// 116,834 functions written were generated again for such an operation, 8.2 in a hundred, and
+/// no set of 4000 programs passed 8.4; the bar stands a quarter above the rate, rounded up, as
+/// [`MAX_UNREACHED_PER_HUNDRED`] stands above its own.
+pub const MAX_OPERATIONS_PER_HUNDRED: usize = 11;
+
 /// The most times a run of generated programs generates a function again past the harnesses'
 /// allowance ([`too_deep`]), for every ten thousand functions it writes, and the same few more as
 /// [`MAX_REGENERATED_PER_HUNDRED`]. Generating again turns such a refusal into a retry, so a
@@ -6973,11 +7203,24 @@ fn allowed(per: usize, unit: usize, written: usize) -> usize {
 pub const MAX_UNREACHED_PER_HUNDRED: usize = 47;
 const UNREACHED_ROOM: usize = 3;
 
+/// The most claims of an operation Tier 1 proves always traps, a division or a remainder by 0,
+/// a shift past its width or an index past its array, of every hundred, whose value no call of
+/// the reference interpreter reached, and the same few more as [`MAX_UNREACHED_PER_HUNDRED`].
+/// They are counted apart from a narrowing's, as the functions generated again for them are, so
+/// that neither kind's share hides the other's. Over seeds 0 to 15999 and their checked sets on
+/// runners, with pull request 222's leaf arms, 2,827 of 10,144 such claims were never reached,
+/// 27.9 in a hundred, and no set of 4000 programs passed 28.9; most are an index's, in an arm or
+/// a loop no argument leads to. The bar stands a quarter above the rate, rounded up, as
+/// [`MAX_UNREACHED_PER_HUNDRED`] stands above its own.
+pub const MAX_UNREACHED_OPERATIONS_PER_HUNDRED: usize = 35;
+
 /// What the functions and claims of a run of generated programs show that none may: more
-/// functions generated again for an `E0508` than [`MAX_REGENERATED_PER_HUNDRED`] allows of the
-/// functions written, more past the harnesses' allowance or past the variables Tier 1 relates
-/// than [`MAX_DEEP_PER_TEN_THOUSAND`] and [`MAX_WIDE_PER_TEN_THOUSAND`] allow, and more claims
-/// never reached than [`MAX_UNREACHED_PER_HUNDRED`] does.
+/// functions generated again for an `E0508` or for an operation than [`MAX_REGENERATED_PER_HUNDRED`]
+/// and [`MAX_OPERATIONS_PER_HUNDRED`] allow of the functions written, more past the harnesses'
+/// allowance or past the variables Tier 1 relates than [`MAX_DEEP_PER_TEN_THOUSAND`] and
+/// [`MAX_WIDE_PER_TEN_THOUSAND`] allow, and more claims never reached than
+/// [`MAX_UNREACHED_PER_HUNDRED`] and [`MAX_UNREACHED_OPERATIONS_PER_HUNDRED`] allow of the
+/// claims of each kind.
 /// `claims` holds each with its seed.
 pub fn beyond_the_bars(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)]) -> Vec<String> {
     let mut out = Vec::new();
@@ -6988,6 +7231,12 @@ pub fn beyond_the_bars(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)])
             MAX_REGENERATED_PER_HUNDRED,
             100,
             "for a narrowing that always traps",
+        ),
+        (
+            regenerated.operations,
+            MAX_OPERATIONS_PER_HUNDRED,
+            100,
+            "for an operation that always traps",
         ),
         (
             regenerated.deep,
@@ -7011,31 +7260,55 @@ pub fn beyond_the_bars(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)])
             ));
         }
     }
-    let unreached = claims.iter().filter(|(_, c)| c.reached == 0).count();
-    let most = MAX_UNREACHED_PER_HUNDRED * claims.len() / 100 + UNREACHED_ROOM;
-    if unreached > most {
-        out.push(format!(
-            "{} of {} claims that a narrowing always traps were never reached by a run, above \
-             the {} that may be: they are not checked",
-            unreached,
-            claims.len(),
-            most
-        ));
+    for (narrowing, bar, what) in [
+        (true, MAX_UNREACHED_PER_HUNDRED, "a narrowing"),
+        (false, MAX_UNREACHED_OPERATIONS_PER_HUNDRED, "an operation"),
+    ] {
+        let (of, unreached) = kind_of(claims, narrowing);
+        let most = bar * of / 100 + UNREACHED_ROOM;
+        if unreached > most {
+            out.push(format!(
+                "{} of {} claims that {} always traps were never reached by a run, above the {} \
+                 that may be: they are not checked",
+                unreached, of, what, most
+            ));
+        }
     }
     out
 }
 
-/// The lines a run prints of its claims: the functions written and generated again, how many
-/// claims a run saw hold, and each claim no run reached, with the furthest it was told.
-pub fn claims_summary(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)]) -> String {
+/// The claims of a narrowing, or of an operation, and how many of them no run reached.
+fn kind_of(claims: &[(u64, AlwaysTraps)], narrowing: bool) -> (usize, usize) {
+    let of = claims.iter().filter(|(_, c)| c.narrowing() == narrowing);
+    (
+        of.clone().count(),
+        of.filter(|(_, c)| c.reached == 0).count(),
+    )
+}
+
+/// How many claims a run saw hold and how many none reached, of a narrowing and of an operation,
+/// which [`beyond_the_bars`] holds to a bar each.
+pub fn claims_counted(claims: &[(u64, AlwaysTraps)]) -> String {
     let reached = claims.iter().filter(|(_, c)| c.reached > 0).count();
-    let mut s = format!(
-        "{}: {} claims, {} of them seen to hold in a run, {} never reached",
-        regenerated,
+    let (narrowings, narrowings_unreached) = kind_of(claims, true);
+    let (operations, operations_unreached) = kind_of(claims, false);
+    format!(
+        "{} claims, {} of them seen to hold in a run, {} never reached; {} of a narrowing, {} of \
+         them never reached, and {} of an operation, {} of them never reached",
         claims.len(),
         reached,
-        claims.len() - reached
-    );
+        claims.len() - reached,
+        narrowings,
+        narrowings_unreached,
+        operations,
+        operations_unreached
+    )
+}
+
+/// The lines a run prints of its claims: the functions written and generated again, the claims
+/// counted ([`claims_counted`]), and each claim no run reached, with the furthest it was told.
+pub fn claims_summary(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)]) -> String {
+    let mut s = format!("{}: {}", regenerated, claims_counted(claims));
     for (seed, c) in claims.iter().filter(|(_, c)| c.reached == 0) {
         s.push_str(&format!(
             "\nnever reached: seed {} `{}` {}:{}, where the furthest of {} calls ends: {}\n  {}",
@@ -7197,7 +7470,7 @@ fn checked_with(seed: u64, most: usize, generate: impl Fn(&[u32]) -> Program) ->
         }
         if round == MAX_ROUNDS {
             problems.push(format!(
-                "seed {}: a narrowing still always traps after {} rounds of generating its function again",
+                "seed {}: a narrowing or an operation still always traps after {} rounds of generating its function again",
                 seed, MAX_ROUNDS
             ));
             return refused(program, claims, problems);
@@ -7233,7 +7506,7 @@ fn checked_with(seed: u64, most: usize, generate: impl Fn(&[u32]) -> Program) ->
             }
             continue;
         }
-        let mut again = BTreeSet::new();
+        let (mut again, mut operations) = (BTreeSet::new(), BTreeSet::new());
         for d in &diagnostics {
             let Some(k) = program
                 .functions
@@ -7246,11 +7519,18 @@ fn checked_with(seed: u64, most: usize, generate: impl Fn(&[u32]) -> Program) ->
                 ));
                 return refused(program, claims, problems);
             };
-            claims.push(always_traps(&kept, &program, k, d, &mut problems));
-            again.insert(k);
+            let claim = always_traps(&kept, &program, k, d, &mut problems);
+            if claim.operation == "narrowing" {
+                again.insert(k);
+            } else {
+                operations.insert(k);
+            }
+            claims.push(claim);
         }
-        for k in again {
-            if program.functions[k].2 == Written::Routed {
+        for &k in again.union(&operations) {
+            if !again.contains(&k) {
+                regenerated.operations += 1;
+            } else if program.functions[k].2 == Written::Routed {
                 regenerated.routed_traps += 1;
             } else {
                 regenerated.own_traps += 1;
@@ -7322,67 +7602,205 @@ fn deeper(seed: u64) -> String {
     )
 }
 
-/// What an `E0508` claims of a value: that it is at most, or at least, `bound`, which lies
-/// outside the integer type `ty` the value is narrowed into.
+/// What an `E0508` claims of the value it points at: that it is at most a bound, at least one, or
+/// one value alone, where the operation needs it elsewhere: a narrowing within the integer type it
+/// narrows into, a shift's amount and an index within their bounds, and a divisor other than 0
+/// (`typed-operations-that-always-trap` in `docs/design-review.md`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Claim {
-    ty: mente_sema::types::IntTy,
-    at_most: bool,
+    side: Side,
     bound: i128,
+    needs: Needs,
     /// Whether the value is that of the expression the diagnostic points at.
     seen: bool,
 }
 
+/// The values an `E0508` claims: at most its bound, at least it, it alone, or either at most it or
+/// at least the bound `Either` holds, where the states that trap the check lie on both sides of
+/// what it needs, at two returns of a routed `ensures` say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    AtMost,
+    AtLeast,
+    Is,
+    Either(i128),
+}
+
+/// What an operation needs of the value an `E0508` claims of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Needs {
+    /// A narrowing: a value of the integer type.
+    Type(mente_sema::types::IntTy),
+    /// A shift's amount or an index: a value within these bounds.
+    Within(i128, i128),
+    /// A divisor: a value other than 0.
+    NonZero,
+}
+
 impl Claim {
     /// The claim of an `E0508`'s `message`, whose span holds `source`: none for a message of
-    /// another form, which is then Tier 1's to keep in step with this reading.
+    /// another form, which is then Tier 1's to keep in step with this reading. The message is
+    /// `Tier 1 proves <what> is <claim> here, <rule>, so this <operation> always traps`.
     fn read(message: &str, source: &str) -> Option<Claim> {
-        let (before, after) = message.split_once(" here, outside `")?;
-        let (ty, _) = after.split_once('`')?;
-        let ty = *mente_sema::types::INT_TYPES.iter().find(|t| t.name == ty)?;
-        let (before, bound) = before.rsplit_once(' ')?;
-        let bound: i128 = bound.parse().ok()?;
-        let (what, at_most) = match before.strip_suffix(" is at most") {
-            Some(what) => (what, true),
-            None => (before.strip_suffix(" is at least")?, false),
+        let rest = message.strip_prefix("Tier 1 proves ")?;
+        let (left, right) = rest.split_once(" here, ")?;
+        let (what, said) = match left.strip_prefix('`') {
+            Some(quoted) => {
+                let (what, said) = quoted.rsplit_once("` is ")?;
+                (Some(what), said)
+            }
+            None => (None, left.strip_prefix("the value is ")?),
         };
-        let what = what.strip_prefix("Tier 1 proves ")?;
-        let seen = what == "the value"
-            || what
-                .strip_prefix('`')
-                .and_then(|w| w.strip_suffix('`'))
-                .is_some_and(|w| w == source);
+        let (side, bound) = match said.split_once(" or at least ") {
+            Some((most, least)) => (
+                Side::Either(least.parse().ok()?),
+                most.strip_prefix("at most ")?.parse().ok()?,
+            ),
+            None => match said.split_once(' ') {
+                Some(("at", rest)) => match rest.split_once(' ')? {
+                    ("most", n) => (Side::AtMost, n.parse().ok()?),
+                    ("least", n) => (Side::AtLeast, n.parse().ok()?),
+                    _ => return None,
+                },
+                Some(_) => return None,
+                None => (Side::Is, said.parse().ok()?),
+            },
+        };
+        let (rule, _) = right.split_once(", so this ")?;
+        let needs = if rule == "which no divisor may be" {
+            Needs::NonZero
+        } else if let Some(within) = rule
+            .strip_prefix("outside the shift amounts of `")
+            .or_else(|| rule.strip_prefix("outside the indexes of an array of "))
+        {
+            let (_, range) = within.rsplit_once(" (")?;
+            let (lo, hi) = range.strip_suffix(')')?.split_once(" to ")?;
+            Needs::Within(lo.parse().ok()?, hi.parse().ok()?)
+        } else {
+            let (ty, _) = rule.strip_prefix("outside `")?.split_once('`')?;
+            Needs::Type(*mente_sema::types::INT_TYPES.iter().find(|t| t.name == ty)?)
+        };
+        let seen = what.is_none_or(|w| w == source);
         Some(Claim {
-            ty,
-            at_most,
+            side,
             bound,
+            needs,
             seen,
         })
     }
 
-    /// Whether the bound claimed lies outside the type on the side it bounds: below it for a
-    /// value that is at most the bound, above it for one that is at least. A claim of any
-    /// other bound does not say the narrowing always traps, whatever a run shows.
+    /// Whether the claim leaves the operation no value it needs: a bound outside the type on
+    /// the side it bounds, outside the bounds on that side, both for a claim of either side, or 0
+    /// alone for a divisor. A claim of any other kind does not say the operation always traps,
+    /// whatever a run shows.
     fn traps(&self) -> bool {
         let bound = Int::from_i128(self.bound);
-        !bound.fits(self.ty) && bound.is_negative() == self.at_most
+        match (self.needs, self.side) {
+            (Needs::Type(t), Side::AtMost | Side::AtLeast) => {
+                !bound.fits(t) && bound.is_negative() == (self.side == Side::AtMost)
+            }
+            (Needs::Within(lo, _), Side::AtMost) => self.bound < lo,
+            (Needs::Within(_, hi), Side::AtLeast) => self.bound > hi,
+            (Needs::NonZero, Side::Is) => self.bound == 0,
+            (Needs::Type(_) | Needs::Within(..), Side::Either(least)) => {
+                let one = |side: Side, bound: i128| {
+                    Claim {
+                        side,
+                        bound,
+                        ..*self
+                    }
+                    .traps()
+                };
+                one(Side::AtMost, self.bound) && one(Side::AtLeast, least)
+            }
+            (Needs::Type(_) | Needs::Within(..), Side::Is) | (Needs::NonZero, _) => false,
+        }
+    }
+
+    /// How far `x` lies past the claim, toward contradicting it: above its bound for one of an
+    /// upper bound, below it for one of a lower bound, and away from it on either side for one of
+    /// a value alone, which a value contradicts on both, a divisor of 0 by a negative divisor as
+    /// by a positive one, and between the two bounds for one of either side, the nearer counting.
+    fn toward(&self, x: Int) -> Int {
+        // `a - b`, held at the greatest magnitude past which no value lies.
+        let past = |a: Int, b: Int| {
+            let most = Int::from_u128(u128::MAX);
+            a.checked_sub(b).unwrap_or(if a > b {
+                most
+            } else {
+                Int::ZERO.checked_sub(most).unwrap_or(most)
+            })
+        };
+        let bound = Int::from_i128(self.bound);
+        match self.side {
+            Side::AtMost => past(x, bound),
+            Side::AtLeast => past(bound, x),
+            Side::Is => Int::from_u128(past(x, bound).magnitude()),
+            Side::Either(least) => past(x, bound).min(past(Int::from_i128(least), x)),
+        }
+    }
+
+    /// Whether a narrowing into the type named `into` is the one the claim is of: a narrowing's
+    /// claim is of the type it names, which a place may narrow into after another.
+    fn narrowed_by(&self, into: &str) -> bool {
+        match self.needs {
+            Needs::Type(t) => t.name == into,
+            Needs::Within(..) | Needs::NonZero => true,
+        }
+    }
+
+    /// Whether the value counts as soon as it is given: an operation's operand, which the
+    /// operation checks next, where a narrowed value counts once its narrowing reads it.
+    fn immediate(&self) -> bool {
+        !matches!(self.needs, Needs::Type(_))
+    }
+
+    /// The values claimed, as the message says them.
+    fn said(&self) -> String {
+        match self.side {
+            Side::AtMost => format!("at most {}", self.bound),
+            Side::AtLeast => format!("at least {}", self.bound),
+            Side::Is => self.bound.to_string(),
+            Side::Either(least) => format!("at most {} or at least {}", self.bound, least),
+        }
+    }
+
+    /// What the operation takes of the value, as a problem names it.
+    fn takes(&self) -> String {
+        match self.needs {
+            Needs::Type(t) => format!("fit `{}`", t.name),
+            Needs::Within(lo, hi) => format!("lie within {} to {}", lo, hi),
+            Needs::NonZero => "be other than 0".to_string(),
+        }
     }
 
     /// Why `x`, a value the expression took, contradicts the claim, if it does.
     fn broken_by(&self, x: Int) -> Option<String> {
         let bound = Int::from_i128(self.bound);
-        if x.fits(self.ty) {
-            Some(format!(
-                "{} fits `{}`, so the narrowing does not trap",
-                x, self.ty.name
-            ))
-        } else if self.at_most && x > bound {
-            Some(format!("{} is above {}", x, bound))
-        } else if !self.at_most && x < bound {
-            Some(format!("{} is below {}", x, bound))
-        } else {
-            None
-        }
+        let needed = match self.needs {
+            Needs::Type(t) => x
+                .fits(t)
+                .then(|| format!("{} fits `{}`, so the narrowing does not trap", x, t.name)),
+            Needs::Within(lo, hi) => {
+                (Int::from_i128(lo) <= x && x <= Int::from_i128(hi)).then(|| {
+                    format!(
+                        "{} lies within {} to {}, so the operation does not trap",
+                        x, lo, hi
+                    )
+                })
+            }
+            Needs::NonZero => (x != Int::from_i128(0))
+                .then(|| format!("{} is not 0, so the operation does not trap", x)),
+        };
+        needed.or_else(|| match self.side {
+            Side::AtMost if x > bound => Some(format!("{} is above {}", x, bound)),
+            Side::AtLeast if x < bound => Some(format!("{} is below {}", x, bound)),
+            Side::Is if x != bound => Some(format!("{} is not {}", x, bound)),
+            Side::Either(least) if x > bound && x < Int::from_i128(least) => {
+                Some(format!("{} is above {} and below {}", x, bound, least))
+            }
+            Side::AtMost | Side::AtLeast | Side::Is | Side::Either(_) => None,
+        })
     }
 }
 
@@ -7399,21 +7817,17 @@ struct Probe {
 
 impl Probe {
     /// The value nearest to contradicting the claim: the greatest where the claim is of an
-    /// upper bound, the least where it is of a lower one.
+    /// upper bound, the least where it is of a lower one, and the farthest from it on either side
+    /// where it is of a value alone (`Claim::toward`).
     fn nearest(&self, claim: &Claim) -> Option<Int> {
-        if claim.at_most {
-            self.values.iter().copied().max()
-        } else {
-            self.values.iter().copied().min()
-        }
+        self.values.iter().copied().max_by_key(|&x| claim.toward(x))
     }
 
     /// Whether this run serves the check at least as well as `o`: it reached the value where
     /// `o` did not, or took one nearer the bound, or came as far toward it.
     fn serves(&self, o: &Probe, claim: &Claim) -> bool {
         match (self.nearest(claim), o.nearest(claim)) {
-            (Some(x), Some(y)) if claim.at_most => x > y,
-            (Some(x), Some(y)) => x < y,
+            (Some(x), Some(y)) => claim.toward(x) > claim.toward(y),
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (None, None) => self.progress >= o.progress,
@@ -7436,6 +7850,40 @@ fn compound_at(kept: &CheckedModule, name: &str, at: Span) -> Option<(usize, usi
             ((v.start, v.end) == (at.start, at.end)).then_some((s.span.start, s.span.end))
         }
         _ => None,
+    })
+}
+
+/// The spans of the assignment of function `name` whose place has an index at `at`, and of that
+/// indexing. A run checks such an index after the assignment's value has landed, or, for a
+/// compound assignment, once it reads the place (`core-calculus.md`, item 10), not as soon as the
+/// index is given, so a value given there is checked only where the run gets past what comes
+/// first.
+fn assigned_index(
+    kept: &CheckedModule,
+    name: &str,
+    at: Span,
+) -> Option<((usize, usize), (usize, usize))> {
+    let f = kept.functions.get(kept.index(name)?)?.as_ref()?;
+    let tree = &f.syntax.tree;
+    tree.stmts.iter().find_map(|s| {
+        let StmtKind::Assign { place, .. } = &s.kind else {
+            return None;
+        };
+        let mut e = *place;
+        loop {
+            match &tree.expr(e).kind {
+                ExprKind::Index { base, index } => {
+                    let i = tree.expr(*index).span;
+                    if (i.start, i.end) == (at.start, at.end) {
+                        let x = tree.expr(e).span;
+                        return Some(((s.span.start, s.span.end), (x.start, x.end)));
+                    }
+                    e = *base;
+                }
+                ExprKind::Field { base, .. } => e = *base,
+                _ => return None,
+            }
+        }
     })
 }
 
@@ -7514,10 +7962,14 @@ fn always_traps(
 ) -> AlwaysTraps {
     let name = &program.functions[k].0;
     let at = d.primary;
+    let operation = d.message.rsplit_once("so this ").map_or("", |(_, rest)| {
+        rest.strip_suffix(" always traps").unwrap_or("")
+    });
     let mut out = AlwaysTraps {
         function: name.clone(),
         line: at.line,
         col: at.col,
+        operation: operation.to_string(),
         message: d.message.clone(),
         seen: false,
         calls: 0,
@@ -7541,10 +7993,9 @@ fn always_traps(
     };
     if !claim.traps() {
         problems.push(wrong(&format!(
-            "a value that is {} {} may fit `{}`, so the claim does not say it always traps",
-            if claim.at_most { "at most" } else { "at least" },
-            claim.bound,
-            claim.ty.name
+            "a value that is {} may {}, so the claim does not say it always traps",
+            claim.said(),
+            claim.takes()
         )));
         return out;
     }
@@ -7566,6 +8017,11 @@ fn always_traps(
         return out;
     };
     let body = &program.functions[k].1;
+    // An index of an assignment's place is checked after the value has landed, or, for a
+    // compound assignment, once the place is read: not as soon as it is given.
+    let assigned = (operation == "index")
+        .then(|| assigned_index(kept, name, at))
+        .flatten();
     let literals = literals_of(kept, name);
     let mut rng = Rng::new(program.seed ^ 0x0E05_08C1_A135_7EED);
     let mut first = function_calls(&params, &mut rng, CLAIM_CALLS);
@@ -7610,13 +8066,24 @@ fn always_traps(
             let mut given: Vec<Int> = Vec::new();
             // The place of the last value given, before the trap that may end the run.
             let mut last: Option<(usize, usize)> = None;
+            // The value an assignment's index was last given, not yet seen checked: a run that
+            // gives it again has passed its check, and one that ends counts it unless it trapped
+            // inside the statement first, elsewhere than at that index (`core-calculus.md`,
+            // item 10).
+            let mut pending: Option<Int> = None;
             let end = calls.observed(
                 name,
                 values,
                 &mut |span: Span, x: Int, why: Shown| match why {
                     Shown::Given if (span.start, span.end) == watch => {
                         last = Some((span.start, span.end));
-                        given.push(x);
+                        if assigned.is_some() {
+                            probe.values.extend(pending.replace(x));
+                        } else if claim.immediate() {
+                            probe.values.push(x);
+                        } else {
+                            given.push(x);
+                        }
                     }
                     Shown::Given => {
                         last = Some((span.start, span.end));
@@ -7624,8 +8091,10 @@ fn always_traps(
                             probe.progress = probe.progress.max(span.start);
                         }
                     }
-                    Shown::Narrowed => {
-                        if span.start <= at.start && at.end <= span.end {
+                    // A narrowing into the claim's type: one place may narrow a value into
+                    // another first, an array literal's element into the literal's own type.
+                    Shown::Narrowed(into) => {
+                        if span.start <= at.start && at.end <= span.end && claim.narrowed_by(into) {
                             probe.values.extend(given.pop());
                         }
                     }
@@ -7635,12 +8104,28 @@ fn always_traps(
                 Ok(_) => "it returns".to_string(),
                 Err(stop) => stop.to_string(),
             };
+            if let Some((statement, indexing)) = assigned {
+                let first = match &end {
+                    Err(mente_interp::Stop::Trap(t)) => {
+                        let at = (t.span.start, t.span.end);
+                        at != indexing && statement.0 <= at.0 && at.1 <= statement.1
+                    }
+                    Ok(_) | Err(_) => false,
+                };
+                if !first {
+                    probe.values.extend(pending.take());
+                }
+            }
             // An operation on a 128-bit operand is checked at its operator, so it traps there
             // and gives no value: the trap holds the exact result it computed. A compound
             // assignment's operation traps at its right side, the diagnostic's span, though the
             // value it would give is shown with the whole assignment's; it is that operation's
             // trap only once the right side has given its value, since an operation of the right
-            // side's own traps at the same span before it gives one.
+            // side's own traps at the same span before it gives one. Such a trap counts only for
+            // a narrowing's claim: an operation's operand that traps gives the operation no
+            // value, so the operation is never reached, and its claim is of the value it is
+            // reached with (`-p >> 15` with `p: u16` traps at its own narrowing where `p` is not
+            // 0, and is 0 wherever the division after it is reached).
             if let Err(mente_interp::Stop::Trap(mente_interp::Trap {
                 kind: mente_interp::TrapKind::Narrowing { value: Some(x), .. },
                 span,
@@ -7648,7 +8133,7 @@ fn always_traps(
             {
                 let here = (span.start, span.end);
                 let compound = here == (at.start, at.end) && last == Some(here);
-                if (here == watch || compound) && probe.values.is_empty() {
+                if !claim.immediate() && (here == watch || compound) && probe.values.is_empty() {
                     probe.values.push(x);
                 }
             }
@@ -8182,6 +8667,24 @@ mod tests {
             (quarter_above(1, 116_834, 10_000), MAX_WIDE_PER_TEN_THOUSAND),
             (1, 1)
         );
+        assert_eq!(
+            (
+                quarter_above(9_551, 116_834, 100),
+                MAX_OPERATIONS_PER_HUNDRED
+            ),
+            (11, 11)
+        );
+        assert_eq!(
+            (quarter_above(728, 1_967, 100), MAX_UNREACHED_PER_HUNDRED),
+            (47, 47)
+        );
+        assert_eq!(
+            (
+                quarter_above(2_827, 10_144, 100),
+                MAX_UNREACHED_OPERATIONS_PER_HUNDRED
+            ),
+            (35, 35)
+        );
         assert_eq!(quarter_above(1, 116_834, 100), 1);
     }
 
@@ -8364,6 +8867,7 @@ mod tests {
                 routed,
                 own_traps: own,
                 routed_traps: routed,
+                operations: 0,
                 deep: 0,
                 wide: 0,
             };
@@ -8871,34 +9375,200 @@ mod tests {
                 .find(|t| t.name == name)
                 .unwrap()
         };
+        let claim = |side: Side, bound: i128, needs: Needs, seen: bool| Claim {
+            side,
+            bound,
+            needs,
+            seen,
+        };
         assert_eq!(
             read("pub fn f(x: u8) -> u8 {\n  val y: i16 = 0 - x - 1\n  y\n}"),
-            [Claim {
-                ty: ty("u8"),
-                at_most: true,
-                bound: -1,
-                seen: true
-            }]
+            [claim(Side::AtMost, -1, Needs::Type(ty("u8")), true)]
         );
         assert_eq!(
             read("fn g(a: u8) -> u8 = a\npub fn f(x: u8) -> u8 = g(x + 256)"),
-            [Claim {
-                ty: ty("u8"),
-                at_most: false,
-                bound: 256,
-                seen: true
-            }]
+            [claim(Side::AtLeast, 256, Needs::Type(ty("u8")), true)]
         );
         assert_eq!(
             read("pub fn f(x: u8) -> u8 {\n  var v: u8 = x\n  v += 300\n  v\n}"),
-            [Claim {
-                ty: ty("u8"),
-                at_most: false,
-                bound: 300,
-                seen: false
-            }]
+            [claim(Side::AtLeast, 300, Needs::Type(ty("u8")), false)]
         );
+        // The claims of the operations that always trap: a divisor, a shift's amount and an
+        // index, each the expression the diagnostic points at.
+        assert_eq!(
+            read("pub fn f(x: u8, c: u8[0..=0]) -> u8 = x / c"),
+            [claim(Side::Is, 0, Needs::NonZero, true)]
+        );
+        assert_eq!(
+            read("pub fn f(x: u16) -> u16 = x << 16"),
+            [claim(Side::AtLeast, 16, Needs::Within(0, 15), true)]
+        );
+        assert_eq!(
+            read("pub fn f(xs: [3]u8, i: i8[-9..=-2]) -> u8 = xs[i]"),
+            [claim(Side::AtMost, -2, Needs::Within(0, 2), true)]
+        );
+        // Of a check that traps at two returns, on either side of what it needs.
+        let either = claim(Side::Either(300), -5, Needs::Type(ty("u8")), true);
+        assert_eq!(
+            read(
+                "fn g(x: u8) -> bool = true
+@checked
+pub fn f(a: u8, c: bool) -> i16
+  ensures g(result)
+{
+  if c {
+    return -5
+  }
+  300
+}"
+            ),
+            [either]
+        );
+        assert!(either.traps());
+        assert_eq!(either.said(), "at most -5 or at least 300");
+        assert_eq!(either.broken_by(Int::from_i128(-5)), None);
+        assert_eq!(either.broken_by(Int::from_i128(300)), None);
+        assert!(either.broken_by(Int::from_i128(7)).is_some());
+        // A value between the two bounds contradicts it, the deeper the nearer to neither.
+        assert!(either.toward(Int::from_i128(-6)) < either.toward(Int::from_i128(-4)));
+        assert!(either.toward(Int::from_i128(299)) > either.toward(Int::from_i128(301)));
+        assert!(Int::ZERO < either.toward(Int::from_i128(100)));
+        // A claim of either side that does not leave the operation every value says nothing.
+        assert!(!claim(Side::Either(200), -5, Needs::Type(ty("u8")), true).traps());
         assert_eq!(Claim::read("Tier 1 proves nothing here", "x"), None);
+    }
+
+    /// Seed 124678361 of the nightly of 2026-11-22: its routed function `r4` divided by the
+    /// counter `c5` of a loop whose condition holds `true and false`, which never runs, so `c5`
+    /// is 0 after it; Tier 1 knew that, and the generator took it for 0 to 1. The generator now
+    /// follows a loop whose condition it knows is false on entry: the counter keeps its first
+    /// value, so its divisor of `c5` becomes `c5 + 1`, Tier 1 refuses no division by it, and
+    /// the program checks.
+    #[test]
+    fn test_the_counter_of_a_loop_that_never_runs_is_known_after_it() {
+        let seed = 124_678_361;
+        let first = generated(seed, &[]);
+        assert!(first.text.contains("while c5 < 1 and (true and false)"));
+        let refused = mente_sema::check_program(&first.text)
+            .err()
+            .unwrap_or_default();
+        let by_c5: Vec<&String> = refused
+            .iter()
+            .map(|d| &d.message)
+            .filter(|m| m.contains("`c5`"))
+            .collect();
+        assert!(by_c5.is_empty(), "{:?}", by_c5);
+        assert_eq!(checked(seed).problems, Vec::<String>::new());
+    }
+
+    /// The routed `ensures` the generator writes to divide by a parameter that a `guard` returns
+    /// early where it is 0 traps at that return alone: Tier 1 refuses none of it, and a refusal
+    /// would be a claim the runs contradict, since the calls that return at the end pass the
+    /// clause. So the claim check holds the rule that an operation reached in several states
+    /// always traps only where it traps in each.
+    #[test]
+    fn test_a_routed_ensures_that_traps_at_one_return_is_no_refusal() {
+        for body in [
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures b / b <= 1\n{\n  guard b != 0 else {\n    return 0\n  }\n  a\n}",
+            "@checked\npub fn f(a: i8, b: i16[-3..=3]) -> i8\n  ensures b / b <= 1\n{\n  guard b != 0 else {\n    return a\n  }\n  0\n}",
+        ] {
+            let (seen, problems) = claims(&written(body));
+            assert_eq!(problems, Vec::<String>::new(), "{}", body);
+            assert!(seen.is_empty(), "{}: {:?}", body, seen);
+        }
+    }
+
+    /// The claim of an operation that always traps is checked on its operand's values, each
+    /// counted where it is given, since the operation checks it next: every call that comes to it
+    /// gives a divisor of 0, a shift's amount past its width and an index past its array. A claim
+    /// the runs contradict is a problem with its call, and so is a refusal whose operation does
+    /// not trap: a false refusal of Tier 1's, planted, of a divisor a call gives 1.
+    #[test]
+    fn test_an_operation_claim_is_checked_on_its_operand() {
+        for body in [
+            "pub fn f(x: u8, c: u8[0..=0]) -> u8 = x / c",
+            "pub fn f(x: u16, k: u8[16..=20]) -> u16 = x << k",
+            "pub fn f(xs: [3]u8, i: usize[3..=9]) -> u8 = xs[i]",
+            // The divisor of seed 2606: `-p >> 15` works in `u16`, so where `p` is not 0 it
+            // traps at its own narrowing and gives the division no value; where the division is
+            // reached, it is 0.
+            "pub fn f(v: i128, p: u16) -> i128 = v / (-p >> 15)",
+        ] {
+            let (seen, problems) = claims(&written(body));
+            assert_eq!(problems, Vec::<String>::new(), "{}", body);
+            assert_eq!(seen.len(), 1, "{}", body);
+            assert!(seen[0].seen, "{}", body);
+            assert!(seen[0].reached > 0, "{}: {:?}", body, seen);
+        }
+        let shift = written("pub fn f(x: u16, k: u8[16..=20]) -> u16 = x << k");
+        let (_, problems) = claimed(&shift, "is at least 16", "is at least 17");
+        assert_eq!(problems.len(), 1, "{:?}", problems);
+        assert!(problems[0].ends_with("16 is below 17"), "{}", problems[0]);
+        // A refusal Tier 1 does not make, of a divisor that may be 1: the runs see it is not 0.
+        let p = written("pub fn f(x: u8, c: u8[0..=1]) -> u8 = x / c");
+        let start = p.text.rfind('c').unwrap_or(0);
+        let line_start = p.text[..start].rfind('\n').map_or(0, |at| at + 1);
+        let span = Span {
+            start,
+            end: start + 1,
+            line: 2,
+            col: u32::try_from(start - line_start + 1).unwrap_or(0),
+        };
+        let d = Diagnostic::error(
+            "E0508",
+            span,
+            "Tier 1 proves `c` is 0 here, which no divisor may be, so this division always traps",
+        );
+        let kept = mente_sema::check_program_without_proofs(&p.text).unwrap();
+        let mut problems = Vec::new();
+        let seen = always_traps(&kept, &p, 0, &d, &mut problems);
+        assert!(seen.reached > 0, "{:?}", seen);
+        assert_eq!(problems.len(), 1, "{:?}", problems);
+        assert!(
+            problems[0].ends_with("1 is not 0, so the operation does not trap"),
+            "{}",
+            problems[0]
+        );
+    }
+
+    /// The search for a value that contradicts a claim steers toward the value farthest past it:
+    /// the greatest for a claim of an upper bound, the least for one of a lower bound, and the
+    /// farthest on either side for one of a value alone, so a false claim that a divisor is 0
+    /// is sought among negative divisors as among positive ones.
+    #[test]
+    fn test_a_claim_is_searched_on_the_side_it_may_fail() {
+        let probe = |values: &[i128]| Probe {
+            values: values.iter().map(|&x| Int::from_i128(x)).collect(),
+            progress: 0,
+            end: String::new(),
+        };
+        let claim = |side: Side, bound: i128| Claim {
+            side,
+            bound,
+            needs: Needs::NonZero,
+            seen: true,
+        };
+        let zero = claim(Side::Is, 0);
+        assert_eq!(probe(&[3, -7, 5]).nearest(&zero), Some(Int::from_i128(-7)));
+        assert!(probe(&[-7]).serves(&probe(&[3]), &zero));
+        assert!(!probe(&[3]).serves(&probe(&[-7]), &zero));
+        let below = claim(Side::AtMost, -1);
+        assert_eq!(probe(&[3, -7]).nearest(&below), Some(Int::from_i128(3)));
+        let above = claim(Side::AtLeast, 256);
+        assert_eq!(
+            probe(&[300, 270]).nearest(&above),
+            Some(Int::from_i128(270))
+        );
+        // Past the greatest magnitude a value holds, it is held there, still the farthest.
+        let huge = Int::from_u128(u128::MAX);
+        assert_eq!(
+            Probe {
+                values: vec![huge, Int::from_i128(5)],
+                ..probe(&[])
+            }
+            .nearest(&claim(Side::AtMost, -10)),
+            Some(huge)
+        );
     }
 
     /// A value the expression took breaks a claim when it fits the type, so that the narrowing
@@ -8910,13 +9580,13 @@ mod tests {
             .find(|t| t.name == "u8")
             .unwrap();
         let below = Claim {
-            ty: u8_,
-            at_most: true,
+            side: Side::AtMost,
             bound: -1,
+            needs: Needs::Type(u8_),
             seen: true,
         };
         let above = Claim {
-            at_most: false,
+            side: Side::AtLeast,
             bound: 256,
             ..below
         };
@@ -8934,6 +9604,52 @@ mod tests {
             Some("255 fits `u8`, so the narrowing does not trap")
         );
         assert_eq!(broken(&above, -3).as_deref(), Some("-3 is below 256"));
+        // A divisor claimed 0 is broken by any other value; a shift's amount or an index past its
+        // bounds by one within them, or past the bound claimed.
+        let zero = Claim {
+            side: Side::Is,
+            bound: 0,
+            needs: Needs::NonZero,
+            seen: true,
+        };
+        assert_eq!(broken(&zero, 0), None);
+        assert_eq!(
+            broken(&zero, -2).as_deref(),
+            Some("-2 is not 0, so the operation does not trap")
+        );
+        let past = Claim {
+            side: Side::AtLeast,
+            bound: 8,
+            needs: Needs::Within(0, 7),
+            seen: true,
+        };
+        assert_eq!(broken(&past, 8), None);
+        assert_eq!(
+            broken(&past, 7).as_deref(),
+            Some("7 lies within 0 to 7, so the operation does not trap")
+        );
+        assert_eq!(broken(&past, -1).as_deref(), Some("-1 is below 8"));
+        // A claim that leaves the operation a value it takes says nothing of a trap.
+        assert!(zero.traps() && past.traps() && below.traps() && above.traps());
+        for loose in [
+            Claim { bound: 1, ..zero },
+            Claim { bound: 7, ..past },
+            Claim {
+                side: Side::AtMost,
+                bound: 0,
+                ..past
+            },
+            Claim {
+                bound: 255,
+                ..above
+            },
+            Claim {
+                side: Side::Is,
+                ..past
+            },
+        ] {
+            assert!(!loose.traps(), "{:?}", loose);
+        }
     }
 
     /// The check runs the function: every call reaches a narrowing at its top and sees the
@@ -8974,6 +9690,129 @@ mod tests {
         assert_eq!(seen[0].nearest.as_deref(), Some("300"));
     }
 
+    /// The claim of a check that traps at two returns of a routed `ensures` is what both prove
+    /// together, which holds at each: `at least 256` where both lie above the type, and `at most
+    /// -5 or at least 300` where they lie on either side of it, or of an array's indexes. The final
+    /// pass of 229 found the first return's claim alone, which this check called wrong.
+    #[test]
+    fn test_a_claim_of_a_check_trapping_at_two_returns_holds_at_each() {
+        for (src, said) in [
+            (
+                "fn g(x: u8) -> bool = true
+@checked
+pub fn f(a: u8, c: bool) -> u16
+  ensures g(result)
+{
+  if c {
+    return 300
+  }
+  256
+}",
+                "is at least 256 here",
+            ),
+            (
+                "fn g(x: u8) -> bool = true
+@checked
+pub fn f(a: u8, c: bool) -> i16
+  ensures g(result)
+{
+  if c {
+    return -5
+  }
+  300
+}",
+                "is at most -5 or at least 300 here",
+            ),
+            (
+                "@checked
+pub fn f(xs: [4]u8, c: bool) -> i16
+  ensures xs[result] > 0
+{
+  if c {
+    return -5
+  }
+  300
+}",
+                "is at most -5 or at least 300 here",
+            ),
+        ] {
+            let (seen, problems) = claims(&written(src));
+            assert_eq!(problems, Vec::<String>::new(), "{}", src);
+            assert_eq!(seen.len(), 1, "{}", src);
+            assert!(seen[0].message.contains(said), "{}", seen[0].message);
+            assert!(seen[0].seen && seen[0].reached > 0, "{:?}", seen[0]);
+        }
+    }
+
+    /// The generator writes such a check: now and then, first in the `ensures` of the routed
+    /// function called from outside, in its first attempt, a shift of a parameter by itself times
+    /// one more than its type's width, less 1, which traps below 0 at the early return of its
+    /// `guard` and past the width at the end. Tier 1 refuses it with a claim of both sides, which
+    /// the runs reach and see hold, and the function's next attempt, without it, checks (seed
+    /// 299).
+    #[test]
+    fn test_the_generator_writes_a_check_trapping_on_either_side() {
+        let first = generated(299, &[]);
+        assert!(
+            first.text.contains("ensures (p1 << (p1 * 17 - 1)) >= 0"),
+            "{}",
+            first.text
+        );
+        let c = checked(299);
+        assert_eq!(c.problems, Vec::<String>::new());
+        let either: Vec<&AlwaysTraps> = c
+            .claims
+            .iter()
+            .filter(|cl| cl.message.contains("is at most -1 or at least 16 here"))
+            .collect();
+        assert_eq!(either.len(), 1, "{:?}", c.claims);
+        assert!(either[0].seen && either[0].reached > 0, "{:?}", either[0]);
+        assert!(
+            !c.program.text.contains(" - 1)) >= 0"),
+            "{}",
+            c.program.text
+        );
+        // Of a 64-bit type too.
+        assert!(generated(332, &[])
+            .text
+            .contains("ensures (p3 << (p3 * 65 - 1)) >= 0"));
+    }
+
+    /// The generator writes an array literal whose order a run fixes, in the `ensures` of the
+    /// routed function called from outside, in its first attempt: its first element lands in a
+    /// `u8` past every value at the end and fits at the early return, and its second divides by
+    /// the parameter, 0 at the early return alone. Built in the run's order, the division is no
+    /// error and the landing is refused with a claim the runs see hold (seed 590); walked with
+    /// the first element narrowed into the place as it is built, the division is refused, with a
+    /// claim the runs at the end contradict, which the check reports.
+    #[test]
+    fn test_the_generator_writes_a_literal_whose_order_a_run_fixes() {
+        let first = generated(590, &[]);
+        assert!(
+            first.text.contains("val w: [2]u8 = [p0 * 300, 1 / p0]"),
+            "{}",
+            first.text
+        );
+        let c = checked(590);
+        assert_eq!(c.problems, Vec::<String>::new());
+        let landing: Vec<&AlwaysTraps> = c
+            .claims
+            .iter()
+            .filter(|cl| cl.message.contains("`p0 * 300` is at least 300 here"))
+            .collect();
+        assert_eq!(landing.len(), 1, "{:?}", c.claims);
+        assert!(
+            landing[0].seen && landing[0].reached > 0,
+            "{:?}",
+            landing[0]
+        );
+        assert!(
+            !c.claims.iter().any(|cl| cl.operation == "division"),
+            "{:?}",
+            c.claims
+        );
+    }
+
     /// A call narrows its arguments once all are evaluated (`core-calculus.md`, item 7), so a
     /// claim at a later argument takes an earlier argument's narrowing as a fact, and a run
     /// whose earlier narrowing traps never reaches the later one: the value given there is no
@@ -8995,6 +9834,28 @@ mod tests {
             "{:?}",
             seen[0]
         );
+    }
+
+    /// An element assignment checks its index after its value has landed (`core-calculus.md`,
+    /// item 10), so a value given at the index counts only where the run is not stopped first
+    /// inside the statement: with `p` -1 the value divides by 0 before the index is checked,
+    /// which says nothing of a claim that `p` is at most -2, and a claim that it is at most -3
+    /// is caught where `p` is -2 and the value does not trap. The verification of 229 found the
+    /// check counting such a value as soon as it was given (seed 1099511630950).
+    #[test]
+    fn test_an_assigned_index_counts_once_its_value_has_landed() {
+        let program = written(
+            "pub fn f(x: i8, p: i8[-3..=-1]) -> i8 {
+  var xs: [2]i8 = [0, 0]
+  xs[p] = x % (x % p)
+  xs[0]
+}",
+        );
+        let (_, problems) = claimed(&program, "at most -1", "at most -2");
+        assert_eq!(problems, Vec::<String>::new());
+        let (_, problems) = claimed(&program, "at most -1", "at most -3");
+        assert_eq!(problems.len(), 1, "{:?}", problems);
+        assert!(problems[0].contains("-2 is above -3"), "{}", problems[0]);
     }
 
     /// The `E0508`s of `program` with `from` in their messages replaced by `to`: a claim
@@ -9031,9 +9892,9 @@ mod tests {
         };
         let traps = |name: &str, at_most: bool, bound: i128| {
             Claim {
-                ty: ty(name),
-                at_most,
+                side: if at_most { Side::AtMost } else { Side::AtLeast },
                 bound,
+                needs: Needs::Type(ty(name)),
                 seen: true,
             }
             .traps()
@@ -9527,8 +10388,9 @@ mod tests {
     /// derivations, and the summary names every claim never reached.
     #[test]
     fn test_a_run_is_held_to_the_bars_of_its_claims() {
-        let claim = |reached: usize| AlwaysTraps {
+        let claim_of = |operation: &str, reached: usize| AlwaysTraps {
             function: "f1".into(),
+            operation: operation.into(),
             line: 7,
             col: 3,
             message: "Tier 1 proves the value is at least 300 here".into(),
@@ -9538,6 +10400,7 @@ mod tests {
             nearest: None,
             furthest: "it returns".into(),
         };
+        let claim = |reached: usize| claim_of("narrowing", reached);
         let claims = |reached: usize, unreached: usize| -> Vec<(u64, AlwaysTraps)> {
             (0..reached)
                 .map(|k| (k as u64, claim(1)))
@@ -9570,6 +10433,18 @@ mod tests {
         assert_eq!(
             beyond_the_bars(&again(1, most), &none),
             ["19 functions were generated again for a narrowing that always traps, above the 18 \
+              that 300 functions written may have: the generator writes more of them than it did"]
+        );
+        // The operations Tier 1 refuses have a bar of their own, of the functions written: 11 in
+        // a hundred of 300, 33, and the 6.
+        let refused = |operations: usize| Regenerated {
+            operations,
+            ..written
+        };
+        assert_eq!(beyond_the_bars(&refused(39), &none), Vec::<String>::new());
+        assert_eq!(
+            beyond_the_bars(&refused(40), &none),
+            ["40 functions were generated again for an operation that always traps, above the 39 \
               that 300 functions written may have: the generator writes more of them than it did"]
         );
         // What is generated again for another reason is no `E0508`'s, and has bars of its own
@@ -9626,6 +10501,42 @@ mod tests {
                 allowed
             )]
         );
+        // An operation's claims have a bar of their own, and count nowhere in a narrowing's.
+        let allowed_operations = MAX_UNREACHED_OPERATIONS_PER_HUNDRED + UNREACHED_ROOM;
+        let operations = |reached: usize, unreached: usize| -> Vec<(u64, AlwaysTraps)> {
+            (0..reached)
+                .map(|k| (k as u64, claim_of("index", 1)))
+                .chain((0..unreached).map(|k| (k as u64, claim_of("division", 0))))
+                .collect()
+        };
+        let mixed = |reached: usize, unreached: usize| -> Vec<(u64, AlwaysTraps)> {
+            let mut all = claims(100 - allowed, allowed);
+            all.extend(operations(reached, unreached));
+            all
+        };
+        assert_eq!(
+            beyond_the_bars(
+                &written,
+                &mixed(100 - allowed_operations, allowed_operations)
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            beyond_the_bars(
+                &written,
+                &mixed(100 - allowed_operations - 1, allowed_operations + 1)
+            ),
+            [format!(
+                "{} of 100 claims that an operation always traps were never reached by a run, \
+                 above the {} that may be: they are not checked",
+                allowed_operations + 1,
+                allowed_operations
+            )]
+        );
+        // A narrowing's claims are held to theirs, however many of an operation's a run reaches.
+        let mut over = claims(100 - allowed - 1, allowed + 1);
+        over.extend(operations(1000, 0));
+        assert_eq!(beyond_the_bars(&written, &over).len(), 1);
         // A few claims may all be unreached, and no more than the few.
         assert_eq!(
             beyond_the_bars(&nine(0), &claims(0, UNREACHED_ROOM)),
@@ -9636,24 +10547,36 @@ mod tests {
             1
         );
         // The bars leave a run that reaches no claim at all no room.
-        const { assert!(MAX_UNREACHED_PER_HUNDRED < 100 && MAX_REGENERATED_PER_HUNDRED < 100) };
+        const {
+            assert!(
+                MAX_UNREACHED_PER_HUNDRED < 100
+                    && MAX_UNREACHED_OPERATIONS_PER_HUNDRED < 100
+                    && MAX_REGENERATED_PER_HUNDRED < 100
+                    && MAX_OPERATIONS_PER_HUNDRED < 100
+            )
+        };
         let summed = Regenerated {
             own: 40,
             routed: 9,
             own_traps: 3,
             routed_traps: 1,
+            operations: 2,
             deep: 2,
             wide: 1,
         };
+        let mut summarised = claims(2, 1);
+        summarised.push((0, claim_of("shift", 1)));
         assert_eq!(
-            claims_summary(&summed, &claims(2, 1)),
+            claims_summary(&summed, &summarised),
             "49 functions written, 40 of the programs' own and 9 routed; generated again for a \
              narrowing Tier 1 proved always traps (E0508) 3 times of the own, 7.5 in a hundred, \
-             and 1 of the routed, 11.1 in a hundred; past the harnesses' allowance 2 times, \
-             408.2 in ten thousand, past the variables Tier 1 relates 1, 204.1 in ten thousand: 3 \
-             claims, 2 of them seen to hold in a run, 1 never \
-             reached\nnever reached: seed 0 `f1` 7:3, where the furthest of 424 calls ends: it \
-             returns\n  Tier 1 proves the value is at least 300 here"
+             and 1 of the routed, 11.1 in a hundred; for an operation that always traps 2 times, \
+             4.1 in a hundred; past the harnesses' allowance 2 times, 408.2 in ten thousand, past \
+             the variables Tier 1 relates 1, 204.1 in ten thousand: 4 claims, 3 of them seen to \
+             hold in a run, 1 never reached; 3 of a narrowing, 1 of them never reached, and 1 of an \
+             operation, 0 of them never reached\nnever reached: seed 0 `f1` 7:3, where the \
+             furthest of 424 calls ends: it returns\n  Tier 1 proves the value is at least 300 \
+             here"
         );
         assert_eq!(per_hundred(0, 0), "0.0");
         assert_eq!(
@@ -9662,6 +10585,6 @@ mod tests {
         );
         let mut twice = summed;
         twice += summed;
-        assert_eq!((twice.written(), twice.traps(), twice.total()), (98, 8, 14));
+        assert_eq!((twice.written(), twice.traps(), twice.total()), (98, 8, 18));
     }
 }

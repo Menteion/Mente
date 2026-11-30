@@ -1,0 +1,40 @@
+// expect: pass
+module conformance
+// A place of no elements narrows nothing, since no run narrows anything into it
+// (core-calculus.md, item 4): a value that fits no element type there is no error, and a check
+// after it is reached and kept. At the return of 300 the index of `xs` reads past the array, on
+// the three paths alike; Tier 1 once narrowed the repeat as one value, predicted a trap, ended the
+// path and erased the index.
+
+pub fn takes0(xs: [0]u8) -> bool = true
+
+@checked
+pub fn passed(b: u8[0..=1], xs: [4]u8) -> u16
+  ensures takes0([result; 0]) and xs[result - 10] >= 0
+{
+  if b == 0 {
+    return 10
+  }
+  300
+}
+
+@checked
+pub fn bound(b: u8[0..=1], xs: [4]u8) -> u16
+  ensures (if b <= 1 {
+    val t: [0]u8 = [result; 0]
+    takes0(t) and xs[result - 10] >= 0
+  } else { true })
+{
+  if b == 0 {
+    return 10
+  }
+  300
+}
+
+pub fn repeated(a: u16[300..=400]) -> bool = takes0([a; 0])
+
+pub fn handed(zs: [0]u16[300..=400]) -> bool = takes0(zs)
+
+pub fn rows(a: u16[300..=400]) -> [2][0]u8 = [[a; 0], [a; 0]]
+
+pub fn repeated_rows(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]

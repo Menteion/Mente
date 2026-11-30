@@ -264,8 +264,10 @@ const EDGES: &[&str] = &[
 const RELATIONS: &[&str] = &["call that relates two names"];
 
 /// The operations written to trap whenever they run, by what the checker's static ranges and
-/// types say of their operands: the check of each stays in MIR and in native code, since
-/// Tier 1 proves none of them, and the three paths must trap alike.
+/// types say of their operands, or by the claim Tier 1 makes of each where it refuses it
+/// (`E0508`, `typed-operations-that-always-trap`), which the reference interpreter checks
+/// ([`trap_row`]). Where Tier 1 cannot prove one, its check stays in MIR and in native code,
+/// and the three paths must trap alike (`differential::TRAP_FLOORS`).
 const TRAPS: &[&str] = &[
     "divisor that is always zero",
     "index at its array's length",
@@ -402,6 +404,18 @@ const TRAPPING_REQUIRES: &str =
 const TRAPPING_CALLED_REQUIRES: &str =
     "requires holding a block that traps a call the program makes, in a @checked function";
 
+/// An `ensures` of a `@checked` function that divides by a parameter its body returns early
+/// where it is 0, by a `guard`: one place a run evaluates at each return, which traps at that
+/// return alone, and so no operation that always traps (`typed-operations-that-always-trap`).
+/// Tier 1 once refused such a clause in the state of the first return that made it trap.
+const ENSURES_TRAPPING_AT_ONE_RETURN: &str =
+    "ensures dividing by a parameter a guard returns early where it is 0, in a @checked function";
+/// And one that matches on that parameter less 1, a narrowing into its type, which traps at that
+/// return alone where the type has no negative value (the review of 229's third round found one
+/// such scrutinee refused falsely).
+const ENSURES_NARROWING_AT_ONE_RETURN: &str =
+    "ensures matching on a parameter less 1 a guard returns early where it is 0, in a @checked function";
+
 /// Every row the clauses of routed functions give: each kind, form and attribute, each way of
 /// each kind and form taken, and the `requires` that traps.
 fn routed_rows() -> Vec<String> {
@@ -416,6 +430,89 @@ fn routed_rows() -> Vec<String> {
     }
     rows.push(TRAPPING_REQUIRES.to_string());
     rows.push(TRAPPING_CALLED_REQUIRES.to_string());
+    rows.push(ENSURES_TRAPPING_AT_ONE_RETURN.to_string());
+    rows.push(ENSURES_NARROWING_AT_ONE_RETURN.to_string());
+    rows
+}
+
+/// The rows of an `ensures` of `f` that traps at one return alone: one that divides by a parameter
+/// its body returns early where it is 0, by a `guard p != 0` ([`ENSURES_TRAPPING_AT_ONE_RETURN`]),
+/// and one that matches on that parameter less 1 ([`ENSURES_NARROWING_AT_ONE_RETURN`]).
+fn ensures_at_one_return(f: &FnSyntax) -> Vec<&'static str> {
+    let tree = &f.tree;
+    let param = |e: ExprId| match &tree.expr(e).kind {
+        ExprKind::Name(n) if f.params.iter().any(|p| p.name == *n) => Some(n.clone()),
+        _ => None,
+    };
+    let within = |e: ExprId, root: ExprId| {
+        let (a, b) = (tree.expr(e).span, tree.expr(root).span);
+        b.start <= a.start && a.end <= b.end
+    };
+    // In each `ensures`, the parameters it divides by, and those it matches on less 1.
+    let found = |less_one: bool| -> Vec<String> {
+        f.contracts
+            .iter()
+            .filter(|c| c.kind == ContractKind::Ensures)
+            .flat_map(|c| {
+                (0..tree.exprs.len()).filter_map(move |i| {
+                    let e = ExprId(i as u32);
+                    if !within(e, c.expr) {
+                        return None;
+                    }
+                    match (&tree.expr(e).kind, less_one) {
+                        (
+                            ExprKind::Binary {
+                                op: BinaryOp::Div,
+                                rhs,
+                                ..
+                            },
+                            false,
+                        ) => param(*rhs),
+                        (ExprKind::Match { scrutinee, .. }, true) => {
+                            match &tree.expr(*scrutinee).kind {
+                                ExprKind::Binary {
+                                    op: BinaryOp::Sub,
+                                    lhs,
+                                    rhs,
+                                } if matches!(
+                                    tree.expr(*rhs).kind,
+                                    ExprKind::Int { value: 1, .. }
+                                ) =>
+                                {
+                                    param(*lhs)
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    }
+                })
+            })
+            .collect()
+    };
+    let guarded = |names: &[String]| {
+        tree.stmts.iter().any(|s| match &s.kind {
+            StmtKind::Guard { cond, .. } => match &tree.expr(*cond).kind {
+                ExprKind::Binary {
+                    op: BinaryOp::Ne,
+                    lhs,
+                    rhs,
+                } => {
+                    matches!(tree.expr(*rhs).kind, ExprKind::Int { value: 0, .. })
+                        && param(*lhs).is_some_and(|p| names.contains(&p))
+                }
+                _ => false,
+            },
+            _ => false,
+        })
+    };
+    let mut rows = Vec::new();
+    if guarded(&found(false)) {
+        rows.push(ENSURES_TRAPPING_AT_ONE_RETURN);
+    }
+    if guarded(&found(true)) {
+        rows.push(ENSURES_NARROWING_AT_ONE_RETURN);
+    }
     rows
 }
 
@@ -869,15 +966,18 @@ const LATER_INVARIANT: &str = "invariant of a later loop of a routed function";
 ///
 /// The others are measured over seeds 0 to 2999, the most per hundred their share there rounded
 /// up, and the few more twice the standard deviation of the count at the coverage test's 300
-/// seeds, at that share, rounded up, so that only a change that takes ways away crosses it:
-/// - an `ensures` of the function called from outside: 124 of 523, 24 in a hundred, and 7 more for
-///   about 52 a run evaluates there: it holds at each return, and the calls on one side of its
-///   split may each trap in the body first;
-/// - a `requires` of the function the program calls: 4 of 686, 1 in a hundred, and 2 more for about
-///   69: its caller's call of every lowest value stops at the caller's own failing `requires` where
-///   it has one, so the values below the split come from the random calls alone;
-/// - an `ensures` of the function the program calls: 76 of 606, 13 in a hundred, and 6 more for
-///   about 61, as for the other `ensures`;
+/// seeds, at that share, rounded up, so that only a change that takes ways away crosses it. The
+/// three below were measured again for pull request 229, whose routed `ensures` that trap at one
+/// return had moved their shares, already at its head 41dc7f5 (143 of 559, 15 of 686 and 94 of
+/// 622):
+/// - an `ensures` of the function called from outside: 144 of 566, 26 in a hundred, and 7 more
+///   for about 57 a run evaluates there: it holds at each return, and the calls on one side of
+///   its split may each trap in the body first;
+/// - a `requires` of the function the program calls: 15 of 686, 3 in a hundred, and 3 more for
+///   about 69: its caller's call of every lowest value stops at the caller's own failing
+///   `requires` where it has one, so the values below the split come from the random calls alone;
+/// - an `ensures` of the function the program calls: 95 of 624, 16 in a hundred, and 6 more for
+///   about 62, as for the other `ensures`;
 /// - an invariant of a later loop, which leaves, traps or returns where its body says: 129 of 253,
 ///   51 in a hundred, and 5 more for about 25: a loop that goes round once takes both ways, and
 ///   one that leaves in its first round takes one; it cannot be made live by construction without
@@ -888,9 +988,9 @@ pub(super) const UNTAKEN_BARS: &[(&str, usize, usize)] = &[
     (ENTRY_FIRST_MEASURE, 0, 0),
     (CALLED_FIRST_INVARIANT, 0, 0),
     (CALLED_FIRST_MEASURE, 0, 0),
-    (ENTRY_ENSURES, 24, 7),
-    (CALLED_REQUIRES, 1, 2),
-    (CALLED_ENSURES, 13, 6),
+    (ENTRY_ENSURES, 26, 7),
+    (CALLED_REQUIRES, 3, 3),
+    (CALLED_ENSURES, 16, 6),
     (LATER_INVARIANT, 51, 5),
 ];
 
@@ -1091,6 +1191,13 @@ fn reached_routed_runs(
         let (Some(f), true) = (f, routings[k].checked || routings[k].prove) else {
             continue;
         };
+        if routings[k].checked {
+            seen.extend(
+                ensures_at_one_return(&f.syntax)
+                    .into_iter()
+                    .map(String::from),
+            );
+        }
         for c in routed_clauses(&f.syntax) {
             let text = f.syntax.tree.render_expr(c.clause);
             clauses.push((k, c, text));
@@ -1450,6 +1557,18 @@ fn reached_traps(f: &CheckedFn, seen: &mut BTreeSet<String>) {
             }
             _ => {}
         }
+    }
+}
+
+/// The row of [`TRAPS`] an operation Tier 1 refused reaches, by the operation its claim names:
+/// a division or a remainder by a divisor that is always zero, a shift by its type's width or
+/// more, and an index at its array's length, which the generator writes to trap.
+fn trap_row(operation: &str) -> Option<&'static str> {
+    match operation {
+        "division" | "remainder" => Some(TRAPS[0]),
+        "index" => Some(TRAPS[1]),
+        "shift" => Some(TRAPS[2]),
+        _ => None,
     }
 }
 
@@ -2224,6 +2343,12 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
     let programs = mente_threads::parallel((0..SEEDS).collect(), |seed| {
         let c = generate::checked(seed);
         let mut seen = BTreeSet::new();
+        seen.extend(
+            c.claims
+                .iter()
+                .filter_map(|a| trap_row(&a.operation))
+                .map(String::from),
+        );
         let mut problems = c.problems;
         let mut routed = Vec::new();
         if let Some(module) = &c.module {

@@ -1,0 +1,10 @@
+# The macro definitions the Mutants floor allows (.github/scripts/lib/mutants-floor.mjs,
+# ALLOWED_MACROS): every other `macro_rules!` of a tracked Rust source is refused. A macro's
+# transcriber can join its caller's tokens into a reader of the source, past any rule over tokens,
+# so each definition is the code owner's to allow, by its text's digest: one changed character
+# refuses it until this line is pinned again, in a review of what it may expand to.
+#
+# One a line: <file> <macro> <SHA-256 of its definition, from `macro_rules!` through its closing
+# bracket, as the file holds it>. The floor's refusal of a definition names its digest.
+compiler/mente-cli/src/mir_run/coverage.rs constructs f91f7beec9ec62f1f64ebd39ea4a0e896ecf359b0b57427489bf1b87e007fedd
+spikes/error-return-registers/host.rs wrappers 45c11e3efb54bf4272ebbc36d35670958b7305a8cf9fe3f6565a7f95d574ee9f

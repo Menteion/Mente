@@ -3,17 +3,19 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
-import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, expected, missing, nameProblems, parseDiff, planShards, readList, runList, touched } from "../lib/mutants-floor.mjs";
-import { read, strings, tracked, workspace } from "./repo.mjs";
+import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros } from "../lib/mutants-floor.mjs";
+import { ROOT, read, strings, tracked, workspace } from "./repo.mjs";
 import { steps, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 4;
+const FLOOR = 6;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -540,18 +542,14 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   assert.equal(readList(JSON.stringify([mutant("const", 3, 3, null)])).length, 1, "no function at all is a mutant outside any");
   // The evidence of each outcome, as cargo-mutants 27 writes it (the shapes of #120's run): a
   // caught mutant's tests ended as nextest ends a failed run, a test failing in its log; an
-  // unviable one's build failed with an error of the compiler. A stub that exits at once shows
-  // neither.
-  const outcome = (name, summary, phases, log, diff = "", file = "compiler/x/src/lib.rs") => ({ scenario: { Mutant: { name, file } }, summary, log_path: `log/${name}.log`, diff_path: `diff/${name}.diff`, phase_results: phases, log, diff });
-  // A mutant's diff as cargo-mutants writes it: line 12 of lib.rs, `0` replaced by
-  // `Default::default()`, columns 9 to 26 of the new line.
-  const DIFF = "--- compiler/x/src/lib.rs\n+++ replace f -> Foo with Default::default()\n@@ -11,3 +11,3 @@\n fn f() -> Foo {\n-        0\n+        Default::default()\n }\n";
+  // unviable one's build failed with an error of the compiler, wherever rustc places it. A stub
+  // that exits at once shows neither.
+  const outcome = (name, summary, phases, log) => ({ scenario: { Mutant: { name, file: "compiler/x/src/lib.rs" } }, summary, log_path: `log/${name}.log`, phase_results: phases, log });
   // An error as cargo forwards rustc's JSON diagnostic into a mutant's build log: its primary span
-  // (line, first column, last column exclusive), and the spans of its children, as rustc
-  // structures them; a span may come from a macro, whose call site is its expansion.
-  const span = (line, from, to, file = "compiler/x/src/lib.rs", expansion = undefined) => ({ file_name: file, line_start: line, column_start: from, line_end: line, column_end: to, is_primary: true, ...(expansion ? { expansion: { span: expansion, macro_decl_name: "assert!" } } : {}) });
-  const diagnostic = (code, spans, children = [], level = "error") => `${JSON.stringify({ reason: "compiler-message", message: { message: `a diagnostic ${code}`, code: code ? { code } : null, level, spans, children: children.map((s) => ({ message: "note", level: "note", spans: [s], children: [] })) } })}\n`;
-  const aborting = `${JSON.stringify({ reason: "compiler-message", message: { message: "aborting due to 1 previous error", code: null, level: "error", spans: [], children: [] } })}\n`;
+  // (line, first column, last column exclusive) and its level.
+  const span = (line, from, to, file = "compiler/x/src/lib.rs") => ({ file_name: file, line_start: line, column_start: from, line_end: line, column_end: to, is_primary: true });
+  const diagnostic = (code, spans, level = "error", message = `a diagnostic ${code}`) => `${JSON.stringify({ reason: "compiler-message", message: { message, code: code ? { code } : null, level, spans, children: [] } })}\n`;
+  const aborting = diagnostic(null, [], "error", "aborting due to 1 previous error");
   const build = (status) => ({ phase: "Build", duration: 2.8, process_status: status });
   const test = (status) => ({ phase: "Test", duration: 0.15, process_status: status });
   const FAILED = "\x1b[1;31m        FAIL\x1b[0m [   0.004s] mente-syntax tests::x\n";
@@ -562,14 +560,21 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   const real = [
     outcome("caught", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `*** cargo nextest run\n${SANDBOXED}${FAILED}*** result: Failure(100)\n`),
     outcome("timeout", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}        TIMEOUT [  40.104s] mente-cli::bin/mn x\n`),
-    outcome("unviable", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}${aborting}`, DIFF),
-    outcome("unviable, inside lines it rewrote whole", "Unviable", [build({ Failure: 101 })], diagnostic("E0308", [span(13, 3, 9)]), "@@ -12,2 +12,3 @@\n-    a\n-    b\n+    c\n+    d\n+    e\n"),
-    outcome("unviable, from a macro called in the change", "Unviable", [build({ Failure: 101 })], diagnostic("E0277", [span(62, 9, 73, "/rustc/x/library/core/src/panic.rs", span(12, 9, 27))]), DIFF),
-    outcome("unviable, a constant's error with its own note in the change", "Unviable", [build({ Failure: 101 })], diagnostic("E0080", [span(40, 15, 18)], [span(12, 9, 27)]), DIFF),
+    outcome("unviable", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}${aborting}`),
+    // Wherever rustc places the error: in another file, on another line, with no span, at an
+    // operand of the operator the mutant replaced (the run of #234 at 58ac59b), or through a macro.
+    outcome("unviable, in another file", "Unviable", [build({ Failure: 101 })], diagnostic("E0308", [span(40, 5, 9, "compiler/x/src/other.rs")])),
+    outcome("unviable, an error with no span", "Unviable", [build({ Failure: 101 })], diagnostic("E0599", [])),
+    // A type error beside a constant's evaluation counts: the type error is the mutation's.
+    outcome("unviable, a type error and a constant's", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0080", [span(3, 15, 22)])}${diagnostic("E0277", [span(12, 9, 27)])}`),
+    outcome("unviable, at an operand", "Unviable", [build({ Failure: 101 })], diagnostic("E0308", [span(1858, 87, 92)])),
+    // A message after another line's text on its line, as a log interleaves a build's two streams
+    // (the review of 47f423d), is read from where it starts.
+    outcome("unviable, after another line's text", "Unviable", [build({ Failure: 101 })], `   Compiling${diagnostic("E0277", [span(12, 9, 27)])}`),
     outcome("missed", "MissedMutant", [build("Success"), test("Success")], ""),
     { scenario: "Baseline", summary: "Success", phase_results: [], log_path: "log/baseline.log", log: "" },
   ];
-  const logs = (list) => (p) => list.find((o) => o.log_path === p)?.log ?? list.find((o) => o.diff_path === p)?.diff ?? "";
+  const logs = (list) => (p) => list.find((o) => o.log_path === p)?.log ?? "";
   assert.deepEqual(evidence({ outcomes: real }, logs(real)), []);
   const stubbed = [
     outcome("caught by a stub", "CaughtMutant", [build("Success"), test({ Failure: 1 })], "*** cargo nextest run\n*** result: Failure(1)\n"),
@@ -583,50 +588,302 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
     outcome("caught, by the shell's old wrapper", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `info: using target runner \`/usr/bin/bash /opt/mente-test-sandbox/test-sandbox.sh run\` defined by x\n${FAILED}`),
     outcome("caught, the runner's line printed by a test", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `    Starting 3 tests across 1 binary\n${SANDBOXED}${FAILED}`),
     outcome("caught, the runner's line after the failure", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${FAILED}${SANDBOXED}`),
-    outcome("unviable, built", "Unviable", [build("Success")], diagnostic("E0277", [span(12, 9, 27)]), DIFF),
-    outcome("unviable, no error", "Unviable", [build({ Failure: 101 })], "*** result: Failure(101)\n", DIFF),
+    outcome("unviable, built", "Unviable", [build("Success")], diagnostic("E0277", [span(12, 9, 27)])),
+    outcome("unviable, tested", "Unviable", [build({ Failure: 101 }), test({ Failure: 100 })], diagnostic("E0277", [span(12, 9, 27)])),
+    outcome("unviable, no error", "Unviable", [build({ Failure: 101 })], "*** result: Failure(101)\n"),
     // An error only as rendered for people, with no JSON diagnostic: the runs pass the flag that
-    // forwards them, and a log without one shows no error the reading can place.
-    outcome("unviable, only a rendering", "Unviable", [build({ Failure: 101 })], "error[E0277]: the trait bound `Foo: Default` is not satisfied\n  --> compiler/x/src/lib.rs:12:9\n", DIFF),
-    // The reviews of 41a54b6 and da58409: an error of the change's own, a constant assertion over the
-    // mutated file's text, fails every mutant of it; and errors beside the change, on its line, in
-    // another file, after one inside, with no location, or with no diff to place it.
-    outcome("unviable, by a const assert elsewhere", "Unviable", [build({ Failure: 101 })], diagnostic("E0080", [span(62, 9, 73, "/rustc/x/library/core/src/panic.rs", span(40, 15, 22))]), DIFF),
-    outcome("unviable, beside the change on its line", "Unviable", [build({ Failure: 101 })], diagnostic("E0277", [span(12, 30, 34)]), DIFF),
-    outcome("unviable, in another file", "Unviable", [build({ Failure: 101 })], diagnostic("E0277", [span(12, 9, 27, "compiler/x/src/other.rs")]), DIFF),
-    outcome("unviable, one error inside and one outside", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}${diagnostic("E0080", [span(40, 15, 22)])}`, DIFF),
-    outcome("unviable, an error with no location", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}${diagnostic(null, [])}`, DIFF),
-    outcome("unviable, an error the reading cannot parse", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}{"reason":"compiler-message","message":{\n`, DIFF),
-    outcome("unviable, no diff", "Unviable", [build({ Failure: 101 })], diagnostic("E0277", [span(12, 9, 27)])),
-    outcome("unviable, a note outside the change", "Unviable", [build({ Failure: 101 })], diagnostic("E0080", [span(40, 15, 18)], [span(30, 9, 27)]), DIFF),
-    // The review of 47f423d: an error outside the change, after another line's text on its line, as
-    // a log interleaves a build's two streams; it counts, as an error no change can claim.
-    outcome("unviable, an error after another line's text", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}   Compiling${diagnostic("E0080", [span(40, 15, 22)])}`, DIFF),
-    // A note of its own, not the error's, in the change: the review of 75e5eeb.
-    outcome("unviable, a separate note in the change", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0080", [span(3, 64, 70)])}${diagnostic(null, [span(12, 9, 27)], [], "note")}`, DIFF),
+    // forwards them, and a log without one shows no error rustc wrote.
+    outcome("unviable, only a rendering", "Unviable", [build({ Failure: 101 })], "error[E0277]: the trait bound `Foo: Default` is not satisfied\n  --> compiler/x/src/lib.rs:12:9\n"),
+    // Messages that are no error: rustc's summary, a warning, a note, and one that does not parse.
+    outcome("unviable, only rustc's summary", "Unviable", [build({ Failure: 101 })], aborting),
+    outcome("unviable, only a warning", "Unviable", [build({ Failure: 101 })], diagnostic("unused_variables", [span(12, 9, 10)], "warning")),
+    outcome("unviable, only a note", "Unviable", [build({ Failure: 101 })], diagnostic(null, [span(12, 9, 27)], "note")),
+    outcome("unviable, only a message that does not parse", "Unviable", [build({ Failure: 101 })], '{"reason":"compiler-message","message":{"level":"error",\n'),
+    // A constant's evaluation alone, an error with no code (compile_error!, which a macro arm
+    // matching the mutated tokens would expand to), and the two together: every reader of a source,
+    // a position or the environment fails so (the first review of 8297b48).
+    outcome("unviable, only a constant's evaluation", "Unviable", [build({ Failure: 101 })], diagnostic("E0080", [span(3, 15, 22)])),
+    outcome("unviable, only an error with no code", "Unviable", [build({ Failure: 101 })], diagnostic(null, [span(12, 9, 27)], "error", "a mutant")),
+    outcome("unviable, a constant's evaluation and an error with no code", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0080", [span(3, 15, 22)])}${diagnostic(null, [span(12, 9, 27)], "error", "a mutant")}`),
   ];
   assert.deepEqual(evidence({ outcomes: stubbed }, logs(stubbed)).map((p) => p.split(":")[0]), stubbed.map((o) => o.scenario.Mutant.name));
-  // And the review of 75e5eeb's reproductions, from rustc 1.97.1's own diagnostics over the mutated
-  // files (.github/scripts/fixtures/): a long merged line whose assertion is the change's, refused;
-  // `x -= y` indented 32 spaces, the mutant's own, accepted; and a constant that fails once the
-  // mutant's marker is in the file, whose separate note lies at the mutant's line, refused. And the
-  // review of 47f423d's: the change's own assertion inside a macro called around the change,
-  // refused; and an error on the mutant's own tokens through three macros, accepted.
+  // rustc 1.97.1's own diagnostics (.github/scripts/fixtures/unviable-rustc-1.97.1.json): each real
+  // mutant counts by its type error; each fake fails only in a constant's evaluation, E0080, and
+  // stands as not tested, as the scan refuses its source in the check below.
+  const fixtures = JSON.parse(read(".github/scripts/fixtures/unviable-rustc-1.97.1.json"));
+  for (const [id, c] of Object.entries(fixtures.cases)) {
+    const one = [outcome(id, "Unviable", [build({ Failure: 101 })], `*** cargo nextest run --no-run\n${c.log}*** result: Failure(101)\n`)];
+    assert.equal(evidence({ outcomes: one }, logs(one)).length, c.fake ? 1 : 0, `${id}, from real rustc output, is read otherwise: ${c.why}`);
+  }
   // And end to end, on the tool's own output: one real cargo-mutants 27.1.0 run over a tiny crate,
-  // its outcomes, logs and diffs as it wrote them. One mutant fails to build by its own error and
-  // counts; four fail by the file's own assertion, which fails once the marker is in it, and are
-  // refused (the review of 47f423d).
+  // its outcomes and logs as it wrote them. The mutant of f fails by its own type error and counts;
+  // the four of g fail by the file's own assertion, E0080 alone, and stand as not tested.
   const e2e = ".github/scripts/fixtures/cargo-mutants-27.1.0";
   const ran = JSON.parse(read(`${e2e}/crate.json`));
-  const refused = evidence(JSON.parse(read(`${e2e}/outcomes.json`)), (p) => read(`${e2e}/${p}`)).map((p) => p.slice(0, p.indexOf(": unviable")));
-  assert.deepEqual(refused.sort(), [...ran.expect.refused].sort(), "the floor reads a real cargo-mutants run otherwise than its fixture expects");
+  const notTested = evidence(JSON.parse(read(`${e2e}/outcomes.json`)), (p) => read(`${e2e}/${p}`)).map((p) => p.slice(0, p.indexOf(": unviable")));
+  assert.deepEqual(notTested.sort(), [...ran.expect.evidence].sort(), "the floor reads a real cargo-mutants run otherwise than its fixture expects");
+});
+
+check("the Mutants floor refuses code that reads its own source as it compiles, by its token, file and line", () => {
+  // This repository holds none.
+  const own = [...tracked()].map((f) => ({ path: f, mode: fs.lstatSync(path.join(ROOT, f)).isSymbolicLink() ? "120000" : "100644" }));
+  assert.deepEqual(sourceReads(own, read, allowedMacros(read(ALLOWED_MACROS))), []);
+  // A file under test, beside the files git tracks around it.
+  const FILE = "compiler/x/src/lib.rs";
+  const trackedAround = [
+    { path: FILE, mode: "100644" },
+    { path: "compiler/x/src/card.md", mode: "100644" },
+    { path: "compiler/x/run.sh", mode: "100755" },
+    { path: "docs/card.md", mode: "100644" },
+    { path: "compiler/x/src/link.md", mode: "120000" },
+    // Tracked files spelled as an escape and as an absolute path would read here: rustc reads
+    // lib.rs and /etc/passwd.md for them.
+    { path: "compiler/x/src/lib.r\\x73", mode: "100644" },
+    { path: "compiler/x/src/etc/passwd.md", mode: "100644" },
+    // A Rust source by its name in another case, which a case-insensitive file system opens as one.
+    { path: "compiler/x/src/old.RS", mode: "100644" },
+  ];
+  // The link is refused for itself, as below; here only what the file under test reads counts.
+  const scan = (source) => sourceReads(trackedAround, (f) => (f === FILE ? source : "")).filter((p) => p.startsWith(`${FILE}:`));
+  // Each finding names the file, the line and the token.
+  assert.deepEqual(scan('fn f() {}\nconst _: () = assert!(!has_marker(include_str!("lib.rs")));\n'), [`${FILE}:2: include_str!: "lib.rs", a Rust source: a constant over its text can fail every mutant's build by the text, not the mutation`]);
+  // The fakes the region rules met, each now refused by the scan: the fixture's sources, whole, and
+  // the e2e crate's (the reviews of 41a54b6, 47f423d, 75e5eeb and da58409).
   const fixtures = JSON.parse(read(".github/scripts/fixtures/unviable-rustc-1.97.1.json"));
-  assert.deepEqual(Object.keys(fixtures.cases), ["merged-assertion", "operator-indented", "erroneous-constant", "macro-check", "macro-three-levels"]);
-  for (const [id, c] of Object.entries(fixtures.cases)) {
-    const one = [outcome(id, "Unviable", [build({ Failure: 101 })], `*** cargo nextest run --no-run\n${c.log}*** result: Failure(101)\n`, c.diff, c.file)];
-    assert.equal(evidence({ outcomes: one }, logs(one)).length, c.expect === "refused" ? 1 : 0, `${id}, from real rustc output, is not ${c.expect}: ${c.why}`);
+  const fakes = Object.entries(fixtures.cases).filter(([, c]) => c.fake);
+  assert.deepEqual(fakes.map(([id]) => id), ["merged-assertion", "erroneous-constant", "macro-check"]);
+  for (const [id, c] of fakes) {
+    const found = sourceReads([{ path: c.file, mode: "100644" }], () => c.source);
+    const at = found.map((p) => p.split(": ").slice(0, 2).join(": "));
+    assert.ok(at.includes(`${c.file}:${c.fake}: include_str!`) && at.every((p) => p.startsWith(`${c.file}:${c.fake}: `)), `${id}: ${found.join("; ")}`);
   }
-  assert.deepEqual(evidence({ outcomes: stubbed }, logs(stubbed)).map((p) => p.split(":")[0]), stubbed.map((o) => o.scenario.Mutant.name));
+  for (const [id, c] of Object.entries(fixtures.cases).filter(([, x]) => !x.fake && x.source !== undefined)) {
+    // A real case reads nothing; its own macros, which no pin allows here, are all it is refused for.
+    const found = sourceReads([{ path: c.file, mode: "100644" }], () => c.source);
+    assert.ok(found.every((p) => p.split(": ")[1] === "macro_rules!"), `${id}: ${JSON.stringify(found)}`);
+  }
+  const ran = JSON.parse(read(".github/scripts/fixtures/cargo-mutants-27.1.0/crate.json"));
+  const crate = Object.keys(ran.files).map((f) => ({ path: f, mode: "100644" }));
+  assert.deepEqual(sourceReads(crate, (f) => ran.files[f]).map((p) => p.split(": ").slice(0, 2).join(": ")), ran.expect.scan);
+  // The review of 5e87bc0: a fake through a macro called in the operator's operands, in a `let`, in
+  // an `if` head, and behind a bracket inside a literal. One reader serves them all.
+  const checked = 'macro_rules! checked { ($e:expr) => {{ const _: () = assert!(!has_marker(include_str!("lib.rs"))); $e }} }\n';
+  for (const use of ["a + checked!(b)", "{ let v = a + b + checked!(c); v }", "if a + b > checked!(c) { 1 } else { 0 }", "checked!(')' as u8 + b'(')"]) {
+    const found = scan(`${checked}pub fn f(a: u8, b: u8, c: u8) -> u8 { ${use} }\n`);
+    assert.ok(found.length > 0 && found.every((p) => p.startsWith(`${FILE}:1: `)) && found.some((p) => p.startsWith(`${FILE}:1: include_str!: `)), `${use}: ${JSON.stringify(found)}`);
+  }
+  // Every other way to the source, each refused at its line, by its token.
+  const plants = [
+    ['include_bytes!("lib.rs")', "include_bytes!"],
+    ['std::include_str!("lib.rs")', "include_str!"],
+    ['::core::include_str!("lib.rs")', "include_str!"],
+    ['r#include_str!("lib.rs")', "include_str!"],
+    ['include_str /* a comment */ ! ("lib.rs")', "include_str!"],
+    [`include_str${String.fromCharCode(0x85)}!("lib.rs")`, "include_str!"],
+    [`include_str${String.fromCharCode(0x200e)}!("lib.rs")`, "include_str!"],
+    ['include_str!["lib.rs"]', "include_str!"],
+    ['include_str!{"lib.rs"}', "include_str!"],
+    ['include_str!("LIB.RS")', "include_str!"],
+    ['include_str!("lib.Rs")', "include_str!"],
+    ['include_str!("old.RS")', "include_str!"],
+    // Characters that hold a quote, around a read: lexed as anything but characters, the quotes
+    // would open a string that hides it.
+    ["let q = '\"'; let s = include_str!(\"lib.rs\"); let r = '\"';", "include_str!"],
+    ["let e = '\\\"'; let s = include_str!(\"lib.rs\"); let f = '\\\"';", "include_str!"],
+    ["let b = b'\"'; let s = include_str!(\"lib.rs\"); let c = b'\"';", "include_str!"],
+    ['include_str!("../src/lib.rs")', "include_str!"],
+    ['include_str!("./card.md/../lib.rs")', "include_str!"],
+    ['include_str!(r"lib.rs")', "include_str!"],
+    ['include_str!(r#"lib.rs"#)', "include_str!"],
+    ['include_str!("lib.r\\x73")', "include_str!"],
+    ['include_str!("lib.r\\u{73}")', "include_str!"],
+    ['include_str!(concat!("li", "b.rs"))', "include_str!"],
+    ['include_str!(env!("SOURCE"))', "include_str!"],
+    ['include_str!(SOURCE)', "include_str!"],
+    ['include_str!("card.md", "lib.rs")', "include_str!"],
+    ['include_str!(b"lib.rs")', "include_str!"],
+    ['include_str!("/etc/passwd.md")', "include_str!"],
+    ['include_str!("../../../../outside.md")', "include_str!"],
+    ['include_str!("data.txt")', "include_str!"],
+    ['include_str!("link.md")', "include_str!"],
+    ['include_str!("..")', "include_str!"],
+    ['include!("helper.in")', "include!"],
+    ["file!()", "file!"],
+    ["line!()", "line!"],
+    ["column!()", "column!"],
+    ["core::column!()", "column!"],
+    ["stringify!(a + b)", "stringify!"],
+    ["macro_rules! m { ($p:expr) => { include_str!($p) } }", "include_str!"],
+    ["macro_rules! m { ($f:ident) => { $f!() } }", "macro_rules!"],
+    ["macro_rules! m { ($f:ident) => { core::panic::Location::$f() } }", "macro_rules!"],
+    // The first review of 8297b48: a caller's tokens carried by a repetition before `!`, into a
+    // use group, or as a whole attribute: each macro's definition is refused, as no pin allows it.
+    ['macro_rules! call { ($($t:tt)*) => { $($t)*!("g.rs") } }', "macro_rules!"],
+    ["macro_rules! at { ($($t:tt)*) => { $($t)* ! () } }", "macro_rules!"],
+    ["macro_rules! at { ($($t:tt),*) => { $($t),*!() } }", "macro_rules!"],
+    ["macro_rules! r { ($n:ident) => { use core::{$n as rd}; } }", "macro_rules!"],
+    ["macro_rules! r { ($($n:tt)*) => { use core::$($n)*; } }", "macro_rules!"],
+    ["macro_rules! m { ($a:meta) => { #[$a] mod hidden; } }", "macro_rules!"],
+    ["macro_rules! m { ($a:tt) => { #[cfg_attr(all(), $a = \"x.txt\")] mod hidden; } }", "macro_rules!"],
+    ["macro_rules! m { ($($f:tt)*) => { core::panic::Location::$($f)*() } }", "macro_rules!"],
+    // The Fable pass over 5d26a39: a macro that joins its caller's tokens to its own separator, to
+    // another fragment, or to its next repetition, so that the reader's name stands next to no
+    // guarded position in the source. Its definition is refused, as no pin allows it.
+    ["macro_rules! bang { ($($t:tt)*) => { $($t)!* } } const L: u32 = bang!(line ());", "macro_rules!"],
+    ["macro_rules! p { ($($s:ident)*) => { $($s)::* } } const L: u32 = p!(core panic Location caller)().line();", "macro_rules!"],
+    ["macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } } const L: u32 = join!(line, !());", "macro_rules!"],
+    ['macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } } const B: &[u8] = join!(include_bytes, !("g.rs"));', "macro_rules!"],
+    ["macro_rules! tail { ($c:tt $a:ident) => { $c $a () } } const L: u32 = tail!((core::panic::Location::) caller).line();", "macro_rules!"],
+    ["macro_rules! lead { ($c:tt $a:ident) => { $a $c } } lead!((core::include_bytes as rd;) use);", "macro_rules!"],
+    ["macro_rules! sep { ($($t:tt),*) => { $($t)* } } const L: u32 = sep!(line, !, ());", "macro_rules!"],
+    ['macro_rules! jt { ($($t:tt)*) => { $($t)* } } jt!(#, [path = "hidden.txt"] pub mod hidden;);', "macro_rules!"],
+    ["macro_rules! m { () => { use $crate::x; } }", "macro_rules!"],
+    ["macro_rules! m { () => { core::column!() } }", "macro_rules!"],
+    ["use core::column as c;", "use of column"],
+    ["use std::{include_str as read_it, fs};", "use of include_str"],
+    ["pub use core::prelude::v1::file as here;", "use of file"],
+    ["use core::panic::Location; const C: u32 = Location::caller().column();", "::caller"],
+    ["const C: u32 = <core::panic::Location>::caller().line();", "::caller"],
+    ["const F: fn() -> &'static core::panic::Location<'static> = core::panic::Location::caller;", "::caller"],
+    ['#[path = "x.txt"]\nmod m;', "#[path]"],
+    ['#[cfg_attr(all(), path = "x.txt")]\nmod m;', "#[path]"],
+    ['#[r#path = "x.txt"]\nmod m;', "#[path]"],
+    ['#![path = "x"]', "#[path]"],
+  ];
+  for (const [plant, token] of plants) {
+    const found = scan(`fn before() {}\n${plant}\n`);
+    assert.ok(found.length > 0 && found.every((p) => p.startsWith(`${FILE}:2: `)) && found.some((p) => p.startsWith(`${FILE}:2: ${token}: `)), `the scan reads ${JSON.stringify(plant)} otherwise: ${JSON.stringify(found)}`);
+  }
+  // A symbolic link anywhere, a Rust source of any case, and a Rust source named on another line.
+  assert.deepEqual(sourceReads([{ path: "docs/link.md", mode: "120000" }], () => ""), ["docs/link.md: a symbolic link, which could give a Rust source a name the floor's reading of its sources does not take for one"]);
+  assert.deepEqual(sourceReads([{ path: "compiler/x/src/LIB.RS", mode: "100644" }], () => "fn f() {}\n\n  line!()\n").map((p) => p.split(": ").slice(0, 2).join(": ")), ["compiler/x/src/LIB.RS:3: line!"]);
+  // Every macro definition is refused but those ALLOWED_MACROS pins, by file, name and the digest of
+  // the definition's text (round eight: a rule over the tokens of a macro's expansion is a denylist,
+  // which each round found a way past).
+  const ONE = "fn f() {}\nmacro_rules! m { ($e:expr) => { $e + 1 } }\nconst N: u8 = m!(1);\n";
+  const ONE_TEXT = "macro_rules! m { ($e:expr) => { $e + 1 } }";
+  const digest = crypto.createHash("sha256").update(ONE_TEXT).digest("hex");
+  const only = (source, allowed = []) => sourceReads([{ path: FILE, mode: "100644" }], () => source, allowed);
+  assert.deepEqual(only(ONE), [`${FILE}:2: macro_rules!: the macro m, which ${ALLOWED_MACROS} does not pin with its text's digest ${digest}: a macro can join its caller's tokens into a reader of the source, so each is the code owner's to allow`]);
+  const pin = [{ file: FILE, name: "m", digest }];
+  assert.deepEqual(only(ONE, pin), [], "a pinned definition is refused");
+  // One character of a pinned definition changed, the same definition in another file or under
+  // another name, and a pin that names no definition.
+  assert.equal(only(ONE.replace("+ 1", "+ 2"), pin).length, 1, "a pinned definition changed by one character passes");
+  assert.equal(sourceReads([{ path: "compiler/x/src/other.rs", mode: "100644" }], () => ONE, pin).length, 2, "a pin of another file allows this one, or names nothing in vain");
+  assert.equal(only(ONE.replace("macro_rules! m", "macro_rules! n"), pin).length, 2, "a pin of another name allows this one, or names nothing in vain");
+  assert.deepEqual(only("fn f() {}\n", pin), [`${ALLOWED_MACROS}: ${FILE} m, which pins no macro the tree defines`]);
+  // A definition inside a definition, whatever pins the outer one, and one whose name its text does
+  // not write; and decl_macro, by any form.
+  const NESTED = "macro_rules! def { ($n:ident) => { macro_rules! $n { ($a:ident) => { $a } } } }";
+  const nestedPin = [{ file: FILE, name: "def", digest: crypto.createHash("sha256").update(NESTED).digest("hex") }];
+  assert.deepEqual(only(`${NESTED}\n`, nestedPin), [`${FILE}:1: macro_rules!: a macro defined inside a macro's definition, which no pin of the outer one holds to what it expands to`]);
+  assert.deepEqual(only("macro_rules! outer { () => { macro_rules! inner { () => { 1 } } } }\n", [{ file: FILE, name: "outer", digest: crypto.createHash("sha256").update("macro_rules! outer { () => { macro_rules! inner { () => { 1 } } } }").digest("hex") }]).map((p) => p.split(": ").slice(0, 3).join(": ")), [`${FILE}:1: macro_rules!: a macro defined inside a macro's definition, which no pin of the outer one holds to what it expands to`]);
+  assert.deepEqual(only("macro_rules! $n { () => { 1 } }\n").map((p) => p.split(": ").slice(0, 3).join(": ")), [`${FILE}:1: macro_rules!: a macro whose name its definition does not write, which no pin can name`]);
+  for (const decl of ["macro m($e:expr) { $e }", "pub macro m { ($e:expr) => { $e } }", "pub(crate) macro m() { 1 }"]) assert.deepEqual(only(`${decl}\n`).map((p) => p.split(": ").slice(0, 2).join(": ")), [`${FILE}:1: macro`], decl);
+  assert.deepEqual(only("let r#macro = 1;\nfn macro_like() {}\n"), []);
+  // The verification of c319eb6's three shapes past the name rule, each refused by its definition:
+  // a caller's `$` and specifier, a macro renamed by `use`, and a macro that defines its caller's.
+  for (const [shape, line] of [
+    ["macro_rules! j { ($d:tt $a:ident, $($c:tt)*) => { $a $($c)* } }\nconst L: u32 = j!($ line, !());", 1],
+    ["macro_rules! k { ($d:tt $x:ident : $n:ident, $($c:tt)*) => { $n $($c)* } }\nconst L: u32 = k!($ x : line, !());", 1],
+    ["macro_rules! join2 { ($a:ident, $($c:tt)*) => { $a $($c)* } }\nuse join2 as jj;\nconst L: u32 = jj!(line, !());", 1],
+    ["macro_rules! def { ($n:ident) => { macro_rules! $n { ($a:ident, $b:tt $c:tt) => { $a $b $c } } } }\ndef!(j3);\nconst L: u32 = j3!(line, !());", 1],
+  ]) {
+    const found = only(`${shape}\n`);
+    assert.ok(found.length > 0 && found.some((p) => p.startsWith(`${FILE}:${line}: macro_rules!: `)), `${shape}: ${JSON.stringify(found)}`);
+  }
+  // Definitions that read nothing pass once pinned.
+  for (const text of [
+    "macro_rules! m { ($e:expr) => { $e + 1 } }",
+    "macro_rules! m { ($($e:expr),*) => { [$($e),*] } }",
+    "macro_rules! m { () => { #[allow(unused)] fn f() -> u8 { $crate::n!() } } }",
+    "macro_rules! m { ($line:expr, $p:path, $use:ident) => { $line } }",
+    "macro_rules! m [ ($e:expr) => { $e } ];",
+  ]) {
+    const allowed = [{ file: FILE, name: "m", digest: crypto.createHash("sha256").update(text.replace(/;$/, "")).digest("hex") }];
+    assert.deepEqual(only(`${text}\nconst N: u8 = m!(1);\n`, allowed), [], text);
+  }
+  // The allowlist reads as its lines, each a file, a name and a digest.
+  assert.deepEqual(allowedMacros(`# c\n\n${FILE} m ${digest}\n`), pin);
+  for (const bad of [`${FILE} m`, `${FILE} m ${digest.toUpperCase()}`, `${FILE} 1m ${digest}`, `${FILE}  m ${digest}`]) assert.throws(() => allowedMacros(`${bad}\n`), /not "<file> <macro> <sha256>"/, bad);
+  // A shebang line, which rustc strips unread (the same review: `#!/x /*` hid the line after it
+  // from the lexer), and a frontmatter, which a later rustc may strip: each refused at its start.
+  const atStart = (text) => scan(text).map((p) => p.split(": ").slice(0, 2).join(": "));
+  assert.deepEqual(atStart('#!/x /*\nconst _: () = assert!(!has(include_bytes!("g.rs")));\n// */\n'), [`${FILE}:1: #!`]);
+  assert.deepEqual(atStart(`${String.fromCharCode(0xfeff)}#!/usr/bin/env run\nfn f() {}\n`), [`${FILE}:1: #!`]);
+  // Only Rust's spaces may stand between `#!` and `[` (the Fable pass over 5d26a39: U+00A0, which
+  // JavaScript's white space holds and Rust's does not, made a shebang read as an attribute).
+  for (const c of [0xa0, 0x1680, 0x2000, 0x202f, 0x3000, 0xfeff]) assert.deepEqual(atStart(`#!${String.fromCharCode(c)}[allow(unused)] /*\npub const LINE: u32 = line!();\n// */\n`), [`${FILE}:1: #!`], c.toString(16));
+  assert.deepEqual(atStart("#!/* a comment */[allow(unused)]\nfn f() {}\n"), [`${FILE}:1: #!`]);
+  for (const c of [0x85, 0x200e, 0x2028]) assert.deepEqual(scan(`#!${String.fromCharCode(c)}[allow(unused)]\nfn f() {}\n`), [], c.toString(16));
+  assert.deepEqual(atStart("---\n/*\n---\nfn f() {}\n"), [`${FILE}:1: ---`]);
+  assert.deepEqual(atStart("\n\n---cargo\n[dependencies]\n---\nfn f() {}\n"), [`${FILE}:3: ---`]);
+  for (const text of ["#![allow(dead_code)]\nfn f() {}\n", "#! [doc = \"x\"]\nfn f() {}\n", "fn f() {}\n// ---\n"]) assert.deepEqual(scan(text), [], text);
+  // What reads no source stays: data by a plain literal, the names as plain identifiers, `!=`,
+  // comments and literals that hold the tokens, characters and lifetimes, `use<>`, `$crate`, and a
+  // metavariable where it names no macro, import or attribute.
+  const fine = [
+    'const CARD: &str = include_str!("card.md");',
+    'const CARD: &str = include_str!("../../../docs/card.md");',
+    'const RUN: &[u8] = include_bytes!("../run.sh",);',
+    '#[doc = include_str!("card.md")]\nfn f() {}',
+    "let line = 1;\nif line != 2 {}\nlet file = 3; let column = 4;",
+    "fn caller() {}\nfn g(x: &S) { x.caller(); caller(); }",
+    "use std::fs::File;\nuse std::io::{self, BufRead};",
+    "fn g() -> impl Sized + use<> { let caller = 1; caller }",
+    '// include_str!("lib.rs") and file!()\n/* line!() /* nested: column!() */ still a comment: stringify!(x) */\nfn f() {}',
+    'let s = "include_str!(\\"lib.rs\\") file!()";\nlet r = r#"line!() "column!()" "#;',
+    "let q = '\"'; let e = '\\''; let b = b'\"'; let s = \"ok\";",
+    "fn f<'a>(x: &'a str) -> &'a str { 'outer: loop { break 'outer x; } }",
+    '#[serde(rename = "path")]\nstruct S { path: u8 }',
+    "let path = 1;",
+  ];
+  for (const text of fine) assert.deepEqual(scan(`${text}\n`), [], `the scan refuses ${JSON.stringify(text)}`);
+});
+
+check("the Mutants floor refuses what rustc read as the tree built that it did not judge, by rustc's dep-info", () => {
+  // rustc's dep-info, as it writes it: the rule's colon after a drive's, a space escaped, a
+  // backslash read as a separator, and the variables read.
+  const d = "D:\\w\\target\\debug\\deps\\a-1.d: compiler\\a\\src\\lib.rs compiler/a/src/my\\ file.md\n\ncompiler\\a\\src\\lib.rs:\n\n# env-dep:CARGO_MANIFEST_DIR=D:\\\\w\\\\compiler\\\\a\n# env-dep:SOME_FLAG\n";
+  assert.deepEqual(depInfo(d), { deps: ["compiler/a/src/lib.rs", "compiler/a/src/my file.md"], env: ["CARGO_MANIFEST_DIR", "SOME_FLAG"] });
+  assert.throws(() => depInfo("no rule here\n"), /a dep-info line that is no rule/);
+  const root = path.resolve("/w");
+  const tracked = [
+    { path: "compiler/a/src/lib.rs", mode: "100644" },
+    { path: "compiler/a/src/card.md", mode: "100644" },
+    { path: "compiler/a/tests/hidden.txt", mode: "100644" },
+    { path: "docs/status.md", mode: "100644" },
+    { path: "compiler/aa/src/lib.rs", mode: "100644" },
+  ];
+  const { data } = treeReads(tracked, (f) => (f === "compiler/a/src/lib.rs" ? 'const C: &str = include_str!("card.md");\n' : ""));
+  assert.deepEqual([...data], ["compiler/a/src/card.md"]);
+  const reads = (deps, env = [], members = ["compiler/a"]) => depInfoReads([{ name: "x.d", text: `${path.join(root, "target", "x.d")}: ${deps.join(" ")}\n${env.map((v) => `# env-dep:${v}=1\n`).join("")}` }], { root, tracked, data, members });
+  // A crate of the workspace that read its sources, its data and the variables the tree uses.
+  assert.deepEqual(reads(["compiler/a/src/lib.rs", "compiler/a/src/card.md", path.join(root, "compiler/a/src/lib.rs"), "compiler/a/tests/../src/lib.rs"], [...COMPILE_TIME_VARIABLES]), []);
+  // The first review of 8297b48: a target cargo built from a file not named .rs, a variable the
+  // mutants' builds have and the baseline's does not, and the other files no reading judged.
+  const one = (deps, env, finding) => {
+    const found = reads(deps, env);
+    assert.ok(found.length === 1 && finding.test(found[0]), `${JSON.stringify([deps, env])}: ${JSON.stringify(found)}`);
+  };
+  one(["compiler/a/src/lib.rs", "compiler/a/tests/hidden.txt"], [], /^x\.d: a crate of the workspace read compiler\/a\/tests\/hidden\.txt, which is neither a Rust source git tracks nor a data file/);
+  one(["compiler/a/src/lib.rs"], ["INSTA_UPDATE"], /^x\.d: a crate of the workspace read the variable INSTA_UPDATE as it compiled/);
+  one(["compiler/a/src/lib.rs", "docs/status.md"], [], /read docs\/status\.md, which is neither/);
+  one(["compiler/a/src/lib.rs", "compiler/a/src/untracked.rs"], [], /read compiler\/a\/src\/untracked\.rs, which is neither/);
+  one(["compiler/a/src/lib.rs", "target/debug/build/x/out/gen.rs"], [], /read target\/debug\/build\/x\/out\/gen\.rs, which is neither/);
+  one(["compiler/a/src/lib.rs", path.resolve(root, "..", "elsewhere.rs")], [], /read .*elsewhere\.rs, outside the tree/);
+  // A crate of crates.io, which read no tracked file: its own sources and its build script's output,
+  // under the target directory in the tree, and its variables, are no reading of the workspace's.
+  assert.deepEqual(reads([path.resolve(root, "../registry/x-1.0/src/lib.rs"), "target/debug/build/x/out/gen.rs"], ["OUT_DIR"], []), []);
+  // Each member of the workspace judged: some crate read a tracked file under it. A build the floor
+  // did not read, for another target or profile, leaves only crates.io's dep-info, or none of a
+  // member's, and fails rather than passing in silence (the Fable pass over 5d26a39).
+  assert.deepEqual(reads([path.resolve(root, "../registry/x-1.0/src/lib.rs")], ["OUT_DIR"]), ["compiler/a: no dep-info file the floor read names a source of this member of the workspace, so the build it read is not the tree's"]);
+  assert.deepEqual(reads(["compiler/a/src/lib.rs"], [], ["compiler/a", "compiler/b"]).map((p) => p.split(":")[0]), ["compiler/b"]);
+  assert.deepEqual(reads(["compiler/aa/src/lib.rs"], [], ["compiler/a"]).map((p) => p.split(":")[0]), ["compiler/a"], "a member judged by a sibling whose name starts with its own");
+  // A dep-info file that does not read as one is refused, not passed over.
+  assert.match(depInfoReads([{ name: "bad.d", text: "nothing\n" }], { root, tracked, data, members: [] }).join(""), /^bad\.d: a dep-info line that is no rule/);
 });
 
 check("the plan deals every mutant of the run to one shard, as many shards as the baseline's time needs, and each shard runs its share", () => {

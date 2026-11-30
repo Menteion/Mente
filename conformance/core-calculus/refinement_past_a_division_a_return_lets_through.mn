@@ -1,0 +1,17 @@
+// expect: E0502
+module conformance
+// A diagnostic written after a check that one return traps and another lets through keeps its
+// place and its fix (core-calculus.md, item 8; typed-operations-that-always-trap): the division
+// in the `ensures` is no error, and the refinement of `r` is told once, where `mn check` once
+// panicked on a refusal withdrawn from before it.
+
+@checked
+pub fn f(a: u8, b: u8, x: u8) -> u8
+  ensures a / b <= 255
+{
+  if b == 0 {
+    return 0
+  }
+  val r: u8[0..=3] = x
+  r
+}

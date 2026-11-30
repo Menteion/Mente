@@ -1294,10 +1294,12 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "E0508",
         FailureClass::Proof,
         "spec/core-calculus.md",
-        "A narrowing always traps",
-        "Tier 1 proves that the value entering a type here lies outside the type's range on \
-         every path that reaches it, so the narrowing traps whenever it runs: a mistake, not a \
-         run-time check. Widen the type, or compute a value that fits.",
+        "An operation always traps",
+        "Tier 1 proves that a run-time check here fails on every path that reaches it: a value \
+         entering a type lies outside its range, a divisor is 0, a shift's amount lies outside \
+         its operand's width, or an index outside its array. The operation traps whenever it \
+         runs: a mistake, not a run-time check. Widen the type, change the operand, or write \
+         `unreachable` where the trap is meant.",
         "module m\npub fn f(x: u8) -> u8 {\n  val y: u8 = x + 300\n  y\n}\n",
         "module m\npub fn f(x: u8) -> u16 {\n  val y: u16 = x + 300\n  y\n}\n",
     ),

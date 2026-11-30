@@ -1365,17 +1365,10 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-sema/src/tier1.rs",
-        "assign_stmt",
+        "index_checks",
         "if let",
-        "if let Shape::Array(n, _) = self.place_shape(root, &steps[..k])",
+        "if let Shape::Array(n, _) = self.place_shape(root, &steps[..*k])",
         "only an index into an array of known length has a bound to check here; the checker gives every index an array",
-    ),
-    (
-        "mente-sema/src/tier1.rs",
-        "assign_stmt",
-        "if let",
-        "if let Step::Index(i) = step",
-        "only an index step is checked against a length; a field step has nothing to check",
     ),
     (
         "mente-sema/src/tier1.rs",

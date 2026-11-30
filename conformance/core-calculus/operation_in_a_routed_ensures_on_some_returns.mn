@@ -1,0 +1,57 @@
+// expect: pass
+module conformance
+// A routed `ensures` is one place a run evaluates at every return, and an operation there always
+// traps only where it traps at each return that reaches it (core-calculus.md, item 8;
+// typed-operations-that-always-trap). Each of these traps at one return and not at the other,
+// so each is a run-time check, not an error: a division, an index, a shift and a remainder,
+// whichever return comes first.
+
+@checked
+pub fn divided(a: u8, b: u8) -> u8
+  ensures a / b <= 255
+{
+  if b == 0 {
+    return 0
+  }
+  a
+}
+
+@checked
+pub fn indexed(a: u8, xs: [4]u8, i: usize) -> u8
+  ensures result <= xs[i]
+{
+  if i > 3 {
+    return 0
+  }
+  xs[i]
+}
+
+@prove
+pub fn shifted(a: u8, k: u8) -> u8
+  ensures (a << k) >= 0
+{
+  if k >= 8 {
+    return 1
+  }
+  a
+}
+
+@checked
+pub fn by_a_remainder(a: u8, b: u8) -> u8
+  ensures a % b < 255
+{
+  guard b != 0 else {
+    return 7
+  }
+  a % b
+}
+
+@checked
+pub fn divided_after(a: u8, b: u8) -> u8
+  ensures a / b <= 255
+{
+  if b != 0 {
+    return a
+  }
+  0
+}

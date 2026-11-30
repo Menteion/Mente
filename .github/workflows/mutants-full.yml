@@ -168,7 +168,10 @@ jobs:
             fi
           done
           # Every mutant counted caught or unviable shows it in its log, a caught one with nextest's
-          # line that it handed the tests to the sandbox (.github/scripts/mutants-floor.mjs).
+          # line that it handed the tests to the sandbox, an unviable one an error other than a
+          # constant's evaluation; and no code of the tree reads its own source, where it stands or
+          # the environment as it compiles, by its tokens and by the dep-info of every crate the
+          # build of target/debug read (.github/scripts/mutants-floor.mjs).
           node .github/scripts/mutants-floor.mjs evidence "$out" > evidence.txt
           if grep -q . evidence.txt; then
             { echo "## Outcomes the logs do not show"; echo '```text'; cat evidence.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

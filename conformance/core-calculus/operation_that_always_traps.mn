@@ -1,0 +1,32 @@
+// expect: E0508 E0508 E0508 E0508 E0508 E0508 E0508
+module conformance
+// An operation Tier 1 proves traps wherever it is reached is an error (core-calculus.md, item 8;
+// typed-operations-that-always-trap), as a narrowing that always traps is: a division or a
+// remainder by a divisor that is always 0, a shift by an amount outside its operand's width, and
+// an index outside its array. Each names the operand and the rule, and suggests `unreachable`
+// in the operation's place where the trap is meant.
+
+pub fn divided(x: u8) -> u8 = x / 0
+
+pub fn by_none_alone(a: u8, b: u8[0..=0]) -> u8 = a % b
+
+// The divisor of seed 124678361 of the nightly of 2026-11-22: the counter of a loop whose
+// condition is false on entry, so 0 after it, which Tier 1 knows and the program generator
+// did not.
+pub fn by_a_counter_of_a_loop_that_never_runs(v: usize) -> usize {
+  var c: usize = 0
+  while c < 1 and (true and false) {
+    c += 1
+  }
+  v / c
+}
+
+pub fn shifted(x: u8) -> u8 = x << 8
+
+pub fn shifted_by_a_negative(x: u8, k: i8[-3..=-1]) -> u8 = x >> k
+
+pub fn indexed(xs: [4]u8) -> u8 = xs[4]
+
+pub fn stored(mut xs: [4]u8) {
+  xs[4] = 1
+}

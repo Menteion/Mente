@@ -245,6 +245,15 @@ pub struct Report {
     pub steps: u64,
 }
 
+/// What a walk writes of its [`Report`] as it goes: the obligations and the trusted clauses. It
+/// holds no diagnostic, which the walk writes through [`Told`] alone, so that no site can write
+/// one of a code it may not name.
+#[derive(Debug, Default)]
+struct Draft {
+    obligations: Vec<Obligation>,
+    axioms: Vec<(Span, String)>,
+}
+
 /// What a caller's check reads of a function, but its name, which a session's context holds
 /// beside it: each parameter's mode, name and type with its refinement, the result's type with
 /// its refinement, and each contract clause with its kind, which decides whether the call
@@ -705,6 +714,434 @@ fn mul_vals(st: &Octagon, l: &Val, r: &Val) -> Val {
     Val::Itv(lo, hi)
 }
 
+/// An operation Tier 1 proves always traps (`Fx::operation_wording`): its operand and what the
+/// operation needs of it, as the message names them, the operation's name, the span its
+/// suggestion writes `unreachable` in, and the reason that `unreachable` gives.
+struct Trap {
+    operand: Span,
+    rule: String,
+    op: &'static str,
+    whole: Span,
+    reason: &'static str,
+}
+
+/// Where Tier 1's walk writes its diagnostics and decides each `E0508`, in a module of its own
+/// ([`typed-operations-that-always-trap`], [`review-round-limit`]). The walk writes a diagnostic
+/// only through [`Told`], which takes a [`Code`], and the `Code` of an `E0508` is private to this
+/// module, so a site anywhere else that would write one fails to compile. An `E0508` is decided
+/// once the walk of its function has ended ([`Fx::refuse_settled`]), from every state that
+/// reached its check ([`Fx::settle`]), and nothing is ever withdrawn.
+///
+/// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
+/// [`review-round-limit`]: ../../docs/design-review.md#review-round-limit
+mod refusal {
+    use mente_syntax::diagnostics::{Diagnostic, Fix, Label};
+    use mente_syntax::Span;
+
+    use super::{Check, Fx, Needs, Octagon, Outside};
+
+    /// What one state shows of a run-time check (`verdict`): no path reaches it there; it may
+    /// pass; or it traps for every value the state allows, with what Tier 1 proves of the value.
+    /// It is opaque outside this module: a site hands it to [`Fx::settle`], or to [`mark`] at the
+    /// three narrowings Tier 1 leaves to run time even where they always trap (a shift's result,
+    /// a bit operation's operands and a 128-bit operation's result, which may also drop it), and
+    /// reads nothing of it, and `settle` returns nothing. So no prediction reaches what a site
+    /// proves: the proofs past a check are decided on the state's bounds, which no prediction
+    /// changes, and every obligation is recorded whatever the prediction (Norman, 2026-11-30).
+    /// It derives no comparison and no `Debug`, so that a site cannot read it by comparing it
+    /// with `Verdict::PASSES` either: the plant replaces the verdict inside `settle`, which a site
+    /// that read its own would never see.
+    #[must_use]
+    #[derive(Clone, Copy)]
+    pub(super) struct Verdict(Outcome);
+
+    #[derive(Clone, Copy)]
+    enum Outcome {
+        Unreached,
+        Passes,
+        Traps(Outside),
+    }
+
+    impl Verdict {
+        /// No path reaches the check in the state.
+        pub(super) const UNREACHED: Verdict = Verdict(Outcome::Unreached);
+        /// The check is settled in the state, which lets it through.
+        pub(super) const PASSES: Verdict = Verdict(Outcome::Passes);
+    }
+
+    /// The one predicate of a check that always traps (`typed-operations-that-always-trap`): what
+    /// a value of bounds `lo` to `hi`, which the check `needs` within its bounds or not 0, shows
+    /// in `st`. It traps only where every value the state allows fails the check.
+    pub(super) fn verdict(st: &Octagon, (lo, hi): (i128, i128), needs: Needs) -> Verdict {
+        if st.is_empty() || lo > hi {
+            return Verdict(Outcome::Unreached);
+        }
+        Verdict(match needs {
+            Needs::Within(a, _) if hi < a => Outcome::Traps(Outside::Below(hi)),
+            Needs::Within(_, b) if lo > b => Outcome::Traps(Outside::Above(lo)),
+            Needs::NonZero if (lo, hi) == (0, 0) => Outcome::Traps(Outside::Zero),
+            Needs::Within(..) | Needs::NonZero => Outcome::Passes,
+        })
+    }
+
+    /// A code of the catalogue that the walk writes. Its field is private to this module, so the
+    /// codes are the constants below, and the rest of the file can name every one but an
+    /// `E0508`'s.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct Code(&'static str);
+
+    pub(super) const E0502: Code = Code("E0502");
+    pub(super) const E0503: Code = Code("E0503");
+    pub(super) const E0504: Code = Code("E0504");
+    pub(super) const E0505: Code = Code("E0505");
+    pub(super) const E0506: Code = Code("E0506");
+    pub(super) const E0507: Code = Code("E0507");
+    /// An operation or a narrowing that always traps, which [`Fx::refuse_settled`] alone writes.
+    const E0508: Code = Code("E0508");
+
+    /// The diagnostics a walk writes, in the order it writes them. Each is built here, of a
+    /// [`Code`], and none is ever removed, so the index [`Told::tell`] returns names its
+    /// diagnostic for good, as a `Retry` holds it.
+    #[derive(Debug, Default)]
+    pub(super) struct Told {
+        list: Vec<Diagnostic>,
+    }
+
+    impl Told {
+        /// Writes a diagnostic of `code` at `span`, and returns its index.
+        pub(super) fn tell(&mut self, code: Code, span: Span, message: String) -> usize {
+            self.list.push(Diagnostic::error(code.0, span, message));
+            self.list.len() - 1
+        }
+
+        /// Adds to diagnostic `k` a note at `span`.
+        pub(super) fn relate(&mut self, k: usize, span: Span, message: String) {
+            if let Some(d) = self.list.get_mut(k) {
+                d.related.push(Label { span, message });
+            }
+        }
+
+        /// Adds `fix` to diagnostic `k`.
+        pub(super) fn fix(&mut self, k: usize, fix: Fix) {
+            if let Some(d) = self.list.get_mut(k) {
+                d.fixes.push(fix);
+            }
+        }
+
+        pub(super) fn into_list(self) -> Vec<Diagnostic> {
+            self.list
+        }
+    }
+
+    /// How an `E0508` reads but for what Tier 1 proves of the value: where it points, its
+    /// message before and after that claim, and its fix. It reads the site's text alone, so the
+    /// first state where the check traps builds it for all of them.
+    pub(super) struct Wording {
+        pub(super) span: Span,
+        pub(super) before: String,
+        pub(super) after: String,
+        pub(super) fix: Option<Fix>,
+    }
+
+    /// What the states where one check traps prove of its value together: where each lies below
+    /// the check's bounds, at most the greatest of their upper bounds; where each lies above
+    /// them, at least the least of their lower bounds; both, where some lie on each side; or 0, a
+    /// divisor's. Every such state's values lie within it, whatever the order of the states.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Hull {
+        Below(i128),
+        Above(i128),
+        Both(i128, i128),
+        Zero,
+    }
+
+    impl Hull {
+        fn of(bound: Outside) -> Hull {
+            match bound {
+                Outside::Below(hi) => Hull::Below(hi),
+                Outside::Above(lo) => Hull::Above(lo),
+                Outside::Zero => Hull::Zero,
+            }
+        }
+
+        /// The hull with one more state's bound. A divisor's check traps only at 0 and any
+        /// other check only past its bounds, so `Zero` meets no other bound.
+        fn join(self, bound: Outside) -> Hull {
+            match (self, bound) {
+                (Hull::Below(h), Outside::Below(hi)) => Hull::Below(h.max(hi)),
+                (Hull::Above(l), Outside::Above(lo)) => Hull::Above(l.min(lo)),
+                (Hull::Below(h), Outside::Above(lo)) => Hull::Both(h, lo),
+                (Hull::Above(l), Outside::Below(hi)) => Hull::Both(hi, l),
+                (Hull::Both(h, l), Outside::Below(hi)) => Hull::Both(h.max(hi), l),
+                (Hull::Both(h, l), Outside::Above(lo)) => Hull::Both(h, l.min(lo)),
+                (Hull::Zero, _) | (_, Outside::Zero) => Hull::Zero,
+            }
+        }
+
+        /// The hull as an `E0508` states it.
+        fn claim(self) -> String {
+            match self {
+                Hull::Below(h) => format!("at most {}", h),
+                Hull::Above(l) => format!("at least {}", l),
+                Hull::Both(h, l) => format!("at most {} or at least {}", h, l),
+                Hull::Zero => "0".to_string(),
+            }
+        }
+    }
+
+    /// What the recording pass has seen of one check that may be refused: whether some reached
+    /// state lets it through, so that it is never refused, and what the states that trap it show.
+    pub(super) struct Seen {
+        check: Check,
+        passed: bool,
+        trapped: Option<Trapped>,
+    }
+
+    /// What the states where one check traps show: the hull of what they prove, the refusal's
+    /// wording, built at the first of them, and the note of each loop head they stood under, one
+    /// for each loop.
+    struct Trapped {
+        hull: Hull,
+        wording: Wording,
+        notes: Vec<(Span, String)>,
+    }
+
+    /// Where `verdict` says the check traps, every run of `st` has trapped for the refusals,
+    /// which decide nothing past it, and `st` is marked so: the one definition of a predicted
+    /// trap, through which [`Fx::settle`] and the narrowings Tier 1 leaves to run time mark the
+    /// state. Its bounds stay as they were and nothing returns to the site, so that the proofs
+    /// past it, decided on them, depend on no prediction, and a wrong one can at worst withhold
+    /// or add a refusal. Only the refusals read the mark (`settle` and `Fx::emit`).
+    pub(super) fn mark(st: &mut Octagon, verdict: Verdict) {
+        match verdict.0 {
+            Outcome::Traps(_) => st.set_trapped(),
+            Outcome::Unreached | Outcome::Passes => {}
+        }
+    }
+
+    impl Fx<'_> {
+        /// Records what this state shows of `check`, which every site that may refuse an
+        /// operation or a narrowing (`E0508`) hands its [`verdict`](super::verdict) to, whatever
+        /// it is, and marks the state trapped where it traps ([`ends`]). An operation always traps
+        /// only where it traps in every state Tier 1 reaches it in, a trapped state reaching
+        /// nothing: a state that lets the check
+        /// through bars its refusal; one where it traps adds what it proves of the value to the
+        /// check's hull, and `word` gives the refusal's wording at the first of them; one no
+        /// path reaches says nothing. Nothing is written here: [`Self::refuse_settled`] decides
+        /// each refusal once the walk has ended, so the outcome and its text are the same
+        /// whatever the order of the states, a routed `ensures`'s at each return
+        /// ([`Self::ensures`]) as any other. It returns nothing, and the state keeps its bounds
+        /// ([`mark`]), so no site proves anything of the prediction.
+        pub(super) fn settle(
+            &mut self,
+            st: &mut Octagon,
+            check: Check,
+            verdict: Verdict,
+            word: impl FnOnce(&mut Self) -> Wording,
+        ) {
+            // A false prediction the tests plant at the n-th state that reaches the check
+            // (`test_a_false_trap_prediction_erases_no_check`).
+            let verdict = match self.planted {
+                Some((p, n)) if p == check && !st.is_empty() => {
+                    self.plant_seen += 1;
+                    if self.plant_seen == n + 1 {
+                        Verdict(Outcome::Traps(Outside::Zero))
+                    } else {
+                        verdict
+                    }
+                }
+                Some(_) | None => verdict,
+            };
+            if self.recording && !st.is_trapped() {
+                match verdict.0 {
+                    Outcome::Unreached => {}
+                    Outcome::Passes => {
+                        let k = self.seen_index(check);
+                        self.seen[k].passed = true;
+                    }
+                    Outcome::Traps(bound) => {
+                        let k = self.seen_index(check);
+                        let note = self.head_note();
+                        let trapped = match self.seen[k].trapped.take() {
+                            Some(mut t) => {
+                                if let Some(n) = note.filter(|n| t.notes.iter().all(|m| m.0 != n.0))
+                                {
+                                    t.notes.push(n);
+                                }
+                                t.hull = t.hull.join(bound);
+                                t
+                            }
+                            None => Trapped {
+                                hull: Hull::of(bound),
+                                wording: word(self),
+                                notes: note.into_iter().collect(),
+                            },
+                        };
+                        self.seen[k].trapped = Some(trapped);
+                    }
+                }
+            }
+            mark(st, verdict);
+        }
+
+        /// The index of what the recording pass has seen of `check`, a record of nothing yet
+        /// where it is new.
+        fn seen_index(&mut self, check: Check) -> usize {
+            match self.seen.iter().position(|s| s.check == check) {
+                Some(k) => k,
+                None => {
+                    self.seen.push(Seen {
+                        check,
+                        passed: false,
+                        trapped: None,
+                    });
+                    self.seen.len() - 1
+                }
+            }
+        }
+
+        /// Writes one `E0508` for each check that some state trapped and none let through, from
+        /// its wording and what those states prove together, once the walk of the function has
+        /// ended: the one place an `E0508` is written, after every other diagnostic of the walk.
+        pub(super) fn refuse_settled(&mut self) {
+            for seen in std::mem::take(&mut self.seen) {
+                let (
+                    false,
+                    Some(Trapped {
+                        hull,
+                        wording,
+                        notes,
+                    }),
+                ) = (seen.passed, seen.trapped)
+                else {
+                    continue;
+                };
+                let message = format!("{}{}{}", wording.before, hull.claim(), wording.after);
+                let k = self.told.tell(E0508, wording.span, message);
+                for (span, note) in notes {
+                    self.told.relate(k, span, note);
+                }
+                if let Some(fix) = wording.fix {
+                    self.told.fix(k, fix);
+                }
+            }
+        }
+    }
+}
+
+use refusal::{
+    verdict, Code, Seen, Told, Verdict, Wording, E0502, E0503, E0504, E0505, E0506, E0507,
+};
+
+/// What a run-time check needs of its value: to lie within `a` to `b`, as an index, a shift's
+/// amount and a value entering a type do, or not to be 0, as a divisor does.
+#[derive(Clone, Copy, Debug)]
+enum Needs {
+    Within(i128, i128),
+    NonZero,
+}
+
+/// What a state where a check traps proves of its value: below the check's bounds, at most `hi`;
+/// above them, at least `lo`; or 0, a divisor's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outside {
+    Below(i128),
+    Above(i128),
+    Zero,
+}
+
+/// The integer type an array literal of type `t` narrows each element into as it is built
+/// (`core-calculus.md`, item 4): its elements' one integer type, or none where they have
+/// different ones or are arrays or of no integer type, which it keeps as they are until it lands.
+fn own_element_type(t: &Ty) -> Option<IntTy> {
+    match t {
+        Ty::Array(_, elem) => match **elem {
+            Ty::Int(Int::One(t)) => Some(t),
+            Ty::Int(Int::Literal | Int::Mixed(_))
+            | Ty::Bool
+            | Ty::Array(..)
+            | Ty::Struct(_)
+            | Ty::Enum(_)
+            | Ty::Unit
+            | Ty::Any => None,
+        },
+        Ty::Int(_) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
+    }
+}
+
+/// Whether a value of type `t` lands in a place of shape `shape` with no narrowing: each
+/// integer, at every depth of its arrays, of the place's integer type already. An array literal
+/// of such a type narrows each element into the place's type as it is built.
+fn same_plain(t: &Ty, shape: &Shape) -> bool {
+    match (t, shape) {
+        (Ty::Int(Int::One(a)), Shape::Int { int: Some(b), .. }) => a.name == b.name,
+        (Ty::Array(n, a), Shape::Array(m, b)) => n == m && same_plain(a, b),
+        // The checker gives a value the struct of the place it lands in.
+        (Ty::Struct(_), Shape::Struct(_)) => true,
+        (Ty::Bool | Ty::Enum(_) | Ty::Unit, Shape::Other) => true,
+        (
+            Ty::Int(_)
+            | Ty::Array(..)
+            | Ty::Struct(_)
+            | Ty::Bool
+            | Ty::Enum(_)
+            | Ty::Unit
+            | Ty::Any,
+            _,
+        ) => false,
+    }
+}
+
+/// An element of an array literal as a run builds it: an expression that is no array literal,
+/// with its value, or a literal nested in it, a repeat among them, with its own elements, kept
+/// apart until the literal around it lands (`Fx::built_elements`).
+enum Built {
+    Value(ExprId, Val),
+    Literal(ExprId, Vec<Built>),
+}
+
+/// What Tier 1 keeps of each element of `built`, joined.
+fn joined_built(st: &Octagon, built: &[Built]) -> Val {
+    let vals: Vec<Val> = built
+        .iter()
+        .map(|b| match b {
+            Built::Value(_, v) => v.clone(),
+            Built::Literal(_, inner) => Val::Arr(Box::new(joined_built(st, inner))),
+        })
+        .collect();
+    joined(st, &vals)
+}
+
+/// The values of an array's elements, joined into what Tier 1 keeps of each.
+fn joined(st: &Octagon, vals: &[Val]) -> Val {
+    let mut each: Option<Val> = None;
+    for v in vals {
+        let s = summary_of(st, v);
+        each = Some(each.map_or(s.clone(), |x| join_summary(&x, &s)));
+    }
+    each.unwrap_or(Val::Other)
+}
+
+/// A run-time check's identity, as MIR's lowering tells checks apart (`Lowerer::proven`): its
+/// kind, its place and its tag, so that two checks at one place, a compound division's divisor
+/// and its narrowing, are two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Check {
+    kind: ObligationKind,
+    at: (usize, usize),
+    tag: Tag,
+}
+
+impl Check {
+    fn new(kind: ObligationKind, span: Span, tag: Tag) -> Check {
+        Check {
+            kind,
+            at: (span.start, span.end),
+            tag,
+        }
+    }
+}
+
 fn div_vals(st: &Octagon, l: &Val, r: &Val) -> Val {
     // A linear dividend over a positive constant keeps its form, which the facts of such a
     // division need (`core-calculus.md`, item 8); any other goes by its bounds.
@@ -751,14 +1188,37 @@ fn int_of(t: &Ty) -> Option<IntTy> {
     }
 }
 
+/// `v` narrowed into `t`: its bounds within the type's, or the whole type where no value of
+/// `v` lies in it ([`whole`]).
 fn clamp_to(v: Val, t: Option<IntTy>, st: &Octagon) -> Val {
     match t {
+        Some(t) if outside(st, &v, t) => whole(t),
         Some(t) => {
             let ((lo, hi), (tlo, thi)) = (interval(st, &v), int_range(t));
             Val::Itv(lo.max(tlo), hi.min(thi))
         }
         None => v,
     }
+}
+
+/// Whether no value Tier 1 gives `v` in the reachable `st` lies in the integer type `t`: a
+/// narrowing of it into `t` that always traps.
+fn outside(st: &Octagon, v: &Val, t: IntTy) -> bool {
+    let ((lo, hi), (tlo, thi)) = (interval(st, v), int_range(t));
+    !st.is_empty() && (hi < tlo || lo > thi)
+}
+
+/// Every value of the integer type `t`: what Tier 1 knows of a value past a narrowing into `t`
+/// that it predicts always traps, a shift's result into its own type among them, and of a
+/// divisor that is 0 alone, forgotten to its type for the quotient. Such a trap ends no proof
+/// (`refusal::mark`): a run past it, were the prediction false, holds a value of the type, and
+/// Tier 1 knows nothing more of it. Never an interval of no integer, which would prove what
+/// follows vacuously, nor one outside the type, which the join of the trapping path with a live
+/// one would carry, so that a narrowing past the join that no run fails, a `match`'s of its
+/// scrutinee into its own type, could not be proven.
+fn whole(t: IntTy) -> Val {
+    let (lo, hi) = int_range(t);
+    Val::Itv(lo, hi)
 }
 
 /// The smallest `2^k - 1` at or above `v`.
@@ -2249,8 +2709,22 @@ struct Fx<'a> {
     scratch: usize,
     probe: usize,
     count: usize,
-    report: Report,
+    report: Draft,
+    /// The diagnostics written so far, the only way the walk writes one.
+    told: Told,
     recording: bool,
+    /// What the recording pass has seen of each check that may be refused (`E0508`), which
+    /// [`Fx::refuse_settled`] decides once the walk has ended.
+    seen: Vec<Seen>,
+    /// A check, and the state of those that reach it counted from 0, where the walk predicts a
+    /// trap whatever the state shows, which only the tests plant (`walk`).
+    planted: Option<(Check, usize)>,
+    /// How many states have reached the planted check so far.
+    plant_seen: usize,
+    /// Whether a routed `ensures` is being walked at a return ([`Self::ensures`]): a `return`
+    /// inside it ends the clause's path and walks nothing more, and a diagnostic raised there
+    /// offers no `guard`.
+    clause: bool,
     /// The obligations decided unproven so far, recorded or not: a loop's candidate holds only
     /// where evaluating it adds none ([`Fx::refute_cand`]).
     unproven: usize,
@@ -2395,7 +2869,20 @@ fn run(
     ask: Ask,
     steps: &mut Steps,
 ) -> (Report, Vec<Retry>, Extras) {
+    walk(f, callees, src, (ask, None), steps)
+}
+
+/// [`run`], with a check whose trap the walk predicts whatever it shows, a false prediction the
+/// tests plant (`test_a_false_trap_prediction_erases_no_check`); none outside them.
+fn walk(
+    f: &Function,
+    callees: &[Option<Callee>],
+    src: &str,
+    (ask, planted): (Ask, Option<(Check, usize)>),
+    steps: &mut Steps,
+) -> (Report, Vec<Retry>, Extras) {
     let mut fx = Fx::new(f, callees, src, steps);
+    fx.planted = planted;
     if ask.queries {
         fx.queries = Some(Vec::new());
     }
@@ -2413,7 +2900,15 @@ fn run(
     let mut st = fx.start();
     fx.entry(&mut st);
     fx.body(&mut st);
-    fx.report.variables = fx.count;
+    // Every state is seen: each check that may be refused is decided now, once.
+    fx.refuse_settled();
+    let report = Report {
+        obligations: fx.report.obligations,
+        diagnostics: fx.told.into_list(),
+        axioms: fx.report.axioms,
+        variables: fx.count,
+        steps: 0,
+    };
     let (replays_compared, replays_differing) = fx
         .replays
         .map(|r| (r.compared, r.differing))
@@ -2424,7 +2919,7 @@ fn run(
         replays_differing,
         states: fx.states.take(),
     };
-    (fx.report, fx.retries, extras)
+    (report, fx.retries, extras)
 }
 
 /// The fix that declares a `var` refined, offered before the `guard` for the `E0502` of `r`, when
@@ -2682,8 +3177,13 @@ impl<'a> Fx<'a> {
             probe,
             count: n.0,
             steps,
-            report: Report::default(),
+            report: Draft::default(),
+            told: Told::default(),
             recording: true,
+            seen: Vec::new(),
+            planted: None,
+            plant_seen: 0,
+            clause: false,
             unproven: 0,
             loops: Vec::new(),
             scope: Vec::new(),
@@ -3717,17 +4217,25 @@ impl<'a> Fx<'a> {
         }
     }
 
+    /// Writes a diagnostic of `code` in the recording pass, where `st`, the state it is raised
+    /// in, is not trapped, and returns its index there. In a trapped state every run has met a
+    /// check Tier 1 predicts always traps, so it refuses nothing there, and the check keeps the
+    /// run-time check lowering writes for each one it finds no proof of (`Lowerer::proven`). One
+    /// raised while a routed `ensures` is walked at a return offers no `guard`, which would go
+    /// before the return and read `result`, no binding of the body.
     fn emit(
         &mut self,
-        code: &'static str,
+        st: &Octagon,
+        code: Code,
         span: Span,
         message: String,
         guard: Option<String>,
         anchor: Anchor,
-    ) {
-        if !self.recording {
-            return;
+    ) -> Option<usize> {
+        if !self.recording || st.is_trapped() {
+            return None;
         }
+        let guard = guard.filter(|_| !self.clause);
         // A `guard` before a loop narrows only the state the loop is entered with: for what its
         // header reads at the head of a round, one that reads a binding the loop changes says
         // nothing of a later round, so none is offered.
@@ -3741,51 +4249,61 @@ impl<'a> Fx<'a> {
             ),
             (g, _) => (g, message),
         };
-        let mut d = Diagnostic::error(code, span, message);
-        if let Some(h) = self.heads.last() {
-            let list = |v: &[String]| {
-                v.iter()
-                    .map(|c| format!("`{}`", c))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let kept = if h.kept.is_empty() {
-                "no candidate fact".to_string()
-            } else {
-                list(&h.kept)
-            };
-            let dropped = if h.dropped.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    ", and dropped {}, which it cannot show inductive",
-                    list(&h.dropped)
-                )
-            };
-            let refused: String = h
-                .refused
-                .iter()
-                .map(|(c, why)| format!("; `{}` is no candidate, since {}", c, why))
-                .collect();
-            d = d.with_related(
-                h.span,
-                format!(
-                    "at the head of this loop Tier 1 holds {}{}{}",
-                    kept, dropped, refused
-                ),
-            );
+        let k = self.told.tell(code, span, message);
+        if let Some((at, note)) = self.head_note() {
+            self.told.relate(k, at, note);
         }
         if let Some(cond) = guard {
             let line = guard_line(self.syntax.result.is_some(), &cond);
             if let Some(edit) = self.guard_edit(anchor, &line) {
-                d.fixes.push(Fix {
-                    message: format!("insert `{}`", line),
-                    applicability: Applicability::Suggestion,
-                    edits: vec![edit],
-                });
+                self.told.fix(
+                    k,
+                    Fix {
+                        message: format!("insert `{}`", line),
+                        applicability: Applicability::Suggestion,
+                        edits: vec![edit],
+                    },
+                );
             }
         }
-        self.report.diagnostics.push(d);
+        Some(k)
+    }
+
+    /// What Tier 1 holds at the head of the innermost loop the walk stands in, the note a
+    /// diagnostic raised there carries.
+    fn head_note(&self) -> Option<(Span, String)> {
+        let h = self.heads.last()?;
+        let list = |v: &[String]| {
+            v.iter()
+                .map(|c| format!("`{}`", c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let kept = if h.kept.is_empty() {
+            "no candidate fact".to_string()
+        } else {
+            list(&h.kept)
+        };
+        let dropped = if h.dropped.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", and dropped {}, which it cannot show inductive",
+                list(&h.dropped)
+            )
+        };
+        let refused: String = h
+            .refused
+            .iter()
+            .map(|(c, why)| format!("; `{}` is no candidate, since {}", c, why))
+            .collect();
+        Some((
+            h.span,
+            format!(
+                "at the head of this loop Tier 1 holds {}{}{}",
+                kept, dropped, refused
+            ),
+        ))
     }
 
     /// Whether `text`, a condition in this function's terms, names a binding loop `s` changes.
@@ -3840,21 +4358,23 @@ impl<'a> Fx<'a> {
                     replacement: format!("{}@{}\n", ind, attr),
                 }],
             };
-            let mut d = Diagnostic::error(
-                "E0503",
+            let k = self.told.tell(
+                E0503,
                 self.span(e),
                 format!(
                     "`{} {}` lies outside the Tier-1 fragment, since it uses {}; mark `{}` `@checked` to check it at run time, or `@prove` to make it a trusted axiom until `mn prove` runs",
                     kw, clause, why, name
                 ),
             );
-            d.fixes
-                .push(fix("checked", "the clause becomes a run-time check"));
-            d.fixes.push(fix(
-                "prove",
-                "the clause becomes a trusted axiom until `mn prove` runs",
-            ));
-            self.report.diagnostics.push(d);
+            self.told
+                .fix(k, fix("checked", "the clause becomes a run-time check"));
+            self.told.fix(
+                k,
+                fix(
+                    "prove",
+                    "the clause becomes a trusted axiom until `mn prove` runs",
+                ),
+            );
         }
     }
 
@@ -4011,11 +4531,18 @@ impl<'a> Fx<'a> {
         (!s.is_empty()).then_some(s)
     }
 
-    /// Adds the facts a scalar shape gives `var`.
+    /// Adds the facts a scalar shape gives `var`. Where no value of `var` lies in its integer
+    /// type, its narrowing is one Tier 1 predicts always traps, which ends no proof
+    /// (`refusal::mark`): the state is marked trapped for the refusals, and `var` holds the
+    /// whole of its type past it ([`whole`]).
     fn facts(&mut self, st: &mut Octagon, var: usize, shape: &Shape) {
         if let Shape::Int { int, refine } = shape {
             if let Some(t) = int {
                 let (lo, hi) = int_range(*t);
+                if outside(st, &var_val(var), *t) {
+                    st.set_trapped();
+                    st.forget(var);
+                }
                 constrain_offset(st, var, &[], (0, lo, hi), self.steps);
                 // The ends of a 128-bit type lie beyond the octagon's reach, and are kept
                 // beside it.
@@ -4063,10 +4590,10 @@ impl<'a> Fx<'a> {
 
     // -- obligations -------------------------------------------------------------------------
 
-    /// A value entering a plain integer type: a run-time check unless its bounds fit.
-    /// Where the value always lies outside the type, when this point is reached: `at most -1`,
-    /// `at least 256`.
-    fn fits(&mut self, st: &Octagon, v: &Val, t: Option<IntTy>, span: Span) -> Option<String> {
+    /// A value entering a plain integer type: a run-time check unless its bounds fit. What this
+    /// state shows of it ([`verdict`]): where the value always lies outside the type, `at most -1`
+    /// or `at least 256`.
+    fn fits(&mut self, st: &Octagon, v: &Val, t: Option<IntTy>, span: Span) -> Verdict {
         let (lo, hi) = interval(st, v);
         let range = t.map(int_range);
         let proven = t.is_some_and(|t| within(st, v, t));
@@ -4083,59 +4610,92 @@ impl<'a> Fx<'a> {
         };
         self.record_check(o, |fx| vec![(st.copy(fx.steps), Goal::Fits(v.clone(), t))]);
         // An empty interval is a value no path computes, after an operation that always traps.
-        let (tlo, thi) = range.filter(|_| !st.is_empty() && lo <= hi)?;
-        if hi < tlo {
-            Some(format!("at most {}", hi))
-        } else if lo > thi {
-            Some(format!("at least {}", lo))
-        } else {
-            None
-        }
+        let (tlo, thi) = range.unwrap_or((i128::MIN, i128::MAX));
+        verdict(st, (lo, hi), Needs::Within(tlo, thi))
     }
 
-    /// `E0508`: a narrowing Tier 1 proves always traps where it is reached
-    /// ([`strict-defaults`]).
+    /// How the `E0508` of a narrowing Tier 1 proves always traps where it is reached reads
+    /// ([`strict-defaults`]): `what` narrowed into `t` at `span`, with the fix of an expression
+    /// of literals alone that keeps `refine`, the place's refinement, in view.
     ///
     /// [`strict-defaults`]: ../../docs/design-review.md#strict-defaults
-    fn always_traps(
-        &mut self,
-        side: &str,
+    fn narrowing_wording(
+        &self,
         (t, refine): (IntTy, Option<&Refine>),
         span: Span,
         what: &str,
-    ) {
-        let message = format!(
-            "Tier 1 proves {} is {} here, outside `{}` ({}), so this narrowing always traps",
-            what,
-            side,
-            t.name,
-            t.range_text()
-        );
-        let recorded = self.recording;
-        self.emit("E0508", span, message, None, Anchor::Nowhere);
-        if let (true, Some(fix)) = (recorded, self.suffix_fix(span, t, refine)) {
-            if let Some(d) = self.report.diagnostics.last_mut() {
-                d.fixes.push(fix);
-            }
+    ) -> Wording {
+        Wording {
+            span,
+            before: format!("Tier 1 proves {} is ", what),
+            after: format!(
+                " here, outside `{}` ({}), so this narrowing always traps",
+                t.name,
+                t.range_text()
+            ),
+            fix: self.suffix_fix(span, t, refine),
         }
     }
 
-    /// Whether the narrowing of `v` into `t` always traps, which is then reported as `what`,
-    /// with a fix that keeps `refine`, the place's refinement, in view.
-    fn always_traps_into(
+    /// How the `E0508` of an operation Tier 1 proves traps wherever it is reached reads, as a
+    /// narrowing that always traps does ([`typed-operations-that-always-trap`]): a division or a
+    /// remainder whose divisor is 0, a shift whose amount lies outside the width of its shifted
+    /// operand's type, an index outside its array. `trap.operand` is the operand that traps it
+    /// and `trap.rule` what the operation needs of it, which the message names beside what Tier
+    /// 1 proves of it. Where the trap is meant, `unreachable` in the place of `trap.whole` says
+    /// so and checks, which the diagnostic offers as its suggestion; otherwise the operand is to
+    /// change.
+    ///
+    /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
+    fn operation_wording(&self, trap: Trap) -> Wording {
+        let text = self
+            .src
+            .get(trap.operand.start..trap.operand.end)
+            .unwrap_or("the operand");
+        // A compound assignment's operation is its right side alone, which the suggestion writes
+        // `unreachable` in place of.
+        let place = if (trap.whole.start, trap.whole.end) == (trap.operand.start, trap.operand.end)
+        {
+            format!("in place of `{}`", text)
+        } else {
+            format!("in the {}'s place", trap.op)
+        };
+        let fix = Fix {
+            message: format!(
+                "where the trap is meant, write `unreachable` {}; otherwise change `{}`",
+                place, text
+            ),
+            applicability: Applicability::Suggestion,
+            edits: vec![Edit {
+                span: trap.whole,
+                replacement: format!("unreachable(\"{}\")", trap.reason),
+            }],
+        };
+        Wording {
+            span: trap.operand,
+            before: format!("Tier 1 proves `{}` is ", text),
+            after: format!(" here, {}, so this {} always traps", trap.rule, trap.op),
+            fix: Some(fix),
+        }
+    }
+
+    /// What this state shows of the narrowing of `v` into `t`, settled ([`Self::settle`]):
+    /// where it always traps, it is reported as `what`, with a fix that keeps `refine`, the
+    /// place's refinement, in view.
+    fn settle_narrowing(
         &mut self,
-        st: &Octagon,
+        st: &mut Octagon,
         v: &Val,
         (t, refine): (IntTy, Option<&Refine>),
         span: Span,
         what: Option<&Guarded>,
-    ) -> bool {
-        let Some(side) = self.fits(st, v, Some(t), span) else {
-            return false;
-        };
+    ) {
+        let check = Check::new(ObligationKind::Range, span, Tag::Into(t.name));
+        let found = self.fits(st, v, Some(t), span);
         let shown = what.map_or("the value".to_string(), |w| format!("`{}`", w.0));
-        self.always_traps(&side, (t, refine), span, &shown);
-        true
+        self.settle(st, check, found, |fx| {
+            fx.narrowing_wording((t, refine), span, &shown)
+        });
     }
 
     /// The fix of an `E0508` whose value is an expression of literals alone, such as `~3` or
@@ -4212,7 +4772,7 @@ impl<'a> Fx<'a> {
     /// check, its refinement must be proven. `what` is the value as a `guard` writes it.
     fn narrow(
         &mut self,
-        st: &Octagon,
+        st: &mut Octagon,
         v: &Val,
         shape: &Shape,
         (span, tag): (Span, Tag),
@@ -4220,12 +4780,14 @@ impl<'a> Fx<'a> {
         what: Option<Guarded>,
     ) {
         match shape {
+            // A place of no elements narrows nothing: no run narrows any element into it.
+            Shape::Array(0, _) => {}
             Shape::Int { int, refine } => {
+                // The refinement is checked whatever the narrowing shows: its obligation is
+                // recorded in this state too, a trapped one included, where it writes nothing,
+                // since another state's proof alone would erase its check.
                 if let Some(t) = int {
-                    // What follows a narrowing that always traps is never reached.
-                    if self.always_traps_into(st, v, (*t, refine.as_deref()), span, what.as_ref()) {
-                        return;
-                    }
+                    self.settle_narrowing(st, v, (*t, refine.as_deref()), span, what.as_ref());
                 }
                 if let Some(r) = refine {
                     self.refinement(st, v, r, (span, tag), place, what);
@@ -4441,17 +5003,21 @@ impl<'a> Fx<'a> {
             _ => (guard, message),
         };
         let anchor = self.anchor();
-        self.emit("E0502", span, message, guard, anchor);
-        if let Some(declared) = r.declared.clone() {
+        let told = self.emit(st, E0502, span, message, guard, anchor);
+        if let (Some(diagnostic), Some(declared)) = (told, r.declared.clone()) {
             self.retries.push(Retry {
-                diagnostic: self.report.diagnostics.len() - 1,
+                diagnostic,
                 declared,
                 read,
             });
         }
     }
 
-    fn index_check(&mut self, st: &Octagon, i: &Val, len: u128, span: Span) {
+    /// The check of the index `i`, at `span`, into an array of `len`: a run-time check unless
+    /// Tier 1 proves it within the array, and `E0508` where it proves it outside wherever the
+    /// index is reached, which marks the state for the refusals alone (`refusal::mark`). `whole`
+    /// is the span the suggestion writes `unreachable` in.
+    fn index_check(&mut self, st: &mut Octagon, i: &Val, len: u128, (span, whole): (Span, Span)) {
         let (lo, hi) = interval(st, i);
         let n = i128::try_from(len).unwrap_or(INF);
         let o = Obligation {
@@ -4465,9 +5031,41 @@ impl<'a> Fx<'a> {
         self.record_check(o, |fx| {
             vec![(st.copy(fx.steps), Goal::Index(i.clone(), len))]
         });
+        let rule = if len == 0 {
+            "where an array of 0 holds no index".to_string()
+        } else {
+            format!(
+                "outside the indexes of an array of {} (0 to {})",
+                len,
+                n - 1
+            )
+        };
+        let check = Check::new(ObligationKind::Index, span, Tag::None);
+        let found = verdict(st, (lo, hi), Needs::Within(0, n - 1));
+        self.settle(st, check, found, |fx| {
+            fx.operation_wording(Trap {
+                operand: span,
+                rule,
+                op: "index",
+                whole,
+                reason: "indexes past its array",
+            })
+        });
     }
 
-    /// The function's `ensures`, at a return of `v` or at the end of its body.
+    /// The function's `ensures`, at a return of `v` or at the end of its body. Each in the Tier-1
+    /// fragment is proven here or reported (`E0505`). Each routed one, checked at run time by
+    /// `@checked` or trusted by `@prove`, is evaluated at this return by a run all the same, so it
+    /// is walked here as every other expression a run evaluates is: what each of its operations
+    /// needs is recorded, what its calls need is proven, as in a routed `requires` (`E0502`,
+    /// `E0504`, with no `guard`, which would read `result` in the body), and one Tier 1 proves
+    /// always traps is refused (`E0508`, [`typed-operations-that-always-trap`]) where it traps at
+    /// every return that reaches it, since one site reached at several returns traps always only
+    /// where it traps at each ([`Self::settle`], [`Self::refuse_settled`]). A `return` inside it
+    /// ends its path there (`clause`). It is assumed nowhere: a fact it states is no fact of Tier
+    /// 1's.
+    ///
+    /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
     fn ensures(
         &mut self,
         st: &Octagon,
@@ -4503,8 +5101,28 @@ impl<'a> Fx<'a> {
         }
         let name = self.syntax.name.clone();
         let syntax = self.syntax;
+        // A run evaluates the routed clauses in order, each past the ones before it, so they are
+        // walked in one state: where an earlier one traps, a later one is not reached. None is
+        // assumed to hold after it, since `@prove` trusts a clause it does not check. The state is
+        // copied at the first of them, so a function with none copies nothing.
+        let mut routed: Option<Octagon> = None;
         for c in &syntax.contracts {
+            if c.kind != ContractKind::Ensures {
+                continue;
+            }
             if !self.proves_at_returns(c) {
+                // The oracle makes no claim inside it (`Self::unwalked`), so nothing of it is
+                // written for the oracle either.
+                let mut s = match routed.take() {
+                    Some(s) => s,
+                    None => out.copy(self.steps),
+                };
+                let states = self.states.take();
+                let was = std::mem::replace(&mut self.clause, true);
+                self.cond(&mut s, c.expr);
+                self.clause = was;
+                self.states = states;
+                routed = Some(s);
                 continue;
             }
             let mut s = out.copy(self.steps);
@@ -4567,21 +5185,22 @@ impl<'a> Fx<'a> {
                 &format!("{} fails", what),
             );
             let (guard, message) = Fx::usable_guard(here, followed, at, message);
-            self.emit("E0505", span, message, guard, anchor);
+            self.emit(st, E0505, span, message, guard, anchor);
         }
     }
 
     // -- the containment oracle's records ([`states`]) ----------------------------------------
 
-    /// Whether `c` is an `ensures` Tier 1 proves, and so walks, at each return: one in the Tier-1
-    /// fragment. One outside it is routed, checked at run time by `@checked` or trusted by
-    /// `@prove`, and walked nowhere.
+    /// Whether `c` is an `ensures` Tier 1 proves at each return: one in the Tier-1 fragment. One
+    /// outside it is routed, checked at run time by `@checked` or trusted by `@prove`, and walked at
+    /// each return only for what its operations need ([`Self::ensures`]).
     fn proves_at_returns(&self, c: &mente_syntax::tree::Contract) -> bool {
         c.kind == ContractKind::Ensures && self.outside(c.expr).is_none()
     }
 
-    /// The clauses the walk never enters, though a run evaluates them: each routed `ensures`
-    /// ([`Self::proves_at_returns`]). The oracle makes no claim inside them.
+    /// The clauses the oracle makes no claim inside: each routed `ensures`
+    /// ([`Self::proves_at_returns`]), which the walk enters at each return only for what its
+    /// operations need, and so in the state of each return apart.
     fn unwalked(&self) -> Vec<ExprId> {
         self.syntax
             .contracts
@@ -4801,6 +5420,11 @@ impl<'a> Fx<'a> {
                 self.block(&mut o, *otherwise, None);
                 self.assume(st, &c, true);
             }
+            // Inside a routed `ensures` walked at a return, a `return` ends the clause's path and
+            // walks nothing more: walking the `ensures` again at it would never end, and main
+            // walks nothing of the clause. A `break` or a `continue` there leaves no loop outside
+            // the clause, which the checker refuses (`E0208`).
+            StmtKind::Return(_) if self.clause => st.set_empty(),
             StmtKind::Return(value) => {
                 let span = value.map_or(tree.stmt(s).span, |e| self.span(e));
                 let place = format!("the result of `{}`", self.syntax.name);
@@ -4860,6 +5484,23 @@ impl<'a> Fx<'a> {
         }
     }
 
+    /// The checks of a place's indexes, each against the array it indexes, in order. A place
+    /// takes no `unreachable`; its index does.
+    fn index_checks(
+        &mut self,
+        st: &mut Octagon,
+        root: Option<usize>,
+        steps: &[Step],
+        indexes: &[(usize, ExprId, Val)],
+    ) {
+        for (k, i, iv) in indexes {
+            if let Shape::Array(n, _) = self.place_shape(root, &steps[..*k]) {
+                let at = self.span(*i);
+                self.index_check(st, iv, n, (at, at));
+            }
+        }
+    }
+
     fn assign_stmt(
         &mut self,
         st: &mut Octagon,
@@ -4868,13 +5509,23 @@ impl<'a> Fx<'a> {
     ) {
         let mut steps = Vec::new();
         let root = self.place_parts(place, &mut steps);
+        // The place's indexes are evaluated first, left to right. A compound assignment reads
+        // the place, so it checks them before its value; an element assignment checks them
+        // after its value has landed (`core-calculus.md`, item 10), with the values they had
+        // before it ran.
+        let mut indexes: Vec<(usize, ExprId, Val)> = Vec::new();
         for (k, step) in steps.iter().enumerate() {
-            if let Step::Index(i) = step {
-                let iv = self.eval(st, *i);
-                if let Shape::Array(n, _) = self.place_shape(root, &steps[..k]) {
-                    self.index_check(st, &iv, n, self.span(*i));
+            match step {
+                Step::Index(i) => {
+                    let iv = self.eval(st, *i);
+                    indexes.push((k, *i, iv));
                 }
+                Step::Field(_) => {}
             }
+        }
+        match op {
+            AssignOp::Compound(_) => self.index_checks(st, root, &steps, &indexes),
+            AssignOp::Set => self.read_before(st, value, indexes.iter_mut().map(|(_, _, v)| v)),
         }
         let shape = self.place_shape(root, &steps);
         let scalar = root
@@ -4884,7 +5535,11 @@ impl<'a> Fx<'a> {
         let text = self.own_text(place);
         let place_name = format!("`{}`", text.0);
         let v = match op {
-            AssignOp::Set => self.eval_into(st, value, &shape, &place_name),
+            AssignOp::Set => {
+                let v = self.eval_into(st, value, &shape, &place_name);
+                self.index_checks(st, root, &steps, &indexes);
+                v
+            }
             AssignOp::Compound(bop) => {
                 // The place is read first, as the reference interpreter reads it.
                 let mut current = scalar.map_or_else(|| self.summary(st, &shape), var_val);
@@ -4953,37 +5608,146 @@ impl<'a> Fx<'a> {
         }
     }
 
-    /// Evaluates `e` into a place of shape `shape`, element by element for an array literal.
+    /// Evaluates `e` into a place of shape `shape`, in the order a run evaluates it
+    /// (`core-calculus.md`, items 4 and 10), on which the refusals past a narrowing that traps
+    /// stand. An array literal is built by its own rule ([`Self::literal_elements`]) and lands
+    /// once its last element is evaluated, each element then narrowed into the place's element
+    /// type in order. Where its elements are of the place's types already, at every depth, that
+    /// landing narrows nothing, and building it narrows each element into the place's type as it
+    /// is built, the same narrowing, which Tier 1 walks in place, with the place's refinements.
     fn eval_into(&mut self, st: &mut Octagon, e: ExprId, shape: &Shape, place: &str) -> Val {
+        let in_place = same_plain(&self.typing.exprs[e.0 as usize], shape);
         match (&self.tree.expr(e).kind, shape) {
-            (ExprKind::Array(items), Shape::Array(_, elem)) => {
+            (ExprKind::Array(items), Shape::Array(_, elem)) if in_place => {
                 let place = format!("an element of {}", place);
-                let mut each: Option<Val> = None;
-                for &i in items {
-                    let v = self.eval_into(st, i, elem, &place);
-                    let s = summary_of(st, &v);
-                    each = Some(each.map_or(s.clone(), |x| join_summary(&x, &s)));
-                }
-                Val::Arr(Box::new(each.unwrap_or(Val::Other)))
+                let vals: Vec<Val> = items
+                    .iter()
+                    .map(|&i| self.eval_into(st, i, elem, &place))
+                    .collect();
+                Val::Arr(Box::new(joined(st, &vals)))
             }
-            (ExprKind::Repeat { value, .. }, Shape::Array(_, elem)) => {
+            (ExprKind::Repeat { value, .. }, Shape::Array(_, elem)) if in_place => {
                 let place = format!("an element of {}", place);
                 let v = self.eval_into(st, *value, elem, &place);
                 Val::Arr(Box::new(summary_of(st, &v)))
+            }
+            (ExprKind::Array(_) | ExprKind::Repeat { .. }, Shape::Array(n, elem)) => {
+                let place = format!("an element of {}", place);
+                let built = self.built_elements(st, e);
+                // A place of no elements narrows nothing, though a repeat's value was built.
+                if *n > 0 {
+                    self.land_built(st, &built, elem, &place);
+                }
+                Val::Arr(Box::new(joined_built(st, &built)))
             }
             _ => {
                 let v = self.eval(st, e);
                 // An expression of literals alone has one value, which Tier 1 narrows exactly,
                 // though its operations, `|` of a complement say, have no linear form.
                 let v = self.literal_value(e).unwrap_or(v);
-                let what = self.guarded(e);
-                // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one's
-                // value, whose variable is given anew where it is evaluated.
-                let control = self.tree.expr(e).kind.is_choice();
-                let was = std::mem::replace(&mut self.unfollowed, control);
-                self.narrow(st, &v, shape, (self.span(e), Tag::None), place, Some(what));
-                self.unfollowed = was;
+                self.land_value(st, e, &v, shape, place);
                 v
+            }
+        }
+    }
+
+    /// The value `v` of `e` narrowed into a place of shape `shape`, as `e` reads in a `guard`.
+    fn land_value(&mut self, st: &mut Octagon, e: ExprId, v: &Val, shape: &Shape, place: &str) {
+        let what = self.guarded(e);
+        // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one's
+        // value, whose variable is given anew where it is evaluated.
+        let control = self.tree.expr(e).kind.is_choice();
+        let was = std::mem::replace(&mut self.unfollowed, control);
+        self.narrow(st, v, shape, (self.span(e), Tag::None), place, Some(what));
+        self.unfollowed = was;
+    }
+
+    /// The elements of the array literal or repeat `e`, built as a run builds them
+    /// (`core-calculus.md`, item 4): each evaluated, left to right, and, where the literal's
+    /// elements have one integer type, narrowed into it before the next is evaluated; a literal
+    /// of no one integer type keeps its elements exact until it lands. A literal nested in it
+    /// follows the rule by itself, and is kept element by element ([`Built`]), so that each
+    /// integer lands at its own place, as lowering and the SMT encoding read it.
+    fn built_elements(&mut self, st: &mut Octagon, e: ExprId) -> Vec<Built> {
+        let items: Vec<ExprId> = match &self.tree.expr(e).kind {
+            ExprKind::Array(items) => items.clone(),
+            ExprKind::Repeat { value, .. } => vec![*value],
+            ExprKind::Int { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Name(_)
+            | ExprKind::Todo(_)
+            | ExprKind::Unreachable(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Variant { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Error => Vec::new(),
+        };
+        // A literal nested in it makes it a literal of arrays, which has no one integer type.
+        items
+            .into_iter()
+            .map(|i| match &self.tree.expr(i).kind {
+                ExprKind::Array(_) | ExprKind::Repeat { .. } => {
+                    Built::Literal(i, self.built_elements(st, i))
+                }
+                ExprKind::Int { .. }
+                | ExprKind::Bool(_)
+                | ExprKind::Name(_)
+                | ExprKind::Todo(_)
+                | ExprKind::Unreachable(_)
+                | ExprKind::Unary { .. }
+                | ExprKind::Binary { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Construct { .. }
+                | ExprKind::Variant { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Error => Built::Value(i, self.literal_element(st, e, i)),
+            })
+            .collect()
+    }
+
+    /// Each element of `built` landed in a place whose elements have shape `elem`: each integer
+    /// at its own place, through the literals nested in it.
+    fn land_built(&mut self, st: &mut Octagon, built: &[Built], elem: &Shape, place: &str) {
+        for b in built {
+            match (b, elem) {
+                (Built::Value(i, v), _) => self.land_value(st, *i, v, elem, place),
+                // A place of no elements narrows nothing.
+                (Built::Literal(..), Shape::Array(0, _)) => {}
+                (Built::Literal(_, inner), Shape::Array(_, e2)) => {
+                    let place = format!("an element of {}", place);
+                    self.land_built(st, inner, e2, &place);
+                }
+                (Built::Literal(i, inner), Shape::Int { .. } | Shape::Struct(_) | Shape::Other) => {
+                    let v = Val::Arr(Box::new(joined_built(st, inner)));
+                    self.land_value(st, *i, &v, elem, place);
+                }
+            }
+        }
+    }
+
+    /// One element `item` of the array literal `e`, or the value of a repeat, built by the
+    /// literal's own rule ([`Self::built_elements`]).
+    fn literal_element(&mut self, st: &mut Octagon, e: ExprId, item: ExprId) -> Val {
+        match own_element_type(&self.typing.exprs[e.0 as usize]) {
+            Some(t) => {
+                let own = Shape::Int {
+                    int: Some(t),
+                    refine: None,
+                };
+                self.eval_into(st, item, &own, "an element of the literal")
+            }
+            None => {
+                let v = self.eval(st, item);
+                self.literal_value(item).unwrap_or(v)
             }
         }
     }
@@ -5128,7 +5892,8 @@ impl<'a> Fx<'a> {
                 let b = self.eval(st, *base);
                 let i = self.eval(st, *index);
                 if let Ty::Array(n, _) = &typing.exprs[base.0 as usize] {
-                    self.index_check(st, &i, *n, tree.expr(*index).span);
+                    let at = (tree.expr(*index).span, tree.expr(e).span);
+                    self.index_check(st, &i, *n, at);
                 }
                 let each = match b {
                     Val::Arr(each) => *each,
@@ -5185,18 +5950,9 @@ impl<'a> Fx<'a> {
                 ..
             } => self.variant(st, enum_name, name, payload),
             ExprKind::Match { scrutinee, arms } => self.match_expr(st, e, *scrutinee, arms),
-            ExprKind::Array(items) => {
-                let mut each: Option<Val> = None;
-                for &i in items {
-                    let v = self.eval(st, i);
-                    let s = summary_of(st, &v);
-                    each = Some(each.map_or(s.clone(), |x| join_summary(&x, &s)));
-                }
-                Val::Arr(Box::new(each.unwrap_or(Val::Other)))
-            }
-            ExprKind::Repeat { value, .. } => {
-                let v = self.eval(st, *value);
-                Val::Arr(Box::new(summary_of(st, &v)))
+            ExprKind::Array(_) | ExprKind::Repeat { .. } => {
+                let built = self.built_elements(st, e);
+                Val::Arr(Box::new(joined_built(st, &built)))
             }
             ExprKind::If {
                 cond,
@@ -5248,14 +6004,45 @@ impl<'a> Fx<'a> {
                 self.record_check(o, |fx| {
                     vec![(st.copy(fx.steps), Goal::Shift(r.clone(), bits))]
                 });
+                // A shift of no type has no width it may pass, and is no error here.
+                let needs = match lt {
+                    Some(_) => Needs::Within(0, width - 1),
+                    None => Needs::Within(i128::MIN, i128::MAX),
+                };
+                let name = lt.map_or("", |t| t.name);
+                let check = Check::new(ObligationKind::Shift, rspan, Tag::None);
+                let found = verdict(st, (lo, hi), needs);
+                self.settle(st, check, found, |fx| {
+                    fx.operation_wording(Trap {
+                        operand: rspan,
+                        rule: format!(
+                            "outside the shift amounts of `{}` (0 to {})",
+                            name,
+                            width - 1
+                        ),
+                        op: "shift",
+                        whole: span,
+                        reason: "shifts past the width",
+                    })
+                });
+                // A predicted trap ends no proof (`refusal::mark`): the shift goes on as one
+                // that may pass, its result narrowed into its type, a check after it that keeps
+                // its run-time check.
                 let v = shift_vals(st, op, l, r, None);
-                self.fits(st, &v, lt, span);
+                // A narrowing Tier 1 leaves to run time, even where it always traps. Where it does,
+                // that is a trap Tier 1 predicts: the state is marked trapped, so that the
+                // narrowing after it of the same value is refused nowhere, as on main, and the value
+                // past it is the whole of its type (`whole`), on which the proofs past it are
+                // decided.
+                refusal::mark(st, self.fits(st, &v, lt, span));
                 return clamp_to(v, lt, st);
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 let t = lt.or(rt).or(self.bits_of(le));
-                self.fits(st, l, t, self.span(le));
-                self.fits(st, r, t, rspan);
+                // A narrowing Tier 1 leaves to run time, even where it always traps: its path goes on,
+                // as the narrowing after it of the same value, which Tier 1 refuses, needs.
+                let _ = self.fits(st, l, t, self.span(le));
+                let _ = self.fits(st, r, t, rspan);
                 return bits_vals(st, op, l, r, t);
             }
             BinaryOp::Div | BinaryOp::Rem => {
@@ -5268,6 +6055,33 @@ impl<'a> Fx<'a> {
                     Tag::None,
                     |fx| vec![(st.copy(fx.steps), Goal::NonZero(r.clone()))],
                 );
+                let (name, reason) = if op == BinaryOp::Div {
+                    ("division", "divides by 0")
+                } else {
+                    ("remainder", "takes a remainder by 0")
+                };
+                let check = Check::new(ObligationKind::Divisor, rspan, Tag::None);
+                let found = verdict(st, (lo, hi), Needs::NonZero);
+                self.settle(st, check, found, |fx| {
+                    fx.operation_wording(Trap {
+                        operand: rspan,
+                        rule: "which no divisor may be".to_string(),
+                        op: name,
+                        whole: span,
+                        reason,
+                    })
+                });
+                // A divisor of no value but 0 leaves the quotient and the remainder none
+                // (`bounds::div`, `bounds::rem`), which would prove what follows vacuously: they
+                // are taken with the divisor forgotten to its type, what a run past the division
+                // could give whatever Tier 1 predicts of it (`refusal::mark`).
+                let forgotten;
+                let r = if (lo, hi) == (0, 0) {
+                    forgotten = rt.or(lt).map_or(TOP, whole);
+                    &forgotten
+                } else {
+                    r
+                };
                 // A dividend smaller in magnitude than every divisor, one beyond the octagon's
                 // reach included, has a quotient of 0 and is its own remainder.
                 match (op, self.below_divisor(st, l, r)) {
@@ -5295,7 +6109,8 @@ impl<'a> Fx<'a> {
         // item 4).
         match [lt, rt].into_iter().flatten().find(|t| t.bits == 128) {
             Some(t) => {
-                self.fits(st, &v, Some(t), span);
+                // Left to run time, as a shift's result is.
+                let _ = self.fits(st, &v, Some(t), span);
                 v
             }
             None => v,
@@ -5497,11 +6312,23 @@ impl<'a> Fx<'a> {
         };
         let settled = st.is_empty() || stored || checked;
         let what = self.guarded(scrutinee);
-        if settled {
-            // Nothing to prove.
-        } else if let Some(side) = self.fits(st, value, Some(t), span) {
-            self.always_traps(&side, (t, None), span, &format!("`{}`", what.0));
-        } else if !within(st, value, t) {
+        // Nothing to prove where it is settled; else what this state shows of the narrowing.
+        let found = match (st.is_empty(), settled) {
+            (true, _) => Verdict::UNREACHED,
+            (false, true) => Verdict::PASSES,
+            (false, false) => self.fits(st, value, Some(t), span),
+        };
+        let check = Check::new(ObligationKind::Range, span, Tag::Into(t.name));
+        let shown = format!("`{}`", what.0);
+        self.settle(st, check, found, |fx| {
+            fx.narrowing_wording((t, None), span, &shown)
+        });
+        // Decided on the value alone, never on what the narrowing shows, as `narrow` checks a
+        // refinement. Where no value of it lies in the type, the refinement, the type's own, is
+        // the narrowing's, whose run-time check `fits` records unproven, and no check of lowering
+        // reads it: it is not recorded there, as the encoding has no site for it.
+        let outside = outside(st, value, t);
+        if !settled && !outside && !within(st, value, t) {
             // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one.
             let control = kind.is_choice();
             let was = std::mem::replace(&mut self.unfollowed, control);
@@ -5516,7 +6343,12 @@ impl<'a> Fx<'a> {
             self.unfollowed = was;
         }
         // Past the narrowing, the value lies within the type: a bound beyond the octagon's
-        // reach, a 128-bit type's, is compared exactly.
+        // reach, a 128-bit type's, is compared exactly. Where no value of it lies in the type,
+        // the narrowing always traps and the state keeps its bounds (`refusal::mark`), which the
+        // type's would empty.
+        if outside {
+            return;
+        }
         let r = type_refine(t);
         for (op, bound, lit) in [(Rel::Ge, r.lo, r.lo_lit), (Rel::Le, r.hi, r.hi_lit)] {
             let c = match far(lit) {
@@ -5829,6 +6661,14 @@ impl<'a> Fx<'a> {
                     BinaryOp::Add => add_vals(st, &l, &r),
                     BinaryOp::Sub => add_vals(st, &l, &negate(&r)),
                     BinaryOp::Mul => mul_vals(st, &l, &r),
+                    // A divisor the call makes 0 gives a quotient and a remainder of no value
+                    // (`bounds::div`), and the clause that holds them nothing the caller may go
+                    // on with: a run evaluates a routed `ensures` at each return of the callee
+                    // (`Fx::ensures`), so the call traps there on every run with these
+                    // arguments, and nothing after it is reached. It is no refusal of the call:
+                    // the division stands in the callee, refused at its definition only where
+                    // it traps whatever the arguments, as a routed `requires` false at a call
+                    // traps it unrefused.
                     BinaryOp::Div => div_vals(st, &l, &r),
                     BinaryOp::Rem => {
                         let (lo, hi) = rem_interval(st, &l, &r);
@@ -6028,7 +6868,7 @@ impl<'a> Fx<'a> {
     #[inline(never)]
     fn argument_plain(
         &mut self,
-        st: &Octagon,
+        st: &mut Octagon,
         (c, site, args): (&Callee, &CallSite, &[Arg]),
         (k, t): (usize, TypeId),
         v: &Val,
@@ -6039,14 +6879,16 @@ impl<'a> Fx<'a> {
             // The text and the refinement a report needs are found only for a narrowing that
             // always traps: Tier 1 narrows every argument of every call it visits.
             Shape::Int { int: Some(int), .. } => {
-                if let Some(side) = self.fits(st, v, Some(*int), at) {
-                    let refine = match self.callee_shape(c, site, args, t) {
+                let check = Check::new(ObligationKind::Range, at, Tag::Into(int.name));
+                let found = self.fits(st, v, Some(*int), at);
+                self.settle(st, check, found, |fx| {
+                    let refine = match fx.callee_shape(c, site, args, t) {
                         Shape::Int { refine, .. } => refine,
                         Shape::Array(..) | Shape::Struct(_) | Shape::Other => None,
                     };
-                    let shown = format!("`{}`", self.guarded(args[k].value).0);
-                    self.always_traps(&side, (*int, refine.as_deref()), at, &shown);
-                }
+                    let shown = format!("`{}`", fx.guarded(args[k].value).0);
+                    fx.narrowing_wording((*int, refine.as_deref()), at, &shown)
+                });
             }
             Shape::Int { int: None, .. } | Shape::Array(..) | Shape::Struct(_) | Shape::Other => {
                 self.narrow(st, v, &plain, (at, Tag::None), "", None);
@@ -6205,7 +7047,7 @@ impl<'a> Fx<'a> {
             let followed = self.clause_followed(callee, args, clause.expr);
             let (guard, message) = Fx::usable_guard(at_call, followed, "at this call", message);
             let anchor = self.anchor();
-            self.emit("E0504", span, message, guard, anchor);
+            self.emit(st, E0504, span, message, guard, anchor);
         }
         self.call_measures(st, &c, &site, args, span);
         // After the call: the result and the `mut` parameters' final values, then `ensures`.
@@ -6222,7 +7064,15 @@ impl<'a> Fx<'a> {
         for clause in contracts {
             if clause.kind == ContractKind::Ensures {
                 let k = self.callee_cond(st, &c, &site, clause.expr, true);
+                // An `ensures` no state of the call meets says the call never returns, a trap
+                // Tier 1 predicts for it: the state is marked trapped for the refusals and keeps
+                // its bounds (`refusal::mark`), so that no proof past the call rests on it.
+                let before = st.copy(self.steps);
                 self.assume(st, &k, true);
+                if st.is_empty() && !before.is_empty() {
+                    *st = before;
+                    st.set_trapped();
+                }
             }
         }
         // A `mut` argument's place takes the parameter's final value back.
@@ -6851,7 +7701,7 @@ impl<'a> Fx<'a> {
                 ),
             )
         };
-        self.emit("E0507", self.span(e), message, guard, anchor);
+        self.emit(b, E0507, self.span(e), message, guard, anchor);
     }
 
     /// A round of a loop that the next round follows leaves its measures smaller, in
@@ -7033,7 +7883,7 @@ impl<'a> Fx<'a> {
                 measure, by
             ),
         );
-        self.emit("E0507", span, message, None, Anchor::Nowhere);
+        self.emit(&failing, E0507, span, message, None, Anchor::Nowhere);
     }
 
     /// The bindings a call's valuation names: those in scope, or the callee's parameters when
@@ -7109,7 +7959,7 @@ impl<'a> Fx<'a> {
                     )
                 };
                 let anchor = self.anchor();
-                self.emit("E0507", span, message, guard, anchor);
+                self.emit(st, E0507, span, message, guard, anchor);
             }
             values.push(v);
             texts.push(text);
@@ -7164,7 +8014,7 @@ impl<'a> Fx<'a> {
                 what
             ),
         );
-        self.emit("E0507", span, message, None, Anchor::Nowhere);
+        self.emit(&failing, E0507, span, message, None, Anchor::Nowhere);
     }
 
     /// A loop, from the state `st` it is entered with. Outside the recording pass nothing is
@@ -7433,7 +8283,7 @@ impl<'a> Fx<'a> {
                 )
             };
             let message = Fx::cannot_rule_out(&valuation, &with, &without);
-            self.emit("E0506", span, message, Some(text), anchor);
+            self.emit(&state, E0506, span, message, Some(text), anchor);
         }
         let head = self.head(st, &changed, &cands, &alive, &axioms);
         let mut facts = Head {
@@ -9859,8 +10709,6 @@ mod tests {
             "pub fn f(x: i8[-9..=-1], y: i16[-400..=0]) -> i16[0..=9] = x / y",
             // The scrutinee of a `match` is narrowed into its type, which Tier 1 proves.
             "pub fn f(p: usize) -> u32 {\n  match 9 / p {\n    0 => 1\n    _ => 2\n  }\n}",
-            // A divisor that is always zero always traps, and is checked without a crash.
-            "pub fn f(x: u8) -> u8 = x / 0",
         ] {
             assert_eq!(codes(f), NONE, "{}", f);
         }
@@ -10578,14 +11426,14 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         }
         assert_eq!(Rel::of(BinaryOp::Add), None);
         // Division: by a constant, by a positive or a negative divisor, by one that may be
-        // zero, and with an unbounded dividend.
+        // zero, and with an unbounded dividend. One by zero alone has no quotient.
         assert_eq!(
             div_vals(&st, &Val::Itv(1, 9), &lin(vec![], 0)),
-            Val::Itv(-9, 9)
+            Val::Itv(1, 0)
         );
         assert_eq!(
             div_vals(&st, &Val::Itv(1, 9), &Val::Itv(0, 0)),
-            Val::Itv(-9, 9)
+            Val::Itv(1, 0)
         );
         assert_eq!(
             div_vals(&st, &Val::Itv(1, 9), &lin(vec![], 2)),
@@ -11032,6 +11880,685 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         );
     }
 
+    /// An operation Tier 1 proves traps wherever it is reached is an error (`E0508`), as a
+    /// narrowing that always traps is ([`typed-operations-that-always-trap`]): a division or a
+    /// remainder by a divisor that is 0, a shift by an amount outside its operand's width, and an
+    /// index outside its array, an assigned place's too, and one in a routed `ensures`, which a
+    /// run evaluates at every return, where it traps at each return that reaches it. The message names the operand and the rule, and the
+    /// suggestion writes `unreachable` in the operation's place, after which the module checks.
+    /// Nothing after it is reached, so nothing more is reported there, though what follows reads
+    /// nothing of its value. The check itself is never proven, so it stays in MIR wherever a module
+    /// holds it unrefused. An operation that may succeed on some path is a run-time check, as
+    /// before, and one no path reaches, evaluated where Tier 1 knows no value, is no error.
+    ///
+    /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
+    #[test]
+    fn test_an_operation_that_always_traps_is_an_error() {
+        for (src, message) in [
+            (
+                "pub fn f(x: u8) -> u8 = x / 0",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            (
+                "pub fn f(x: u8, c: u8[0..=0]) -> u8 = x % c",
+                "Tier 1 proves `c` is 0 here, which no divisor may be, so this remainder always traps",
+            ),
+            // The divisor of seed 124678361 of the nightly: the counter of a loop that never runs.
+            (
+                "pub fn f(v: usize) -> usize {\n  var c: usize = 0\n  while c < 1 and (true and false) {\n    c += 1\n  }\n  v / c\n}",
+                "Tier 1 proves `c` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            (
+                "pub fn f(x: u8) -> u8 = x << 8",
+                "Tier 1 proves `8` is at least 8 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
+            ),
+            (
+                "pub fn f(x: u8, k: i8[-3..=-1]) -> u8 = x >> k",
+                "Tier 1 proves `k` is at most -1 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
+            ),
+            (
+                "pub fn f(xs: [4]u8) -> u8 = xs[4]",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            (
+                "pub fn f(xs: [4]u8) -> u8 = xs[-1]",
+                "Tier 1 proves `-1` is at most -1 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            (
+                "pub fn f(mut xs: [4]u8) {\n  xs[4] = 1\n}",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            // Nothing after it is reached: the value narrowed into the refined result says nothing.
+            (
+                "pub fn f(x: u8) -> u8[0..=3] {\n  val q: u8 = x / 0\n  q + 200\n}",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            // Nor is what follows, though it reads nothing of the refused operation's value: an
+            // element has a value of its own, and `x` is no value of the result's.
+            (
+                "pub fn f(xs: [4]u8, x: u8) -> u8[0..=3] {\n  val q: u8 = xs[4]\n  x + q - q\n}",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            (
+                "pub fn f(x: u8, y: u8) -> u8[0..=3] {\n  _ = y / 0\n  x\n}",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            (
+                "pub fn f(x: u8, y: u8) -> u8[0..=3] {\n  _ = y << 9\n  x\n}",
+                "Tier 1 proves `9` is at least 9 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
+            ),
+            // An array of 0 holds no index.
+            (
+                "pub fn f(xs: [0]u8, i: usize) -> u8 = xs[i]",
+                "Tier 1 proves `i` is at least 0 here, where an array of 0 holds no index, so this index always traps",
+            ),
+            // A compound assignment's operation, whose right side the suggestion replaces.
+            (
+                "pub fn f(v: u8) -> u8 {
+  var w: u8 = v
+  w /= 0
+  w
+}",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+            // A routed `ensures`, checked at run time or trusted, is evaluated at every return.
+            (
+                "@checked\npub fn f(a: u8, xs: [4]u8) -> u8\n  ensures result < xs[4]\n= a",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ),
+            (
+                "@prove\npub fn f(a: u8, b: u8[0..=0]) -> u8\n  ensures a % b < 3\n= a",
+                "Tier 1 proves `b` is 0 here, which no divisor may be, so this remainder always traps",
+            ),
+            (
+                "@checked\npub fn f(a: u8) -> u8\n  ensures (a << 9) > 0\n= a",
+                "Tier 1 proves `9` is at least 9 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
+            ),
+            (
+                "@checked\npub fn f(a: u8) -> u8\n  ensures a / 0 <= 255\n{\n  if a > 3 {\n    return 0\n  }\n  a\n}",
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+            ),
+        ] {
+            assert_eq!(messages(src), [message], "{}", src);
+            let d = diagnostics(src);
+            assert_eq!(d[0].code, "E0508", "{}", src);
+            assert!(d[0].fixes[0].edits[0].replacement.starts_with("unreachable(\""));
+            repairs(src);
+        }
+        assert_eq!(
+            fixed("pub fn f(x: u8) -> u8 = x / 0"),
+            module("pub fn f(x: u8) -> u8 = unreachable(\"divides by 0\")")
+        );
+        // Two operations on two paths of one function are each refused, at its own place.
+        assert_eq!(
+            messages("pub fn f(x: u8, xs: [4]u8) -> u8 {
+  if x > 3 {
+    return x / 0
+  }
+  xs[4]
+}"),
+            [
+                "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
+                "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
+            ]
+        );
+        let fixes = |src: &str| diagnostics(src)[0].fixes[0].message.clone();
+        assert_eq!(
+            fixes("pub fn f(x: u8) -> u8 = x / 0"),
+            "where the trap is meant, write `unreachable` in the division's place; otherwise change `0`"
+        );
+        assert_eq!(
+            fixes(
+                "pub fn f(v: u8) -> u8 {
+  var w: u8 = v
+  w /= 0
+  w
+}"
+            ),
+            "where the trap is meant, write `unreachable` in place of `0`; otherwise change `0`"
+        );
+        // The divisor's check, recorded where the division runs, is never proven.
+        assert_eq!(
+            obligations("pub fn f(x: u8) -> u8 = x / 0")[0],
+            (Divisor, false, false)
+        );
+        // An operation that may succeed on some path, or that no path reaches, is no error.
+        for src in [
+            "pub fn f(x: u8, y: u8) -> u8 = x / y",
+            "pub fn f(x: u8, c: u8[0..=1]) -> u8 = x % c",
+            "pub fn f(x: u8, k: u8) -> u8 = x << k",
+            "pub fn f(xs: [4]u8, i: usize) -> u8 = xs[i]",
+            "pub fn f(x: u8) -> u8 {\n  if false {\n    return x / 0\n  }\n  x\n}",
+            // Evaluated where Tier 1 knows no value, the right of an `and` whose left side
+            // cannot hold: each operation is reached by no run.
+            "pub fn f(x: u8) -> bool = x > 3 and x < 2 and x / 0 > 1",
+            "pub fn f(x: u8, c: u8[0..=0]) -> bool = x > 3 and x < 2 and x % c > 1",
+            "pub fn f(x: u8, y: u8) -> bool = x > 3 and x < 2 and (y << 9) > 1",
+            "pub fn f(x: u8, xs: [4]u8) -> bool = x > 3 and x < 2 and xs[9] > 1",
+            // A routed `ensures` whose operation may succeed.
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures b == 0 or a / b <= 255\n= a",
+            // A routed `ensures` whose operation traps at one return and not at another: one site,
+            // reached in two states, which lets it through in one, whichever return comes first.
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures a / b <= 255\n{\n  if b == 0 {\n    return 0\n  }\n  a\n}",
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures a / b <= 255\n{\n  if b != 0 {\n    return a\n  }\n  0\n}",
+            "@checked\npub fn f(a: u8, xs: [4]u8, i: usize) -> u8\n  ensures result <= xs[i]\n{\n  if i > 3 {\n    return 0\n  }\n  xs[i]\n}",
+            "@prove\npub fn f(a: u8, k: u8) -> u8\n  ensures (a << k) >= 0\n{\n  if k >= 8 {\n    return 1\n  }\n  a\n}",
+            "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures a % b < 255\n{\n  guard b != 0 else {\n    return 7\n  }\n  a % b\n}",
+        ] {
+            assert!(!codes(src).contains(&"E0508"), "{}", src);
+        }
+        // A refusal withdrawn takes no other with it, not even one that reads alike: the body's
+        // division by `b`, where `b` is 0 and `a` is 7, stays refused when the routed `ensures`'s,
+        // refused at the second return, is withdrawn at the last.
+        let alike = "@checked\npub fn f(a: u8, b: u8) -> u8\n  ensures a / b <= 255\n{\n  if a == 7 and b == 0 {\n    return a / b\n  }\n  if b == 0 {\n    return 0\n  }\n  a\n}";
+        let d = diagnostics(alike);
+        assert_eq!(
+            d.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            ["Tier 1 proves `b` is 0 here, which no divisor may be, so this division always traps"]
+        );
+        assert_eq!(
+            Some(d[0].primary.start),
+            module(alike).find("return a / b").map(|k| k + 11)
+        );
+        // A check that passes only where Tier 1 evaluates with nothing recorded bars no refusal:
+        // the guard's condition, a candidate fact at the loop head, is evaluated there where `d`
+        // may be anything, while `d` is 0 wherever the guard runs.
+        assert_eq!(
+            codes("pub fn f(x: u8, n: u8) -> u8 {\n  var d: u8 = 1\n  var i: u8 = 0\n  while i < n {\n    d = 0\n    guard x / d <= x else {\n      return 0\n    }\n    i += 1\n  }\n  d\n}"),
+            ["E0508"]
+        );
+    }
+
+    /// An operation or a narrowing is refused once Tier 1 has seen every state that reaches its
+    /// check, from all of them, and nothing is withdrawn ([`typed-operations-that-always-trap`];
+    /// the final pass of pull request 229). A trap ends its path whatever the value narrowed, so
+    /// what follows it there is reached by no run; the claim is what every state where the check
+    /// traps proves, true at each return whatever their order; and a diagnostic written after a
+    /// check one return lets through keeps its place.
+    ///
+    /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
+    #[test]
+    fn test_a_refusal_is_decided_once_every_state_is_seen() {
+        let helpers = "pub struct P {\n  x: u8\n  y: u8\n}\npub fn takes(xs: [2]u8) -> bool = true\npub fn holds(q: P) -> bool = true\npub fn g(x: u8) -> bool = true\n";
+        let routed = |clause: &str, first: u8, last: u8| {
+            format!(
+                "{}@checked\npub fn f(a: u8, b: u8[0..=1]) -> u8\n  ensures {}\n{{\n  if b == 0 {{\n    return {}\n  }}\n  {}\n}}",
+                helpers, clause, first, last
+            )
+        };
+        // A narrowing of an array, of an array literal's element or of a struct literal's field
+        // that traps at one return ends that path, so the operation after it, which the other
+        // return passes by, is reached by no run.
+        for src in [
+            routed(
+                "takes([result + 200; 2]) and (b == 0 or g(result + 250))",
+                10,
+                100,
+            ),
+            routed(
+                "holds(P(x: result + 200, y: 0)) and (b == 0 or g(result + 250))",
+                10,
+                100,
+            ),
+            routed(
+                "takes([result + 200, result + 201]) and (b == 1 or g(result + 250))",
+                100,
+                10,
+            ),
+            routed(
+                "takes([result + 200; 2]) and (b == 0 or a / (b - 1) < 9)",
+                10,
+                100,
+            ),
+        ] {
+            assert_eq!(codes(&src), Vec::<&str>::new(), "{}", src);
+        }
+        // Nor does a state past such a trap let through a check that traps wherever it is reached.
+        assert_eq!(
+            messages(&routed("takes([result + 200; 2]) and (a / b < 255)", 10, 100)),
+            ["Tier 1 proves `b` is 0 here, which no divisor may be, so this division always traps"]
+        );
+        // The claim holds at both returns, in either order: above the type at both, and on
+        // either side of it, or of an array's indexes.
+        let two = |result: &str, first: &str, last: &str, clause: &str| {
+            format!(
+                "fn g(x: u8) -> bool = true\n@checked\npub fn f(xs: [4]u8, c: bool) -> {}\n  ensures {}\n{{\n  if c {{\n    return {}\n  }}\n  {}\n}}",
+                result, clause, first, last
+            )
+        };
+        let above = "Tier 1 proves `result` is at least 256 here, outside `u8` (0 to 255), so this narrowing always traps";
+        assert_eq!(messages(&two("u16", "300", "256", "g(result)")), [above]);
+        assert_eq!(messages(&two("u16", "256", "300", "g(result)")), [above]);
+        let either = "Tier 1 proves `result` is at most -5 or at least 300 here, outside `u8` (0 to 255), so this narrowing always traps";
+        assert_eq!(messages(&two("i16", "-5", "300", "g(result)")), [either]);
+        assert_eq!(messages(&two("i16", "300", "-5", "g(result)")), [either]);
+        assert_eq!(
+            messages(&two("i16", "-5", "300", "xs[result] > 0")),
+            ["Tier 1 proves `result` is at most -5 or at least 300 here, outside the indexes of an array of 4 (0 to 3), so this index always traps"]
+        );
+        // A run evaluates the clauses in order, so a clause past one that traps at a return is not
+        // reached there: `1 / p` runs where `p` is not 0 alone.
+        assert_eq!(
+            codes(
+                "@checked
+pub fn f(p: u8) -> u8
+  ensures p / p <= 1
+  ensures p != 0 or 1 / p > 0
+{
+  guard p != 0 else {
+    return 0
+  }
+  p
+}"
+            ),
+            Vec::<&str>::new()
+        );
+        // A refinement's error after a division the last return lets through is told once, with
+        // its fix, where a withdrawn refusal once moved it from under the index its retry held.
+        let d = diagnostics("@checked\npub fn f(a: u8, b: u8, x: u8) -> u8\n  ensures a / b <= 255\n{\n  if b == 0 {\n    return 0\n  }\n  val r: u8[0..=3] = x\n  r\n}");
+        assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0502"]);
+        assert!(!d[0].fixes.is_empty(), "{:?}", d[0]);
+        // A refusal notes the head of each loop a trapping return stood in, once for each loop:
+        // two returns in the first loop and one in the second give two notes.
+        let d = diagnostics("fn g(x: u8) -> bool = true\n@checked\npub fn f(n: u8) -> u16\n  ensures g(result)\n{\n  var i: u8 = 0\n  while i < n {\n    if i == 3 {\n      return 300\n    }\n    if i == 4 {\n      return 301\n    }\n    i += 1\n  }\n  var j: u8 = 0\n  while j < n {\n    if j == 2 {\n      return 302\n    }\n    j += 1\n  }\n  256\n}");
+        assert_eq!(d.len(), 1, "{:?}", d);
+        assert!(
+            d[0].message.contains("is at least 256 here"),
+            "{}",
+            d[0].message
+        );
+        let notes: Vec<u32> = d[0].related.iter().map(|l| l.span.line).collect();
+        assert_eq!(notes, [8, 18], "{:?}", d[0].related);
+        assert!(d[0].related.iter().all(|l| l
+            .message
+            .starts_with("at the head of this loop Tier 1 holds")));
+    }
+
+    /// Tier 1 walks the order a run evaluates (`core-calculus.md`, items 4 and 10), on which the
+    /// refusals past a narrowing that traps stand: a check a run reaches past it there must not
+    /// be refused past it, nor the trap named where a run traps first elsewhere. An array literal is built by its own rule and lands in a place of another type
+    /// only once its last element is evaluated; an array literal argument is built before the
+    /// next argument is evaluated; and an element assignment checks its index after its value
+    /// has landed. The final pass's re-verification of 229 found an index and a divisor erased
+    /// past an element Tier 1 narrowed early.
+    #[test]
+    fn test_tier1_walks_the_order_a_run_evaluates() {
+        // The check of a place at `at` in `src` is kept, recorded where a state reaches it.
+        let kept = |src: &str, at: &str| {
+            let start = module(src).find(at).unwrap();
+            let r = report(src);
+            let mine: Vec<&Obligation> = r
+                .obligations
+                .iter()
+                .filter(|o| o.span.start == start)
+                .collect();
+            assert!(!mine.is_empty(), "no check at `{}` in {}", at, src);
+            mine.iter().any(|o| !o.proven)
+        };
+        let routed = |params: &str, clause: &str| {
+            format!(
+                "pub struct Q {{\n  xs: [2]u8\n}}\npub fn holdq(q: Q) -> bool = true\npub fn takes(xs: [2]u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1]{}) -> u16\n  ensures {}\n{{\n  if b == 0 {{\n    return 10\n  }}\n  300\n}}",
+                params, clause
+            )
+        };
+        // A literal of another type than its place, or of no one type, lands after its last
+        // element: at the second return the index and the divisor are reached before `result`,
+        // 300, traps landing in a `u8`.
+        for (src, at) in [
+            (routed(", xs: [4]u8", "holdq(Q(xs: [result, xs[result - 10]]))"), "result - 10]"),
+            (
+                routed(", xs: [4]u8", "(if b <= 1 {\n    val t: [2]u8 = [result, xs[result - 10]]\n    takes(t)\n  } else { true })"),
+                "result - 10]",
+            ),
+            (
+                routed(", ys: [4]u16", "(if b <= 1 {\n    val t: [2]u8 = [result, ys[result - 10]]\n    takes(t)\n  } else { true })"),
+                "result - 10]",
+            ),
+            (
+                routed("", "(if b <= 1 {\n    val t: [2]u8 = [result, 1 / (result - 300)]\n    takes(t)\n  } else { true })"),
+                "result - 300",
+            ),
+        ] {
+            assert_eq!(codes(&src), Vec::<&str>::new(), "{}", src);
+            assert!(kept(&src, at), "{}", src);
+        }
+        // A place of no elements narrows nothing, as no run narrows anything into it: the index
+        // after it is reached at the return of 300 and keeps its check, and a value that fits no
+        // element type there is no error (the verification of 7154a40 found the index erased).
+        let empty = |clause: &str| {
+            format!(
+                "pub fn takes0(xs: [0]u8) -> bool = true
+@checked
+pub fn f(b: u8[0..=1], xs: [4]u8) -> u16
+  ensures {}
+{{
+  if b == 0 {{
+    return 10
+  }}
+  300
+}}",
+                clause
+            )
+        };
+        for src in [
+            empty("takes0([result; 0]) and xs[result - 10] >= 0"),
+            empty(
+                "(if b <= 1 {
+    val t: [0]u8 = [result; 0]
+    takes0(t) and xs[result - 10] >= 0
+  } else { true })",
+            ),
+        ] {
+            assert_eq!(codes(&src), Vec::<&str>::new(), "{}", src);
+            assert!(kept(&src, "result - 10]"), "{}", src);
+        }
+        assert_eq!(
+            codes(
+                "pub fn takes0(xs: [0]u8) -> bool = true
+pub fn h(a: u16[300..=400]) -> bool = takes0([a; 0])
+pub fn h2(zs: [0]u16[300..=400]) -> bool = takes0(zs)
+pub fn hn(a: u16[300..=400]) -> [2][0]u8 = [[a; 0], [a; 0]]
+pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
+            ),
+            Vec::<&str>::new()
+        );
+        // A literal of the place's one type narrows each element as it is built, as a run does.
+        let built = routed(
+            ", xs: [4]u8",
+            "(if b <= 1 {\n    val t: [2]u8 = [(result - 10) * 0 + 200 + b * 100, xs[result - 10]]\n    takes(t)\n  } else { true })",
+        );
+        assert!(!codes(&built).contains(&"E0508"), "{}", built);
+        // An array literal argument is built, each element narrowed into its own type, before
+        // the next argument is evaluated: the narrowing that traps is named, not the index past
+        // it, and where it passes at one return the division after it is.
+        let call = |clause: &str| {
+            format!(
+                "pub fn g3(xs: [2]u8, y: u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1], xs: [4]u8) -> u8\n  ensures {}\n{{\n  if b == 0 {{\n    return 10\n  }}\n  100\n}}",
+                clause
+            )
+        };
+        assert_eq!(
+            messages(&call("b == 0 or g3([result + 200; 2], xs[result + 4])")),
+            ["Tier 1 proves `result + 200` is at least 300 here, outside `u8` (0 to 255), so this narrowing always traps"]
+        );
+        assert_eq!(
+            messages(&call("g3([result + 200; 2], 1 / (result - 10))")),
+            ["Tier 1 proves `result - 10` is 0 here, which no divisor may be, so this division always traps"]
+        );
+        // An element assignment evaluates its index, then its value, narrowed into the place,
+        // then checks its index: the division by 0 traps first.
+        assert_eq!(
+            messages("pub fn f(x: u8) -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  xs[4] = x / 0\n  xs[0]\n}"),
+            ["Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps"]
+        );
+        // A repeat lands after its value too: built in its own type, `u8`, where it always traps,
+        // though `u16`, its place's, would hold it.
+        assert_eq!(
+            messages("pub fn f(a: u8[100..=200]) -> [2]u16 = [a + 200; 2]"),
+            ["Tier 1 proves `a + 200` is at least 300 here, outside `u8` (0 to 255), so this narrowing always traps"]
+        );
+        // A compound assignment reads its place first, so its index is checked before its value.
+        assert_eq!(
+            messages("pub fn f(x: u8) -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  xs[4] += x / 0\n  xs[0]\n}"),
+            ["Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps"]
+        );
+        // The index keeps the value it had before the value ran.
+        assert_eq!(
+            messages("fn bump(mut i: usize) -> u8 {\n  i = 0\n  1\n}\npub fn f() -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  var i: usize = 9\n  xs[i] = bump(mut i)\n  xs[0]\n}"),
+            ["Tier 1 proves `i` is at least 9 here, outside the indexes of an array of 4 (0 to 3), so this index always traps"]
+        );
+    }
+
+    /// The guard of the class: a trap Tier 1 predicts decides refusals alone and ends no proof
+    /// (`refusal::mark`), so a false one, planted at each state of each check of each program in
+    /// turn, one return of two among them, erases no check the unplanted run keeps. A plant at
+    /// every state of a check at once leaves no other state to prove what the plant skipped
+    /// (the verification of 4918b1e, G). A check is erased only where every obligation of its
+    /// kind, place and tag is proven (`Lowerer::proven`); with a trap planted, the checks so
+    /// erased are among those the run without it erases. Before the separation of proof from
+    /// refusal, a planted trap ended the state and proved what followed (the verifications of
+    /// 229 found three such erasures from traps no run has).
+    #[test]
+    fn test_a_false_trap_prediction_erases_no_check() {
+        type Key = (ObligationKind, (usize, usize), Tag);
+        // Each check of a report, with whether it is erased: every obligation of it proven.
+        let erased = |r: &Report| -> Vec<(Key, bool)> {
+            let mut all: Vec<(Key, bool)> = Vec::new();
+            for o in &r.obligations {
+                let key = (o.kind, (o.span.start, o.span.end), o.tag);
+                match all.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, e)) => *e = *e && o.proven,
+                    None => all.push((key, o.proven)),
+                }
+            }
+            all
+        };
+        // Code of one path, no check of which traps without the plant: a planted trap there is
+        // refused at its own place and nowhere else, since nothing before it traps and nothing
+        // after it is refused, the state past it being trapped.
+        const STRAIGHT: &str = "pub fn f(x: u8, d: u8, i: usize, k: u8) -> u8 {\n  var xs: [4]u8 = [0, 0, 0, 0]\n  val q: u8 = x / d\n  xs[i] = q << k\n  val r: u8 = xs[i] + q\n  r\n}";
+        let programs = [
+            "pub fn takes0(xs: [0]u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1], xs: [4]u8) -> u16\n  ensures takes0([result; 0]) and xs[result - 10] >= 0\n{\n  if b == 0 {\n    return 10\n  }\n  300\n}",
+            "pub fn takes(xs: [2]u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1], xs: [4]u8) -> u16\n  ensures takes([result, xs[result - 10]])\n{\n  if b == 0 {\n    return 10\n  }\n  300\n}",
+            "pub fn g(x: u8, y: u8) -> bool = true\n@checked\npub fn f(b: u8[0..=1], xs: [4]u8, d: u8) -> u8\n  ensures g(result + 200, xs[result - 10]) and d / (b + 1) < 255\n{\n  if b == 0 {\n    return 10\n  }\n  100\n}",
+            STRAIGHT,
+            "pub fn f(n: u8, xs: [4]u8) -> u8 {\n  var i: u8 = 0\n  var s: u8 = 0\n  while i < n and i < 4 {\n    s = xs[i] / (i + 1)\n    i += 1\n  }\n  s\n}",
+            "pub fn f(p: u8, xs: [4]u8) -> u8 {\n  val v: u8 = match p - 1 {\n    0 => xs[p]\n    _ => xs[0]\n  }\n  v\n}",
+            // A quotient past a divisor predicted 0 lies outside both operands' types: a literal
+            // dividend, mixed signedness, and the least value of a signed type by -1 (the
+            // verification of 4918b1e, F).
+            "pub fn f(d: u8, ys: [256]u8) -> u8 = ys[1000 / d]",
+            "pub fn f(x: u8, d: i8, ys: [256]u8) -> u8 = ys[x / d]",
+            "pub fn f(x: i8, d: i8, ys: [256]u8) -> u8 = ys[x / d + 128]",
+            "pub fn f(x: u8, d: u8, ys: [256]u8) -> u8 {\n  val q: u16 = 1000 / d\n  ys[q]\n}",
+            // A refinement past a narrowing predicted to trap at one return of two, whose
+            // obligation the other return proves (the verification of 4918b1e, G).
+            "@checked\npub fn f(b: u8[0..=1]) -> u16\n  ensures (if b <= 1 {\n    val t: u8[0..=20] = result\n    t >= 0\n  } else { true })\n{\n  if b == 0 {\n    return 10\n  }\n  30\n}",
+            "pub struct P {\n  x: u8[0..=20]\n}\npub fn holdp(p: P) -> bool = true\n@checked\npub fn f(b: u8[0..=1]) -> u16\n  ensures (if b <= 1 { holdp(P(x: result)) } else { true })\n{\n  if b == 0 {\n    return 10\n  }\n  30\n}",
+            // A refinement and a check past an integer argument's narrowing, the argument path of
+            // a call, which no program above follows with anything a plant could erase (the
+            // verification of 4bb847e, J).
+            "pub fn takes(x: u8[0..=20]) -> bool = true\n@checked\npub fn f(b: u8[0..=1]) -> u16\n  ensures (if b <= 1 { takes(result) } else { true })\n{\n  if b == 0 {\n    return 10\n  }\n  30\n}",
+            "pub fn g(x: u8) -> u8 = x\npub fn f(p: u16, i: usize, xs: [4]u8) -> u8 = g(p) + xs[i]",
+        ];
+        // Where a report refuses with `E0508`.
+        let refused = |r: &Report| -> Vec<(usize, usize)> {
+            r.diagnostics
+                .iter()
+                .filter(|d| d.code == "E0508")
+                .map(|d| (d.primary.start, d.primary.end))
+                .collect()
+        };
+        for src in programs {
+            let whole = report(src);
+            let (base, base_refused) = (erased(&whole), refused(&whole));
+
+            let mut landed = 0;
+            let sites: Vec<Key> = base
+                .iter()
+                .map(|(k, _)| *k)
+                .filter(|(kind, _, _)| {
+                    matches!(
+                        kind,
+                        ObligationKind::Range
+                            | ObligationKind::Index
+                            | ObligationKind::Divisor
+                            | ObligationKind::Shift
+                    )
+                })
+                .collect();
+            assert!(sites.len() >= 2, "{}", src);
+            for (kind, at, tag) in sites {
+                for n in 0..4 {
+                    let plant = Some((Check { kind, at, tag }, n));
+                    let planted = each_function(src, |f, callees, text| {
+                        let mut steps = Steps::default();
+                        walk(f, callees, text, (Ask::default(), plant), &mut steps).0
+                    });
+                    let planted = planted.last().cloned().unwrap_or_default();
+                    // The plant traps at its own place. A false prediction may add a refusal past a
+                    // join, one that a state the plant marks no longer lets through, but on code of
+                    // one path, where one state reaches each check, it adds the planted check's alone,
+                    // and a plant at a second state is none.
+                    let planted_refused = refused(&planted);
+                    if src == STRAIGHT {
+                        assert!(base_refused.is_empty(), "{:?}", base_refused);
+                        let want = if n == 0 { vec![at] } else { Vec::new() };
+                        assert_eq!(
+                            planted_refused, want,
+                            "a trap planted at {:?}, state {}",
+                            kind, n
+                        );
+                    }
+                    landed += usize::from(planted_refused.contains(&at));
+                    let planted = erased(&planted);
+                    for (key, gone) in &planted {
+                        assert!(
+                        !gone || base.iter().any(|(k, e)| k == key && *e),
+                        "a trap planted at {:?} {:?}, state {}, erases {:?}, which the run without it keeps, in {}",
+                        kind,
+                        at,
+                        n,
+                        key,
+                        src
+                    );
+                    }
+                }
+            }
+            assert!(
+                landed > 0,
+                "no planted trap is refused at its own place in {}",
+                src
+            );
+        }
+    }
+
+    /// A value past a narrowing or an operation that Tier 1 predicts always traps is the whole of
+    /// its type (`whole`): the join of its path with a live one is no wider than the
+    /// type, so that a `match` past the join, which narrows its scrutinee into its own type,
+    /// is proven there. Each program is a shape the generator wrote that Tier 1 refused with
+    /// `E0502` while such a value kept its bounds outside the type: a shift's result, a
+    /// quotient and a remainder by 0, and a value held in a variable, in a field and by a compound
+    /// assignment.
+    #[test]
+    fn test_a_value_past_a_predicted_trap_lies_in_its_type() {
+        let arms = "{\n    0 => 1\n    _ => 2\n  }\n}";
+        let programs: [(String, &[&str]); 6] = [
+            (format!("pub fn f(c: bool) -> u8 {{\n  match (if c {{ 1_u8 }} else {{ 11_u8 << 5 }}) {}", arms), &[]),
+            (format!("pub fn f(c: bool, p: u8) -> u8 {{\n  val z: u8 = 0\n  match (if c {{ p / z }} else {{ 69_u8 }}) {}", arms), &["E0508"]),
+            (format!("pub fn f(c: bool, p: u8) -> u8 {{\n  val z: u8 = 0\n  match (if c {{ 5_u8 }} else {{ p % z }}) {}", arms), &["E0508"]),
+            (format!("pub fn f(c: bool, p: u16) -> u8 {{\n  var x: u8 = 1\n  if c {{\n    x = p + 300\n  }}\n  match (if c {{ x }} else {{ 1_u8 }}) {}", arms), &["E0508"]),
+            (format!("pub struct S {{\n  a: u8\n}}\npub fn f(c: bool, p: u16) -> u8 {{\n  var s = S(a: 1)\n  if c {{\n    s = S(a: p + 300)\n  }}\n  match (if c {{ s.a }} else {{ 1_u8 }}) {}", arms), &["E0508"]),
+            (format!("pub fn f(c: bool) -> u8 {{\n  var x: u8 = 100\n  if c {{\n    x += 200\n  }}\n  match (if c {{ x }} else {{ 1_u8 }}) {}", arms), &["E0508"]),
+        ];
+        let wrong: Vec<String> = programs
+            .iter()
+            .filter(|(src, want)| codes(src) != *want)
+            .map(|(src, want)| format!("{:?}, not {:?}, in\n{}", codes(src), want, src))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+        // Nor is it a value of no integer, which would prove a divisor past it vacuously: the
+        // shift's result may be 0 to Tier 1, so the division keeps its run-time check.
+        let past = "pub fn f(p: u8[11..=11], q: u8) -> u8 = q / (p << 5)";
+        assert!(
+            obligations(past).contains(&(ObligationKind::Divisor, false, false)),
+            "{:?}",
+            obligations(past)
+        );
+    }
+
+    /// A `return` inside a routed `ensures`, which Tier 1 walks at each return, ends the clause's
+    /// path there and walks nothing more, as main walks nothing of the clause: walking the
+    /// `ensures` again at it would never end (the final pass of pull request 229 found `mn check`
+    /// overflowing its stack).
+    #[test]
+    fn test_a_return_inside_a_routed_ensures_ends_its_path() {
+        for early in ["7", "2"] {
+            let src = format!(
+                "@checked\npub fn f(a: u8) -> u8\n  ensures (if result > 3 {{\n    return {}\n  }} else {{ result <= 3 }})\n{{\n  a\n}}",
+                early
+            );
+            assert_eq!(codes(&src), Vec::<&str>::new(), "{}", src);
+        }
+    }
+
+    /// A routed `ensures`, walked at each return, proves what its calls need, a parameter's
+    /// refinement and a `requires`, as a routed `requires` does on entry (`core-calculus.md`, item
+    /// 8). Its error offers no `guard`, which would go before the return and read `result`, no
+    /// binding of the body (the final pass of pull request 229).
+    #[test]
+    fn test_a_routed_ensures_proves_what_its_calls_need() {
+        let routed = |clause: &str, early: u8| {
+            format!(
+                "pub fn small(x: u8[0..=3]) -> bool = true\npub fn ok(x: u8) -> bool\n  requires x > 3\n= true\n@checked\npub fn f(a: u8) -> u8\n  ensures {}\n{{\n  if a > 3 {{\n    return {}\n  }}\n  a\n}}",
+                clause, early
+            )
+        };
+        for (src, code) in [
+            (routed("small(result)", 9), "E0502"),
+            (routed("ok(result)", 9), "E0504"),
+        ] {
+            let d = diagnostics(&src);
+            assert_eq!(
+                d.iter().map(|d| d.code).collect::<Vec<_>>(),
+                [code],
+                "{}",
+                src
+            );
+            assert_eq!(d[0].fixes, Vec::new(), "{}", src);
+        }
+        for src in [routed("small(result)", 2), routed("ok(result + 4)", 9)] {
+            assert_eq!(codes(&src), Vec::<&str>::new(), "{}", src);
+        }
+    }
+
+    /// Only an `ensures` is walked at a return: a routed `requires` holds on entry, where it is
+    /// walked, so an assignment the body makes after it breaks nothing (the final pass of pull
+    /// request 229 found every test passing with every clause walked at each return).
+    #[test]
+    fn test_only_an_ensures_is_walked_at_a_return() {
+        assert_eq!(
+            codes("pub fn ok(x: u8) -> bool\n  requires x > 3\n= true\n@checked\npub fn f(x: u8, mut d: u8) -> u8\n  requires d > 3\n  requires ok(d)\n{\n  d = 0\n  x\n}"),
+            Vec::<&str>::new()
+        );
+    }
+
+    /// A call whose callee's routed `ensures` divides by an argument the call makes 0 traps at
+    /// that clause on every run, a trap Tier 1 predicts: it refuses nothing after the call, and
+    /// proves nothing on the prediction, so the narrowing of its result keeps its run-time check,
+    /// which no run reaches (`refusal::mark`). It is no refusal of the call, since the division
+    /// stands in the callee, which traps there only for these arguments.
+    #[test]
+    fn test_a_call_whose_callee_clause_divides_by_zero_reaches_nothing_after_it() {
+        let callee = "@checked
+pub fn g(a: u8, b: u8) -> u8
+  ensures a / b <= 255
+= a
+";
+        let program = |arg: u8| {
+            format!(
+                "{}pub fn f(x: u8) -> u8 {{
+  val r: u8 = g(x, {})
+  r + 255
+}}",
+                callee, arg
+            )
+        };
+        // The last narrowing of the module, `r + 255` into `f`'s result.
+        let narrowing = |src: &str| -> Option<bool> {
+            obligations(src)
+                .into_iter()
+                .filter(|(kind, _, _)| *kind == ObligationKind::Range)
+                .map(|(_, _, proven)| proven)
+                .next_back()
+        };
+        assert_eq!(narrowing(&program(0)), Some(false));
+        assert_eq!(narrowing(&program(1)), Some(false));
+        for arg in [0, 1] {
+            assert!(!codes(&program(arg)).contains(&"E0508"), "{}", arg);
+        }
+    }
+
     #[test]
     fn test_a_narrowing_that_always_traps_is_an_error() {
         let d = diagnostics("pub fn f(x: u8) -> u8 {\n  val y: u8 = x + 300\n  y\n}");
@@ -11059,6 +12586,12 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             "pub fn f(x: u8) -> [2]u8 = [x + 256, 0]",
             "pub fn f() -> u8[0..10] = 300",
             "pub fn f(xs: [2]u16[300..400]) -> [2]u8 = [xs[0], 0]",
+            // A compound assignment's narrowing, reported at its right side, where the divisor's
+            // check, another check at the same place, passes; and its plain form.
+            "pub fn f(x: i8[-128..=-128]) -> i8 {\n  var v: i8 = x\n  v /= -1\n  v\n}",
+            "pub fn f(x: i8[-128..=-128]) -> i8 {\n  var v: i8 = x\n  v = v / -1\n  v\n}",
+            // A routed `ensures` whose narrowing traps at every return, once.
+            "@checked\npub fn f(a: u8) -> u8\n  ensures (match result + 200 {\n    0 => true\n    _ => false\n  })\n{\n  if a > 3 {\n    return 100\n  }\n  60\n}",
         ] {
             assert_eq!(codes(src), ["E0508"], "{}", src);
         }
@@ -11069,9 +12602,18 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             "pub fn f(x: u8) -> i16 {\n  val y: u8 = x + 255 - 255\n  y\n}",
             "pub fn f(x: u8) -> u8 {\n  if x > 255 {\n    val y: u8 = x + 300\n    return y\n  }\n  0\n}",
             "pub fn f(x: u128) -> u128 = x + 1",
-            "pub fn f(x: u8[1..3]) -> u8 = x << 8 >> 8",
-            "pub fn f(x: u8[1..3]) -> u8 = x << 8",
+            // Within the width, a shift whose value may fit: one by 8 always traps (`E0508` of
+            // the shift, `test_an_operation_that_always_traps_is_an_error`).
+            "pub fn f(x: u8[1..3]) -> u8 = x << 7 >> 7",
+            "pub fn f(x: u8[1..3]) -> u8 = x << 7",
             "pub fn g(a: u8) -> bool = true\npub fn f(x: u8) -> bool = x > 255 and g(x + 300)",
+            // A routed `ensures` whose narrowing traps at one return and not at another, whichever
+            // comes first and however the other lets it through: a `match`'s scrutinee that fits
+            // there, or that Tier 1 proves within its type, and a call's argument.
+            "@checked\npub fn f(a: u8) -> u8\n  ensures (match result + 200 {\n    0 => true\n    _ => false\n  })\n{\n  if a > 3 {\n    return 100\n  }\n  0\n}",
+            "@checked\npub fn f(a: u8) -> u8\n  ensures (match result + 200 {\n    0 => true\n    _ => false\n  })\n{\n  if a > 3 {\n    return 0\n  }\n  100\n}",
+            "@checked\npub fn f(a: u8) -> u8\n  ensures (match result + 200 {\n    0 => true\n    _ => false\n  })\n{\n  if a > 3 {\n    return 100\n  }\n  a\n}",
+            "pub fn g(x: u8) -> bool = true\n@checked\npub fn f(a: u8) -> u8\n  ensures g(result + 200)\n{\n  if a > 3 {\n    return 100\n  }\n  0\n}",
         ] {
             assert!(!codes(src).contains(&"E0508"), "{}", src);
         }

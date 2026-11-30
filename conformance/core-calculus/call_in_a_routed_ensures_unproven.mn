@@ -1,0 +1,32 @@
+// expect: E0502 E0504
+module conformance
+// A routed `ensures`, walked at each return, proves what its calls need, as a routed `requires`
+// does on entry (core-calculus.md, item 8): the refinement of a parameter and a callee's
+// `requires`, each of which the return of `a` breaks here. No `guard` is offered, which would go
+// before the return and read `result`.
+
+pub fn small(x: u8[0..=3]) -> bool = true
+
+pub fn large(x: u8) -> bool
+  requires x > 3
+= true
+
+@checked
+pub fn refined(a: u8) -> u8
+  ensures small(result)
+{
+  if a > 3 {
+    return 9
+  }
+  a
+}
+
+@checked
+pub fn required(a: u8) -> u8
+  ensures large(result)
+{
+  if a > 3 {
+    return 9
+  }
+  a
+}

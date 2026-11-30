@@ -1,0 +1,30 @@
+// expect: pass
+module conformance
+// A routed `ensures`, walked at each return, proves what its calls need (core-calculus.md, item
+// 8): each return here gives a value the call's parameter and `requires` hold.
+
+pub fn small(x: u8[0..=3]) -> bool = true
+
+pub fn large(x: u8) -> bool
+  requires x > 3
+= true
+
+@checked
+pub fn refined(a: u8) -> u8
+  ensures small(result)
+{
+  if a > 3 {
+    return 2
+  }
+  a
+}
+
+@checked
+pub fn required(a: u8) -> u8
+  ensures large(result + 4)
+{
+  if a > 3 {
+    return 9
+  }
+  a
+}

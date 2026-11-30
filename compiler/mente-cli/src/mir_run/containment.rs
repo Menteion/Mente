@@ -174,7 +174,7 @@ struct Claims {
     end: Vec<AtPoint>,
     head: Vec<AtPoint>,
     values: Vec<ValueClaim>,
-    /// The statements and blocks inside a clause Tier 1 never walks (`States::unwalked`),
+    /// The statements and blocks inside a clause Tier 1 writes no state of (`States::unwalked`),
     /// where no state is no claim.
     quiet_stmts: Vec<bool>,
     quiet_blocks: Vec<bool>,
@@ -281,7 +281,7 @@ impl Claims {
         }
     }
 
-    /// Whether `p` lies inside a clause Tier 1 never walks, where it makes no claim.
+    /// Whether `p` lies inside a clause Tier 1 writes no state of, where it makes no claim.
     fn quiet(&self, p: Point) -> bool {
         let at = |v: &[bool], i: u32| v.get(i as usize).copied().unwrap_or(false);
         match p {

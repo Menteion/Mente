@@ -1,0 +1,27 @@
+// expect: E0508 E0508 E0508 E0508
+module conformance
+// A routed `ensures`, checked at run time by `@checked` or trusted by `@prove`, is evaluated by a
+// run at every return all the same, so an operation in it that Tier 1 proves always traps there
+// is an error as one anywhere else a run evaluates (core-calculus.md, item 8;
+// typed-operations-that-always-trap): an index past its array, a remainder by a divisor that is
+// always 0, a shift past its operand's width and a division by 0.
+
+@checked
+pub fn indexed(a: u8, xs: [4]u8) -> u8
+  ensures result < xs[4]
+= a
+
+@prove
+pub fn by_none_alone(a: u8, b: u8[0..=0]) -> u8
+  ensures a % b < 3
+= a
+
+@checked
+pub fn shifted(a: u8) -> u8
+  ensures (a << 9) > 0
+= a
+
+@checked
+pub fn divided(a: u8) -> u8
+  ensures a / 0 <= 255
+= a

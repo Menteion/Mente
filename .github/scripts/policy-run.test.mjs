@@ -1363,7 +1363,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), text);
     };
-    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs"]) put(f, read(f));
+    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
     put(".github/scripts/tools.sh", "exit 0\n");
     put(".github/scripts/test-sandbox.sh", 'echo "test-sandbox.sh $*" >> "$RUNNER_TEMP/sandbox.log"\n');
     put(".github/scripts/limits.sh", ": limits\n");
@@ -1404,10 +1404,26 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     const both = [m("a.rs:1:1: replace f -> bool with true"), m("a.rs:2:1: replace g (x|y) with ()")];
     put("diff.json", JSON.stringify(both));
     put("none.json", "");
+    // The tree is a repository, as the checkout is: the floor's evidence reads the files git tracks
+    // there, and refuses a tree it cannot read so. Its one crate's source, and the dep-info the
+    // build of the tree without a mutant leaves under target/debug, which the evidence reads.
+    put("compiler/a/src/lib.rs", "pub fn f() -> bool {\n    true\n}\n");
+    put("Cargo.toml", '[workspace]\nmembers = ["compiler/a"]\n');
+    put(".config/allowed-macros.txt", "# none\n");
+    const git = (...args) => {
+      const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: 30000, input: args.includes("--stdin") ? "lib.rs" : undefined });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    git("init", "-q");
+    git("add", "-A");
+    const posix = (p) => p.replace(/\\/g, "/");
+    const DEP_INFO = "target/debug/deps/a-1.d";
+    const depInfo = (env = "") => put(DEP_INFO, `${posix(path.join(dir, "target", "debug", "deps", "a-1.d"))}: compiler/a/src/lib.rs\n\ncompiler/a/src/lib.rs:\n\n# env-dep:CARGO_MANIFEST_DIR=${posix(dir)}/compiler/a\n${env}`);
+    depInfo();
     const planned = spawnSync(process.execPath, [".github/scripts/mutants-floor.mjs", "plan", "diff.json", "none.json", "100", "plan-made/plan"], { cwd: dir, encoding: "utf8", timeout: 30000 });
     assert.equal(planned.status, 0, planned.stderr);
     assert.match(planned.stdout, /^count=1$/m);
-    const posix = (p) => p.replace(/\\/g, "/");
     const run = (script, lists) => {
       put("list.json", JSON.stringify(lists.listed ?? both));
       put("tested.json", JSON.stringify((lists.tested ?? both).map((x) => x.name)));
@@ -1449,6 +1465,45 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     const untested = run(mutate.run, { tested: both.slice(1) });
     assert.equal(untested.status, 1, `a run that left a dealt name untested passes: ${untested.out}`);
     assert.match(untested.out, /::error::1 of this shard's mutants were tested otherwise than the plan dealt them/);
+    // The floor judges the tree the step runs in, as the command runs (the first review of
+    // 8297b48, its medium): a source that reads itself as it compiles, a symbolic link git tracks,
+    // a variable the build read, and a build that left no dep-info each fail the run, naming what
+    // they found.
+    const refused = (what, finding) => {
+      fs.rmSync(path.join(dir, "summary.md"), { force: true });
+      const r = run(mutate.run, {});
+      const summary = fs.existsSync(path.join(dir, "summary.md")) ? fs.readFileSync(path.join(dir, "summary.md"), "utf8") : "";
+      assert.equal(r.status, 1, `a run over ${what} passes: ${r.out}`);
+      assert.match(`${summary}${r.out}`, finding, what);
+    };
+    put("compiler/a/src/lib.rs", 'const _: () = assert!(include_str!("lib.rs").len() > 0);\npub fn f() -> bool {\n    true\n}\n');
+    git("add", "-A");
+    refused("a source that reads itself", /compiler\/a\/src\/lib\.rs:1: include_str!: "lib\.rs", a Rust source/);
+    put("compiler/a/src/lib.rs", "macro_rules! m { ($e:expr) => { $e } }\npub fn f() -> bool {\n    m!(true)\n}\n");
+    git("add", "-A");
+    refused("a macro no pin allows", /compiler\/a\/src\/lib\.rs:1: macro_rules!: the macro m, which \.config\/allowed-macros\.txt does not pin/);
+    // Pinned in the tree's allowlist, by the digest the refusal named, the macro passes.
+    put(".config/allowed-macros.txt", `compiler/a/src/lib.rs m ${crypto.createHash("sha256").update("macro_rules! m { ($e:expr) => { $e } }").digest("hex")}\n`);
+    git("add", "-A");
+    const pinned = run(mutate.run, {});
+    assert.equal(pinned.status, 0, `a run over a pinned macro fails: ${pinned.out}`);
+    put(".config/allowed-macros.txt", "# none\n");
+    put("compiler/a/src/lib.rs", "pub fn f() -> bool {\n    true\n}\n");
+    git("add", "-A");
+    git("update-index", "--add", "--cacheinfo", `120000,${git("hash-object", "-w", "--stdin")},compiler/a/src/link.md`);
+    refused("a symbolic link", /compiler\/a\/src\/link\.md: a symbolic link/);
+    git("rm", "-q", "--cached", "compiler/a/src/link.md");
+    depInfo("# env-dep:INSTA_UPDATE=no\n");
+    refused("a variable the build read", /a-1\.d: a crate of the workspace read the variable INSTA_UPDATE as it compiled/);
+    fs.rmSync(path.join(dir, "target"), { recursive: true, force: true });
+    refused("a build with no dep-info", /no dep-info file under target\/debug/);
+    // A build that left only a crate of crates.io's dep-info here, as one for another target or
+    // profile would (the Fable pass over 5d26a39): no member is judged, and the run fails.
+    put(DEP_INFO, `${posix(path.join(dir, "target", "debug", "deps", "a-1.d"))}: /registry/x-1.0/src/lib.rs\n`);
+    refused("a build that judged no member", /compiler\/a: no dep-info file the floor read names a source of this member of the workspace/);
+    depInfo();
+    const again = run(mutate.run, {});
+    assert.equal(again.status, 0, `the run fails once the tree is restored: ${again.out}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

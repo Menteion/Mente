@@ -78,9 +78,11 @@ pub struct Value {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct States {
     pub tracked: Vec<Tracked>,
-    /// The roots of the parts of the tree the walk never enters, by design, though a run
+    /// The roots of the parts of the tree the walk writes no state of, by design, though a run
     /// evaluates them: each `ensures` outside the Tier-1 fragment, which `@checked` checks at run
-    /// time and `@prove` trusts. A point inside one has no state, and that is no claim.
+    /// time and `@prove` trusts, and which the walk enters at each return only for what its
+    /// operations need, in the state of each return apart. A point inside one has no state, and
+    /// that is no claim.
     pub unwalked: Vec<ExprId>,
     pub points: Vec<(Point, Facts)>,
     pub values: Vec<Value>,
@@ -288,8 +290,9 @@ mod tests {
             "{:?}",
             written
         );
-        // A routed `ensures` is walked nowhere, and named as such; one in the fragment is
-        // walked, and a function without a routed clause names none.
+        // A routed `ensures` is walked only for what its operations need, nothing of it written,
+        // and named as such; one in the fragment is walked, and a function without a routed
+        // clause names none.
         assert!(f.unwalked.is_empty() && g.unwalked.is_empty());
         let (_, h, htree, _) = &all[2];
         let routed = expr(htree, "if result > 3 { result > 3 } else { result <= 3 }");

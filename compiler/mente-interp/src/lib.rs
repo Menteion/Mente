@@ -296,10 +296,12 @@ pub type Observer<'a> = &'a mut (dyn FnMut(Span, Int, Shown) + Send);
 pub enum Shown {
     /// An expression gave it, or a compound assignment computed it.
     Given,
-    /// A narrowing point narrows it (`core-calculus.md`, item 4). A value is not always
-    /// narrowed as soon as it is given: a call's arguments are all evaluated before the first
-    /// is narrowed, so a later argument's value may never reach its narrowing.
-    Narrowed,
+    /// A narrowing point narrows it into the integer type it names (`core-calculus.md`, item
+    /// 4). A value is not always narrowed as soon as it is given: a call's arguments are all
+    /// evaluated before the first is narrowed, so a later argument's value may never reach its
+    /// narrowing; and one place may narrow a value twice, an array literal's element into the
+    /// literal's own type as it is built and into its place's where it lands.
+    Narrowed(&'static str),
 }
 
 /// Calls the function `name` like [`call_leaving`], showing `seen` each integer an expression
