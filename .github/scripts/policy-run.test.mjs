@@ -1363,7 +1363,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), text);
     };
-    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs"]) put(f, read(f));
+    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
     put(".github/scripts/tools.sh", "exit 0\n");
     put(".github/scripts/test-sandbox.sh", 'echo "test-sandbox.sh $*" >> "$RUNNER_TEMP/sandbox.log"\n');
     put(".github/scripts/limits.sh", ": limits\n");
@@ -1408,6 +1408,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     // there, and refuses a tree it cannot read so. Its one crate's source, and the dep-info the
     // build of the tree without a mutant leaves under target/debug, which the evidence reads.
     put("compiler/a/src/lib.rs", "pub fn f() -> bool {\n    true\n}\n");
+    put("Cargo.toml", '[workspace]\nmembers = ["compiler/a"]\n');
     const git = (...args) => {
       const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: 30000, input: args.includes("--stdin") ? "lib.rs" : undefined });
       assert.equal(r.status, 0, r.stderr);
@@ -1486,6 +1487,10 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     refused("a variable the build read", /a-1\.d: a crate of the workspace read the variable INSTA_UPDATE as it compiled/);
     fs.rmSync(path.join(dir, "target"), { recursive: true, force: true });
     refused("a build with no dep-info", /no dep-info file under target\/debug/);
+    // A build that left only a crate of crates.io's dep-info here, as one for another target or
+    // profile would (the Fable pass over 5d26a39): no member is judged, and the run fails.
+    put(DEP_INFO, `${posix(path.join(dir, "target", "debug", "deps", "a-1.d"))}: /registry/x-1.0/src/lib.rs\n`);
+    refused("a build that judged no member", /compiler\/a: no dep-info file the floor read names a source of this member of the workspace/);
     depInfo();
     const again = run(mutate.run, {});
     assert.equal(again.status, 0, `the run fails once the tree is restored: ${again.out}`);

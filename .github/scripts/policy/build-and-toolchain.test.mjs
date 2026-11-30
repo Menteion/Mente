@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BUILD_TIME_CODE, CRATES_IO, approvedCrates, listedMembers, lockPackages, lockProblems, main as buildTimeCode, metadataProblems, toolchainProblems } from "../lib/build-time-code.mjs";
+import { BUILD_TIME_CODE, CRATES_IO, LEXED_EDITION, approvedCrates, listedMembers, lockPackages, lockProblems, main as buildTimeCode, metadataProblems, toolchainProblems } from "../lib/build-time-code.mjs";
 import { PINNED_JOBS, jobDigest } from "./pins.mjs";
 import { filesUnder, read, tomlSubset, tracked, workspace } from "./repo.mjs";
 import { GATE_ONLY } from "./sandbox.mjs";
@@ -234,7 +234,7 @@ check("as cargo reads the manifests and the lock, no package of the workspace ru
   // the same for every job that carries it, the Documentation job's too.
   // What the reading refuses, on what cargo reports: the plants of the review of pull request
   // 137, each of which the reader of the manifests' text lets through.
-  const member = (name, dir, kinds = ["lib"], src = "src/lib.rs") => ({ name, version: "0.1.0", source: null, manifest_path: path.join("/w", dir, "Cargo.toml"), targets: kinds.map((k) => ({ name, kind: [k], src_path: path.join("/w", dir, src) })) });
+  const member = (name, dir, kinds = ["lib"], src = "src/lib.rs", edition = "2021") => ({ name, version: "0.1.0", source: null, manifest_path: path.join("/w", dir, "Cargo.toml"), targets: kinds.map((k) => ({ name, kind: [k], src_path: path.join("/w", dir, src), edition })) });
   const crate = (name, source = CRATES_IO, kinds = ["lib"]) => ({ name, version: "1.0.0", source, manifest_path: `/home/.cargo/registry/src/x/${name}-1.0.0/Cargo.toml`, targets: kinds.map((k) => ({ kind: [k] })) });
   const lockOf = (packages) => packages.map((p) => ({ name: p.name, version: p.version, source: p.source }));
   const found = (packages, listed = ["compiler/a", "compiler/b"]) => metadataProblems({ workspace_root: path.join("/w"), packages }, { listed, lock: lockOf(packages) });
@@ -246,6 +246,11 @@ check("as cargo reads the manifests and the lock, no package of the workspace ru
   // 8297b48: `[[test]] path = "tests/hidden.txt"`).
   for (const src of ["tests/hidden.txt", "src/lib.RS", "src/lib"]) {
     assert.match(found([member("mente-a", "compiler/a", ["test"], src), own[1]])[0] ?? "", /mente-a \(compiler\/a\) builds its target mente-a from .*, not a \.rs file/, src);
+  }
+  // A target in another edition than the floor's lexer reads (the Fable pass over 5d26a39: in 2018,
+  // `cr#"a" line!() , "#` is an identifier, a `#` and a string, which 2021 lexes as one raw string).
+  for (const edition of ["2018", "2015", "2024", null]) {
+    assert.deepEqual(found([member("mente-a", "compiler/a", ["lib"], "src/lib.rs", edition), own[1]]), [`mente-a (compiler/a) builds its target mente-a in edition ${edition}, not ${LEXED_EDITION}: the Mutants floor reads the workspace's sources as that edition lexes them, whose string prefixes another edition reads otherwise (.github/scripts/lib/mutants-floor.mjs)`], String(edition));
   }
   const unlisted = found([...own, member("helper", "compiler/b/helper", ["lib", "custom-build"])]);
   assert.equal(unlisted.length, 2, unlisted.join("\n"));
@@ -289,7 +294,7 @@ check("as cargo reads the manifests and the lock, no package of the workspace ru
     fs.writeFileSync(path.join(dir, ".config", "approved-crates.txt"), "top: top\n");
     fs.writeFileSync(path.join(dir, "Cargo.toml"), '[workspace]\nmembers = ["compiler/a"]\n');
     const report = (packages) => () => JSON.stringify({ workspace_root: dir, packages });
-    const a = (kinds) => ({ name: "mente-a", version: "0.1.0", source: null, manifest_path: path.join(dir, "compiler", "a", "Cargo.toml"), targets: kinds.map((k) => ({ name: "mente-a", kind: [k], src_path: path.join(dir, "compiler", "a", "src", "lib.rs") })) });
+    const a = (kinds) => ({ name: "mente-a", version: "0.1.0", source: null, manifest_path: path.join(dir, "compiler", "a", "Cargo.toml"), targets: kinds.map((k) => ({ name: "mente-a", kind: [k], src_path: path.join(dir, "compiler", "a", "src", "lib.rs"), edition: "2021" })) });
     // The toolchain's check runs first, in a tree of its own: a cargo home with nothing in it, and a
     // walk up that stops at this directory, so that a configuration of the machine running the
     // policy does not count.

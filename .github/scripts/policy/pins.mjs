@@ -62,7 +62,7 @@ export const PINNED_FILES = new Map([
   // The policy's collector, its run tests and the fixtures they run instead of a text handed to bash
   // (policy-runtime-judge): run by the Documentation job, pinned like every script it runs.
   [".github/scripts/policy-collect.mjs", "8594d53e73f3b014fff01ee9cc1014fa5575a9b3ee9b102fae33c03754b0f6af"],
-  [".github/scripts/policy-run.test.mjs", "96ad70b08d9c9807295a79c5dbab1c2816320c27a80f797346d1bbb8bff8bb8c"],
+  [".github/scripts/policy-run.test.mjs", "60f8bfb42066e567703f6d84879c422c6b281d694a54f4c4bdb4e2cfb19ecc7c"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -72,9 +72,9 @@ export const PINNED_FILES = new Map([
   // Mutants floor, the watch, the actions' pins and the YAML reader the policy reads every
   // workflow with.
   [".github/scripts/build-time-code.mjs", "874280f8818d786a0c6f0bca3a60ced4ae397c0f13169a1244303d4a436487ec"],
-  [".github/scripts/lib/build-time-code.mjs", "c78c93dacd0b2512378bef4918cc1e09c119b8b4482226b11ec06f642b7cf414"],
+  [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
   [".github/scripts/mutants-floor.mjs", "7717e6eaa05a067ba3ba5f3f39e267826cf237021f73bcd9f0f71f5123a2041a"],
-  [".github/scripts/lib/mutants-floor.mjs", "859cda451cdea3b38bf6b9bae2186fb74457aa9146bce99e33bc42b458943cc7"],
+  [".github/scripts/lib/mutants-floor.mjs", "c609852f287c564a19ac9db1f859805fa18dfef23d065db31ed5a6a505008b48"],
   [".github/scripts/watch.mjs", "55168acde1c9d16a823db62389483640e24e745dfd39ad6e984cf88c3200a7d3"],
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
   [".github/scripts/action-pins.mjs", "83f1208532ba0bc01bc19a0546fd49b93520d464c22a3dc3a41f65cfce4db458"],

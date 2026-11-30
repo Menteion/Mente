@@ -53,6 +53,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { listedMembers } from "./build-time-code.mjs";
 
 /// What a unified diff changes, by the new file's line numbers: the lines each file gains, and the
 /// lines next to each deleted line (`deletions`), where cargo-mutants' `affected_lines` marks the line
@@ -500,6 +501,14 @@ export const SOURCE_READERS = new Map([
 /// `const fn`, named by its last segment, however its type is named.
 const CALLER = "caller";
 
+/// The names a macro of the tree may not hold, in its definition or in what its callers hand it: the
+/// readers of SOURCE_READERS, `caller`, `path` and `use`. A transcriber can join any of its caller's
+/// tokens to any other, its own separator, another fragment or its next repetition, so that a
+/// reader's name and its `!`, `::`, `#` or `use` stand next to each other nowhere in the source (the
+/// Fable pass over 5d26a39: `$($t)!*`, `$($s)::*`, `$a $($c)*`). Stable Rust builds no identifier
+/// from pieces, so a name an expansion holds stands in the transcriber or among the caller's tokens.
+const JOIN_NAMES = new Set([...SOURCE_READERS.keys(), CALLER, "path", "use"]);
+
 /// What code of the tree judged reads of its own source as it compiles, by its tokens: `found`, one
 /// message a finding, each naming the file, the line and the token; and `data`, the files an
 /// accepted `include_str!` or `include_bytes!` names, each a path in the tree. `tracked` is the files
@@ -508,61 +517,83 @@ const CALLER = "caller";
 ///   `caller`, in a `use` item. `include_str!` and `include_bytes!` stay for data: one string
 ///   literal, with no escape, not absolute, naming a regular file git tracks, by a name that is not a
 ///   Rust source's (`.rs`, in any case).
-/// - Every position where a macro's caller could put a reader's name: a metavariable or a `$( ... )`
-///   repetition before `!` or after `::`, and any metavariable in a `use` item or in an attribute's
-///   brackets (the first review of 8297b48: `$($t)*!("g.rs")`, `use core::{$n as rd}`, `#[$a]`).
-///   `$crate` names the macro's own crate, never a caller's tokens, and stays.
+/// - A metavariable or a `$( ... )` repetition next to the tokens that make a name one rustc resolves
+///   as a macro, an import or an attribute: before `!`, after `::`, anywhere in a `use` item, and
+///   anywhere in an attribute's brackets (the first review of 8297b48: `$($t)*!("g.rs")`,
+///   `use core::{$n as rd}`, `#[$a]`). These guard the tokens beside a caller's token, which is no
+///   closed set: the name rule below closes the joins they leave.
+/// - Each name of JOIN_NAMES in the definition of a macro the tree defines, and among the tokens an
+///   invocation hands one, wherever it stands: a transcriber can join a caller's tokens next to any
+///   other, so that no position stands next to the name in the source. A metavariable's own name and
+///   a fragment's specifier are no names an expansion holds. The macros of the approved crates stay
+///   on their approval.
 /// - `Location::caller`, by any path that ends in it.
 /// - A `#[path]` attribute, alone or under `cfg_attr`, which makes a file of any name a module.
 /// - A symbolic link anywhere in the tree, which could give a Rust source another name.
-/// - A shebang line, which rustc strips unread (the same review: `#!/x /*` hid what followed from
-///   this lexer), and a frontmatter, which rustc 1.97.1 refuses and a later release may strip.
+/// - A shebang line, `#!` with anything but Rust's spaces before a `[`, which rustc strips unread
+///   (the same review: `#!/x /*` hid what followed from this lexer; the Fable pass: U+00A0 before
+///   the `[`), and a frontmatter, which rustc 1.97.1 refuses and a later release may strip.
 /// What files rustc read, of any name, and what environment, the baseline's dep-info shows
 /// (`depInfoReads`). Held by review only: this lexer's agreement with a rustc release that adds
-/// syntax; a raise of rust-toolchain.toml lands in a pull request of its own.
+/// syntax, a raise of rust-toolchain.toml landing in a pull request of its own; the lexer reads
+/// edition 2021, which .github/scripts/lib/build-time-code.mjs holds every target to.
 /// It rests on what other checks hold: no build script and no procedural macro in the workspace,
 /// no cargo configuration, a pinned release, and every target of the workspace built from a `.rs`
-/// file (.github/scripts/build-time-code.mjs, the first step of every Mutants job), so no code of
-/// the tree runs as it compiles but rustc's own evaluation; a stable release, so no intrinsic that
-/// names a location; and the approved crates (dependency-approval), whose own macros and build
-/// scripts read nothing of the workspace.
+/// file in edition 2021 (.github/scripts/build-time-code.mjs, the first step of every Mutants job),
+/// so no code of the tree runs as it compiles but rustc's own evaluation; a stable release, so no
+/// intrinsic that names a location; and the approved crates (dependency-approval), whose own macros
+/// and build scripts read nothing of the workspace.
 export function treeReads(tracked, read) {
   const found = [];
   const data = new Set();
   const modes = new Map(tracked.map((t) => [t.path, t.mode]));
+  const sources = [];
   for (const { path: file, mode } of tracked) {
     if (mode === "120000") {
       found.push(`${file}: a symbolic link, which could give a Rust source a name the floor's reading of its sources does not take for one`);
       continue;
     }
     if (!/\.rs$/i.test(file)) continue;
-    let text;
-    let tokens;
     try {
-      text = read(file);
-      tokens = rustTokens(text);
+      const text = read(file);
+      sources.push({ file, text, tokens: rustTokens(text) });
     } catch (e) {
       found.push(`${file}: a Rust source the floor cannot read: ${e.message}`);
-      continue;
     }
+  }
+  // The macros the tree defines, in any of its sources, before any is read for its invocations.
+  const ownMacros = new Set();
+  for (const { tokens } of sources) {
+    for (let k = 0; k + 2 < tokens.length; k++) {
+      if (tokens[k].kind === "ident" && tokens[k].text === "macro_rules" && tokens[k + 1].text === "!" && tokens[k + 2].kind === "ident") ownMacros.add(tokens[k + 2].text);
+    }
+  }
+  const leadingSpace = new RegExp(`^${RUST_SPACE.source}*`);
+  for (const { file, text, tokens } of sources) {
     const refuse = (token, line, why) => found.push(`${file}:${line}: ${token}: ${why}`);
     const start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
-    if (text.startsWith("#!", start) && text.slice(start + 2).trimStart()[0] !== "[") refuse("#!", 1, "a shebang line, which rustc strips unread, so that this reading and rustc's could part after it");
-    const lead = text.slice(start).match(/^\s*/)[0];
+    if (text.startsWith("#!", start) && text.slice(start + 2).replace(leadingSpace, "")[0] !== "[") refuse("#!", 1, "a shebang line, which rustc strips unread, so that this reading and rustc's could part after it");
+    const lead = text.slice(start).match(leadingSpace)[0];
     if (text.startsWith("---", start + lead.length)) refuse("---", 1 + (lead.match(/\n/g) ?? []).length, "a frontmatter, which a release of rustc may strip unread, so that this reading and rustc's could part after it");
     const at = (k) => tokens[k] ?? { kind: "end", text: "", line: 0 };
+    // The index of the bracket that closes the one at `k`.
+    const closing = (k) => {
+      const pair = { "(": ")", "[": "]", "{": "}" }[at(k).text];
+      let depth = 0;
+      let j = k;
+      for (; j < tokens.length; j++) {
+        if (tokens[j].text === at(k).text) depth++;
+        else if (tokens[j].text === pair && --depth === 0) break;
+      }
+      return j;
+    };
     // A metavariable, or the close of a `$( ... )` repetition with its separator and operator, as the
-    // index of its last token; `$crate` aside.
+    // index of its last token.
     const metaEnd = (k) => {
       if (at(k).text !== "$") return -1;
-      if (at(k + 1).kind === "ident") return at(k + 1).text === "crate" ? -1 : k + 1;
+      if (at(k + 1).kind === "ident") return k + 1;
       if (at(k + 1).text !== "(") return -1;
-      let depth = 0;
-      let j = k + 1;
-      for (; j < tokens.length; j++) {
-        if (tokens[j].text === "(") depth++;
-        else if (tokens[j].text === ")" && --depth === 0) break;
-      }
+      const j = closing(k + 1);
       if (["*", "+", "?"].includes(at(j + 1).text)) return j + 1;
       return ["*", "+", "?"].includes(at(j + 2).text) ? j + 2 : j;
     };
@@ -575,7 +606,7 @@ export function treeReads(tracked, read) {
           if (got.refused) refuse(`${x.text}!`, x.line, got.refused);
           else data.add(got.data);
         } else refuse(`${x.text}!`, x.line, SOURCE_READERS.get(x.text));
-      } else if (x.kind === "ident" && x.text === "use" && at(k + 1).text !== "<") {
+      } else if (x.kind === "ident" && x.text === "use" && at(k - 1).text !== "$" && at(k + 1).text !== "<") {
         for (let j = k + 1; j < tokens.length && tokens[j].text !== ";"; j++) {
           const y = tokens[j];
           if (y.kind === "ident" && (SOURCE_READERS.has(y.text) || y.text === CALLER)) refuse(`use of ${y.text}`, y.line, "a reader of the source under another name");
@@ -595,6 +626,22 @@ export function treeReads(tracked, read) {
           else if (y.text === "]" && --depth === 0) break;
           else if (y.kind === "ident" && y.text === "path" && at(j + 1).text === "=") refuse("#[path]", y.line, "makes a file of any name a module, whose text a reader of data could then read");
           else if (metaEnd(j) >= 0) refuse("$ in an attribute", y.line, "an attribute from a macro's caller, who can make it a #[path]");
+        }
+      }
+      // A definition of a macro of the tree, or an invocation of one: the tokens between its
+      // brackets, its definition's whole body or what a caller hands it.
+      const defines = x.kind === "ident" && x.text === "macro_rules" && at(k + 1).text === "!" && at(k + 2).kind === "ident";
+      const invokes = x.kind === "ident" && ownMacros.has(x.text) && at(k + 1).text === "!" && !(at(k - 1).text === "!" && at(k - 2).text === "macro_rules");
+      const open = defines ? k + 3 : k + 2;
+      if ((defines || invokes) && ["(", "[", "{"].includes(at(open).text)) {
+        const close = closing(open);
+        for (let j = open + 1; j < close; j++) {
+          const y = tokens[j];
+          const metavariable = at(j - 1).text === "$";
+          const specifier = at(j - 1).text === ":" && at(j - 2).kind === "ident" && at(j - 3).text === "$";
+          if (y.kind === "ident" && JOIN_NAMES.has(y.text) && !metavariable && !specifier) {
+            refuse(`${y.text} in a macro`, y.line, `a name in ${defines ? "the definition" : "an invocation"} of the macro ${defines ? at(k + 2).text : x.text}, which its transcriber can join with other tokens into a reader of the source past the positions above`);
+          }
         }
       }
     }
@@ -659,16 +706,20 @@ export function depInfo(text) {
 /// floor did not judge: `files`, each dep-info file as `{ name, text }`; `root`, the tree's directory;
 /// `tracked` and `data` as `treeReads` gives them. A crate is the workspace's when it read a file git
 /// tracks: a crate of crates.io reads its own sources and its build script's output, under the
-/// target directory, which may lie in the tree, and no tracked file. Each file it read must be a Rust source git tracks, which `treeReads` read, or a data
-/// file an accepted `include_str!` or `include_bytes!` names; each variable it read must be one of
+/// target directory, which may lie in the tree, and no tracked file. Each file it read must be a
+/// Rust source git tracks, which `treeReads` read, or a data file an accepted `include_str!` or `include_bytes!` names; each variable it read must be one of
 /// COMPILE_TIME_VARIABLES. This sees what rustc read after expansion, whatever spelled it: a target
 /// built from a file of any name, and a `#[path]`, an `include!` or a variable reached through a
 /// macro. It cannot tell an include of a module's own file from the module, which dep-info lists once,
 /// nor see `line!`, `column!`, `file!`, `stringify!` or `Location::caller`, which read no file:
-/// `treeReads` refuses those by their tokens.
-export function depInfoReads(files, { root, tracked, data }) {
+/// `treeReads` refuses those by their tokens. And each member of `members`, the directories the root
+/// manifest lists, must be judged: some crate read a file git tracks under it. Otherwise the build the
+/// floor read is not the tree's, as a build for another target or profile would leave elsewhere (the
+/// Fable pass over 5d26a39), and the rule would pass in silence.
+export function depInfoReads(files, { root, tracked, data, members }) {
   const found = [];
   const modes = new Map(tracked.map((t) => [t.path, t.mode]));
+  const judged = new Set();
   const inTree = (p) => {
     const rel = path.relative(root, path.resolve(root, p)).split(path.sep).join("/");
     return rel === "" || rel.startsWith("../") || rel === ".." || path.isAbsolute(rel) ? null : rel;
@@ -684,6 +735,7 @@ export function depInfoReads(files, { root, tracked, data }) {
     if (!info.deps.some((p) => modes.has(inTree(p)))) continue;
     for (const p of info.deps) {
       const rel = inTree(p);
+      for (const m of members) if (rel !== null && modes.has(rel) && rel.startsWith(`${m}/`)) judged.add(m);
       if (rel === null) found.push(`${name}: a crate of the workspace read ${p}, outside the tree`);
       else if (/\.rs$/.test(rel) && (modes.get(rel) === "100644" || modes.get(rel) === "100755")) continue;
       else if (!data.has(rel)) found.push(`${name}: a crate of the workspace read ${rel}, which is neither a Rust source git tracks nor a data file an include_str! or include_bytes! names`);
@@ -692,6 +744,7 @@ export function depInfoReads(files, { root, tracked, data }) {
       if (!COMPILE_TIME_VARIABLES.has(v)) found.push(`${name}: a crate of the workspace read the variable ${v} as it compiled, which COMPILE_TIME_VARIABLES does not hold: it could differ between the baseline's build and a mutant's`);
     }
   }
+  for (const m of members) if (!judged.has(m)) found.push(`${m}: no dep-info file the floor read names a source of this member of the workspace, so the build it read is not the tree's`);
   return found;
 }
 
@@ -717,7 +770,7 @@ export function main(args, { tracked } = {}) {
     const { found, data } = treeReads(tree, read);
     const depFiles = fs.existsSync(target) ? fs.readdirSync(target, { recursive: true }).map(String).filter((f) => f.endsWith(".d") && fs.statSync(path.join(target, f)).isFile()) : [];
     if (depFiles.length === 0) throw new Error(`no dep-info file under ${target}, which the build of the tree without a mutant writes there`);
-    found.push(...depInfoReads(depFiles.map((f) => ({ name: path.join(target, f).split(path.sep).join("/"), text: read(path.join(target, f)) })), { root: path.resolve("."), tracked: tree, data }));
+    found.push(...depInfoReads(depFiles.map((f) => ({ name: path.join(target, f).split(path.sep).join("/"), text: read(path.join(target, f)) })), { root: path.resolve("."), tracked: tree, data, members: listedMembers(read("Cargo.toml")) }));
     for (const dir of outputs) {
       if (!fs.existsSync(`${dir}/outcomes.json`)) continue;
       found.push(...evidence(JSON.parse(read(`${dir}/outcomes.json`)), (log) => read(`${dir}/${log}`)));

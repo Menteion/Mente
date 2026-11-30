@@ -645,7 +645,8 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
   assert.deepEqual(fakes.map(([id]) => id), ["merged-assertion", "erroneous-constant", "macro-check"]);
   for (const [id, c] of fakes) {
     const found = sourceReads([{ path: c.file, mode: "100644" }], () => c.source);
-    assert.deepEqual(found.map((p) => p.split(": ").slice(0, 2).join(": ")), [`${c.file}:${c.fake}: include_str!`], `${id}: ${found.join("; ")}`);
+    const at = found.map((p) => p.split(": ").slice(0, 2).join(": "));
+    assert.ok(at.includes(`${c.file}:${c.fake}: include_str!`) && at.every((p) => p.startsWith(`${c.file}:${c.fake}: `)), `${id}: ${found.join("; ")}`);
   }
   for (const [id, c] of Object.entries(fixtures.cases).filter(([, x]) => !x.fake && x.source !== undefined)) {
     assert.deepEqual(sourceReads([{ path: c.file, mode: "100644" }], () => c.source), [], id);
@@ -657,7 +658,8 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
   // an `if` head, and behind a bracket inside a literal. One reader serves them all.
   const checked = 'macro_rules! checked { ($e:expr) => {{ const _: () = assert!(!has_marker(include_str!("lib.rs"))); $e }} }\n';
   for (const use of ["a + checked!(b)", "{ let v = a + b + checked!(c); v }", "if a + b > checked!(c) { 1 } else { 0 }", "checked!(')' as u8 + b'(')"]) {
-    assert.deepEqual(scan(`${checked}pub fn f(a: u8, b: u8, c: u8) -> u8 { ${use} }\n`).map((p) => p.split(": ")[0]), [`${FILE}:1`], use);
+    const found = scan(`${checked}pub fn f(a: u8, b: u8, c: u8) -> u8 { ${use} }\n`);
+    assert.ok(found.length > 0 && found.every((p) => p.startsWith(`${FILE}:1: `)) && found.some((p) => p.startsWith(`${FILE}:1: include_str!: `)), `${use}: ${JSON.stringify(found)}`);
   }
   // Every other way to the source, each refused at its line, by its token.
   const plants = [
@@ -713,6 +715,19 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
     ["macro_rules! m { ($a:meta) => { #[$a] mod hidden; } }", "$ in an attribute"],
     ["macro_rules! m { ($a:tt) => { #[cfg_attr(all(), $a = \"x.txt\")] mod hidden; } }", "$ in an attribute"],
     ["macro_rules! m { ($($f:tt)*) => { core::panic::Location::$($f)*() } }", "$ after ::"],
+    // The Fable pass over 5d26a39: a macro of the tree that joins its caller's tokens to its own
+    // separator, to another fragment, or to its next repetition, so that the reader's name stands next
+    // to no guarded position in the source. The name in the definition or the invocation is refused.
+    ["macro_rules! bang { ($($t:tt)*) => { $($t)!* } } const L: u32 = bang!(line ());", "line in a macro"],
+    ["macro_rules! p { ($($s:ident)*) => { $($s)::* } } const L: u32 = p!(core panic Location caller)().line();", "caller in a macro"],
+    ["macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } } const L: u32 = join!(line, !());", "line in a macro"],
+    ['macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } } const B: &[u8] = join!(include_bytes, !("g.rs"));', "include_bytes in a macro"],
+    ["macro_rules! tail { ($c:tt $a:ident) => { $c $a () } } const L: u32 = tail!((core::panic::Location::) caller).line();", "caller in a macro"],
+    ["macro_rules! lead { ($c:tt $a:ident) => { $a $c } } lead!((core::include_bytes as rd;) use);", "use in a macro"],
+    ["macro_rules! sep { ($($t:tt),*) => { $($t)* } } const L: u32 = sep!(line, !, ());", "line in a macro"],
+    ['macro_rules! jt { ($($t:tt)*) => { $($t)* } } jt!(#, [path = "hidden.txt"] pub mod hidden;);', "path in a macro"],
+    ["macro_rules! m { () => { use $crate::x; } }", "use in a macro"],
+    ["macro_rules! m { () => { core::column!() } }", "column in a macro"],
     ["use core::column as c;", "use of column"],
     ["use std::{include_str as read_it, fs};", "use of include_str"],
     ["pub use core::prelude::v1::file as here;", "use of file"],
@@ -731,11 +746,19 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
   // A symbolic link anywhere, a Rust source of any case, and a Rust source named on another line.
   assert.deepEqual(sourceReads([{ path: "docs/link.md", mode: "120000" }], () => ""), ["docs/link.md: a symbolic link, which could give a Rust source a name the floor's reading of its sources does not take for one"]);
   assert.deepEqual(sourceReads([{ path: "compiler/x/src/LIB.RS", mode: "100644" }], () => "fn f() {}\n\n  line!()\n").map((p) => p.split(": ").slice(0, 2).join(": ")), ["compiler/x/src/LIB.RS:3: line!"]);
+  // A macro the tree defines in one file and invokes in another: its invocation is held to the rule.
+  const two = { "compiler/x/src/lib.rs": "macro_rules! join { ($a:ident, $($c:tt)*) => { $a $($c)* } }\n", "compiler/x/src/g.rs": "fn g() -> u32 {\n    join!(line, !())\n}\n" };
+  assert.deepEqual(sourceReads(Object.keys(two).map((p) => ({ path: p, mode: "100644" })), (f) => two[f]).map((p) => p.split(": ").slice(0, 2).join(": ")), ["compiler/x/src/g.rs:2: line in a macro"]);
   // A shebang line, which rustc strips unread (the same review: `#!/x /*` hid the line after it
   // from the lexer), and a frontmatter, which a later rustc may strip: each refused at its start.
   const atStart = (text) => scan(text).map((p) => p.split(": ").slice(0, 2).join(": "));
   assert.deepEqual(atStart('#!/x /*\nconst _: () = assert!(!has(include_bytes!("g.rs")));\n// */\n'), [`${FILE}:1: #!`]);
   assert.deepEqual(atStart(`${String.fromCharCode(0xfeff)}#!/usr/bin/env run\nfn f() {}\n`), [`${FILE}:1: #!`]);
+  // Only Rust's spaces may stand between `#!` and `[` (the Fable pass over 5d26a39: U+00A0, which
+  // JavaScript's white space holds and Rust's does not, made a shebang read as an attribute).
+  for (const c of [0xa0, 0x1680, 0x2000, 0x202f, 0x3000, 0xfeff]) assert.deepEqual(atStart(`#!${String.fromCharCode(c)}[allow(unused)] /*\npub const LINE: u32 = line!();\n// */\n`), [`${FILE}:1: #!`], c.toString(16));
+  assert.deepEqual(atStart("#!/* a comment */[allow(unused)]\nfn f() {}\n"), [`${FILE}:1: #!`]);
+  for (const c of [0x85, 0x200e, 0x2028]) assert.deepEqual(scan(`#!${String.fromCharCode(c)}[allow(unused)]\nfn f() {}\n`), [], c.toString(16));
   assert.deepEqual(atStart("---\n/*\n---\nfn f() {}\n"), [`${FILE}:1: ---`]);
   assert.deepEqual(atStart("\n\n---cargo\n[dependencies]\n---\nfn f() {}\n"), [`${FILE}:3: ---`]);
   for (const text of ["#![allow(dead_code)]\nfn f() {}\n", "#! [doc = \"x\"]\nfn f() {}\n", "fn f() {}\n// ---\n"]) assert.deepEqual(scan(text), [], text);
@@ -745,7 +768,9 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
   const fine = [
     "macro_rules! m { ($e:expr) => { $e + 1 } }",
     "macro_rules! m { ($($e:expr),*) => { [$($e),*] } }",
-    "macro_rules! m { () => { use $crate::x; #[allow(unused)] fn f() {} } }",
+    "macro_rules! m { () => { #[allow(unused)] fn f() -> u8 { $crate::n!() } } }",
+    "macro_rules! m { ($line:expr, $p:path, $use:ident) => { $line } }",
+    "macro_rules! m { ($e:expr) => { $e } } const N: u8 = m!(1 + 2);",
     'const CARD: &str = include_str!("card.md");',
     'const CARD: &str = include_str!("../../../docs/card.md");',
     'const RUN: &[u8] = include_bytes!("../run.sh",);',
@@ -777,10 +802,11 @@ check("the Mutants floor refuses what rustc read as the tree built that it did n
     { path: "compiler/a/src/card.md", mode: "100644" },
     { path: "compiler/a/tests/hidden.txt", mode: "100644" },
     { path: "docs/status.md", mode: "100644" },
+    { path: "compiler/aa/src/lib.rs", mode: "100644" },
   ];
   const { data } = treeReads(tracked, (f) => (f === "compiler/a/src/lib.rs" ? 'const C: &str = include_str!("card.md");\n' : ""));
   assert.deepEqual([...data], ["compiler/a/src/card.md"]);
-  const reads = (deps, env = []) => depInfoReads([{ name: "x.d", text: `${path.join(root, "target", "x.d")}: ${deps.join(" ")}\n${env.map((v) => `# env-dep:${v}=1\n`).join("")}` }], { root, tracked, data });
+  const reads = (deps, env = [], members = ["compiler/a"]) => depInfoReads([{ name: "x.d", text: `${path.join(root, "target", "x.d")}: ${deps.join(" ")}\n${env.map((v) => `# env-dep:${v}=1\n`).join("")}` }], { root, tracked, data, members });
   // A crate of the workspace that read its sources, its data and the variables the tree uses.
   assert.deepEqual(reads(["compiler/a/src/lib.rs", "compiler/a/src/card.md", path.join(root, "compiler/a/src/lib.rs"), "compiler/a/tests/../src/lib.rs"], [...COMPILE_TIME_VARIABLES]), []);
   // The first review of 8297b48: a target cargo built from a file not named .rs, a variable the
@@ -797,9 +823,15 @@ check("the Mutants floor refuses what rustc read as the tree built that it did n
   one(["compiler/a/src/lib.rs", path.resolve(root, "..", "elsewhere.rs")], [], /read .*elsewhere\.rs, outside the tree/);
   // A crate of crates.io, which read no tracked file: its own sources and its build script's output,
   // under the target directory in the tree, and its variables, are no reading of the workspace's.
-  assert.deepEqual(reads([path.resolve(root, "../registry/x-1.0/src/lib.rs"), "target/debug/build/x/out/gen.rs"], ["OUT_DIR"]), []);
+  assert.deepEqual(reads([path.resolve(root, "../registry/x-1.0/src/lib.rs"), "target/debug/build/x/out/gen.rs"], ["OUT_DIR"], []), []);
+  // Each member of the workspace judged: some crate read a tracked file under it. A build the floor
+  // did not read, for another target or profile, leaves only crates.io's dep-info, or none of a
+  // member's, and fails rather than passing in silence (the Fable pass over 5d26a39).
+  assert.deepEqual(reads([path.resolve(root, "../registry/x-1.0/src/lib.rs")], ["OUT_DIR"]), ["compiler/a: no dep-info file the floor read names a source of this member of the workspace, so the build it read is not the tree's"]);
+  assert.deepEqual(reads(["compiler/a/src/lib.rs"], [], ["compiler/a", "compiler/b"]).map((p) => p.split(":")[0]), ["compiler/b"]);
+  assert.deepEqual(reads(["compiler/aa/src/lib.rs"], [], ["compiler/a"]).map((p) => p.split(":")[0]), ["compiler/a"], "a member judged by a sibling whose name starts with its own");
   // A dep-info file that does not read as one is refused, not passed over.
-  assert.match(depInfoReads([{ name: "bad.d", text: "nothing\n" }], { root, tracked, data }).join(""), /^bad\.d: a dep-info line that is no rule/);
+  assert.match(depInfoReads([{ name: "bad.d", text: "nothing\n" }], { root, tracked, data, members: [] }).join(""), /^bad\.d: a dep-info line that is no rule/);
 });
 
 check("the plan deals every mutant of the run to one shard, as many shards as the baseline's time needs, and each shard runs its share", () => {
