@@ -80,8 +80,8 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
   [".github/scripts/action-pins.mjs", "83f1208532ba0bc01bc19a0546fd49b93520d464c22a3dc3a41f65cfce4db458"],
   [".github/scripts/lib/action-pins.mjs", "f08a9cec14bea0adb5a077a2dc33a52b668868bcd6cc15de2691c57ad8e837dc"],
-  [".github/scripts/yaml.test.mjs", "4dc4626a1c6ecb74f5c82f82d3994e6d477d30a7ac63b5e25b2b702665f9eab3"],
-  [".github/scripts/lib/yaml.mjs", "4c06080bc480b996513b6410b0290e1bc74c569a5a898968af3e8b27cbd88e30"],
+  [".github/scripts/yaml.test.mjs", "9b8611fccba64bb929958f5baa47452de2fd8a4cd59f739a2ce23f721db5c44d"],
+  [".github/scripts/lib/yaml.mjs", "41f3af88165de49806ae89831f16882da82044be4c4ee1566a9d3ef317bf1368"],
   [".github/scripts/lib/commits.mjs", "0ac75bf9db3625fae54ddcb75fc1e31b68fb61389bd7747b56d637a9edb276a3"],
   [".github/scripts/commits.mjs", "33c4156781145f9c0a0e127fb99c304a85e1ed508e1321c4e56a3992ce6d4322"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
