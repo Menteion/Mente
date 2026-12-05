@@ -506,9 +506,9 @@ check("the watch CLI decides on a real history, through any path, and fails rath
     sh("init", "-q", "-b", "main");
     const base = commit({ [PATHS_FILE]: "[x.yml]\nsrc/**\n", "src/a.rs": "a\n", "docs/a.md": "a\n" });
     const env = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !k.startsWith("GITHUB_")));
-    const cli = (script, head, { output = true } = {}) => {
+    const cli = (script, head, { output = true, from = base } = {}) => {
       const event = path.join(dir, "event.json");
-      fs.writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: head } } }));
+      fs.writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: from }, head: { sha: head } } }));
       const out = path.join(dir, `out-${Math.random().toString(36).slice(2)}.txt`);
       const r = spawnSync(process.execPath, [script, "x.yml"], {
         cwd: dir,
@@ -524,6 +524,13 @@ check("the watch CLI decides on a real history, through any path, and fails rath
     assert.equal(cli(script, src).output, "run=true\n");
     const cargo = commit({ ".cargo/config.toml": "[build]\n" });
     assert.equal(cli(script, cargo).output, "run=true\n");
+    // A file moved out of a watched path changed that path: the watch lists a rename as a deletion
+    // and an addition (the T3 bug hunt of 19bfe68b: no test moved one, so a watch that listed only
+    // the new path passed).
+    sh("mv", "src/a.rs", "docs/moved.rs");
+    sh("commit", "-q", "-m", "move");
+    const moved = sh("rev-parse", "HEAD");
+    assert.equal(cli(script, moved, { from: cargo }).output, "run=true\n", "a file moved out of a watched path left the instrument unrun");
     const silent = cli(script, docs, { output: false });
     assert.equal(silent.status, 1);
     assert.match(silent.stderr, /GITHUB_OUTPUT/);

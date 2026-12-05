@@ -23,7 +23,7 @@ after(() => {
 // ------------------------------------------------------------------------------ the Commits job
 
 check("the Commits check refuses unfinished subjects, CJK text and a changed base", () => {
-  for (const s of ["WIP: parse enums", "wip", "Wip parse", "[WIP] parse", "(wip) x", "Draft: enums", "[Draft] enums", "fixup! Parse", "fixup parse", "Fixup: parse", "squash! x", "squash: x", "[squash] x", "squash", "amend! y"]) {
+  for (const s of ["WIP: parse enums", "wip", "Wip parse", "[WIP] parse", "(wip) x", "Draft: enums", "[Draft] enums", "fixup! Parse", "fixup parse", "Fixup: parse", "squash! x", "squash: x", "[squash] x", "squash", "amend! y", "Fixups after review", "fixup_parse", "fix-up! x", "Fix up the parser", "WIP2: x", "wip_x", "\u200bWIP: x", "\u2060fixup! x", "Parse\u00adenums", "Parse\tenums"]) {
     assert.ok(badSubject(s), s);
   }
   for (const s of ["Parse enums", "Wipe the cache before a run", "Fix the fixup! handling", "Draft the M3 plan", "Squash two passes into one", "Amend the claims", "Merge pull request #1 from a/b"]) {
@@ -94,6 +94,13 @@ check("every pull request declares the root cause of what it fixes and whether t
   // start of a line, as GitHub renders them.
   ok("Root cause: x\rRemoved at the root: y", "lines ended by a carriage return alone");
   ok("A note on `<!--` in inline code.\nNot a fix: instruments.", "an inline-code `<!--`, which hides nothing after it");
+  // The T3 bug hunt of 19bfe68b: CommonMark continues a comment opened inside a line across the
+  // paragraph, so one left open there is refused, whatever it would hide.
+  refused("Summary of the change <!--\nNot a fix: z\n-->", /line 1 opens an HTML comment or element that does not close on the line/, "a comment opened inside a line, hiding a label");
+  refused("Summary <!--\nRoot cause: an example\nRemoved at the root: an example\n-->\n\nNot a fix: a refactor.", /line 1 opens an HTML comment/, "a comment opened inside a line, hiding a fix's labels");
+  refused("Not a fix: z, <!-- a --> and <pre>\nb\n</pre>", /line 1 opens an HTML comment or element/, "a raw-text element opened inside a line after a closed comment");
+  refused("Not a fix: z.\nSee <script src=x>", /line 2 opens/, "a script element opened inside a line");
+  ok("Not a fix: z, <!-- a closed comment --> and `<!--` and ``<pre>`` in inline code, and <pre>x</pre>.", "comments and elements closed on their line, and openers in inline code");
   refused("A note on `<!--` in inline code.\n```\n-->\nNot a fix: quoted in a fence\n```", /declares neither/, "a comment opened in inline code and closed in a fence, which shows the fence");
   ok("````\n```\nRoot cause: quoted\n```\n````\nNot a fix: z", "a four-backtick fence holding three-backtick lines and a label");
   ok("~~~\nRoot cause: quoted\n```\nRemoved at the root: quoted\n~~~\nNot a fix: z", "a tilde fence, which backticks do not close");

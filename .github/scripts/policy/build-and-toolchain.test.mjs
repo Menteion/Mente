@@ -436,7 +436,8 @@ check("every required or pinned job but those of GATE_ONLY and SECRET_JOBS check
 /// The code blocks of a library's doc comments rustdoc lists as doctests, as `file:line`: a fenced
 /// block whose info string names no other language than Rust, `ignore` included, which rustdoc
 /// lists though it does not run it, and an indented block (four spaces after a blank doc line),
-/// which rustdoc reads as Rust. A block another language names, `text` say, is no doctest.
+/// which rustdoc reads as Rust, whatever its first line holds. A block another language names,
+/// `text` say, is no doctest.
 export function doctestBlocks(file, text) {
   const found = [];
   let fence = null;
@@ -450,7 +451,10 @@ export function doctestBlocks(file, text) {
       continue;
     }
     const body = doc[1];
-    const marker = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(body);
+    // A fence stands at most three spaces in, as CommonMark's: a line four in after a blank line
+    // starts an indented block, whatever it holds (the T3 bug hunt of 19bfe68b: an indented block
+    // whose first line looked like a fence was read as a fenced block of text).
+    const marker = /^ {0,3}(`{3,}|~{3,})\s*(.*)$/.exec(body);
     if (fence !== null) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && marker[2] === "") fence = null;
       continue;
@@ -495,5 +499,7 @@ check("no library's doc comments hold an example rustdoc would compile", () => {
   assert.deepEqual(blocks("/// ```text\n/// x\n/// ```\n/// ```mn\n/// ```\n/// ~~~sh\n/// ~~~\n"), []);
   assert.deepEqual(blocks("/// ```ignore\n/// x\n/// ```\n"), [1], "rustdoc lists an `ignore` block");
   assert.deepEqual(blocks("/// a\n///\n///     let x = 1;\n"), [3]);
+  assert.deepEqual(blocks("/// a\n///\n///     ```text\n///     let x = 1;\n///     ```\n"), [3], "an indented block whose first line looks like a fence is read as a fenced block");
+  assert.deepEqual(blocks("///    ```text\n/// x\n///    ```\n"), [], "a fence three spaces in is read as no fence");
   assert.deepEqual(blocks("/// - a\n///   b\n//// ```\n/// ```text\n///     x\n/// ```\n"), []);
 });
