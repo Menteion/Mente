@@ -126,3 +126,58 @@ test("block and plain scalars are read by YAML's grammar, or refused", () => {
     assert.throws(() => parseYaml(bad), /line \d+/, JSON.stringify(bad));
   }
 });
+
+test("every key is a data property of its mapping, whatever its name", () => {
+  // The review of 5c01344f: `__proto__` set the mapping's prototype, so the key, its value and a
+  // second one of it vanished.
+  const doc = parseYaml("jobs:\n  __proto__:\n    a: 1\n  ok:\n    b: 2\n");
+  assert.deepEqual(Object.keys(doc.jobs), ["__proto__", "ok"]);
+  assert.ok(Object.hasOwn(doc.jobs, "__proto__"));
+  assert.deepEqual(doc.jobs.__proto__, { a: 1 });
+  assert.equal(Object.getPrototypeOf(doc.jobs), Object.prototype);
+  assert.deepEqual(Object.entries(parseYaml("env:\n  __proto__: x\n  constructor: y\n").env), [["__proto__", "x"], ["constructor", "y"]]);
+  assert.deepEqual(parseYaml("- __proto__: x\n")[0].__proto__, "x");
+  assert.throws(() => parseYaml("jobs:\n  __proto__: 1\n  __proto__: 2\n"), /the key __proto__ twice/);
+});
+
+test("plain scalars take the values GitHub's core schema gives them, or are refused", () => {
+  // The review of 5c01344f: `True`, `NULL` and `+1` came back as strings GitHub reads as a
+  // boolean, null and a number, and `1.50` reached the runner as `1.5`.
+  for (const [plain, want] of [
+    ["null", null], ["Null", null], ["NULL", null], ["~", null],
+    ["true", true], ["True", true], ["TRUE", true],
+    ["false", false], ["False", false], ["FALSE", false],
+    ["0", 0], ["-1", -1], ["+1", 1], ["007", 7], ["9007199254740991", 9007199254740991],
+    // YAML 1.1's words and spellings are strings in the core schema, for GitHub too.
+    ["on", "on"], ["yes", "yes"], ["No", "No"], ["y", "y"], ["1_000", "1_000"], ["nUll", "nUll"], ["tRue", "tRue"], ["1.2.3", "1.2.3"], ["0x", "0x"], ["v1.5", "v1.5"],
+  ]) {
+    assert.deepEqual(parseYaml(`a: ${plain}\n`), { a: want }, plain);
+  }
+  for (const plain of ["0x1F", "0xFFFFFFFF", "0o17", "1.5", "1.50", "-1.5", "+1.5", ".5", "1.", "1e3", "1E-3", "-2e+5", ".inf", "-.Inf", "+.INF", ".nan", ".NaN", ".NAN", "9007199254740993", "-99999999999999999999"]) {
+    assert.throws(() => parseYaml(`a: ${plain}\n`), /line 1/, plain);
+  }
+});
+
+test("whitespace a block scalar or a blank line holds is read as YAML reads it, or refused", () => {
+  // Spaces no wider than the indentation are an empty line.
+  assert.deepEqual(parseYaml("a: |\n  x\n  \n\n  y\n"), { a: "x\n\n\ny\n" });
+  assert.deepEqual(parseYaml("a: |\n\n  x\n"), { a: "\nx\n" });
+  assert.deepEqual(parseYaml("a: >-\n  x\n\n  y\nb: 1\n"), { a: "x\ny", b: 1 });
+  for (const bad of [
+    // The review of 5c01344f, L2: forms the reader does not build, and two GitHub's reader refuses.
+    "a: |+\n  x\n\n\nb: 1\n",
+    "a: >+\n  x\n",
+    "a: >\n\n  x\n",
+    "a: >\n  a\n     \n  b\n",
+    "a: |\n  a\n     \n  b\n",
+    "a: |\n  x\n \t\n  y\n",
+    "a: |\n      \n  x\n",
+    // L1: a tab on a blank line or before a comment, wherever it stands.
+    "a:\n  run: |\n    x\n\t# c\nb: 1\n",
+    "a:\n  run: x\n\t# c\nb: 1\n",
+    "a: 1\n\t# c\nb: 2\n",
+    "a: 1\n \t\nb: 2\n",
+  ]) {
+    assert.throws(() => parseYaml(bad), /line \d+/, JSON.stringify(bad));
+  }
+});

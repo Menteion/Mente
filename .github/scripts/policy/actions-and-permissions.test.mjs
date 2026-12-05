@@ -138,6 +138,8 @@ jobs:
     ["permissions with no value", job(null)],
     ["a list", job(["contents"])],
     ["the probe's forging job", forger],
+    // The review of 5c01344f: a job named `__proto__`, which the reader once dropped.
+    ["write-all in a job named __proto__", parseYaml("permissions:\n  contents: read\njobs:\n  __proto__:\n    runs-on: ubuntu-24.04\n    permissions: write-all\n")],
   ]) {
     assert.ok(permissionProblems("x.yml", doc).length > 0, `a workflow with ${what} passes`);
   }

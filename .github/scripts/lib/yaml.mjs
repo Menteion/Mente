@@ -25,9 +25,16 @@ export function parseYaml(text) {
     if (lead.includes("\t")) fail("a tab in the indentation");
     return lead.length;
   };
-  const isBlank = (line) => /^\s*(#.*)?$/.test(line);
+  // A blank line or a comment line, read one way wherever it stands: a tab before its `#`, or on a
+  // line of nothing else, is refused, as YAML's reader refuses it where the indentation stands.
+  const isBlank = (at) => {
+    const line = lines[at];
+    const m = /^([ \t]*)(#.*)?$/.exec(line);
+    if (m && m[1].includes("\t")) fail("a tab on a blank line or before a comment", at);
+    return m !== null;
+  };
   const skipBlank = () => {
-    while (i < lines.length && isBlank(lines[i])) i++;
+    while (i < lines.length && isBlank(i)) i++;
   };
   const KEY = /^([A-Za-z0-9_][A-Za-z0-9_.\-/]*|"[^"]*"|'[^']*'):(?:[ ]+(.*))?$/;
 
@@ -60,7 +67,11 @@ export function parseYaml(text) {
       if (Object.hasOwn(out, key)) fail(`the key ${key} twice`);
       const at = i;
       i++;
-      out[key] = value(m[2] ?? "", indent, at);
+      // Every key is a data property of its own, whatever its name: an assignment of `__proto__`
+      // would set the object's prototype instead, and the key, its value and a second one of it
+      // would vanish from every reading (the review of 5c01344f: a job named `__proto__` with
+      // write-all passed the whole policy).
+      Object.defineProperty(out, key, { value: value(m[2] ?? "", indent, at), enumerable: true, writable: true, configurable: true });
     }
     return out;
   }
@@ -107,16 +118,28 @@ export function parseYaml(text) {
       if (ind === keyIndent && (content === "-" || content.startsWith("- "))) return sequence(ind);
       return null;
     }
-    if (/^[|>][-+]?(\s+#.*)?$/.test(text)) return blockScalar(text[0], text[1], keyIndent);
+    if (/^[|>][-+]?(\s+#.*)?$/.test(text)) {
+      // Keep chomping (`+`) keeps the trailing line breaks, which this reader does not build.
+      if (text[1] === "+") fail("a block scalar that keeps its trailing line breaks (+), which the reader does not build", at);
+      return blockScalar(text[0], text[1], keyIndent);
+    }
     return inlineScalar(text, at, keyIndent);
   }
 
   function blockScalar(style, chomp, keyIndent) {
     const body = [];
     let blockIndent = -1;
+    // The widest whitespace-only line before the first line of text.
+    let leading = -1;
     while (i < lines.length) {
       const line = lines[i];
       if (line.trim() === "") {
+        // A whitespace-only line is an empty line of the scalar only when it is spaces no wider
+        // than the block's indentation; YAML reads a wider one as text, and a tab in one is refused
+        // by GitHub's reader. Neither is built here: refused.
+        if (line.includes("\t")) fail("a tab on a whitespace-only line of a block scalar");
+        if (blockIndent >= 0 && line.length > blockIndent) fail("a whitespace-only line of a block scalar wider than its indentation");
+        if (blockIndent < 0) leading = Math.max(leading, line.length);
         body.push("");
         i++;
         continue;
@@ -132,6 +155,11 @@ export function parseYaml(text) {
       if (blockIndent < 0) {
         if (line[ind] === "\t") fail("a tab in the indentation");
         blockIndent = ind;
+        // Empty lines before the first line of text: one wider than that line's indentation is
+        // refused by YAML's reader, and a folded scalar keeps a break for each, which this reader
+        // does not build.
+        if (leading > blockIndent) fail("an empty line at the start of a block scalar wider than its first line's indentation");
+        if (leading >= 0 && style === ">") fail("a folded scalar that starts with an empty line, whose break the reader does not build");
       }
       if (ind < blockIndent) fail("a block scalar line less indented than its first");
       // Folding keeps the line breaks around a more indented line, which this reader does not
@@ -163,7 +191,7 @@ export function parseYaml(text) {
     // A plain scalar continued on a more indented line is not part of the subset.
     const next = (() => {
       let j = i;
-      while (j < lines.length && isBlank(lines[j])) j++;
+      while (j < lines.length && isBlank(j)) j++;
       return j;
     })();
     if (next < lines.length && indentOf(lines[next]) > keyIndent) {
@@ -208,17 +236,35 @@ export function parseYaml(text) {
     if (plain === "") fail("an empty plain scalar", at);
     if (/^[-?:](\s|$)/.test(plain) || /^[,#|>%@`\]}]/.test(plain)) fail("a plain scalar that starts with an indicator", at);
     if (/:(\s|$)/.test(plain)) fail("a plain scalar that holds a colon before a space or its end: a mapping", at);
-    if (plain === "true") return true;
-    if (plain === "false") return false;
-    if (plain === "null" || plain === "~") return null;
-    if (/^-?\d+$/.test(plain)) return Number(plain);
-    return plain;
+    return typedPlain(plain, (message) => fail(message, at));
   }
 
   const root = node(0);
   skipBlank();
   if (i < lines.length) fail("text after the document");
   return root;
+}
+
+/// A plain scalar's value by the YAML 1.2 core schema GitHub's reader types it with
+/// (YamlObjectReader): null, a boolean, a decimal integer, or a string. The forms the core schema
+/// reads as numbers this reader does not build exactly (hexadecimal and octal integers, which
+/// GitHub reads as 32-bit ones, floats with their infinities and NaN, and an integer past what a
+/// double holds exactly) are refused, not read as strings GitHub would read as numbers (the review
+/// of 5c01344f: `1.50` reached the runner as `1.5`).
+export function typedPlain(plain, fail) {
+  if (/^(null|Null|NULL|~)$/.test(plain)) return null;
+  if (/^(true|True|TRUE)$/.test(plain)) return true;
+  if (/^(false|False|FALSE)$/.test(plain)) return false;
+  if (/^[-+]?[0-9]+$/.test(plain)) {
+    const n = Number(plain);
+    if (!Number.isSafeInteger(n)) fail("an integer past what the reader holds exactly");
+    return n;
+  }
+  if (/^0x[0-9a-fA-F]+$/.test(plain) || /^0o[0-7]+$/.test(plain)) fail("a hexadecimal or octal integer, which the reader does not build");
+  if (/^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$/.test(plain) || /^[-+]?\.(inf|Inf|INF)$/.test(plain) || /^\.(nan|NaN|NAN)$/.test(plain)) {
+    fail("a float, which the reader does not build");
+  }
+  return plain;
 }
 
 /// Splits the inside of a flow sequence at its commas, outside quotes.
