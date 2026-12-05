@@ -8,11 +8,21 @@
 // as the tools grow, so this check reads the result instead:
 //
 // - Every comment opener in every Markdown file git lists is accounted for: a directive spec-guard
-//   ran, at the place its report gives, whose whole text is its kind's one form; a `@spec-item` of
-//   the one form; or one of the exact texts LISTED holds. Directive text with an attribute anywhere
-//   else is refused, whatever wraps it.
+//   ran, at the place its report gives, whose whole text is its kind's one form, with no backslash
+//   in a value, and whose reported symbol, reason, targets, files and bounds are what that text
+//   says, so that the guard and spec-guard never read one text two ways; a `@spec-item` of the one
+//   form; or one of the exact texts LISTED holds. Directive text with an attribute anywhere else,
+//   its `@` written plain or as a character reference, and the hidden comment of a link reference
+//   definition to `#` or to nothing, are refused.
+// - A Markdown file git lists whose name is not UTF-8, or that cannot be read, is refused.
 // - spec-guard's report is a closed schema: every key at every level and its allowed value, so a
 //   release that adds an outcome is read again before it is trusted.
+//
+// Held by review only: rules written in a file that is not Markdown; directive text spelled
+// otherwise, such as a character reference or an escape inside its name, or a look-alike of its
+// `@`; the value of `comments` in .spec-guard.json, which the report shows applied and not what it
+// says; and these files, which a pull request that changes them runs in its own checks, held by
+// code-owner review and the policy's pins.
 //
 // The checks are here, as functions of the report and the documents' text, so that the tests run
 // them on planted input; ../guard-whole.mjs reads the report and the files and runs them.
@@ -20,8 +30,30 @@
 /// Whether `file`, a path git lists, is a Markdown file: `.md` or `.markdown`, in any case.
 export const inUniverse = (file) => /\.(md|markdown)$/i.test(file);
 
+/// The names of git's list, written `-z`, each split at its NUL byte and read as UTF-8, with whether
+/// the text read is the name's bytes again. Latin-1 maps each byte to one character and back, so
+/// the split keeps every byte of every name.
+function names(buffer) {
+  return buffer
+    .toString("latin1")
+    .split("\0")
+    .filter((s) => s !== "")
+    .map((s) => {
+      const bytes = Buffer.from(s, "latin1");
+      const name = bytes.toString("utf8");
+      return { name, whole: Buffer.from(name, "utf8").equals(bytes) };
+    });
+}
+
 /// The Markdown files of git's list, written `-z`: each path whole, whatever its characters.
-export const listedPaths = (buffer) => buffer.toString("utf8").split("\0").filter((f) => f !== "" && inUniverse(f));
+export const listedPaths = (buffer) => names(buffer).filter((n) => n.whole && inUniverse(n.name)).map((n) => n.name);
+
+/// Each Markdown file of git's list whose name is not UTF-8, which no reader here opens as the path
+/// git means: refused, never passed over.
+export const nameProblems = (buffer) =>
+  names(buffer)
+    .filter((n) => !n.whole && inUniverse(n.name))
+    .map((n) => `${JSON.stringify(n.name)}: a Markdown file git lists by a name that is not UTF-8, which the guard cannot open as the file git means: rename it`);
 
 /// The exact texts of a comment spec-guard does not run that a document may hold, each a mark a
 /// tool reads: the markers spec-brief writes around an archived brief's banner, and the marks around
@@ -37,67 +69,124 @@ export const ATTRIBUTES = {
   "assert-absence": ["target", "symbol", "glob", "reason"],
 };
 
-/// A directive's one form, matched against its whole text: the opener, one space, the kind, then
-/// each attribute after one space as `name="value"` or `name='value'`, and one space before the
-/// closer. No bare flag, unquoted value, escape or anything between attributes is read.
-const FORM = /^<!-- @(assert-[a-z]+)((?: [a-z]+(?:-[a-z]+)*=(?:"[^"]*"|'[^']*'))+) -->$/;
-const ATTRIBUTE = / ([a-z]+(?:-[a-z]+)*)=(?:"[^"]*"|'[^']*')/g;
+/// A directive's one form, matched against its whole text: the opener, one space, a kind of
+/// ATTRIBUTES, then each attribute after one space as `name="value"` or `name='value'`, and one
+/// space before the closer. A value holds no backslash: spec-guard reads `\"` inside a value as a
+/// quote and not its end, so with one the two would read different attributes from one text (the
+/// review of pull request 243). No bare flag, unquoted value or anything between attributes is read.
+const FORM = new RegExp(String.raw`^<!-- @(${Object.keys(ATTRIBUTES).join("|")})((?: [a-z]+(?:-[a-z]+)*=(?:"[^"\\]*"|'[^'\\]*'))+) -->$`);
+const ATTRIBUTE = / ([a-z]+(?:-[a-z]+)*)=(?:"([^"\\]*)"|'([^'\\]*)')/g;
 /// A `@spec-item`, spec-graph's one directive here, with its one attribute; spec-graph judges the id.
 const ITEM = /^<!-- @spec-item id="[^"]+" -->$/;
-/// Directive text with an attribute, in an open vocabulary: `@` and any name, then space, then a
-/// name and `=`. Searched for outside the comments accounted for.
-const ATTRIBUTED = /@[A-Za-z][\w-]*\s+[A-Za-z][\w-]*=/g;
+/// Directive text with an attribute, in an open vocabulary: `@`, written plain or as a character
+/// reference, and any name, then space, then a name and `=`, with space before it or none, as
+/// spec-guard's attributes allow. Searched for outside the comments accounted for.
+const ATTRIBUTED = /(?:@|&#0*64;|&#[xX]0*40;|&commat;)[A-Za-z][\w-]*\s+[A-Za-z][\w-]*\s*=/g;
+/// The hidden comment of Markdown, a link reference definition to `#` or to nothing, `[//]: # (...)`:
+/// it renders as nothing and reads as text, so no rule may stand in one.
+const HIDDEN = /^ {0,3}\[[^\]]*\]:[ \t]*(?:#|<#?>)(?=[ \t]|$)/;
 
-/// Why the text of a comment at a place where spec-guard ran a directive of `kind` is not that
-/// kind's one form, or null.
-function formProblem(text, kind) {
+/// Whether the whole text of a comment spec-guard did not run is one it may be: a `@spec-item` of
+/// the one form, or a text of LISTED.
+export const isAccounted = (text) => ITEM.test(text) || LISTED.includes(text);
+
+/// The kind and the attributes of the text of a comment written in its kind's one form, or why it
+/// is not in that form. A bound is a run of digits, which spec-guard reads as the same count; the
+/// spacing or sign it would trim or refuse is refused here.
+const BOUNDS = ["min", "max"];
+export function readDirective(text) {
   const m = FORM.exec(text);
-  if (m === null) return "is not a directive's one form: the opener, the kind and each attribute as name=\"value\", each after one space, then the closer, on one line";
-  if (m[1] !== kind) return `says @${m[1]}, where spec-guard ran an ${kind}`;
+  if (m === null) return { problem: "is not a directive's one form: the opener, the kind and each attribute as name=\"value\" with no backslash in it, each after one space, then the closer, on one line" };
+  const kind = m[1];
+  const pairs = [...m[2].matchAll(ATTRIBUTE)].map((a) => [a[1], a[2] ?? a[3]]);
   const allowed = ATTRIBUTES[kind];
-  if (allowed === undefined) return `is an ${kind}, a kind with no form here`;
-  const names = [...m[2].matchAll(ATTRIBUTE)].map((a) => a[1]);
-  const other = names.filter((n) => !allowed.includes(n));
-  if (other.length > 0) return `holds ${other.join(", ")}, outside the attributes of an ${kind} (${allowed.join(", ")})`;
-  if (new Set(names).size !== names.length) return "holds an attribute twice";
-  return null;
+  const other = pairs.map(([name]) => name).filter((name) => !allowed.includes(name));
+  if (other.length > 0) return { problem: `holds ${other.join(", ")}, outside the attributes of an ${kind} (${allowed.join(", ")})` };
+  const attributes = Object.fromEntries(pairs);
+  if (Object.keys(attributes).length !== pairs.length) return { problem: "holds an attribute twice" };
+  const uncounted = BOUNDS.filter((name) => name in attributes && !/^[0-9]+$/.test(attributes[name]));
+  if (uncounted.length > 0) return { problem: `gives ${uncounted.join(" and ")} as other than a run of digits` };
+  return { kind, attributes };
 }
 
-/// Each comment opener of `documents` (`{ path, text }`) that is not accounted for, and each
-/// directive text with an attribute outside the comments that are, as `file:line:column: why`. A
-/// place is counted as spec-guard counts it: lines from 1, and columns from 1 in UTF-16 units.
+/// What spec-guard's report gives of a directive of `kind` with `attributes`, as the pinned release
+/// derives it: a list split into its runs of characters other than a comma or a space, a target list
+/// that names nothing read as the root, a bound the count its digits write, an absence bounded by 0
+/// and a present by its files, and a reason only where the text gives one.
+export function reportedFields(kind, attributes) {
+  const list = (v) => (v === undefined ? [] : (v.match(/[^,\s]+/g) ?? []));
+  const reason = attributes.reason === undefined ? {} : { reason: attributes.reason };
+  if (kind === "assert-present") {
+    const files = list(attributes.file);
+    return { ...reason, targets: [], files, bounds: { min: files.length, max: files.length } };
+  }
+  const targets = list(attributes.target);
+  const bounds =
+    kind === "assert-absence"
+      ? { max: 0 }
+      : Object.fromEntries(BOUNDS.filter((name) => name in attributes).map((name) => [name, Number(attributes[name])]));
+  return { ...reason, symbol: attributes.symbol, targets: targets.length > 0 ? targets : ["."], files: [], bounds };
+}
+
+/// The fields of a result that say what spec-guard ran, each compared with what the text says.
+const FIELDS = ["symbol", "reason", "targets", "files", "bounds"];
+const canonical = (v) => JSON.stringify(v !== null && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
+
+/// Why the text of the comment at the place of `result` is not the directive spec-guard ran there,
+/// or null: not its kind's one form, another kind, or a field the report gives otherwise than the
+/// text says, which is where the guard and spec-guard read one text two ways.
+function ranProblem(comment, result) {
+  const read = readDirective(comment);
+  if (read.problem !== undefined) return read.problem;
+  if (read.kind !== result.kind) return `says @${read.kind}, where spec-guard ran an ${result.kind}`;
+  const want = reportedFields(read.kind, read.attributes);
+  const differ = FIELDS.filter((f) => canonical(result[f]) !== canonical(want[f]));
+  if (differ.length === 0) return null;
+  const shown = (fields) => differ.map((f) => `${f} ${canonical(fields[f]) ?? "absent"}`).join(", ");
+  return `spec-guard ran it with ${shown(result)}, where its text reads ${shown(want)}: the guard and spec-guard read the directive differently`;
+}
+
+/// Each comment opener of `documents` (`{ path, text }`) that is not accounted for, each hidden
+/// comment of a link reference definition, and each directive text with an attribute outside the
+/// comments accounted for, as `file:line:column: why`, one for each. A place is counted as
+/// spec-guard counts it: lines from 1, and columns from 1 in UTF-16 units.
 export function commentProblems(report, documents) {
   const ran = new Map();
   for (const r of Array.isArray(report?.results) ? report.results : []) {
-    if (r?.spec !== null && typeof r?.spec === "object") ran.set(`${r.spec.file}:${r.spec.line}:${r.spec.column}`, r.kind);
+    if (r?.spec !== null && typeof r?.spec === "object") ran.set(`${r.spec.file}:${r.spec.line}:${r.spec.column}`, r);
   }
   const found = [];
   const seen = new Set();
   for (const { path, text } of documents) {
-    const lines = text.split("\n");
-    // The file's text with each comment accounted for blanked out, its length kept, for the search
-    // of directive text with an attribute outside them.
-    const rest = lines.map((l) => l.replace(/\r$/, ""));
-    lines.forEach((raw, i) => {
-      const line = raw.replace(/\r$/, "");
+    const lines = text.split(/\r?\n/);
+    // The file's text with each comment and hidden comment blanked out once judged, its length
+    // kept, for the search of directive text with an attribute outside them.
+    const rest = [...lines];
+    lines.forEach((line, i) => {
       let at = -1;
       while ((at = line.indexOf("<!--", at + 1)) >= 0) {
         const place = `${path}:${i + 1}:${at + 1}`;
         seen.add(place);
         const end = line.indexOf("-->", at + 4);
-        if (end < 0) {
+        if (end === -1) {
           found.push(`${place}: a comment that does not close on its line, which no form here allows`);
           continue;
         }
         const comment = line.slice(at, end + 3);
-        const kind = ran.get(place);
+        const result = ran.get(place);
         let why;
-        if (kind !== undefined) why = formProblem(comment, kind);
-        else if (ITEM.test(comment) || LISTED.includes(comment)) why = null;
+        if (result !== undefined) why = ranProblem(comment, result);
+        else if (isAccounted(comment)) why = null;
         else why = "a comment spec-guard did not run, and none of the texts allowed (a @spec-item with its id, or a mark of LISTED in .github/scripts/lib/guard-whole.mjs). Write the directive so that spec-guard runs it, or delete the comment: a hint `spec-brief new` writes is deleted before the push";
         // A comment refused here is one problem already, so the search below passes over it too.
         rest[i] = rest[i].slice(0, at) + " ".repeat(comment.length) + rest[i].slice(end + 3);
-        if (why !== null) found.push(`${place}: ${why}: ${comment.slice(0, 120)}`);
+        if (why !== null) found.push(`${place}: ${why}: ${comment.slice(0, 160)}`);
+      }
+      const hidden = HIDDEN.exec(rest[i]);
+      if (hidden !== null) {
+        const column = hidden[0].indexOf("[") + 1;
+        found.push(`${path}:${i + 1}:${column}: a hidden comment, a link reference definition to # or to nothing, which renders as nothing and so may hold no rule: write a comment spec-guard runs, or prose: ${rest[i].trim().slice(0, 120)}`);
+        rest[i] = " ".repeat(rest[i].length);
       }
     });
     const blanked = rest.join("\n");
@@ -124,13 +213,14 @@ const sameKeys = (v, keys, optional = []) => {
 };
 
 /// The keys of a result, by its kind, each always written; the keys the release writes only
-/// sometimes, which must then be empty.
+/// sometimes, which must then be empty; and `reason`, which it writes where the text gives one.
 const RESULT_KEYS = {
-  "assert-count": ["ok", "kind", "spec", "description", "message", "reason", "symbol", "targets", "files", "bounds", "actual", "matches", "warnings", "commentMatches", "unclassifiedFiles", "baselinedMatches", "staleBaseline", "fileMatches", "skipped", "engine", "durationMs"],
-  "assert-present": ["ok", "kind", "spec", "description", "message", "reason", "targets", "files", "bounds", "actual", "matches", "warnings", "commentMatches", "unclassifiedFiles", "baselinedMatches", "staleBaseline", "fileMatches", "skipped", "durationMs"],
-  "assert-absence": ["ok", "kind", "spec", "description", "message", "reason", "symbol", "targets", "files", "bounds", "actual", "matches", "warnings", "commentMatches", "unclassifiedFiles", "baselinedMatches", "staleBaseline", "fileMatches", "skipped", "engine", "durationMs"],
+  "assert-count": ["ok", "kind", "spec", "description", "message", "symbol", "targets", "files", "bounds", "actual", "matches", "warnings", "commentMatches", "unclassifiedFiles", "baselinedMatches", "staleBaseline", "fileMatches", "skipped", "engine", "durationMs"],
+  "assert-present": ["ok", "kind", "spec", "description", "message", "targets", "files", "bounds", "actual", "matches", "warnings", "commentMatches", "unclassifiedFiles", "baselinedMatches", "staleBaseline", "fileMatches", "skipped", "durationMs"],
+  "assert-absence": ["ok", "kind", "spec", "description", "message", "symbol", "targets", "files", "bounds", "actual", "matches", "warnings", "commentMatches", "unclassifiedFiles", "baselinedMatches", "staleBaseline", "fileMatches", "skipped", "engine", "durationMs"],
 };
 const RESULT_SOMETIMES = ["notUtf8Files", "blindSpots"];
+const RESULT_WHERE_GIVEN = ["reason"];
 const TOP_KEYS = ["tool", "toolVersion", "command", "schemaVersion", "formatVersion", "ok", "root", "engine", "durationMs", "summary", "specFiles", "results", "errors", "warnings", "specWarnings", "maskedDirectives", "inactiveSpecs", "exclude", "config"];
 const TOP_SOMETIMES = ["unmatchedSpecs"];
 const SUMMARY_KEYS = ["specs", "total", "passed", "failed", "skipped", "inactive"];
@@ -145,11 +235,12 @@ function resultProblems(r, n) {
   const keys = RESULT_KEYS[r.kind];
   if (keys === undefined) return [`${at} is of the kind ${JSON.stringify(r.kind)}, which has no form here`];
   const found = [];
-  if (!sameKeys(r, keys, RESULT_SOMETIMES)) found.push(`${at} holds the keys ${Object.keys(r).join(", ")}, not those of an ${r.kind}: ${keys.join(", ")}`);
+  if (!sameKeys(r, keys, [...RESULT_SOMETIMES, ...RESULT_WHERE_GIVEN])) found.push(`${at} holds the keys ${Object.keys(r).join(", ")}, not those of an ${r.kind}: ${keys.join(", ")}`);
   for (const k of RESULT_SOMETIMES) if (k in r && !empty(r[k])) found.push(`${at} has ${k} ${JSON.stringify(r[k])}: it read less than its scope`);
   if (r.ok !== true) found.push(`${at} did not pass`);
   if (!isPlace(r.spec)) found.push(`${at} gives no place`);
-  for (const k of ["description", "message", "reason", ...(keys.includes("symbol") ? ["symbol"] : [])]) if (typeof r[k] !== "string") found.push(`${at} has no ${k} that is text`);
+  for (const k of ["description", "message", ...(keys.includes("symbol") ? ["symbol"] : [])]) if (typeof r[k] !== "string") found.push(`${at} has no ${k} that is text`);
+  if ("reason" in r && typeof r.reason !== "string") found.push(`${at} has a reason that is no text`);
   for (const k of ["targets", "files"]) if (!strings(r[k])) found.push(`${at} has ${k} that is no list of paths`);
   for (const k of ["warnings", "skipped", "staleBaseline"]) if (!empty(r[k])) found.push(`${at} has ${k} ${JSON.stringify(r[k])}: it read less than its scope, or warned`);
   for (const k of ["unclassifiedFiles", "baselinedMatches"]) if (r[k] !== 0) found.push(`${at} has ${k} ${JSON.stringify(r[k])}, not 0`);
@@ -192,8 +283,9 @@ export function reportProblems(report, version) {
   if (!Array.isArray(results)) found.push("the report's results are no list");
   if (!isObject(s) || !sameKeys(s, SUMMARY_KEYS) || !SUMMARY_KEYS.every((k) => isCount(s[k]))) found.push(`the report's summary is ${JSON.stringify(s)}, not the counts ${SUMMARY_KEYS.join(", ")}`);
   else {
-    const n = Array.isArray(results) ? results.length : -1;
-    if (s.total !== n || s.passed !== n) found.push(`the summary counts ${s.total} directives, ${s.passed} passed, where the report gives ${n} results`);
+    // Results that are no list are a problem already, above.
+    const n = Array.isArray(results) ? results.length : undefined;
+    if (n !== undefined && (s.total !== n || s.passed !== n)) found.push(`the summary counts ${s.total} directives, ${s.passed} passed, where the report gives ${n} results`);
     for (const k of ["failed", "skipped", "inactive"]) if (s[k] !== 0) found.push(`the summary counts ${s[k]} ${k}, not 0`);
     if (strings(report.specFiles) && s.specs !== report.specFiles.length) found.push(`the summary counts ${s.specs} documents, where the report names ${report.specFiles.length}`);
   }
