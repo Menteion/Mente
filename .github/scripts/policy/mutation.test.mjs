@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
-import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, exitText, quoteArgv, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros } from "../lib/mutants-floor.mjs";
+import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, exitText, quoteArgv, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros, GIT_ISOLATION, gitEnv } from "../lib/mutants-floor.mjs";
 import { ROOT, read, strings, tracked, workspace } from "./repo.mjs";
 import { steps, workflows } from "./workflows.mjs";
 
@@ -740,6 +740,19 @@ check("the Mutants floor judges the tree in its own step, between the baseline a
     }
   }
   assert.deepEqual(mutating.sort(), ["mutants-full.yml#full", "mutants.yml#shard"]);
+
+  // The git the tree step runs starts no program the repository names and fetches nothing: in a
+  // partial clone a missing object fails the floor instead of running remote.<name>.uploadpack from
+  // .git/config (the gate-classes design, its finding 18; the same as policy-collect.mjs).
+  const pairs = GIT_ISOLATION.flatMap((arg, k) => (k % 2 === 1 ? [] : [[arg, GIT_ISOLATION[k + 1]]]));
+  assert.ok(pairs.every(([flag]) => flag === "-c"), "GIT_ISOLATION holds an argument that is no -c key=value");
+  for (const key of ["protocol.allow=never", "core.fsmonitor=false", "core.hooksPath=/dev/null"]) assert.ok(pairs.some(([, value]) => value === key), `GIT_ISOLATION lacks -c ${key}`);
+  assert.deepEqual(gitEnv({ GIT_DIR: "x", git_no_lazy_fetch: "0", GIT_NO_LAZY_FETCH: "0", PATH: "p" }), { PATH: "p", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "1" });
+  const wrapper = read(".github/scripts/mutants-floor.mjs");
+  // Any call of child_process's, a regular expression's own .exec aside.
+  const spawns = wrapper.match(/(?<![.\w])(?:execFileSync|execSync|spawnSync|spawn|execFile|exec|fork)\(/g) ?? [];
+  const isolated = wrapper.match(/\bexecFileSync\("git", \[\.\.\.GIT_ISOLATION, [^\]]*\], \{[^}]*\benv: gitEnv\(process\.env\) \}\)/g) ?? [];
+  assert.ok(spawns.length >= 1 && isolated.length === spawns.length, "a process mutants-floor.mjs starts is not git with GIT_ISOLATION and gitEnv(process.env)");
 });
 
 check("the Mutants floor refuses code that reads its own source as it compiles, by its token, file and line", () => {

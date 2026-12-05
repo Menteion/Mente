@@ -875,6 +875,23 @@ export function depInfoReads(files, { root, tracked, data, members }) {
   return found;
 }
 
+/// git, as .github/scripts/mutants-floor.mjs runs it for `tree`, with every key by which it could
+/// start a program set on its own command line, which wins over the repository's configuration:
+/// `git ls-files` runs core.fsmonitor from .git/config (the review of 100e1e5); and with no fetch of
+/// any kind, so that in a partial clone a missing object fails the floor rather than being fetched
+/// by `remote.<name>.uploadpack` from .git/config (the gate-classes design, its finding 18). The
+/// same isolation as .github/scripts/policy-collect.mjs, kept in step with it.
+export const GIT_ISOLATION = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "core.sshCommand=", "-c", "core.askPass=", "-c", "credential.helper=", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gpg.program=", "-c", "protocol.allow=never"];
+/// git's environment for the same: `env` without any variable git reads (GIT_*), no configuration of
+/// the system or the user, and no lazy fetch of a missing object, set here since every GIT_* of
+/// `env` is dropped.
+export const gitEnv = (env) => ({
+  ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.toUpperCase().startsWith("GIT_"))),
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_NO_LAZY_FETCH: "1",
+});
+
 /// Where the build of the tree judged leaves its dep-info, from the working directory: cargo's target
 /// directory for the dev profile, as every Mutants job builds, with no CARGO_TARGET_DIR. Read here,
 /// not named on the job's line, where a path into target/ reads as a run of a built binary to the
