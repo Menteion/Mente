@@ -69,4 +69,5 @@ compares the old `policy.test.mjs` with the modules, statement by statement.
 | `sandbox.mjs` | How jobs are classed for the tests' sandbox. |
 | `toolchain.mjs` | What may run before the toolchain, in every required or pinned job. |
 | `js.mjs` | The reading of JavaScript and TypeScript modules: their tokens and what they import. |
+| `shell.mjs` | The reading of bash scripts: a step's script as the tree bash runs, and what every builtin of bash may do. |
 | `secrets.mjs` | The jobs that hold a secret, and their steps. |
