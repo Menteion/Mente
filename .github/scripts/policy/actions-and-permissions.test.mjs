@@ -163,13 +163,26 @@ check("every file of .github/workflows is a workflow the policy reads", () => {
   assert.deepEqual(read, admitted);
 });
 
+/// What a `uses:` may say: a local action, or an action or reusable workflow pinned to a full
+/// commit SHA, spelled in lower case alone. GitHub's owners and repositories are case-insensitive,
+/// while every rule of the policy names an action in lower case (`actions/checkout@`), so an
+/// `Actions/Checkout@` read as another action by every rule and as the checkout by GitHub (the
+/// final review of 849d3db2: a checkout that kept its credentials passed). One spelling for each,
+/// by this allowlist, and no rule reads a second.
+const USES = /^(\.\/[a-z0-9._/-]+|[a-z0-9-]+\/[a-z0-9._-]+(\/[a-z0-9._/-]+)?@[0-9a-f]{40})$/;
+
 check("every action is pinned to a full commit SHA", () => {
   for (const { file, id, job } of allJobs()) {
     const uses = [job.uses, ...steps(job).map((s) => s.uses)].filter((u) => u !== undefined);
     for (const u of uses) {
-      assert.match(String(u), /^(\.\/.+|[\w.-]+\/[\w.-]+(\/[\w./-]+)?@[0-9a-f]{40})$/, `${file}, job ${id}: ${u} is not pinned to a full commit SHA`);
+      assert.match(String(u), USES, `${file}, job ${id}: ${u} is not pinned to a full commit SHA, or not spelled in lower case`);
     }
   }
+  const sha = "0".repeat(40);
+  for (const u of [`Actions/Checkout@${sha}`, `actions/Checkout@${sha}`, `ACTIONS/checkout@${sha}`, `actions/checkout@${sha.toUpperCase().replace(/0/g, "A")}`, `owner/Repo/.github/workflows/x.yml@${sha}`, "./.github/actions/X", "actions/checkout@v4"]) {
+    assert.doesNotMatch(u, USES, u);
+  }
+  for (const u of [`actions/checkout@${sha}`, `owner/repo/.github/workflows/x.yml@${sha}`, "./.github/actions/x"]) assert.match(u, USES, u);
 });
 
 check("every pinned action names its release, which the Documentation job checks the commit against", () => {

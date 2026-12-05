@@ -1,9 +1,10 @@
 // A reader for the subset of YAML the workflows of .github/workflows use, so that the workflow
 // policy (.github/scripts/policy/) reads them as data and not line by line, with no dependency
-// added. It reads block mappings and sequences, plain, quoted and block scalars (`|`, `>` and
-// their chomping indicators), flow sequences of scalars, and comments. Anything else (anchors,
-// aliases, tags, flow mappings, several documents, a plain scalar continued on the next line or
-// outside YAML 1.2's grammar of one, a folded scalar with a more indented line)
+// added. It reads block mappings and sequences with plain keys, plain, quoted and block scalars
+// (`|`, `>` and their chomping indicators), flow sequences of plain scalars, and comments.
+// Anything else (anchors, aliases, tags, flow mappings, quoted keys, a quote in a flow sequence,
+// several documents, a plain scalar continued on the next line or outside YAML 1.2's grammar of
+// one, a folded scalar with a more indented line)
 // throws, naming the line, so that a workflow it cannot read fails the test instead of being
 // read wrongly.
 
@@ -36,7 +37,13 @@ export function parseYaml(text) {
   const skipBlank = () => {
     while (i < lines.length && isBlank(i)) i++;
   };
-  const KEY = /^([A-Za-z0-9_][A-Za-z0-9_.\-/]*|"[^"]*"|'[^']*'):(?:[ ]+(.*))?$/;
+  // A key is plain, over the characters the workflows' keys use, and nothing else: default-deny.
+  // A quoted key can hold what GitHub reads otherwise than as written, `${{ }}` above all, which it
+  // evaluates as an expression where this reader sees a string (the final review of 849d3db2: an
+  // `env` key `"${{ format('NODE_{0}','OPTIONS') }}"` set NODE_OPTIONS past every rule), or an
+  // escape it decodes; no workflow needs one, so the reader refuses them all.
+  const KEY = /^([A-Za-z0-9_][A-Za-z0-9_.\-/]*):(?:[ ]+(.*))?$/;
+  const QUOTED_KEY = /^("[^"]*"|'[^']*'):( |$)/;
 
   function node(indent) {
     skipBlank();
@@ -58,17 +65,15 @@ export function parseYaml(text) {
       if (ind > indent) fail("unexpected indentation");
       const content = lines[i].slice(ind);
       if (content === "-" || content.startsWith("- ")) break;
+      if (QUOTED_KEY.test(content)) fail("a quoted key, which GitHub may read otherwise than as written");
       const m = KEY.exec(content);
       if (!m) fail("not a key and a value");
-      // GitHub decodes the escapes of a double-quoted key, so `"if"` spelled with one is `if`:
-      // the policy would read another key, and so the reader refuses them.
-      if (m[1].startsWith('"') && m[1].includes("\\")) fail("an escape in a quoted key");
-      const key = unquote(m[1]);
+      const key = m[1];
       // GitHub types a plain key by the same core schema as a value and then makes it a string, so
       // `0x10:` is "16" and `007:` is "7" there, and `16:` beside `0x10:` is a duplicate it
       // refuses (the review of 3e7255b7). A plain key is accepted only where its type is a string,
       // which GitHub keeps as written.
-      if (!/^["']/.test(m[1]) && typeof typedPlain(key, fail) !== "string") fail(`a key GitHub reads as a ${typedPlain(key, fail) === null ? "null" : typeof typedPlain(key, fail)}, not as the string written`);
+      if (typeof typedPlain(key, fail) !== "string") fail(`a key GitHub reads as a ${typedPlain(key, fail) === null ? "null" : typeof typedPlain(key, fail)}, not as the string written`);
       if (Object.hasOwn(out, key)) fail(`the key ${key} twice`);
       const at = i;
       i++;
@@ -97,7 +102,9 @@ export function parseYaml(text) {
       if (item === "" || item.startsWith("#")) {
         i++;
         out.push(node(indent + 1));
-      } else if (/^[A-Za-z0-9_][A-Za-z0-9_.\-/]*:( |$)/.test(item) || /^("[^"]*"|'[^']*'):( |$)/.test(item)) {
+      } else if (QUOTED_KEY.test(item)) {
+        fail("a quoted key, which GitHub may read otherwise than as written");
+      } else if (/^[A-Za-z0-9_][A-Za-z0-9_.\-/]*:( |$)/.test(item)) {
         // A mapping whose first key shares the line with the dash: read it as if the dash were
         // a space.
         lines[i] = " ".repeat(itemIndent) + item;
@@ -223,7 +230,13 @@ export function parseYaml(text) {
       const m = /^\[(.*)\]\s*(#.*)?$/.exec(text);
       if (!m) fail("a flow sequence not closed on its line", at);
       if (/[[\]{}]/.test(m[1])) fail("a nested flow collection", at);
-      return m[1].trim() === "" ? [] : splitFlow(m[1]).map((item) => scalar(item, at, true));
+      // Plain scalars alone, split at every comma: YAML opens a quoted scalar only at the start of an
+      // item, and a quote inside a plain one is its text, so a reading that took every quote for an
+      // opening one read `[a's, x86-64 Linux]` as one item where GitHub reads two (the final review
+      // of 849d3db2: a matrix leg named as a required check passed). No workflow quotes in a flow
+      // sequence, so the reader refuses every quote there, and no item reads two ways.
+      if (/["']/.test(m[1])) fail("a quote in a flow sequence", at);
+      return m[1].trim() === "" ? [] : m[1].split(",").map((item) => scalar(item, at, true));
     }
     if (text.startsWith("{")) fail("a flow mapping", at);
     if (/^[&*!]/.test(text)) fail("an anchor, alias or tag", at);
@@ -271,31 +284,4 @@ export function typedPlain(plain, fail) {
     fail("a float, which the reader does not build");
   }
   return plain;
-}
-
-/// Splits the inside of a flow sequence at its commas, outside quotes.
-function splitFlow(text) {
-  const items = [];
-  let current = "";
-  let quote = "";
-  for (const c of text) {
-    if (quote) {
-      if (c === quote) quote = "";
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === ",") {
-      items.push(current);
-      current = "";
-      continue;
-    }
-    current += c;
-  }
-  items.push(current);
-  return items;
-}
-
-function unquote(key) {
-  if (key.startsWith('"')) return key.slice(1, -1);
-  if (key.startsWith("'")) return key.slice(1, -1).replace(/''/g, "'");
-  return key;
 }

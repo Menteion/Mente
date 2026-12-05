@@ -9,7 +9,7 @@ test("mappings, sequences and scalars read as YAML reads them", () => {
 name: CI
 on:
   pull_request:
-    types: [opened, "edited"]
+    types: [opened, edited]
   merge_group:
 permissions:
   contents: read
@@ -92,7 +92,7 @@ test("block and plain scalars are read by YAML's grammar, or refused", () => {
   // The T3 bug hunt of 19bfe68b. A tab past a block scalar's indentation is its text.
   assert.deepEqual(parseYaml("run: |\n  if true; then\n  \techo x\n  fi\n"), { run: "if true; then\n\techo x\nfi\n" });
   // A plain scalar may hold a colon, a hyphen or a question mark that starts nothing.
-  assert.deepEqual(parseYaml("a: -1\nb: x:y\nc: https://x/y\nd: ?x\ne: x # c: d\nf: [x, 'y: z', -1]\n"), { a: -1, b: "x:y", c: "https://x/y", d: "?x", e: "x", f: ["x", "y: z", -1] });
+  assert.deepEqual(parseYaml("a: -1\nb: x:y\nc: https://x/y\nd: ?x\ne: x # c: d\nf: [x, y:z, -1]\n"), { a: -1, b: "x:y", c: "https://x/y", d: "?x", e: "x", f: ["x", "y:z", -1] });
   for (const bad of [
     // A tab within a block scalar's indentation.
     "run: |\n\tx\n",
@@ -163,7 +163,7 @@ test("plain scalars take the values GitHub's core schema gives them, or are refu
 test("a plain key is accepted only where GitHub reads it as the string written", () => {
   // The review of 3e7255b7: GitHub types a key by the core schema, then makes it a string, so
   // `0x10:` is "16" there and `16:` beside it a duplicate.
-  assert.deepEqual(parseYaml("on: push\nyes: 1\n1_0: 2\nv1: 3\n'7': 4\n\"true\": 5\n"), { on: "push", yes: 1, "1_0": 2, v1: 3, 7: 4, true: 5 });
+  assert.deepEqual(parseYaml("on: push\nyes: 1\n1_0: 2\nv1: 3\n"), { on: "push", yes: 1, "1_0": 2, v1: 3 });
   for (const bad of ["16: a\n0x10: b\n", "7: a\n007: b\n", "0x10: a\n", "007: a\n", "1: a\n", "True: a\n", "true: a\n", "null: a\n", "NULL: a\n", "1e3: a\n", "1.5: a\n", "jobs:\n  1: a\n"]) {
     assert.throws(() => parseYaml(bad), /line \d+/, JSON.stringify(bad));
   }
@@ -193,4 +193,30 @@ test("whitespace a block scalar or a blank line holds is read as YAML reads it, 
   ]) {
     assert.throws(() => parseYaml(bad), /line \d+/, JSON.stringify(bad));
   }
+});
+
+test("a quoted key and a quote in a flow sequence are refused, so that no key or item reads two ways", () => {
+  // The final review of 849d3db2. A quote opens a quoted scalar only at the start of a flow item, so
+  // YAML reads `[a's, x86-64 Linux]` as two items; a reader that took every quote for an opening one
+  // read one, and a matrix leg GitHub names as a required check passed. A quoted key holding `${{ }}`
+  // is an expression to GitHub and a string to a reader, and set NODE_OPTIONS past every rule. No
+  // workflow needs either form, so both are refused wherever they stand.
+  for (const text of ["v: [a's, x86-64 Linux]\n", "on: [push, x's, pull_request_target]\n", 'v: [a, "b"]\n', "v: ['a', b]\n", 'v: [a"b, c]\n']) {
+    assert.throws(() => parseYaml(text), /a quote in a flow sequence/, text);
+  }
+  for (const text of [
+    'env:\n  "${{ insert }}": x\n',
+    "env:\n  \"${{ format('NODE_{0}','OPTIONS') }}\": x\n",
+    "'k': v\n",
+    '"if": x\n',
+    '"a:b": x\n',
+    'steps:\n  - "${{ x }}": y\n',
+    "steps:\n  - run: x\n    'if': y\n",
+  ]) {
+    assert.throws(() => parseYaml(text), /a quoted key/, text);
+  }
+  // The plain forms beside them still read, and a quoted value is no key.
+  assert.deepEqual(parseYaml("v: [a, x86-64 Linux]\nk: 'v'\nenv:\n  NODE: \"${{ x }}\"\n"), { v: ["a", "x86-64 Linux"], k: "v", env: { NODE: "${{ x }}" } });
+  // A key that is not plain, quoted or not, is refused as well.
+  for (const text of ["${{ x }}: y\n", "? k\n: v\n", '"k" : v\n']) assert.throws(() => parseYaml(text), /not a key and a value|unterminated/, text);
 });
