@@ -140,6 +140,21 @@ jobs:
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           /usr/bin/bash .github/scripts/test-sandbox.sh ran
           /usr/bin/bash .github/scripts/tools.sh verify
+      - name: Judge the tree the mutants run on, as the build without a mutant read it
+        # No code of the tree reads its own source, where it stands or the environment as it
+        # compiles: by its tokens, and by the dep-info of every crate the build of target/debug read
+        # (.github/scripts/mutants-floor.mjs tree). Here, right after the build without a mutant and
+        # right before the mutants' run, which rebuilds into the same directory: read after it, the
+        # dep-info would be the last mutant's (the policy check "the Mutants floor judges the tree in
+        # its own step, between the baseline and the mutants").
+        run: |
+          node .github/scripts/mutants-floor.mjs tree > tree.txt
+          if grep -q . tree.txt; then
+            { echo "## Reads of the tree's own source, position or environment as it compiles"; echo '```text'; cat tree.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::code of the tree reads its own source, where it stands or the environment as it compiles"
+            exit 1
+          fi
+          /usr/bin/bash .github/scripts/tools.sh verify
       - name: Mutate this shard of the compiler
         env:
           EXAMINE: ${{ inputs.examine }}
@@ -169,9 +184,8 @@ jobs:
           done
           # Every mutant counted caught or unviable shows it in its log, a caught one with nextest's
           # line that it handed the tests to the sandbox, an unviable one an error other than a
-          # constant's evaluation; and no code of the tree reads its own source, where it stands or
-          # the environment as it compiles, by its tokens and by the dep-info of every crate the
-          # build of target/debug read (.github/scripts/mutants-floor.mjs).
+          # constant's evaluation, in the sections cargo-mutants writes, never in the diff it quotes
+          # (.github/scripts/mutants-floor.mjs).
           node .github/scripts/mutants-floor.mjs evidence "$out" > evidence.txt
           if grep -q . evidence.txt; then
             { echo "## Outcomes the logs do not show"; echo '```text'; cat evidence.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

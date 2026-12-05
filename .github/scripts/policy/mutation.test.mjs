@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
-import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros } from "../lib/mutants-floor.mjs";
+import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, exitText, quoteArgv, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros } from "../lib/mutants-floor.mjs";
 import { ROOT, read, strings, tracked, workspace } from "./repo.mjs";
 import { steps, workflows } from "./workflows.mjs";
 
@@ -15,7 +15,7 @@ import { steps, workflows } from "./workflows.mjs";
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 6;
+const FLOOR = 7;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -544,21 +544,35 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   // caught mutant's tests ended as nextest ends a failed run, a test failing in its log; an
   // unviable one's build failed with an error of the compiler, wherever rustc places it. A stub
   // that exits at once shows neither.
-  const outcome = (name, summary, phases, log) => ({ scenario: { Mutant: { name, file: "compiler/x/src/lib.rs" } }, summary, log_path: `log/${name}.log`, phase_results: phases, log });
+  // Each log as cargo-mutants writes it (ScenarioOutput::message and Process, src/output.rs and
+  // src/process.rs of the pinned revision): the mutant's name, the diff it quotes, the same text as
+  // its diff file, and each phase's command, its output and its end. `output` is the last phase's;
+  // a phase before it, a build that passed, prints cargo's line.
+  const DIFF = "--- compiler/x/src/lib.rs\n+++ replace f -> u8 with 0\n@@ -1,3 +1,3 @@\n pub fn f() -> u8 {\n-    1\n+    0 /* ~ changed by cargo-mutants ~ */\n }\n";
+  const writeLog = (name, phases, outputs, diff) => `\n*** ${name}\n\n*** mutation diff:\n${diff}\n${phases.map((p, k) => `\n*** ${quoteArgv(p.argv)}\n${outputs[k]}\n*** result: ${exitText(p.process_status)}\n`).join("")}`;
+  const outcome = (name, summary, phases, output, diff = DIFF) => ({
+    scenario: { Mutant: { name, file: "compiler/x/src/lib.rs" } },
+    summary,
+    log_path: `log/${name}.log`,
+    diff_path: `diff/${name}.diff`,
+    phase_results: phases,
+    log: writeLog(name, phases, phases.map((_, k) => (k === phases.length - 1 ? output : "   Compiling mente-x v0.1.0\n")), diff),
+    diff,
+  });
   // An error as cargo forwards rustc's JSON diagnostic into a mutant's build log: its primary span
   // (line, first column, last column exclusive) and its level.
   const span = (line, from, to, file = "compiler/x/src/lib.rs") => ({ file_name: file, line_start: line, column_start: from, line_end: line, column_end: to, is_primary: true });
   const diagnostic = (code, spans, level = "error", message = `a diagnostic ${code}`) => `${JSON.stringify({ reason: "compiler-message", message: { message, code: code ? { code } : null, level, spans, children: [] } })}\n`;
   const aborting = diagnostic(null, [], "error", "aborting due to 1 previous error");
-  const build = (status) => ({ phase: "Build", duration: 2.8, process_status: status });
-  const test = (status) => ({ phase: "Test", duration: 0.15, process_status: status });
+  const build = (status) => ({ phase: "Build", duration: 2.8, process_status: status, argv: ["/home/runner/.cargo/bin/cargo", "nextest", "run", "--no-run", "--workspace", "--cargo-message-format=json"] });
+  const test = (status) => ({ phase: "Test", duration: 0.15, process_status: status, argv: ["/home/runner/.cargo/bin/cargo", "nextest", "run", "--workspace", "--cargo-message-format=json"] });
   const FAILED = "\x1b[1;31m        FAIL\x1b[0m [   0.004s] mente-syntax tests::x\n";
   // nextest's own line, in each mutant's log, that it hands the test executables to the sandbox's
   // program (the form of the logs of pull requests 139 and 140, coloured as nextest writes it, with
   // the runner of pull request 179).
   const SANDBOXED = "\x1b[1minfo\x1b[0m: using target runner `\x1b[1m/opt/mente-test-sandbox/test-sandbox run\x1b[0m` defined by environment variable `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`\n";
   const real = [
-    outcome("caught", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `*** cargo nextest run\n${SANDBOXED}${FAILED}*** result: Failure(100)\n`),
+    outcome("caught", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}    Starting 3 tests across 1 binary\n${FAILED}`),
     outcome("timeout", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}        TIMEOUT [  40.104s] mente-cli::bin/mn x\n`),
     outcome("unviable", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}${aborting}`),
     // Wherever rustc places the error: in another file, on another line, with no span, at an
@@ -574,13 +588,17 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
     outcome("missed", "MissedMutant", [build("Success"), test("Success")], ""),
     { scenario: "Baseline", summary: "Success", phase_results: [], log_path: "log/baseline.log", log: "" },
   ];
-  const logs = (list) => (p) => list.find((o) => o.log_path === p)?.log ?? "";
+  const logs = (list) => (p) => {
+    const o = list.find((x) => x.log_path === p || x.diff_path === p);
+    if (!o) throw new Error(`no file ${p}`);
+    return o.log_path === p ? o.log : o.diff;
+  };
   assert.deepEqual(evidence({ outcomes: real }, logs(real)), []);
   const stubbed = [
-    outcome("caught by a stub", "CaughtMutant", [build("Success"), test({ Failure: 1 })], "*** cargo nextest run\n*** result: Failure(1)\n"),
+    outcome("caught by a stub", "CaughtMutant", [build("Success"), test({ Failure: 1 })], ""),
     outcome("caught, a failing line but not nextest's exit", "CaughtMutant", [build("Success"), test({ Failure: 1 })], FAILED),
     outcome("caught, no test failed", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}error: no tests to run\n`),
-    outcome("caught, by tests that ran outside the sandbox", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `*** cargo nextest run\n${FAILED}*** result: Failure(100)\n`),
+    outcome("caught, by tests that ran outside the sandbox", "CaughtMutant", [build("Success"), test({ Failure: 100 })], FAILED),
     outcome("caught, by tests another runner took", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `info: using target runner \`env\` defined by \`--config\`\n${FAILED}`),
     // A runner named like the sandbox's, by another path, and the shell's wrapper the program
     // replaced: neither is the program setup installed.
@@ -590,7 +608,7 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
     outcome("caught, the runner's line after the failure", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${FAILED}${SANDBOXED}`),
     outcome("unviable, built", "Unviable", [build("Success")], diagnostic("E0277", [span(12, 9, 27)])),
     outcome("unviable, tested", "Unviable", [build({ Failure: 101 }), test({ Failure: 100 })], diagnostic("E0277", [span(12, 9, 27)])),
-    outcome("unviable, no error", "Unviable", [build({ Failure: 101 })], "*** result: Failure(101)\n"),
+    outcome("unviable, no error", "Unviable", [build({ Failure: 101 })], ""),
     // An error only as rendered for people, with no JSON diagnostic: the runs pass the flag that
     // forwards them, and a log without one shows no error rustc wrote.
     outcome("unviable, only a rendering", "Unviable", [build({ Failure: 101 })], "error[E0277]: the trait bound `Foo: Default` is not satisfied\n  --> compiler/x/src/lib.rs:12:9\n"),
@@ -605,6 +623,11 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
     outcome("unviable, only a constant's evaluation", "Unviable", [build({ Failure: 101 })], diagnostic("E0080", [span(3, 15, 22)])),
     outcome("unviable, only an error with no code", "Unviable", [build({ Failure: 101 })], diagnostic(null, [span(12, 9, 27)], "error", "a mutant")),
     outcome("unviable, a constant's evaluation and an error with no code", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0080", [span(3, 15, 22)])}${diagnostic(null, [span(12, 9, 27)], "error", "a mutant")}`),
+    // A tool's line read from the diff cargo-mutants quotes, as a comment or a string beside the
+    // mutated line can spell it (the blind trial review of 2026-12-05, findings 2 and 3): nextest's
+    // runner line and a failed test in a string of the source, and rustc's diagnostic in a comment.
+    outcome("caught, nextest's lines only in the quoted diff", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `    Starting 3 tests across 1 binary\n${FAILED}`, `${DIFF} const S: &str = "\n info: using target runner \`/opt/mente-test-sandbox/test-sandbox run\` defined by x\n         FAIL [   0.004s] mente-syntax tests::x\n \";\n`),
+    outcome("unviable, rustc's error only in the quoted diff", "Unviable", [build({ Failure: 101 })], aborting, `${DIFF} // ${diagnostic("E0308", [])}`),
   ];
   assert.deepEqual(evidence({ outcomes: stubbed }, logs(stubbed)).map((p) => p.split(":")[0]), stubbed.map((o) => o.scenario.Mutant.name));
   // rustc 1.97.1's own diagnostics (.github/scripts/fixtures/unviable-rustc-1.97.1.json): each real
@@ -612,7 +635,7 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   // stands as not tested, as the scan refuses its source in the check below.
   const fixtures = JSON.parse(read(".github/scripts/fixtures/unviable-rustc-1.97.1.json"));
   for (const [id, c] of Object.entries(fixtures.cases)) {
-    const one = [outcome(id, "Unviable", [build({ Failure: 101 })], `*** cargo nextest run --no-run\n${c.log}*** result: Failure(101)\n`)];
+    const one = [outcome(id, "Unviable", [build({ Failure: 101 })], c.log)];
     assert.equal(evidence({ outcomes: one }, logs(one)).length, c.fake ? 1 : 0, `${id}, from real rustc output, is read otherwise: ${c.why}`);
   }
   // And end to end, on the tool's own output: one real cargo-mutants 27.1.0 run over a tiny crate,
@@ -622,6 +645,78 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   const ran = JSON.parse(read(`${e2e}/crate.json`));
   const notTested = evidence(JSON.parse(read(`${e2e}/outcomes.json`)), (p) => read(`${e2e}/${p}`)).map((p) => p.slice(0, p.indexOf(": unviable")));
   assert.deepEqual(notTested.sort(), [...ran.expect.evidence].sort(), "the floor reads a real cargo-mutants run otherwise than its fixture expects");
+  // The same run with a comment beside g's code that spells rustc's E0308 as JSON, which
+  // cargo-mutants quotes in each of g's diffs and logs: g's four mutants still stand as not tested
+  // (the blind trial review of 2026-12-05, finding 2, planted on this fixture).
+  const SPELLED = ` // ${diagnostic("E0308", []).trim()}`;
+  const planted = (p) => {
+    const text = read(`${e2e}/${p}`);
+    if (!p.includes("src__g.rs")) return text;
+    const out = text.replace(/^ \/\/ A file whose own constant[^\n]*$/m, SPELLED);
+    assert.notEqual(out, text, `${p} holds no line to plant`);
+    return out;
+  };
+  const notTestedPlanted = evidence(JSON.parse(read(`${e2e}/outcomes.json`)), planted).map((p) => p.slice(0, p.indexOf(": unviable")));
+  assert.deepEqual(notTestedPlanted.sort(), [...ran.expect.evidence].sort(), "a diagnostic spelled in the quoted diff counts as rustc's");
+  // The commands and ends as cargo-mutants writes them (quote_argv and Exit's Debug).
+  assert.equal(quoteArgv(["a b", "c\\d", "it's", '"q"', "t\tn\nr\r", "plain"]), 'a\\ b c\\\\d it\\\'s \\"q\\" t\\tn\\nr\\r plain');
+  assert.deepEqual(["Success", { Failure: 100 }, "Timeout", { Signalled: 9 }, "Other", { Failure: "x" }, {}, { Failure: 1, Signalled: 2 }, "Killed"].map(exitText), ["Success", "Failure(100)", "Timeout", "Signalled(9)", "Other", null, null, null, null]);
+  // A log not as cargo-mutants writes it shows nothing: its quoted diff not its diff file's, a
+  // command or an end not the phase's own, another mutant's name, a section after its end, a
+  // phase it does not end, no diff file, no command named.
+  const good = outcome("caught", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}${FAILED}`);
+  assert.deepEqual(evidence({ outcomes: [good] }, logs([good])), []);
+  const broken = [
+    ["another diff file", { ...good, diff: `${DIFF} \n` }],
+    ["another command", { ...good, log: good.log.replace("nextest run --workspace", "nextest run --workspace --no-fail-fast") }],
+    ["another end", { ...good, log: good.log.replace("result: Failure(100)", "result: Failure(1)") }],
+    ["another name", { ...good, log: good.log.replace("*** caught\n", "*** caught2\n") }],
+    ["a section after its end", { ...good, log: `${good.log}\n*** cargo nextest run\n${FAILED}` }],
+    ["no end of its build", { ...good, log: good.log.replace("\n*** result: Success\n", "\n") }],
+    ["no diff file", { ...good, diff_path: undefined }],
+    ["no command named", { ...good, phase_results: [build("Success"), { ...test({ Failure: 100 }), argv: undefined }] }],
+    ["no phase", { ...good, phase_results: [] }],
+  ];
+  for (const [why, o] of broken) {
+    const found = evidence({ outcomes: [o] }, (p) => {
+      if (p === o.log_path) return o.log;
+      if (p === o.diff_path) return o.diff;
+      throw new Error(`no file ${p}`);
+    });
+    assert.ok(found.length === 1 && found[0].startsWith("caught: caught, but "), `${why}: ${JSON.stringify(found)}`);
+  }
+});
+
+check("the Mutants floor judges the tree in its own step, between the baseline and the mutants", () => {
+  // Every job that mutates, in every workflow: the build without a mutant, then the judging of the
+  // tree that build read, then the mutants' run, each the step right after the one before. The
+  // mutants rebuild into target/debug in place, so a judging after them reads the last mutant's
+  // dep-info, which a read inside the code that mutant replaces leaves out (the blind trial review
+  // of 2026-12-05, finding 1); and a step between could build otherwise into the same directory.
+  const floor = (s) => String(s.run ?? "");
+  const runsFloor = (s, command) => new RegExp(`node \\.github/scripts/mutants-floor\\.mjs ${command}\\b`).test(floor(s));
+  const mutating = [];
+  for (const { file, doc } of workflows()) {
+    for (const [id, job] of Object.entries(doc.jobs ?? {})) {
+      const list = steps(job);
+      const mutate = list.flatMap((s, k) => (/\bcargo mutants\b/.test(floor(s)) && !/--list\b/.test(floor(s)) ? [k] : []));
+      const tree = list.flatMap((s, k) => (runsFloor(s, "tree") ? [k] : []));
+      const evidenceAt = list.flatMap((s, k) => (runsFloor(s, "evidence") ? [k] : []));
+      if (mutate.length === 0) {
+        assert.deepEqual([tree, evidenceAt], [[], []], `${file}#${id} judges a tree or a run it does not mutate`);
+        continue;
+      }
+      mutating.push(`${file}#${id}`);
+      const baseline = list.flatMap((s, k) => (/\bcargo nextest run --workspace\b/.test(floor(s)) ? [k] : []));
+      assert.equal(mutate.length, 1, `${file}#${id} runs the mutants in more than one step`);
+      assert.equal(baseline.length, 1, `${file}#${id} builds the tree without a mutant in other than one step`);
+      assert.deepEqual(tree, [baseline[0] + 1], `${file}#${id} does not judge the tree in the one step right after the build without a mutant`);
+      assert.equal(mutate[0], tree[0] + 1, `${file}#${id} does not run the mutants in the step right after the judging of the tree`);
+      assert.doesNotMatch(floor(list[tree[0]]), /\bcargo\b/, `${file}#${id} runs cargo in the step that judges the tree`);
+      assert.deepEqual(evidenceAt, mutate, `${file}#${id} reads the run's evidence outside the step that runs the mutants`);
+    }
+  }
+  assert.deepEqual(mutating.sort(), ["mutants-full.yml#full", "mutants.yml#shard"]);
 });
 
 check("the Mutants floor refuses code that reads its own source as it compiles, by its token, file and line", () => {
@@ -749,6 +844,23 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
     ['#[cfg_attr(all(), path = "x.txt")]\nmod m;', "#[path]"],
     ['#[r#path = "x.txt"]\nmod m;', "#[path]"],
     ['#![path = "x"]', "#[path]"],
+    // A variable read as the tree compiles, other than one of COMPILE_TIME_VARIABLES by one plain
+    // literal: the blind trial review of 2026-12-05 read INSTA_UPDATE, which cargo-mutants sets for
+    // the mutants' builds alone, inside the body the last mutant replaced; and the spellings that
+    // name a variable no literal shows, or the macro under another name.
+    ['pub fn probe() -> &\'static str { match option_env!("INSTA_UPDATE") { Some(_) => "m", None => "b" } }', "option_env!"],
+    ['const V: &str = env!("INSTA_FORCE_PASS");', "env!"],
+    ['const V: &str = std::env!("HOME");', "env!"],
+    ['const V: Option<&str> = ::core::option_env!("CARGO_MANIFEST_DIR\\x00");', "option_env!"],
+    ['const V: &str = r#env!("HOME");', "env!"],
+    ['const V: &str = env!(concat!("CARGO_", "MANIFEST_DIR"));', "env!"],
+    ['const V: &str = env!(r"CARGO_MANIFEST_DIR");', "env!"],
+    ['const V: &str = env!(b"CARGO_MANIFEST_DIR");', "env!"],
+    ['const V: &str = env!("CARGO_MANIFEST_DIR", "a message", "more");', "env!"],
+    ['const V: Option<&str> = option_env!("CARGO_MANIFEST_DIR", "no message here");', "option_env!"],
+    ["const V: &str = env!();", "env!"],
+    ["use std::env as e;", "use of env as"],
+    ["use core::{option_env as oe, panic};", "use of option_env as"],
   ];
   for (const [plant, token] of plants) {
     const found = scan(`fn before() {}\n${plant}\n`);
@@ -838,6 +950,13 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
     "fn f<'a>(x: &'a str) -> &'a str { 'outer: loop { break 'outer x; } }",
     '#[serde(rename = "path")]\nstruct S { path: u8 }',
     "let path = 1;",
+    // The tree's own reads of the environment, each one of COMPILE_TIME_VARIABLES by its literal,
+    // with env!'s message and a trailing comma, and the module std::env, which names no macro.
+    'let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");',
+    'const V: &str = std::env!["CARGO_PKG_VERSION", "the version"];',
+    'const T: Option<&str> = option_env!{"CARGO_TARGET_TMPDIR",};',
+    'let mn = Command::new(env!("CARGO_BIN_EXE_mn"));',
+    'use std::env;\nlet home = std::env::var("HOME");',
   ];
   for (const text of fine) assert.deepEqual(scan(`${text}\n`), [], `the scan refuses ${JSON.stringify(text)}`);
 });
@@ -848,6 +967,9 @@ check("the Mutants floor refuses what rustc read as the tree built that it did n
   const d = "D:\\w\\target\\debug\\deps\\a-1.d: compiler\\a\\src\\lib.rs compiler/a/src/my\\ file.md\n\ncompiler\\a\\src\\lib.rs:\n\n# env-dep:CARGO_MANIFEST_DIR=D:\\\\w\\\\compiler\\\\a\n# env-dep:SOME_FLAG\n";
   assert.deepEqual(depInfo(d), { deps: ["compiler/a/src/lib.rs", "compiler/a/src/my file.md"], env: ["CARGO_MANIFEST_DIR", "SOME_FLAG"] });
   assert.throws(() => depInfo("no rule here\n"), /a dep-info line that is no rule/);
+  // The variables the tree may read as it compiles, named here so that widening the set fails this
+  // check, as THREAD_BANS holds clippy.toml (the second blind review of pull request 239, L1).
+  assert.deepEqual([...COMPILE_TIME_VARIABLES].sort(), ["CARGO_BIN_EXE_mn", "CARGO_MANIFEST_DIR", "CARGO_PKG_VERSION", "CARGO_TARGET_TMPDIR"]);
   const root = path.resolve("/w");
   const tracked = [
     { path: "compiler/a/src/lib.rs", mode: "100644" },
@@ -882,6 +1004,16 @@ check("the Mutants floor refuses what rustc read as the tree built that it did n
   assert.deepEqual(reads([path.resolve(root, "../registry/x-1.0/src/lib.rs")], ["OUT_DIR"]), ["compiler/a: no dep-info file the floor read names a source of this member of the workspace, so the build it read is not the tree's"]);
   assert.deepEqual(reads(["compiler/a/src/lib.rs"], [], ["compiler/a", "compiler/b"]).map((p) => p.split(":")[0]), ["compiler/b"]);
   assert.deepEqual(reads(["compiler/aa/src/lib.rs"], [], ["compiler/a"]).map((p) => p.split(":")[0]), ["compiler/a"], "a member judged by a sibling whose name starts with its own");
+  // rustc 1.97.1's own dep-info for a crate that reads INSTA_UPDATE in the body a mutant replaces
+  // (the blind trial review of 2026-12-05, the reviewer's paths replaced): the build without a
+  // mutant records the variable, and the same file after that mutant's build does not. So only the
+  // first is evidence, which is why the tree is judged right after that build (the check "the
+  // Mutants floor judges the tree in its own step, between the baseline and the mutants").
+  const probe = [{ path: "src/lib.rs", mode: "100644" }];
+  const rustcInfo = (env) => `D:\\w\\target\\debug\\deps\\probe_x-97cca82f2909c7d3.d: src\\lib.rs\n\nD:\\w\\target\\debug\\deps\\libprobe_x-97cca82f2909c7d3.rlib: src\\lib.rs\n\nsrc\\lib.rs:\n${env}`;
+  const probed = (text) => depInfoReads([{ name: "probe_x.d", text }], { root: path.resolve("D:/w"), tracked: probe, data: new Set(), members: ["src"] });
+  assert.deepEqual(probed(rustcInfo("\n# env-dep:INSTA_UPDATE\n")), ["probe_x.d: a crate of the workspace read the variable INSTA_UPDATE as it compiled, which COMPILE_TIME_VARIABLES does not hold: it could differ between the baseline's build and a mutant's"]);
+  assert.deepEqual(probed(rustcInfo("")), [], "the last mutant's dep-info, which no longer names the variable");
   // A dep-info file that does not read as one is refused, not passed over.
   assert.match(depInfoReads([{ name: "bad.d", text: "nothing\n" }], { root, tracked, data, members: [] }).join(""), /^bad\.d: a dep-info line that is no rule/);
 });

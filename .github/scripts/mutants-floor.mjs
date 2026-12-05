@@ -2,7 +2,7 @@
 // The logic is lib/mutants-floor.mjs; this file only runs it, unconditionally, however it is
 // started, and prints what it returns: nothing at all when that is empty, so that a file of its
 // output holds a line only for a finding (the review of 560ccd9: a line feed alone made every
-// shard read its listing as wrong). It reads, for `evidence`, the files git tracks in the working
+// shard read its listing as wrong). It reads, for `tree`, the files git tracks in the working
 // directory, the tree judged, with their modes, so that a symbolic link shows as one.
 import { execFileSync } from "node:child_process";
 import { main } from "./lib/mutants-floor.mjs";
