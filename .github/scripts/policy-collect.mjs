@@ -9,32 +9,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { GIT_ISOLATION, gitEnv } from "./lib/git-isolation.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-/// git with every key by which a command here could start a program set on its own command line,
-/// which wins over the repository's configuration: `git ls-files` runs core.fsmonitor from
-/// .git/config (the review of 100e1e5).
-const GIT_ISOLATION = [
-  "-c", "core.fsmonitor=false",
-  "-c", "core.hooksPath=/dev/null",
-  "-c", "core.pager=cat",
-  "-c", "core.sshCommand=",
-  "-c", "core.askPass=",
-  "-c", "credential.helper=",
-  "-c", "diff.external=",
-  "-c", "log.showSignature=false",
-  "-c", "gpg.program=",
-];
-/// git's environment: the runner's without a variable of git's own, any of which could name another
-/// repository (GIT_DIR) or more configuration (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT), and with no
-/// system or global configuration. /dev/null names no configuration on Linux and to Git for Windows
-/// alike, which refuses node's os.devNull.
-const GIT_ENV = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("GIT_"))),
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-};
-const git = (args) => execFileSync("git", [...GIT_ISOLATION, ...args], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: GIT_ENV });
+/// git isolated from every program the repository's configuration names and from any fetch
+/// (lib/git-isolation.mjs, which .github/scripts/mutants-floor.mjs imports too).
+const git = (args) => execFileSync("git", [...GIT_ISOLATION, ...args], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: gitEnv(process.env) });
 
 /// The base the pull request or merge group is checked against: the event's, or the merge base
 /// with origin/main.

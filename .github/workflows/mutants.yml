@@ -293,6 +293,21 @@ jobs:
           cargo nextest run --workspace 2>&1 | tee baseline.log
           /usr/bin/bash .github/scripts/test-sandbox.sh ran
           /usr/bin/bash .github/scripts/tools.sh verify
+      - name: Judge the tree the mutants run on, as the build without a mutant read it
+        # No code of the tree reads its own source, where it stands or the environment as it
+        # compiles: by its tokens, and by the dep-info of every crate the build of target/debug read
+        # (.github/scripts/mutants-floor.mjs tree). Here, right after the build without a mutant and
+        # right before the mutants' run, which rebuilds into the same directory: read after it, the
+        # dep-info would be the last mutant's (the policy check "the Mutants floor judges the tree in
+        # its own step, between the baseline and the mutants").
+        run: |
+          node .github/scripts/mutants-floor.mjs tree > tree.txt
+          if grep -q . tree.txt; then
+            { echo "## Reads of the tree's own source, position or environment as it compiles"; echo '```text'; cat tree.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::code of the tree reads its own source, where it stands or the environment as it compiles"
+            exit 1
+          fi
+          /usr/bin/bash .github/scripts/tools.sh verify
       - name: Mutate this shard's mutants
         env:
           SHARD: ${{ matrix.shard }}
@@ -326,10 +341,8 @@ jobs:
           count "$tested" "the mutants tested"
           # Every mutant counted caught had a test fail under nextest, which had handed its tests
           # to the sandbox, and every one counted unviable a build the compiler refused, by an
-          # error other than a constant's evaluation: its own log shows it. And no code of the tree
-          # reads its own source, where it stands or the environment as it compiles: by its tokens,
-          # and by the dep-info of every crate the build of target/debug read
-          # (.github/scripts/mutants-floor.mjs).
+          # error other than a constant's evaluation: its own log shows it, in the sections
+          # cargo-mutants writes, never in the diff it quotes (.github/scripts/mutants-floor.mjs).
           node .github/scripts/mutants-floor.mjs evidence "$out" > evidence.txt
           lacking=$(grep -c . evidence.txt || true)
           count "$lacking" "the mutants whose outcome their logs do not show"
