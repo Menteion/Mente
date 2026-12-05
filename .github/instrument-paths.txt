@@ -40,6 +40,7 @@ rust-toolchain.toml
 # The floor of work the job checks.
 .github/scripts/mutants-floor.mjs
 .github/scripts/lib/mutants-floor.mjs
+.github/scripts/lib/git-isolation.mjs
 .github/workflows/mutants.yml
 # The check that nothing of the change can run where cargo builds, which runs first.
 .github/scripts/build-time-code.mjs
