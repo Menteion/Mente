@@ -2,7 +2,8 @@
 // policy (.github/scripts/policy/) reads them as data and not line by line, with no dependency
 // added. It reads block mappings and sequences, plain, quoted and block scalars (`|`, `>` and
 // their chomping indicators), flow sequences of scalars, and comments. Anything else (anchors,
-// aliases, tags, flow mappings, several documents, a plain scalar continued on the next line)
+// aliases, tags, flow mappings, several documents, a plain scalar continued on the next line or
+// outside YAML 1.2's grammar of one, a folded scalar with a more indented line)
 // throws, naming the line, so that a workflow it cannot read fails the test instead of being
 // read wrongly.
 
@@ -120,10 +121,23 @@ export function parseYaml(text) {
         i++;
         continue;
       }
-      const ind = indentOf(line);
-      if (ind <= keyIndent) break;
-      if (blockIndent < 0) blockIndent = ind;
+      // The indentation is spaces alone, as YAML's: a tab past the block's indentation is its
+      // text (the T3 bug hunt of 19bfe68b refused a tab-indented line of a shell script), and a
+      // tab within it is refused.
+      const ind = /^ */.exec(line)[0].length;
+      if (ind <= keyIndent) {
+        if (line[ind] === "\t") fail("a tab in the indentation");
+        break;
+      }
+      if (blockIndent < 0) {
+        if (line[ind] === "\t") fail("a tab in the indentation");
+        blockIndent = ind;
+      }
       if (ind < blockIndent) fail("a block scalar line less indented than its first");
+      // Folding keeps the line breaks around a more indented line, which this reader does not
+      // build: refused, not joined with spaces (the T3 bug hunt of 19bfe68b: `# note` above a more
+      // indented `cargo t` read as one comment line, which the runner runs as two).
+      if (style === ">" && /^[ \t]/.test(line.slice(blockIndent))) fail("a folded scalar with a line more indented than its first");
       body.push(line.slice(blockIndent));
       i++;
     }
@@ -132,7 +146,8 @@ export function parseYaml(text) {
     if (style === "|") {
       text = body.join("\n");
     } else {
-      // Folded: lines joined by spaces, an empty line kept as a line break.
+      // Folded: lines joined by spaces, an empty line kept as a line break; every line starts at
+      // the block's indentation.
       text = "";
       for (const [n, line] of body.entries()) {
         if (n === 0) text = line;
@@ -159,7 +174,7 @@ export function parseYaml(text) {
     return scalar(text, at);
   }
 
-  function scalar(raw, at) {
+  function scalar(raw, at, flow = false) {
     const text = raw.trim();
     if (text.startsWith('"')) {
       const m = /^"((?:[^"\\]|\\.)*)"\s*(#.*)?$/.exec(text);
@@ -178,11 +193,21 @@ export function parseYaml(text) {
       const m = /^\[(.*)\]\s*(#.*)?$/.exec(text);
       if (!m) fail("a flow sequence not closed on its line", at);
       if (/[[\]{}]/.test(m[1])) fail("a nested flow collection", at);
-      return m[1].trim() === "" ? [] : splitFlow(m[1]).map((item) => scalar(item, at));
+      return m[1].trim() === "" ? [] : splitFlow(m[1]).map((item) => scalar(item, at, true));
     }
     if (text.startsWith("{")) fail("a flow mapping", at);
     if (/^[&*!]/.test(text)) fail("an anchor, alias or tag", at);
+    // A plain scalar as YAML 1.2's grammar reads one, or refused: it ends at a comment, starts with
+    // no indicator (`-`, `?` and `:` only before a character that is not a space), and holds no
+    // colon before a space or its end, which would make it a mapping; in a flow sequence it holds
+    // no comment either. The T3 bug hunt of 19bfe68b: `- run : echo` was read as the string
+    // `run : echo`, which GitHub reads as a step that runs `echo`, and `[push, x: y]` as a list of
+    // two strings.
+    if (flow && /\s#/.test(text)) fail("a comment inside a flow sequence", at);
     const plain = text.replace(/\s+#.*$/, "").trim();
+    if (plain === "") fail("an empty plain scalar", at);
+    if (/^[-?:](\s|$)/.test(plain) || /^[,#|>%@`\]}]/.test(plain)) fail("a plain scalar that starts with an indicator", at);
+    if (/:(\s|$)/.test(plain)) fail("a plain scalar that holds a colon before a space or its end: a mapping", at);
     if (plain === "true") return true;
     if (plain === "false") return false;
     if (plain === "null" || plain === "~") return null;
