@@ -23,10 +23,12 @@ export const inUniverse = (file) => /\.(md|markdown)$/i.test(file);
 /// The Markdown files of git's list, written `-z`: each path whole, whatever its characters.
 export const listedPaths = (buffer) => buffer.toString("utf8").split("\0").filter((f) => f !== "" && inUniverse(f));
 
-/// The exact texts of a comment no tool runs that a document may hold: the markers spec-brief writes
-/// around an archived brief's banner. A list of texts, not of shapes, so that no one-word pragma of
-/// a tool, `<!-- @spec-ignore -->` say, passes for one.
-export const LISTED = ["<!-- spec-brief:banner -->", "<!-- /spec-brief:banner -->"];
+/// The exact texts of a comment spec-guard does not run that a document may hold, each a mark a
+/// tool reads: the markers spec-brief writes around an archived brief's banner, and the marks around
+/// the final pass's own section of `.claude/agents/reviewer-final.md`, which the records test reads
+/// (FINAL_PASS in compiler/mente-cli/tests/records.rs). A list of texts, not of shapes, so that no
+/// one-word pragma of a tool, `<!-- @spec-ignore -->` say, passes for one.
+export const LISTED = ["<!-- spec-brief:banner -->", "<!-- /spec-brief:banner -->", "<!-- final pass -->", "<!-- end of the final pass -->"];
 
 /// Each kind of directive spec-guard runs, with the attributes its one form may hold.
 export const ATTRIBUTES = {
@@ -92,7 +94,7 @@ export function commentProblems(report, documents) {
         let why;
         if (kind !== undefined) why = formProblem(comment, kind);
         else if (ITEM.test(comment) || LISTED.includes(comment)) why = null;
-        else why = "a comment spec-guard did not run, and none of the texts allowed (a @spec-item with its id, or spec-brief's banner markers). Write the directive so that spec-guard runs it, or delete the comment: a hint `spec-brief new` writes is deleted before the push";
+        else why = "a comment spec-guard did not run, and none of the texts allowed (a @spec-item with its id, or a mark of LISTED in .github/scripts/lib/guard-whole.mjs). Write the directive so that spec-guard runs it, or delete the comment: a hint `spec-brief new` writes is deleted before the push";
         // A comment refused here is one problem already, so the search below passes over it too.
         rest[i] = rest[i].slice(0, at) + " ".repeat(comment.length) + rest[i].slice(end + 3);
         if (why !== null) found.push(`${place}: ${why}: ${comment.slice(0, 120)}`);

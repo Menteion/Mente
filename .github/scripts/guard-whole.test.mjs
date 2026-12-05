@@ -88,6 +88,8 @@ test("a document whose every comment spec-guard ran or the list allows passes", 
     '<!-- @spec-item id="any-id" -->',
     "<!-- spec-brief:banner -->",
     "<!-- /spec-brief:banner -->",
+    "<!-- final pass -->",
+    "<!-- end of the final pass -->",
     "A mention of `@assert-count` in prose, and `@spec-item` too, carries no attribute.",
     "",
   ].join("\n");
@@ -129,6 +131,7 @@ test("a misspelled directive, a pragma of another tool and a hint of a template 
     "<!-- @assert-* -->",
     '<!-- @spec-item id="a" extra="b" -->',
     "<!-- spec-brief:banner  -->",
+    "<!-- final pass-->",
   ]) {
     assert.equal(of(`x ${comment}\n`).length, 1, comment);
   }
