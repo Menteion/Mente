@@ -21,8 +21,9 @@
     ".github/scripts/policy/repo.mjs",
     ".github/scripts/policy/sandbox.mjs",
     ".github/scripts/policy/secrets.mjs",
+    ".github/scripts/policy/shell.mjs",
     ".github/scripts/policy/toolchain.mjs",
     ".github/scripts/policy/workflows.mjs"
   ],
-  "checks": 84
+  "checks": 85
 }

@@ -36,7 +36,10 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "1099e9ffc69a166d6635c51321cb528d0a4585f00877767befef8c187360ddc8"],
+  [".github/scripts/policy/modules.json", "199df1af2caf3a0002f4dc86287e45c48983f36e3993d811cded19be74e22332"],
+  // The bash reader, which policy-run.test.mjs imports to hold its table of builtins to the bash
+  // the jobs run: a pinned module's imports are pinned, a file of the policy among them.
+  [".github/scripts/policy/shell.mjs", "288e1b9730638ee14c4070554580c036468af70f5b89b5bbcae40bb2a9f6e367"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -62,7 +65,7 @@ export const PINNED_FILES = new Map([
   // The policy's collector, its run tests and the fixtures they run instead of a text handed to bash
   // (policy-runtime-judge): run by the Documentation job, pinned like every script it runs.
   [".github/scripts/policy-collect.mjs", "8594d53e73f3b014fff01ee9cc1014fa5575a9b3ee9b102fae33c03754b0f6af"],
-  [".github/scripts/policy-run.test.mjs", "8fc45703e8b0cface6b17b005cb5a177299f35336c4cc8cfd196809a332ef18e"],
+  [".github/scripts/policy-run.test.mjs", "0ae905599f4771388fea77bbd5d182351186aeab2e0fe9d7b39e576e2cc01801"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],

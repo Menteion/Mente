@@ -7,8 +7,8 @@ import os from "node:os";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
 import { read, tracked } from "./repo.mjs";
-import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runnersOf } from "./sandbox.mjs";
-import { allJobs, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
+import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runnersOf, stepReading } from "./sandbox.mjs";
+import { allJobs, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -62,11 +62,11 @@ export function boundPlacementProblems(key, jobSteps) {
   let last = null;
   jobSteps.forEach((s, k) => {
     if (typeof s.run !== "string") return;
-    const lines = logicalLines(s.run).map((l) => l.trim());
+    const { lines, runs } = stepReading(s.run);
     lines.forEach((l, at) => {
       if (/test-sandbox\.sh bound\b/.test(l)) bounds.push({ k, at, l });
     });
-    if (lines.some((l) => runsCode(l))) last = { k, lines };
+    if (runs.length > 0) last = { k, lines };
   });
   if (last === null) return [`${key} runs no code of the change, so it holds no bound`];
   const ranAt = last.lines.findIndex((l) => l === RAN || l.startsWith(`${RAN} `));
@@ -81,32 +81,6 @@ const MUTANTS_CAP = /\s--cap-lints\b/;
 /// JSON messages, rustc's diagnostics among them, into each mutant's build log, where the floor reads
 /// them (the review of 75e5eeb: rustc's rendering for people placed an error where it was not).
 const MUTANTS_JSON = " --cargo-arg=--cargo-message-format=json ";
-/// Whether a line of a step runs code of the change: tests through nextest or cargo, under
-/// `timeout` or not, nextest's list, which runs every test executable, a binary through
-/// `cargo run`, mutants, and the proof of the overflow checks, which runs a test of every crate. A
-/// build (`--no-run`) and a list of mutants or of doctests run none.
-const runsCode = (line) =>
-  /^(timeout \S+ )?(cargo-nextest nextest (run|list)\b|cargo nextest run\b|cargo run\b|cargo mutants (?!.*--list)|cargo test (?!.*(--no-run|--doc\b.*--list))|bash \.github\/scripts\/overflow-proof\.sh$)/.test(line);
-/// The lines of cargo that run no code of the change: the formatter, the lints, the install of
-/// cargo-mutants, a build of the tests, and the lists of doctests and of mutants.
-const BUILDS_ONLY = /^cargo (fmt|clippy|install cargo-mutants|test [^|;&]*--no-run|test [^|;&]*--doc -- --list|mutants [^|;&]*--list)\b/;
-/// Whether a line of a pinned job could start code of the change in a form the policy does not
-/// read. The pin holds every line of these jobs, and a pin is rewritten only with the code
-/// owner's approval; this rule names, for that review, the commonest ways past the sandbox: cargo
-/// in any form but those above (its shorter spellings `cargo t` and `cargo r`, `cargo bench`, an
-/// option before its subcommand, a command after a variable or inside another), a `--config` on
-/// cargo's own line, which can name a runner or a wrapper, the proof of the overflow checks with
-/// anything after it, a path into target/, where the built binaries are, cargo's runner named or
-/// unset, and the count of sandboxed commands written by hand.
-const runsCodeUnread = (line) => {
-  if (line.startsWith("#")) return false;
-  const cargo = /(^|[\s;&|(])cargo(-nextest)?\s/.test(line);
-  if (cargo && !(runsCode(line) || BUILDS_ONLY.test(line))) return true;
-  if (cargo && /\s--config[\s=]/.test(line)) return true;
-  if (/overflow-proof\.sh/.test(line) && !runsCode(line)) return true;
-  return /(^|[^\w.-])target\//.test(line) || /CARGO_TARGET_|_RUNNER\b|test-sandbox-(runs\.log|cost)\b/.test(line);
-};
-
 check("on Linux the testing jobs prove the tests' sandbox first, and every step that runs code of the change ran it there", () => {
   assert.deepEqual([...CODE_STEPS.keys()], SANDBOXED_JOBS, "CODE_STEPS holds other jobs than SANDBOXED_JOBS");
   for (const key of SANDBOXED_JOBS) {
@@ -135,9 +109,12 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     let running = 0;
     for (const [k, s] of all.entries()) {
       if (typeof s.run !== "string") continue;
-      const lines = logicalLines(s.run).map((l) => l.trim());
-      for (const l of lines) assert.ok(!runsCodeUnread(l), `${stepKey(file, id, s)} starts code of the change in a form the policy does not read, which cargo's runner may never see: ${l}`);
-      const runs = lines.flatMap((l, at) => (runsCode(l) ? [at] : []));
+      // The script as the tree bash runs, every command of it read by its form: a pinned job's
+      // lines are the code owner's to approve, and this names, for that review, a command that
+      // starts code of the change in a form the policy does not read, or where the order of the
+      // step's commands does not see it (cargoForm and stepReading in sandbox.mjs).
+      const { lines, runs, forms, unread } = stepReading(s.run);
+      assert.deepEqual(unread, [], `${stepKey(file, id, s)} starts code of the change in a form the policy does not read, which cargo's runner may never see`);
       if (runs.length === 0) continue;
       running++;
       const step = stepKey(file, id, s);
@@ -145,7 +122,8 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
       const source = lines.findIndex((l) => SANDBOX_SOURCES.includes(l));
       assert.ok(source >= 0 && source < runs[0], `${step} runs code of the change before it sources the limits or test-sandbox-env.sh, and so outside the sandbox: ${lines[runs[0]]}`);
       assert.ok(bash(s), `${step} sources the sandbox's settings in a shell that is not bash`);
-      const mutants = lines.some((l) => /^cargo mutants (?!.*--list)/.test(l));
+      const mutantRuns = runs.filter((at) => forms.get(at).sub === "mutants").map((at) => lines[at]);
+      const mutants = mutantRuns.length > 0;
       // Every run of mutants caps the lints at warnings, so that a lint the change denies cannot
       // make a mutant fail to build, and count as unviable, not missed: limits.sh exports the cap
       // under the mutation runs' profile, for the baseline and every mutant alike, so the step
@@ -154,7 +132,7 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
       if (mutants) {
         assert.ok(lines.includes(". .github/scripts/limits.sh"), `${step} runs mutants without sourcing limits.sh, which caps the lints`);
         assert.equal(w.doc.env?.NEXTEST_PROFILE, "mutants", `${file} runs mutants outside the mutation runs' profile, under which limits.sh caps the lints`);
-        for (const l of lines.filter((x) => /^cargo mutants (?!.*--list)/.test(x))) {
+        for (const l of mutantRuns) {
           assert.doesNotMatch(l, MUTANTS_CAP, `${step} gives cargo-mutants a cap of the lints of its own, beside limits.sh's: ${l}`);
           // The floor's evidence reads rustc's JSON diagnostics in each mutant's build log, which
           // nextest forwards only when told to (.github/scripts/lib/mutants-floor.mjs).
@@ -199,9 +177,17 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     ["cargo test --locked --workspace --doc -- --list > x 2>&1", false],
     ["cargo mutants --in-diff pr.diff --list --json > diff-mutants.json", false],
     ["cargo fmt --all --check", false],
+    // Every argument after `--` is the test binary's, and `--no-run` there is the value of
+    // libtest's `--skip`, so the tests run (the T3 bug hunt of 19bfe68b).
+    ["cargo test --locked -p mente-cli --test gates -- --skip --no-run", true],
+    ["cargo test --locked --workspace --no-run -- --list", true],
+    ["cargo test --locked --workspace --doc -- --list --nocapture", true],
+    ["cargo mutants --in-place --exclude-re=--list", true],
+    ["cargo mutants --list -- --x", true],
   ]) {
-    assert.equal(runsCode(line), runs, line);
-    assert.ok(!runsCodeUnread(line), `a line the policy reads counts as unread: ${line}`);
+    const reading = stepReading(line);
+    assert.equal(reading.runs.length > 0, runs, line);
+    assert.deepEqual(reading.unread, [], `a line the policy reads counts as unread: ${line}`);
   }
   for (const [line, unread] of [
     ["(cd ../base && timeout 15m cargo test --release --locked -p mente-cli -- --ignored x)", true],
@@ -223,7 +209,7 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     ["unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER", true],
     ['echo x >> "$RUNNER_TEMP/test-sandbox-runs.log"', true],
     ['echo "added 0" >> "$RUNNER_TEMP/test-sandbox-cost"', true],
-    ['if git show --no-textconv "origin/${GITHUB_BASE_REF}:.cargo/mutants.toml" > base-mutants.toml 2>/dev/null; then', false],
+    ['if git show --no-textconv "origin/${GITHUB_BASE_REF}:.cargo/mutants.toml" > base-mutants.toml 2>/dev/null; then\n  config=(--config base-mutants.toml)\nfi', false],
     ['cargo mutants --list --json "${config[@]}" > base-all-mutants.json', false],
     ['node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"', false],
     ['cargo install cargo-mutants --locked --git https://github.com/sourcefrog/cargo-mutants --rev "$CARGO_MUTANTS_REV"', false],
@@ -231,8 +217,29 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     ["cargo clippy --all-targets --workspace --locked -- -D warnings", false],
     ["# cargo test runs here", false],
     ["rustup toolchain install", false],
+    // A command after a build, in a list, a group or a substitution, is read too: the T3 bug hunt
+    // of 19bfe68b found every line that started as a build left unread past its `&&`.
+    ["cargo test --locked --workspace --no-run && cargo run --locked --bin mn -- spec", true],
+    ["cargo fmt --all --check && cargo test --locked -p mente-cli --test gates", true],
+    ["cargo fmt --all --check; cargo test --locked -p mente-cli --test gates", false],
+    ["{ cargo test --locked; }", true],
+    ["x=$(cargo run --locked --bin mn -- spec)", true],
+    ["cargo nextest run --workspace &", true],
+    ["! cargo nextest run --workspace", true],
+    ["cargo nextest run --workspace || true", true],
+    ["cargo nextest help", true],
+    ["cargo-nextest run --workspace", true],
+    ["env cargo test --locked", true],
+    ["c=cargo", true],
+    ["~/.cargo/bin/cargo test --locked", true],
+    ["bash -c 'cargo test --locked'", true],
+    ["timeout -s KILL 15m cargo test --locked", true],
+    ["cargo +nightly test --locked", true],
+    ["cargo test --config=x --locked", true],
+    ["cargo install cargo-nextest --locked", true],
+    ['echo "::error::the digest of cargo-mutants is no SHA-256"', false],
   ]) {
-    assert.equal(runsCodeUnread(line), unread, line);
+    assert.equal(stepReading(line).unread.length > 0, unread, line);
   }
   // limits.sh sources test-sandbox-env.sh on Linux, last, and that file takes cargo's runner from
   // the sandbox's script and stops when there is no sandbox.

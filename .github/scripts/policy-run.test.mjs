@@ -16,6 +16,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
+import { BUILTINS } from "./policy/shell.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -28,7 +29,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 22;
+const FLOOR = 23;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -1553,4 +1554,14 @@ check("a shard installs cargo-mutants only as the binary its builder took the di
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+check("the policy's table of bash's builtins holds every builtin of the bash the jobs run", () => {
+  // A builtin missing from BUILTINS would be read as a program, which cannot end a script: bash
+  // itself lists them, so the table cannot fall behind a newer bash unseen.
+  const listed = spawnSync("bash", ["-c", "compgen -b"], { encoding: "utf8" });
+  assert.equal(listed.status, 0, listed.stderr);
+  const builtins = listed.stdout.split(/\r?\n/).filter(Boolean);
+  assert.ok(builtins.includes("exit") && builtins.includes("hash"), builtins.join(" "));
+  assert.deepEqual(builtins.filter((b) => !BUILTINS.has(b)), [], "builtins of bash that BUILTINS in .github/scripts/policy/shell.mjs does not class");
 });
