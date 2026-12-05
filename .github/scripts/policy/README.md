@@ -3,8 +3,10 @@
 The workflow policy (docs/design-review.md, `guard-per-problem`) is what makes the instruments merge
 gates of `main` that cannot pass without checking, and what keeps the workflows safe, checked over
 `.github/workflows`. It runs in the Documentation job, a required check, as `npm run test:ci`:
-first `.github/scripts/policy-collect.mjs`, which gives it git's facts, then `node --test` over
-every `*.test.mjs` of this directory, with `policy-run.test.mjs` and `yaml.test.mjs` beside them.
+first `.github/scripts/policy-collect.mjs`, which gives it git's facts, then every `*.test.mjs`
+of this directory with `yaml.test.mjs` under the policy's runtime, `.github/scripts/policy-judge.mjs`
+(node's permission model and a preload that loads only the builtins it lists and the gate files),
+then `policy-run.test.mjs`, the tests that run the tree's scripts, outside it.
 `test_the_documentation_job_runs_the_workflow_policy` in `compiler/mente-cli` keeps it there.
 
 What it holds:
@@ -57,7 +59,7 @@ compares the old `policy.test.mjs` with the modules, statement by statement.
 | `instruments.test.mjs` | Each instrument decides at its first step, and its path list names everything its jobs read. |
 | `commits.test.mjs` | The Commits check. |
 | `site.test.mjs` | The documentation site's publication. |
-| `pins-and-owners.test.mjs` | The scripts and jobs the policy pins, the gate files CODEOWNERS gives the owner, and the modules the policy itself loads. |
+| `pins-and-owners.test.mjs` | The scripts and jobs the policy pins, the gate files CODEOWNERS gives the owner, and the files the policy's runtime admits. |
 | `local-tools.test.mjs` | The quick checks before a push and what each change calls for, the limits every local build, test and probe runs under on the laptop, and the hook that refuses a raw build. |
 | `nightly-alarm.test.mjs` | Every workflow that runs on a schedule raises its one alarm, which keeps one issue per workflow, and no other job writes issues. |
 

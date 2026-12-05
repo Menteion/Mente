@@ -13,9 +13,10 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
+import { reportProblems, runtimeArgs, runtimeEnv } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -28,7 +29,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 22;
+const FLOOR = 23;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -1552,5 +1553,85 @@ check("a shard installs cargo-mutants only as the binary its builder took the di
     assert.doesNotMatch(injected.out, /^::warning::/m, "the digest reaches the log as a command");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("the policy's runtime refuses each route out of it, each planted beside a control that shows the route real", () => {
+  // Each plant is a test file that takes one route: started bare, as `node --test` would, it passes
+  // (or, for process.exit, ends green with its failing test unrun), so the route is real; under the
+  // runtime's flags, environment and preload (policy-judge.mjs), as the judge runs the policy, it
+  // fails for the reason named, the refusal the route meets. The T3 bug hunt of 19bfe68b found the
+  // first by a misread of the static reading this runtime replaces, and the rest are what a reading
+  // of text never listed.
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mente-runtime-")));
+  try {
+    const root = path.join(base, "root");
+    const temp = path.join(base, "temp");
+    for (const d of [path.join(root, ".github/scripts/lib"), path.join(root, "sub"), temp]) fs.mkdirSync(d, { recursive: true });
+    for (const f of [".github/scripts/policy-preload.mjs", ".github/scripts/lib/policy-runtime.mjs"]) fs.copyFileSync(path.join(ROOT, f), path.join(root, f));
+    fs.writeFileSync(path.join(root, "other.mjs"), "export default 1;\n");
+    fs.writeFileSync(path.join(root, "other.test.mjs"), 'import { test } from "node:test";\ntest("other", () => {});\n');
+    const head = 'import { test } from "node:test";\nimport assert from "node:assert/strict";\n';
+    const spawned = 'cp.execFileSync(process.execPath, ["-e", "0"]);';
+    const plants = [
+      ["child_process", `${head}import cp from "node:child_process";\ntest("p", () => { ${spawned} });\n`, "the builtin node:child_process"],
+      ["the T3 misread", `${head}const o = { return: 4 };\ntest("p", async () => { const r = o.return / 2; const cp = await import("node:child_process"); ${spawned} assert.equal(r / 1, 2); });\n`, "the builtin node:child_process"],
+      ["getBuiltinModule", `${head}test("p", () => { const cp = process.getBuiltinModule("node:child_process"); ${spawned} });\n`, "getBuiltinModule is not a function"],
+      ["a worker", `${head}test("p", async () => { const { Worker } = await import("node:worker_threads"); const w = new Worker("0", { eval: true }); await new Promise((ok) => w.on("exit", ok)); });\n`, "the builtin node:worker_threads"],
+      ["node:module", `${head}test("p", async () => { const { createRequire } = await import("node:module"); const cp = createRequire(import.meta.url)("child_process"); ${spawned} });\n`, "the builtin node:module"],
+      ["vm", `${head}test("p", async () => { const vm = await import("node:vm"); assert.equal(vm.runInThisContext("1 + 1"), 2); });\n`, "the builtin node:vm"],
+      ["a data: URL", `${head}test("p", async () => { assert.equal((await import("data:text/javascript,export default 1")).default, 1); });\n`, "data: URLs"],
+      ["a file not admitted", `${head}import other from "./other.mjs";\ntest("p", () => assert.equal(other, 1));\n`, "which is no gate file"],
+      ["%2e%2e", `${head}test("p", async () => { assert.equal((await import("./sub/%2e%2e/other.mjs")).default, 1); });\n`, "which is no gate file"],
+      ["node:test's run", `${head}import { run } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { const events = run({ files: [fileURLToPath(new URL("./other.test.mjs", import.meta.url))], isolation: "process" }); let passed = 0; for await (const e of events) { if (e.type === "test:fail") throw new Error(JSON.stringify(e.data.details?.error?.cause?.code ?? e.data.details?.error?.message)); if (e.type === "test:pass") passed++; } assert.ok(passed > 0); });\n`, "ERR_ACCESS_DENIED"],
+      ["process.exit", `${head}test("unrun", () => assert.fail("never runs"));\nprocess.exit(0);\n`, "never runs"],
+      ["a write outside its directory", `${head}import fs from "node:fs";\ntest("p", () => fs.writeFileSync(new URL("./written.txt", import.meta.url), "x"));\n`, "ERR_ACCESS_DENIED"],
+      ["eval", `${head}test("p", () => assert.equal(eval("1 + 1"), 2));\n`, "Code generation from strings disallowed"],
+    ];
+    // A link named like an admitted file that leads to one that is not: admitted by its own path,
+    // refused by the real one. Windows grants links only to an elevated user or developer mode.
+    let linked = false;
+    try {
+      fs.symlinkSync(path.join(root, "other.mjs"), path.join(root, "link.mjs"), "file");
+      linked = true;
+      plants.push(["a link", `${head}import other from "./link.mjs";\ntest("p", () => assert.equal(other, 1));\n`, "which is no gate file"]);
+    } catch (e) {
+      if (e.code !== "EPERM") throw e;
+    }
+    const files = plants.map(([name, text], i) => {
+      const file = path.join(root, `plant-${i}.test.mjs`);
+      fs.writeFileSync(file, text);
+      return [name, file];
+    });
+    const list = path.join(root, "admitted.json");
+    const admitted = [".github/scripts/policy-preload.mjs", ".github/scripts/lib/policy-runtime.mjs", ...files.map(([, f]) => path.relative(root, f))].map((f) => path.join(root, f));
+    fs.writeFileSync(list, JSON.stringify(linked ? [...admitted, path.join(root, "link.mjs")] : admitted));
+    const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => !["NODE_OPTIONS", "NODE_TEST_CONTEXT"].includes(k.toUpperCase())));
+    const preload = pathToFileURL(path.join(root, ".github/scripts/policy-preload.mjs")).href;
+    for (const [i, [name, file]] of files.entries()) {
+      const control = spawnSync(process.execPath, ["--test", "--test-isolation=none", "--test-reporter=tap", file], { cwd: root, env: bare, encoding: "utf8" });
+      assert.equal(control.status, 0, `the plant of ${name} fails bare, so it shows no route:\n${control.stdout}${control.stderr}`);
+      const args = runtimeArgs({ root, temp, reads: [], preload, files: [path.basename(file)] });
+      const run = spawnSync(process.execPath, args, { cwd: root, env: runtimeEnv(process.env, list, temp, process.platform), encoding: "utf8" });
+      const out = `${run.stdout}${run.stderr}`;
+      assert.ok(run.status !== 0 && reportProblems(run.stdout, 1).length > 0, `the runtime let the plant of ${name} pass:\n${out}`);
+      assert.ok(out.includes(plants[i][2]), `the plant of ${name} failed under the runtime, but not as refused (${plants[i][2]}):\n${out}`);
+    }
+    assert.ok(!fs.existsSync(path.join(temp, "written.txt")));
+    // With every file in one process, node 24 drops an exception a test file throws at its top level
+    // once it has declared a test: the run ends green, the file's later tests undeclared, the removed
+    // process.exit's TypeError included. The judge's floor on the count of tests is what fails it.
+    const thrown = path.join(root, "thrown.test.mjs");
+    fs.writeFileSync(thrown, `${head}test("first", () => {});
+throw new Error("dropped");
+test("second", () => {});
+`);
+    fs.writeFileSync(list, JSON.stringify([...admitted, thrown]));
+    const dropped = spawnSync(process.execPath, runtimeArgs({ root, temp, reads: [], preload, files: ["thrown.test.mjs"] }), { cwd: root, env: runtimeEnv(process.env, list, temp, process.platform), encoding: "utf8" });
+    assert.equal(dropped.status, 0, `node no longer drops the exception, and this comment and the check go:
+${dropped.stdout}${dropped.stderr}`);
+    assert.deepEqual(reportProblems(dropped.stdout, 2), ["1 tests ran, fewer than the 2 checks the policy's list pins"]);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

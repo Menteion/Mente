@@ -8,10 +8,11 @@ import os from "node:os";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { globToRegExp } from "../lib/watch.mjs";
-import { JS_MODULE, jsImports, jsTokens } from "./js.mjs";
+import { JS_MODULE } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, isPolicy, jobDigest, owns } from "./pins.mjs";
 import { FACTS, ROOT, digest, filesUnder, gitHead, read, readFacts, tracked, workspace } from "./repo.mjs";
 import { LEFT_OUTSIDE } from "./sandbox.mjs";
+import { admittedFiles } from "../lib/policy-runtime.mjs";
 import { BROKER_STEP, SECRET_JOBS, isStep, secretStepsEnd } from "./secrets.mjs";
 import { PERMISSION, TOOLCHAIN_STEP } from "./toolchain.mjs";
 import { repoPaths, scriptTexts, steps, workflows } from "./workflows.mjs";
@@ -277,57 +278,20 @@ function policyDirProblems(list, files, readText) {
   return problems;
 }
 
-/// Every module the workflow policy's tests load, from `entries` through every relative import,
-/// static, `export ... from` or a literal `import("...")`, each text read by `readText`; and what
-/// the reading cannot follow: an import it cannot read, a computed `import(`, or a bare specifier
-/// other than a Node built-in, which would load code no path of the repository names.
-export function policyModules(entries, readText) {
-  const modules = [];
-  const problems = [];
-  const todo = [...entries];
-  while (todo.length > 0) {
-    const file = todo.shift();
-    if (modules.includes(file)) continue;
-    modules.push(file);
-    const found = jsImports(jsTokens(readText(file)));
-    for (const line of found.unreadable) problems.push(`${file}:${line}: an import the policy cannot follow`);
-    for (const s of found.specifiers) {
-      if (/^\.{1,2}\//.test(s.v)) todo.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), s.v)));
-      else if (!s.v.startsWith("node:")) problems.push(`${file}:${s.line}: imports ${s.v}, which is neither a file of the repository nor a Node built-in`);
-    }
-  }
-  return { modules, problems };
-}
-
-/// What in the policy's own text could start a process or a thread: an import of a module of node
-/// that does (child_process, worker_threads, cluster), static or literal, or a reach for one past
-/// the imports (getBuiltinModule). The policy starts none (policy-runtime-judge): the collector
-/// gives it git's facts, and the run tests run the tree's scripts. Its runtime enforces this from the
-/// next step of that sequence on; until then, this reading of the text holds it.
-export function judgeSpawnProblems(text) {
-  const toks = jsTokens(text);
-  const imports = jsImports(toks).specifiers.filter((s) => /^node:(child_process|worker_threads|cluster)$/.test(s.v)).map((s) => `line ${s.line}: imports ${s.v}`);
-  const reaches = toks.filter((t) => t.t === "id" && t.v === "getBuiltinModule").map((t) => `line ${t.line}: getBuiltinModule`);
-  return [...imports, ...reaches];
-}
-
 check("every module the workflow policy's tests load, directly or through another, is a gate file its owner holds", () => {
-  // The policy starts no process, nor does any module it loads: the libraries it shares with the
-  // scripts the jobs run take what git and cargo report from those scripts (the review of
-  // 100e1e5: three of them still imported child_process).
-  const judged = policyModules(policyEntries().filter(isPolicy), read).modules;
-  assert.ok(judged.includes(".github/scripts/lib/build-time-code.mjs") && judged.includes(".github/scripts/lib/watch.mjs") && judged.includes(".github/scripts/lib/commits.mjs"), judged.join(", "));
-  assert.deepEqual(judged.flatMap((f) => judgeSpawnProblems(read(f)).map((p) => `${f}: ${p}`)), [], "the policy, or a module it loads, may start a process");
-  for (const plant of ['import { spawnSync } from "node:child_process";\n', 'const cp = await import("node:child_process");\n', 'import { Worker } from "node:worker_threads";\n', 'const c = process.getBuiltinModule("node:child_process");\n']) {
-    assert.ok(judgeSpawnProblems(plant).length > 0, `the policy may start a process through ${plant.trim()}`);
-  }
-  // Planted through a module it loads: a library that spawns, reached by an import of the policy's.
-  const spawning = new Map([
-    [`${POLICY_DIR}x.test.mjs`, 'import { x } from "../lib/x.mjs";\n'],
-    [".github/scripts/lib/x.mjs", 'import { execFileSync } from "node:child_process";\nexport const x = () => execFileSync("git", ["ls-files"]);\n'],
-  ]);
-  const reached = policyModules([`${POLICY_DIR}x.test.mjs`], (f) => spawning.get(f) ?? "").modules;
-  assert.ok(reached.flatMap((f) => judgeSpawnProblems(spawning.get(f) ?? "")).length > 0, "a library the policy loads may start a process");
+  // The policy starts no process and loads no module the owner does not hold: its runtime refuses
+  // both as the modules run, whatever their text (policy-judge.mjs, policy-preload.mjs; each route
+  // planted in policy-run.test.mjs), where a reading of their text missed a route the tokenizer
+  // misread (the T3 bug hunt of 19bfe68b) and one it never listed. What stays here is what the
+  // runtime is given: the files it admits are exactly the tracked files a pattern of
+  // .github/CODEOWNERS gives the owner, and the policy runs through it, in CI and before a push.
+  const admitted = admittedFiles(tracked(), GATE_FILES, owns);
+  assert.ok(admitted.includes(".github/scripts/lib/yaml.mjs") && admitted.includes(".github/scripts/policy-preload.mjs"), admitted.slice(0, 5).join(", "));
+  assert.deepEqual(admitted.filter((f) => !GATE_FILES.some((p) => owns(p, f))), []);
+  assert.ok(!admitted.includes("site/markdown.mjs") && !admitted.includes("README.md"), "a file no pattern gives the owner is admitted");
+  assert.deepEqual(admittedFiles(["a/x.mjs", ".github/y.mjs", "b/z.mjs"], ["/.github/", "/b/z.mjs"], owns), [".github/y.mjs", "b/z.mjs"]);
+  const testCi = String(JSON.parse(read("package.json")).scripts?.["test:ci"] ?? "");
+  assert.ok(testCi.includes('node .github/scripts/policy-judge.mjs ".github/scripts/policy/*.test.mjs" .github/scripts/yaml.test.mjs'), `npm run test:ci runs the policy otherwise: ${testCi}`);
   // The quick check of d471f7e: the policy imported tools/quick.mjs, which no pattern of
   // .github/CODEOWNERS held, and one line there turned the strict assertions into no-ops: this
   // policy passed 70 of 70 with a computed key planted in the harness. No module it loads may be
@@ -354,28 +318,11 @@ check("every module the workflow policy's tests load, directly or through anothe
   }
   assert.ok(dotUnderWildcard(".github/scripts/policy/*.test.mjs", ".github/scripts/policy/.x.test.mjs") && !dotUnderWildcard(".github/scripts/policy/*.test.mjs", ".github/scripts/policy/x.test.mjs"), "node's glob read as matching a dotfile");
   assert.ok(entries.includes(".github/scripts/yaml.test.mjs"), `npm run test:ci runs ${entries.join(", ")}`);
-  const unowned = (modules) => modules.filter((f) => !GATE_FILES.some((p) => owns(p, f)));
-  const { modules, problems } = policyModules(entries, read);
-  assert.deepEqual(problems, [], "the workflow policy loads a module in a way it cannot follow");
-  assert.ok(modules.includes(".github/scripts/lib/yaml.mjs") && modules.includes(".github/scripts/lib/build-time-code.mjs"), modules.join(", "));
-  assert.deepEqual(unowned(modules), [], "modules the workflow policy loads that .github/CODEOWNERS does not give its owner");
-  // The reviewer's case, planted: a module the policy loads that imports one no pattern holds,
-  // through a held module, by a re-export, and by a literal dynamic import; and the loads it cannot
-  // follow.
-  const planted = new Map([
-    [`${POLICY_DIR}x.test.mjs`, 'import assert from "node:assert/strict";\nimport { x } from "../lib/x.mjs";\nconst y = await import("../../../tools/y.mjs");\n'],
-    [".github/scripts/lib/x.mjs", 'export { x } from "../../../site/markdown.mjs";\n'],
-    ["site/markdown.mjs", "export const x = 1;\n"],
-    ["tools/y.mjs", 'import z from "some-package";\nconst w = await import(`./${"w"}.mjs`);\n'],
-  ]);
-  const plant = policyModules([`${POLICY_DIR}x.test.mjs`], (f) => planted.get(f) ?? "");
-  assert.deepEqual(unowned(plant.modules).sort(), ["site/markdown.mjs", "tools/y.mjs"], "an import of a module without an owner passed");
-  assert.deepEqual(plant.problems.sort(), ["tools/y.mjs:1: imports some-package, which is neither a file of the repository nor a Node built-in", "tools/y.mjs:2: an import the policy cannot follow"]);
 });
 
 check("the policy reads the commit checked out from .git, in each form git keeps it", () => {
   assert.match(gitHead(ROOT), /^[0-9a-f]{40}$/);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-head-"));
+  const dir = fs.mkdtempSync(path.join(process.env.MENTE_POLICY_TEMP ?? os.tmpdir(), "git-head-"));
   try {
     const at = (...p) => path.join(dir, ...p);
     const A = "a".repeat(40);

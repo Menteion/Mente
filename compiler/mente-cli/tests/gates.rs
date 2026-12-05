@@ -861,11 +861,12 @@ fn package_scripts(text: &str) -> Result<Vec<(String, String)>, String> {
 
 /// The step of ci.yml's Documentation job that runs the workflow policy, exactly: a name and a
 /// command, with no shell, environment, directory or condition of its own, run through node itself.
-const POLICY_STEP: [&str; 4] = [
+const POLICY_STEP: [&str; 5] = [
     "      - name: The workflow policy, its required checks, path lists, pins and milestone tags",
     "        run: |",
     "          node .github/scripts/policy-collect.mjs",
-    "          node --test \".github/scripts/policy/*.test.mjs\" .github/scripts/policy-run.test.mjs .github/scripts/yaml.test.mjs",
+    "          node .github/scripts/policy-judge.mjs \".github/scripts/policy/*.test.mjs\" .github/scripts/yaml.test.mjs",
+    "          node --test .github/scripts/policy-run.test.mjs",
 ];
 
 /// The steps before it, exactly: the checkout and node. Nothing has run when the policy does.
@@ -904,7 +905,7 @@ const SCRIPTS: [(&str, &str); 15] = [
     ("test:guard", "node --test .github/scripts/guard-whole.test.mjs"),
     (
         "test:ci",
-        "node .github/scripts/policy-collect.mjs && node --test \".github/scripts/policy/*.test.mjs\" .github/scripts/policy-run.test.mjs .github/scripts/yaml.test.mjs",
+        "node .github/scripts/policy-collect.mjs && node .github/scripts/policy-judge.mjs \".github/scripts/policy/*.test.mjs\" .github/scripts/yaml.test.mjs && node --test .github/scripts/policy-run.test.mjs",
     ),
     (
         "verify:docs",

@@ -3,6 +3,9 @@
 
 import { digest, read } from "./repo.mjs";
 import { triggers } from "./workflows.mjs";
+import { GATE_FILES, owns } from "../lib/gate-files.mjs";
+
+export { GATE_FILES, owns };
 
 /// The policy's own files, listed once in modules.json beside them, which PINNED_FILES pins: the
 /// test modules node runs, the libraries they share, and the checks they hold in all.
@@ -59,10 +62,15 @@ export const PINNED_FILES = new Map([
   [".github/scripts/test-sandbox.rs", "8ce1084352c530f615812a052dcbf527f92dafc098d1310e8b64888a42e19b80"],
   [".github/scripts/test-sandbox-env.sh", "f78020328d4fed7700655d3cf5825d4cf9372c9931f168b39114cf3dd5f10d8a"],
   [".github/scripts/overflow-proof.sh", "b27d5bf8296337f43d188e5676cef4dde4586c2344882b6aee6b9e9ea0c66ece"],
-  // The policy's collector, its run tests and the fixtures they run instead of a text handed to bash
-  // (policy-runtime-judge): run by the Documentation job, pinned like every script it runs.
+  // The policy's collector, its runtime (the launcher, its preload and their library), its run
+  // tests and the fixtures they run instead of a text handed to bash (policy-runtime-judge): run by
+  // the Documentation job, pinned like every script it runs.
+  [".github/scripts/policy-judge.mjs", "757f0a1d68855b83b22c1c56b1b227c6b4f3473e7941cba8d64227637665ec12"],
+  [".github/scripts/policy-preload.mjs", "bdda47fd1d986354da7b4b6adace30bea272983d46ccf0206e39f29ef73822aa"],
+  [".github/scripts/lib/policy-runtime.mjs", "56b582e1b168a284b1662cf2123a7d8f75b06b455bba70a9c26e1bcec380582b"],
+  [".github/scripts/lib/gate-files.mjs", "6976df4ef4bac49c540fd3beab2b1462c6330be09c948920e248e40db9b9e2a1"],
   [".github/scripts/policy-collect.mjs", "8594d53e73f3b014fff01ee9cc1014fa5575a9b3ee9b102fae33c03754b0f6af"],
-  [".github/scripts/policy-run.test.mjs", "8fc45703e8b0cface6b17b005cb5a177299f35336c4cc8cfd196809a332ef18e"],
+  [".github/scripts/policy-run.test.mjs", "203a80caf3b7ffce4512f9ceac8effa68205df597dcf2b6f6f8381d2c7cad29b"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -127,7 +135,7 @@ export const PINNED_JOBS = new Map([
   ["mutants-full.yml#full", "d077e9115ded81b8c9a528e287804d51a035f2949d81009ed177a78b2f2226f5"],
   ["ci.yml#execution-paths", "ffb9b1d7eb4ab57c72f6cb75d3ab6c181f52c749b3a9e6e078ab1475405099cb"],
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
-  ["ci.yml#docs", "3b966379ba4c699d0ad54da9ab22198f437f5ac79e68b71722257d341b9fed59"],
+  ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
   ["benchmark.yml#bench", "5fe155416addc5eae5e51174842ae3bdf8e69ffdd1879ba691c482b60a03c971"],
   ["prelim.yml#prelim", "ac6eadf49ad0da4d645891fc15d16450c3dbd0905926e5c9c92b548ed7557bc7"],
@@ -141,81 +149,5 @@ export const PINNED_JOBS = new Map([
   ["generated-nightly.yml#alarm", "362bd08920cd3c3830502a91997feda6e45cb81604fcdf9bbe596e16e8ceb946"],
   ["mutants-full.yml#alarm", "61563727026e3b1ee149e9720963b3dd6336e8a19642c64cccf2437f9b93b598"],
 ]);
-export const GATE_FILES = [
-  "/.github/",
-  "/.cargo/",
-  "/Cargo.toml",
-  "/Cargo.lock",
-  "/rust-toolchain.toml",
-  "/rust-toolchain",
-  "/.config/",
-  "/clippy.toml",
-  "/CLAUDE.md",
-  "/spec/philosophy.md",
-  "/.claude/agents/",
-  "/package.json",
-  "/package-lock.json",
-  "/.spec-guard.json",
-  "/.spec-graph.json",
-  "/.spec-brief.json",
-  "/perf/run.mjs",
-  "/perf/lib.mjs",
-  "/benchmark/check.mjs",
-  "/benchmark/corpus.lock",
-  "/benchmark/reference.mjs",
-  "/benchmark/own.mjs",
-  "/benchmark/harness/",
-  "/compiler/mente-cli/tests/gates.rs",
-  "/compiler/mente-cli/tests/lints.rs",
-  "/compiler/mente-cli/tests/register.rs",
-  "/compiler/mente-cli/tests/records.rs",
-  "/compiler/mente-cli/tests/escapes.rs",
-  "/compiler/mente-cli/src/records.rs",
-  "/compiler/mente-cli/src/escapes.rs",
-  "/compiler/mente-cli/src/evidence.rs",
-  "/compiler/mente-cli/src/json.rs",
-  "/compiler/mente-cli/tests/evidence.rs",
-  "/tools/evidence-reporter.mjs",
-  "/tools/evidence-reporter.test.mjs",
-  "/tools/evidence-reporter.jsonl",
-  "/compiler/mente-cli/src/front-matter/",
-  "/compiler/*/src/overflow_traps.rs",
-  "/compiler/mente-threads/",
-  "/compiler/mente-cli/src/mir_run/work.rs",
-  "/compiler/mente-cli/tests/golden/work.txt",
-  "/compiler/*/Cargo.toml",
-  "/spikes/*/Cargo.toml",
-  "/.gitattributes",
-  "/tools/quick.mjs",
-  "/tools/quick-checks.json",
-  "/tools/quick.test.mjs",
-  "/tools/push.mjs",
-  "/tools/push-guard.mjs",
-  "/tools/pr-body-guard.mjs",
-  "/tools/push.test.mjs",
-  "/tools/git-hooks/",
-  "/tools/gates.mjs",
-  "/tools/gate-processes.mjs",
-  "/tools/gate-set.json",
-  "/tools/gate-entries/",
-  "/tools/local-limits.mjs",
-  "/tools/local-limits.test.mjs",
-  "/tools/capped.ps1",
-  "/tools/capped.mjs",
-  "/tools/cargo.mjs",
-  "/tools/mn.mjs",
-  "/tools/raw-build.mjs",
-  "/tools/raw-build-guard.mjs",
-  "/tools/store-apps.mjs",
-  "/.claude/settings.json",
-];
-
-/// Whether a CODEOWNERS pattern of the forms GATE_FILES uses owns a file: `/dir/` every file under
-/// it, `/file` that file, and `*` any name within one directory.
-export const owns = (pattern, file) => {
-  const body = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
-  return new RegExp(`^${body}${pattern.endsWith("/") ? ".*" : ""}$`).test(`/${file}`);
-};
-
 /// The map of the quick checks before a push (tools/quick.mjs), which this policy reads as data.
 export const QUICK_MAP = "tools/quick-checks.json";
