@@ -9,7 +9,7 @@
 // however it is started.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { listedPaths, nameProblems, problems } from "./lib/guard-whole.mjs";
+import { listed, problems } from "./lib/guard-whole.mjs";
 
 const fail = (lines) => {
   for (const line of lines) console.error(line);
@@ -23,11 +23,12 @@ try {
 }
 const version = JSON.parse(fs.readFileSync("package.json", "utf8")).devDependencies?.["@spec-family/spec-guard"];
 const git = (...args) => execFileSync("git", args, { maxBuffer: 1 << 28 });
-const list = git("ls-files", "-z", "--cached", "--others", "--exclude-standard");
-const deleted = new Set(listedPaths(git("ls-files", "-z", "--deleted")));
-const found = nameProblems(list);
+// The paths and the names it cannot open, from one reading; the deleted list's names are in the
+// first list too, so its problems are those already found.
+const { paths, problems: found } = listed(git("ls-files", "-z", "--cached", "--others", "--exclude-standard"));
+const deleted = new Set(listed(git("ls-files", "-z", "--deleted")).paths);
 const documents = [];
-for (const path of listedPaths(list)) {
+for (const path of paths) {
   try {
     documents.push({ path, text: fs.readFileSync(path, "utf8") });
   } catch (error) {

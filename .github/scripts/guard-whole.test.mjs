@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { commentProblems, inUniverse, isAccounted, listedPaths, nameProblems, problems, readDirective, reportProblems } from "./lib/guard-whole.mjs";
+import { commentProblems, inUniverse, isAccounted, listed, problems, readDirective, reportProblems } from "./lib/guard-whole.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).devDependencies["@spec-family/spec-guard"];
@@ -228,6 +228,12 @@ test("spec-guard's report of a directive says what its text says, field by field
   assert.deepEqual(at(unreasoned, without(base, "reason")), []);
   assert.equal(at(unreasoned, base).length, 1);
   assert.equal(at(DIRECTIVE, without(base, "reason")).length, 1);
+  // A path is compared in the form spec-guard normalises it to.
+  for (const [target, targets] of [["./a.rs", ["a.rs"]], ["sub/", ["sub"]], ["sub/../a.rs, ./b.rs", ["a.rs", "b.rs"]], [".", ["."]]]) {
+    const text = `<!-- @assert-count target="${target}" symbol="fn test_x" min="1" reason="r" -->`;
+    assert.deepEqual(at(text, { ...base, targets }), [], target);
+    assert.equal(at(text, { ...base, targets: [target] }).length, target === "." ? 0 : 1, target);
+  }
   // A target list that names nothing is the root.
   const rooted = '<!-- @assert-count symbol="fn test_x" min="1" reason="r" -->';
   assert.deepEqual(at(rooted, { ...base, targets: ["."] }), []);
@@ -244,6 +250,7 @@ test("spec-guard's report of a directive says what its text says, field by field
   assert.equal(at(present, { ...exists, bounds: { min: 1, max: 1 }, actual: 1 }).length, 1);
   // A symbol on a present is outside the schema too: the comparison names it on its own.
   assert.match(at(present, { ...exists, symbol: "x" }).join(" | "), /ran it with symbol "x", where its text reads symbol absent/);
+  assert.deepEqual(at('<!-- @assert-present file="./a.rs, sub/b.rs" reason="r" -->', { ...exists, files: ["a.rs", "sub/b.rs"] }), []);
 });
 
 test("a comment that does not close on its line is refused", () => {
@@ -256,14 +263,13 @@ test("a result at a place where the text holds no comment is refused", () => {
   assert.match(of(`${DIRECTIVE}\n`, [count("d.md", 1, 1), count("e.md", 1, 1)]).join("\n"), /e\.md:1:1/);
 });
 
-test("directive text with an attribute outside a comment spec-guard ran, and a hidden comment, are refused", () => {
+test("directive text with an attribute outside a comment spec-guard ran is refused, in a hidden comment too", () => {
   for (const text of [
     '[//]: # (@assert-count target="a.rs" symbol="fn test_x" min="1")',
     '[//]: # (@assert-count target = "a.rs" symbol = "fn test_missing" min = "1")',
     '[//]: # (&#64;assert-count target="a.rs" symbol="fn test_missing" min="1")',
-    "[//]: # (a note)",
-    "   [note]: <> (anything)",
-    "[x]: <#>",
+    '   [note]: <> (@assert-count target="a.rs" min="1")',
+    '> [//]: # (@assert-count target="a.rs" min="1")',
     '@spec-ignore reason="x"',
     '@assert-count\n  target="a.rs" symbol="fn test_x" min="1"',
     "`@anything-new attr=1`",
@@ -281,18 +287,19 @@ test("directive text with an attribute outside a comment spec-guard ran, and a h
   assert.deepEqual(of("The `@assert-count` directive and an `@spec-item` comment.\n"), []);
   assert.deepEqual(of("Write to a@b.c.\n\n[x]: https://example.com\n[y]: #anchor\n"), []);
   assert.deepEqual(of("Prose with [a]: # (inside it) is shown as it is.\n"), []);
+  // Prose that renders as nothing holds no directive, so it is no rule left unrun.
+  assert.deepEqual(of("[//]: # (a note)\n   [note]: <> (anything)\n[x]: <#>\n"), []);
 });
 
 test("every Markdown file git lists is read, in any spelling of its extension, and a name that is not UTF-8 is refused", () => {
   for (const f of ["a.md", "b/c.MD", "d.markdown", "e.Markdown", "README.md"]) assert.ok(inUniverse(f), f);
   for (const f of ["a.mdx", "a.md.txt", "a.txt", "md", "a.rs"]) assert.ok(!inUniverse(f), f);
   const accented = `b/${String.fromCharCode(0xe9)}.md`;
-  assert.deepEqual(listedPaths(Buffer.from(`a.md\0${accented}\0c.rs\0`, "utf8")), ["a.md", accented]);
-  assert.deepEqual(nameProblems(Buffer.from(`a.md\0${accented}\0c.rs\0`, "utf8")), []);
+  assert.deepEqual(listed(Buffer.from(`a.md\0${accented}\0c.rs\0`, "utf8")), { paths: ["a.md", accented], problems: [] });
   // d/<0xe9>.md, a name in Latin-1, which UTF-8 reads as another name.
   const latin = Buffer.from([0x64, 0x2f, 0xe9, 0x2e, 0x6d, 0x64, 0, 0x61, 0x2e, 0x6d, 0x64, 0, 0xe9, 0x2e, 0x72, 0x73, 0]);
-  assert.deepEqual(listedPaths(latin), ["a.md"]);
-  const found = nameProblems(latin);
+  const { paths, problems: found } = listed(latin);
+  assert.deepEqual(paths, ["a.md"]);
   assert.equal(found.length, 1, found.join("\n"));
   assert.match(found[0], /not UTF-8/);
   assert.match(commentProblems(report([]), [{ path: "x.MARKDOWN", text: "<!-- @spec-ignore -->\n" }]).join("\n"), /^x\.MARKDOWN:1:1: /);
@@ -404,13 +411,19 @@ test("spec-guard's report is a closed schema: any other key or value fails", () 
 /// The repository's configuration of spec-guard, which each run below copies.
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, ".spec-guard.json"), "utf8"));
 
+/// The files a directive of the runs below reads, by default.
+const FIXTURES = { "a.rs": "fn test_x() {}\n" };
+
 /// The installed spec-guard's report of `files` in a fresh directory, with `config` as its
-/// configuration and a copy of each file of the repository `copies` names, and the documents it
-/// read.
-function realReport(files, config = CONFIG, copies = []) {
+/// configuration, `fixtures` beside them and a copy of each file of the repository `copies` names,
+/// and the documents it read.
+function realReport(files, config = CONFIG, copies = [], fixtures = FIXTURES) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-whole-"));
   try {
-    fs.writeFileSync(path.join(dir, "a.rs"), "fn test_x() {}\n");
+    for (const [name, text] of Object.entries(fixtures)) {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), text);
+    }
     fs.writeFileSync(path.join(dir, ".spec-guard.json"), JSON.stringify(config));
     for (const file of copies) {
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
@@ -492,9 +505,12 @@ test("the review's plants on CLAUDE.md's directive of English text pass spec-gua
 });
 
 test("the guard reads each directive it accepts as the installed spec-guard runs it, over random directives", () => {
-  // Random directives in the one form, values drawn from characters that include a backslash and
-  // both quotes, each read by the guard and run by spec-guard, and every field the report gives of
-  // each compared with what the guard read. A directive the guard refuses is out of the comparison.
+  // Random directives of each kind in the one form: values drawn from characters that include a
+  // backslash and both quotes, and lists of paths in spellings spec-guard normalises. Every one the
+  // guard accepts is run by the installed spec-guard, over files that hold no character a symbol
+  // can, so that each passes; the guard must find no problem at all, and every field the report
+  // gives must be what the test reads in the text itself. A directive the guard refuses is out of
+  // the comparison.
   let state = 243;
   const random = () => {
     state = (Math.imul(state, 1103515245) + 12345) >>> 0;
@@ -511,42 +527,85 @@ test("the guard reads each directive it accepts as the installed spec-guard runs
     }
     return v;
   };
-  const attribute = (name, value) => {
-    const quote = pick(['"', "'"]);
-    return ` ${name}=${quote}${value ?? text(quote, 1)}${quote}`;
+  // Each list of paths drawn, with the paths spec-guard reads it as, written out here.
+  const TARGETS = {
+    "a.rs": ["a.rs"],
+    "a.rs, b.rs": ["a.rs", "b.rs"],
+    "b.rs a.rs": ["b.rs", "a.rs"],
+    "./a.rs": ["a.rs"],
+    "sub/": ["sub"],
+    sub: ["sub"],
+    "./sub/c.rs,a.rs": ["sub/c.rs", "a.rs"],
+    "sub/../b.rs": ["b.rs"],
   };
-  const lines = [];
-  for (let n = 0; n < 400; n++) {
-    const kind = pick(["assert-count", "assert-absence"]);
-    const parts = [attribute("target", "a.rs"), attribute("symbol")];
-    if (random() < 0.7) parts.push(attribute("reason"));
-    if (kind === "assert-count") {
-      const min = Math.floor(random() * 2);
-      parts.push(attribute("min", String(min)));
-      if (random() < 0.5) parts.push(attribute("max", String(min + Math.floor(random() * 3))));
-    } else if (random() < 0.5) parts.push(attribute("glob", "*.rs"));
+  const FILES = {
+    "a.rs": ["a.rs"],
+    "a.rs, b.rs": ["a.rs", "b.rs"],
+    "./sub/c.rs": ["sub/c.rs"],
+    "b.rs a.rs": ["b.rs", "a.rs"],
+    "sub/c.rs,./a.rs": ["sub/c.rs", "a.rs"],
+  };
+  const drawn = [];
+  for (let n = 0; n < 600; n++) {
+    const kind = pick(["assert-count", "assert-absence", "assert-present"]);
+    const parts = [];
+    const expect = { files: [], targets: [] };
+    const attribute = (name, value) => {
+      const quote = pick(['"', "'"]);
+      const v = value ?? text(quote, 1);
+      parts.push(` ${name}=${quote}${v}${quote}`);
+      return v;
+    };
+    if (kind === "assert-present") {
+      const file = pick(Object.keys(FILES));
+      attribute("file", file);
+      expect.files = FILES[file];
+      expect.bounds = { min: expect.files.length, max: expect.files.length };
+    } else {
+      const target = pick(Object.keys(TARGETS));
+      attribute("target", target);
+      expect.targets = TARGETS[target];
+      expect.symbol = attribute("symbol");
+      if (kind === "assert-count") {
+        const shape = pick(["both", "max", "min"]);
+        expect.bounds = {};
+        if (shape !== "max") expect.bounds.min = Number(attribute("min", "0"));
+        if (shape !== "min") expect.bounds.max = Number(attribute("max", String(Math.floor(random() * 3))));
+      } else {
+        expect.bounds = { max: 0 };
+        if (random() < 0.5) attribute("glob", "*.rs");
+      }
+    }
+    if (random() < 0.7) expect.reason = attribute("reason");
     parts.sort(() => random() - 0.5);
-    lines.push(`<!-- @${kind}${parts.join("")} -->`);
+    drawn.push({ kind, line: `<!-- @${kind}${parts.join("")} -->`, expect });
   }
   // As the guard cuts a comment, at its first closer: a line whose only closer is its end.
-  const accepted = lines.filter((l) => l.endsWith(" -->") && !l.slice(0, -3).includes("-->") && readDirective(l).problem === undefined);
-  assert.ok(accepted.length >= 100, `only ${accepted.length} of the random directives are in the one form`);
-  const { report: r } = realReport({ "d.md": `# D\n\n${accepted.join("\n")}\n` });
+  const accepted = drawn.filter(({ line }) => line.endsWith(" -->") && !line.slice(0, -3).includes("-->") && readDirective(line).problem === undefined);
+  for (const kind of ["assert-count", "assert-absence", "assert-present"]) {
+    const of = accepted.filter((d) => d.kind === kind).length;
+    assert.ok(of >= 60, `only ${of} random directives of ${kind} are in the one form`);
+  }
+  const lists = accepted.filter(({ expect }) => expect.targets.length + expect.files.length > 1).length;
+  assert.ok(lists >= 60, `only ${lists} random directives name more than one path`);
+  const document = `# D\n\n${accepted.map((d) => d.line).join("\n")}\n`;
+  const { report: r, documents } = realReport({ "d.md": document }, CONFIG, [], { "a.rs": "0123\n", "b.rs": "4567\n", "sub/c.rs": "89\n" });
+  // Keys in one order, so that two objects compare by what they hold.
+  const canon = (v) => JSON.stringify(v, (_, x) => (x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
   const disagree = [];
-  accepted.forEach((line, i) => {
-    const { kind, attributes } = readDirective(line);
+  accepted.forEach(({ line, expect }, i) => {
     const result = r.results.find((x) => x.spec.line === i + 3);
     if (result === undefined) {
       const error = r.errors.find((x) => x.spec.line === i + 3);
       disagree.push(`${line}: spec-guard ran nothing here: ${error?.message}`);
       return;
     }
-    const bounds = kind === "assert-count" ? { min: Number(attributes.min), ...(attributes.max === undefined ? {} : { max: Number(attributes.max) }) } : { max: 0 };
-    const read = JSON.stringify({ symbol: attributes.symbol, reason: attributes.reason, targets: ["a.rs"], bounds });
-    const ran = JSON.stringify({ symbol: result.symbol, reason: result.reason, targets: result.targets, bounds: result.bounds });
-    if (read !== ran) disagree.push(`${line}: spec-guard ran ${ran}, the guard read ${read}`);
+    const ran = { symbol: result.symbol, reason: result.reason, targets: result.targets, files: result.files, bounds: result.bounds };
+    if (canon(ran) !== canon(expect)) disagree.push(`${line}: spec-guard ran ${canon(ran)}, the text reads ${canon(expect)}`);
   });
   assert.deepEqual(disagree.slice(0, 5), [], `${disagree.length} of ${accepted.length} directives read two ways`);
+  // And the guard itself, end to end, finds nothing to refuse in what spec-guard ran.
+  assert.deepEqual(problems(r, documents, VERSION).slice(0, 5), []);
 });
 
 /// The environment without git's own variables, so that a run in a repository the test makes reads
@@ -563,7 +622,7 @@ test("the command fails on a report it cannot read, and on a report of no run, n
   assert.match(empty.stderr, /the report's tool is undefined, not "spec-guard"/);
 });
 
-test("the command refuses a Markdown file git lists and it cannot read, unless git lists it as deleted", () => {
+test("the command refuses a Markdown file git lists that it cannot read, unless git lists it as deleted, and one whose name is not UTF-8", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-whole-cli-"));
   try {
     const git = (...args) => {
@@ -587,6 +646,15 @@ test("the command refuses a Markdown file git lists and it cannot read, unless g
     const unread = cli();
     assert.equal(unread.status, 1, unread.stdout);
     assert.match(unread.stderr, /e\.md: a Markdown file git lists that the guard cannot read/);
+    fs.writeFileSync(path.join(dir, "e.md"), "# A document\n");
+    assert.equal(cli().status, 0);
+    // d/<0xe9>.md in the index, a name in Latin-1 that no reader opens as the file git means.
+    const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, env: ENV, input: "# x\n", encoding: "utf8" }).stdout.trim();
+    const entry = Buffer.concat([Buffer.from(`100644 ${blob}\t`), Buffer.from([0x64, 0x2f, 0xe9, 0x2e, 0x6d, 0x64]), Buffer.from("\n")]);
+    assert.equal(spawnSync("git", ["update-index", "--index-info"], { cwd: dir, env: ENV, input: entry }).status, 0);
+    const latin = cli();
+    assert.equal(latin.status, 1, latin.stdout);
+    assert.match(latin.stderr, /a Markdown file git lists by a name that is not UTF-8/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -12,8 +12,7 @@
 //   in a value, and whose reported symbol, reason, targets, files and bounds are what that text
 //   says, so that the guard and spec-guard never read one text two ways; a `@spec-item` of the one
 //   form; or one of the exact texts LISTED holds. Directive text with an attribute anywhere else,
-//   its `@` written plain or as a character reference, and the hidden comment of a link reference
-//   definition to `#` or to nothing, are refused.
+//   its `@` written plain or as a character reference, whatever renders it or hides it, is refused.
 // - A Markdown file git lists whose name is not UTF-8, or that cannot be read, is refused.
 // - spec-guard's report is a closed schema: every key at every level and its allowed value, so a
 //   release that adds an outcome is read again before it is trusted.
@@ -24,8 +23,10 @@
 // says; and these files, which a pull request that changes them runs in its own checks, held by
 // code-owner review and the policy's pins.
 //
-// The checks are here, as functions of the report and the documents' text, so that the tests run
-// them on planted input; ../guard-whole.mjs reads the report and the files and runs them.
+// The checks are here, as functions of git's list, the report and the documents' text, so that
+// the tests run them on planted input; ../guard-whole.mjs reads them and runs the checks.
+
+import { posix } from "node:path";
 
 /// Whether `file`, a path git lists, is a Markdown file: `.md` or `.markdown`, in any case.
 export const inUniverse = (file) => /\.(md|markdown)$/i.test(file);
@@ -45,15 +46,19 @@ function names(buffer) {
     });
 }
 
-/// The Markdown files of git's list, written `-z`: each path whole, whatever its characters.
-export const listedPaths = (buffer) => names(buffer).filter((n) => n.whole && inUniverse(n.name)).map((n) => n.name);
-
-/// Each Markdown file of git's list whose name is not UTF-8, which no reader here opens as the path
-/// git means: refused, never passed over.
-export const nameProblems = (buffer) =>
-  names(buffer)
-    .filter((n) => !n.whole && inUniverse(n.name))
-    .map((n) => `${JSON.stringify(n.name)}: a Markdown file git lists by a name that is not UTF-8, which the guard cannot open as the file git means: rename it`);
+/// The Markdown files of git's list, written `-z`, as `{ paths, problems }`: each path whole,
+/// whatever its characters, and a problem for each name that is not UTF-8, which no reader here
+/// opens as the path git means. One reading gives both, so that no caller takes the paths and
+/// leaves such a file out of scope unreported.
+export function listed(buffer) {
+  const markdown = names(buffer).filter((n) => inUniverse(n.name));
+  return {
+    paths: markdown.filter((n) => n.whole).map((n) => n.name),
+    problems: markdown
+      .filter((n) => !n.whole)
+      .map((n) => `${JSON.stringify(n.name)}: a Markdown file git lists by a name that is not UTF-8, which the guard cannot open as the file git means: rename it`),
+  };
+}
 
 /// The exact texts of a comment spec-guard does not run that a document may hold, each a mark a
 /// tool reads: the markers spec-brief writes around an archived brief's banner, and the marks around
@@ -80,11 +85,10 @@ const ATTRIBUTE = / ([a-z]+(?:-[a-z]+)*)=(?:"([^"\\]*)"|'([^'\\]*)')/g;
 const ITEM = /^<!-- @spec-item id="[^"]+" -->$/;
 /// Directive text with an attribute, in an open vocabulary: `@`, written plain or as a character
 /// reference, and any name, then space, then a name and `=`, with space before it or none, as
-/// spec-guard's attributes allow. Searched for outside the comments accounted for.
+/// spec-guard's attributes allow. Searched for in all the text outside the comments accounted for,
+/// so that no way of rendering text, or of hiding it, such as a link reference definition to `#`,
+/// lets a directive stand unrun.
 const ATTRIBUTED = /(?:@|&#0*64;|&#[xX]0*40;|&commat;)[A-Za-z][\w-]*\s+[A-Za-z][\w-]*\s*=/g;
-/// The hidden comment of Markdown, a link reference definition to `#` or to nothing, `[//]: # (...)`:
-/// it renders as nothing and reads as text, so no rule may stand in one.
-const HIDDEN = /^ {0,3}\[[^\]]*\]:[ \t]*(?:#|<#?>)(?=[ \t]|$)/;
 
 /// Whether the whole text of a comment spec-guard did not run is one it may be: a `@spec-item` of
 /// the one form, or a text of LISTED.
@@ -110,11 +114,14 @@ export function readDirective(text) {
 }
 
 /// What spec-guard's report gives of a directive of `kind` with `attributes`, as the pinned release
-/// derives it: a list split into its runs of characters other than a comma or a space, a target list
-/// that names nothing read as the root, a bound the count its digits write, an absence bounded by 0
-/// and a present by its files, and a reason only where the text gives one.
+/// derives it: a list split into its runs of characters other than a comma or a space, each path
+/// normalised to its POSIX form relative to the root, a target list that names nothing read as the
+/// root, a bound the count its digits write, an absence bounded by 0 and a present by its files,
+/// and a reason only where the text gives one. A path that escapes the root, or is absolute,
+/// spec-guard refuses, so no result of it is compared.
 export function reportedFields(kind, attributes) {
-  const list = (v) => (v === undefined ? [] : (v.match(/[^,\s]+/g) ?? []));
+  const normal = (p) => posix.relative("/root", posix.resolve("/root", p)) || ".";
+  const list = (v) => (v === undefined ? [] : (v.match(/[^,\s]+/g) ?? []).map(normal));
   const reason = attributes.reason === undefined ? {} : { reason: attributes.reason };
   if (kind === "assert-present") {
     const files = list(attributes.file);
@@ -146,9 +153,8 @@ function ranProblem(comment, result) {
   return `spec-guard ran it with ${shown(result)}, where its text reads ${shown(want)}: the guard and spec-guard read the directive differently`;
 }
 
-/// Each comment opener of `documents` (`{ path, text }`) that is not accounted for, each hidden
-/// comment of a link reference definition, and each directive text with an attribute outside the
-/// comments accounted for, as `file:line:column: why`, one for each. A place is counted as
+/// Each comment opener of `documents` (`{ path, text }`) that is not accounted for, and each
+/// directive text with an attribute outside the comments accounted for, as `file:line:column: why`, one for each. A place is counted as
 /// spec-guard counts it: lines from 1, and columns from 1 in UTF-16 units.
 export function commentProblems(report, documents) {
   const ran = new Map();
@@ -159,8 +165,7 @@ export function commentProblems(report, documents) {
   const seen = new Set();
   for (const { path, text } of documents) {
     const lines = text.split(/\r?\n/);
-    // The file's text with each comment and hidden comment blanked out once judged, its length
-    // kept, for the search of directive text with an attribute outside them.
+    // The file's text with each comment blanked out once judged, its length kept, for the search of directive text with an attribute outside them.
     const rest = [...lines];
     lines.forEach((line, i) => {
       let at = -1;
@@ -181,12 +186,6 @@ export function commentProblems(report, documents) {
         // A comment refused here is one problem already, so the search below passes over it too.
         rest[i] = rest[i].slice(0, at) + " ".repeat(comment.length) + rest[i].slice(end + 3);
         if (why !== null) found.push(`${place}: ${why}: ${comment.slice(0, 160)}`);
-      }
-      const hidden = HIDDEN.exec(rest[i]);
-      if (hidden !== null) {
-        const column = hidden[0].indexOf("[") + 1;
-        found.push(`${path}:${i + 1}:${column}: a hidden comment, a link reference definition to # or to nothing, which renders as nothing and so may hold no rule: write a comment spec-guard runs, or prose: ${rest[i].trim().slice(0, 120)}`);
-        rest[i] = " ".repeat(rest[i].length);
       }
     });
     const blanked = rest.join("\n");

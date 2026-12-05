@@ -87,9 +87,9 @@ export const PINNED_FILES = new Map([
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
   // The guard over spec-guard's report and every comment of a Markdown file, which verify:docs
   // runs, and its tests, which the Documentation job runs (spec-guard-status-cannot-disable).
-  [".github/scripts/guard-whole.mjs", "53201f64e9a6bd22f3cb6029ab46908c4c1e96db42a6910134be6e25d78f9c58"],
-  [".github/scripts/lib/guard-whole.mjs", "f16e26b98748373af137562aea2679230063b86a41ba46a2a47e8c0c674d47a3"],
-  [".github/scripts/guard-whole.test.mjs", "30e14d8e46685d41e26b3be7db1862459897681116ef46fe8bc7d2e60ddaf575"],
+  [".github/scripts/guard-whole.mjs", "d764d69b5e5a7c780c9f229dc4667d45b0bd7801532772d1085002642ee57cb9"],
+  [".github/scripts/lib/guard-whole.mjs", "2b646e8ef88988a2cad30ee0d86303217d8b18e2a511b611808e7121d155e809"],
+  [".github/scripts/guard-whole.test.mjs", "dfa1fbf9c12313cddb7b4a38e0e1feb1aa6804de35e093dd0ccbc0e4590859bc"],
   // Every file on the API key's path and on the lock's, which run beside the key or as root: a line
   // added anywhere in one, before the key's line or after it, is a change to a gate review sees
   // (the re-check of 4ab15da: `set -x`, or the key written to a file, passed every rule of
