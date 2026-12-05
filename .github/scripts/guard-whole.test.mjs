@@ -13,13 +13,20 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { commentProblems, inUniverse, isAccounted, listed, problems, readDirective, reportProblems } from "./lib/guard-whole.mjs";
+import { bytesProblem, commentProblems, guard, inUniverse, isAccounted, listed, problems, readDirective, reportProblems } from "./lib/guard-whole.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).devDependencies["@spec-family/spec-guard"];
 
 /// A backslash, the one character on which the guard's grammar and spec-guard's could part.
 const BS = String.fromCharCode(92);
+
+/// `text` in UTF-16, little-endian or big-endian, with its byte order mark or none, as an editor
+/// or Windows PowerShell 5.1 saves it.
+function utf16(text, { big = false, mark = true } = {}) {
+  const bytes = Buffer.from(`${mark ? String.fromCharCode(0xfeff) : ""}${text}`, "utf16le");
+  return big ? bytes.swap16() : bytes;
+}
 
 const DIRECTIVE = '<!-- @assert-count target="a.rs" symbol="fn test_x" min="1" reason="r" -->';
 
@@ -291,7 +298,7 @@ test("directive text with an attribute outside a comment spec-guard ran is refus
   assert.deepEqual(of("[//]: # (a note)\n   [note]: <> (anything)\n[x]: <#>\n"), []);
 });
 
-test("every Markdown file git lists is read, in any spelling of its extension, and a name that is not UTF-8 is refused", () => {
+test("every Markdown file git lists is read, in any spelling of its extension, a name that is not UTF-8 is refused, and so is Markdown by another extension", () => {
   for (const f of ["a.md", "b/c.MD", "d.markdown", "e.Markdown", "README.md"]) assert.ok(inUniverse(f), f);
   for (const f of ["a.mdx", "a.md.txt", "a.txt", "md", "a.rs"]) assert.ok(!inUniverse(f), f);
   const accented = `b/${String.fromCharCode(0xe9)}.md`;
@@ -303,6 +310,48 @@ test("every Markdown file git lists is read, in any spelling of its extension, a
   assert.equal(found.length, 1, found.join("\n"));
   assert.match(found[0], /not UTF-8/);
   assert.match(commentProblems(report([]), [{ path: "x.MARKDOWN", text: "<!-- @spec-ignore -->\n" }]).join("\n"), /^x\.MARKDOWN:1:1: /);
+  // A file GitHub renders as Markdown by an extension other than .md or .markdown is refused, so
+  // that no Markdown file stands outside the guard's universe.
+  const others = ["docs/a.mdown", "b.MKD", "c.mkdn", "d.mdwn", "e.mkdown", "f.ronn", "g.livemd", "h.workbook", "i.scd", "j.litcoffee", "k.Rmd", "l.qmd", "m.mdx", "site/contents.lr", "contents.lr"];
+  const listing = listed(Buffer.from([...others, "a.md", "notes.txt", "a.mdownx", "xcontents.lr", "a.md.bak"].join("\0"), "utf8"));
+  assert.deepEqual(listing.paths, ["a.md"]);
+  assert.equal(listing.problems.length, others.length, listing.problems.join("\n"));
+  others.forEach((name, i) => assert.match(listing.problems[i], new RegExp(`^"${name.replace(/\./g, "[.]")}": a file git lists that GitHub renders as Markdown`)));
+});
+
+test("a Markdown file's bytes are judged only when every reader decodes them one way", () => {
+  // The final pass of pull request 243: spec-guard decodes a UTF-16 file by its byte order mark,
+  // where UTF-8 shows the guard no comment at all.
+  const text = `# D\n\n${DIRECTIVE}\n`;
+  for (const [name, bytes, why] of [
+    ["UTF-16LE with a byte order mark", utf16(text), /starts with a byte order mark/],
+    ["UTF-16BE with a byte order mark", utf16(text, { big: true }), /starts with a byte order mark/],
+    ["UTF-16LE with none", utf16(text, { mark: false }), /holds a NUL byte/],
+    ["UTF-16BE with none", utf16(text, { big: true, mark: false }), /holds a NUL byte/],
+    ["UTF-8 with a byte order mark", Buffer.from(`${String.fromCharCode(0xfeff)}${text}`, "utf8"), /starts with a byte order mark/],
+    ["UTF-8 with a NUL byte", Buffer.from(`${text}\0`, "utf8"), /holds a NUL byte/],
+    ["Latin-1", Buffer.from(`${text}${String.fromCharCode(0xe9)}\n`, "latin1"), /is not UTF-8/],
+  ]) {
+    assert.match(bytesProblem(bytes) ?? "", why, name);
+  }
+  for (const ok of ["", text, `${String.fromCodePoint(0x2014)} ${String.fromCodePoint(0x1d400)} ${text}`]) assert.equal(bytesProblem(Buffer.from(ok, "utf8")), null, ok);
+  // A1: a document outside spec-guard's globs, UTF-16 with a mark, holding a directive that would
+  // fail; A3: the same with no mark; C1: a misspelled opener. Each is refused for its bytes, at its
+  // path, and the same text in UTF-8 is read.
+  const missing = '<!-- @assert-count target="a.rs" symbol="fn test_missing" min="1" -->';
+  const misspelled = '<!-- @asert-count target="a.rs" symbol="fn test_missing" min="1" -->';
+  for (const [name, path, plain, mark, why] of [
+    ["A1", "SECURITY.md", `# S\n\n${missing}\n`, true, /^SECURITY\.md: a Markdown file that starts with a byte order mark/],
+    ["A3", "SECURITY.md", `# S\n\n${missing}\n`, false, /^SECURITY\.md: a Markdown file that holds a NUL byte/],
+    ["C1", "d.md", `# D\n\n${misspelled}\n`, true, /^d\.md: a Markdown file that starts with a byte order mark/],
+  ]) {
+    const found = guard(report([]), [{ path, bytes: utf16(plain, { mark }) }], VERSION);
+    assert.equal(found.length, 1, `${name}: ${found.join("\n")}`);
+    assert.match(found[0], why, name);
+    assert.match(guard(report([]), [{ path, bytes: Buffer.from(plain, "utf8") }], VERSION).join("\n"), /^(SECURITY|d)\.md:3:1: /, `${name} in UTF-8`);
+  }
+  // A file read is judged with the rest: one in UTF-8 beside one refused.
+  assert.deepEqual(guard(report([]), [{ path: "a.md", bytes: Buffer.from("# A\n") }], VERSION), []);
 });
 
 test("spec-guard's report is a closed schema: any other key or value fails", () => {
@@ -433,16 +482,18 @@ function realReport(files, config = CONFIG, copies = [], fixtures = FIXTURES) {
     const bin = path.join(ROOT, "node_modules/@spec-family/spec-guard/bin/spec-guard.js");
     const run = spawnSync(process.execPath, [bin, ...Object.keys(files), "--json"], { cwd: dir, encoding: "utf8" });
     assert.ok(run.stdout.trim().startsWith("{"), `spec-guard wrote no report: ${run.stderr}`);
-    return { report: JSON.parse(run.stdout), documents: Object.entries(files).map(([p, text]) => ({ path: p, text })) };
+    const bytes = Object.entries(files).map(([p, content]) => ({ path: p, bytes: Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8") }));
+    return { report: JSON.parse(run.stdout), files: bytes, documents: bytes.map(({ path: p, bytes: b }) => ({ path: p, text: b.toString("utf8") })) };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-/// The guard's problems with the installed spec-guard's run of `files`.
+/// The guard's problems with the installed spec-guard's run of `files`, each text or bytes, as the
+/// command finds them.
 function realRun(files, config = CONFIG, copies = []) {
-  const { report: r, documents } = realReport(files, config, copies);
-  return problems(r, documents, VERSION);
+  const { report: r, files: bytes } = realReport(files, config, copies);
+  return guard(r, bytes, VERSION);
 }
 
 test("the installed spec-guard's report of directives that ran passes, at the places it gives", () => {
@@ -471,9 +522,21 @@ test("each route the installed spec-guard leaves unrun, or runs otherwise than i
     "flags smuggled by an escape": `# D\n\n<!-- @assert-count target="a.rs" symbol="FN TEST_X|${BS}" max=" regex=true ignore-case" min="1" reason="r" -->\n`,
     "flags smuggled into a reason by an escape": `# D\n\n<!-- @assert-count target="a.rs" symbol="FN TEST_X|${BS}" reason=" regex=true ignore-case" min="1" -->\n`,
     "a hidden comment": '# D\n\n[//]: # (@assert-count target = "a.rs" symbol = "fn test_missing" min = "1")\n',
+    "a misspelled opener in UTF-16 with a byte order mark": utf16('# D\n\n<!-- @asert-count target="a.rs" symbol="fn test_missing" min="1" -->\n'),
+    "a code span in UTF-16BE with a byte order mark": utf16('# D\n\nSee `<!-- @assert-count target="a.rs" symbol="fn test_missing" min="1" -->`.\n', { big: true }),
   };
   for (const [name, text] of Object.entries(routes)) {
     assert.notDeepEqual(realRun({ "d.md": text }), [], name);
+  }
+  // A1 and A3 of the final pass: a document outside spec-guard's globs, which it never reads, in
+  // UTF-16 with a byte order mark and with none, holding a directive that would fail. The command
+  // reads it beside the installed spec-guard's report of the rest, and the guard refuses it.
+  for (const [name, mark] of [["A1", true], ["A3", false]]) {
+    const { report: r, files } = realReport({ "d.md": `# D\n\n${DIRECTIVE}\n` });
+    const outside = { path: "SECURITY.md", bytes: utf16('# S\n\n<!-- @assert-count target="a.rs" symbol="fn test_missing" min="1" -->\n', { mark }) };
+    const found = guard(r, [...files, outside], VERSION);
+    assert.equal(found.length, 1, `${name}: ${found.join("\n")}`);
+    assert.match(found[0], /^SECURITY\.md: a Markdown file that /, name);
   }
 });
 
@@ -589,7 +652,7 @@ test("the guard reads each directive it accepts as the installed spec-guard runs
   const lists = accepted.filter(({ expect }) => expect.targets.length + expect.files.length > 1).length;
   assert.ok(lists >= 60, `only ${lists} random directives name more than one path`);
   const document = `# D\n\n${accepted.map((d) => d.line).join("\n")}\n`;
-  const { report: r, documents } = realReport({ "d.md": document }, CONFIG, [], { "a.rs": "0123\n", "b.rs": "4567\n", "sub/c.rs": "89\n" });
+  const { report: r, files } = realReport({ "d.md": document }, CONFIG, [], { "a.rs": "0123\n", "b.rs": "4567\n", "sub/c.rs": "89\n" });
   // Keys in one order, so that two objects compare by what they hold.
   const canon = (v) => JSON.stringify(v, (_, x) => (x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
   const disagree = [];
@@ -605,7 +668,7 @@ test("the guard reads each directive it accepts as the installed spec-guard runs
   });
   assert.deepEqual(disagree.slice(0, 5), [], `${disagree.length} of ${accepted.length} directives read two ways`);
   // And the guard itself, end to end, finds nothing to refuse in what spec-guard ran.
-  assert.deepEqual(problems(r, documents, VERSION).slice(0, 5), []);
+  assert.deepEqual(guard(r, files, VERSION).slice(0, 5), []);
 });
 
 /// The environment without git's own variables, so that a run in a repository the test makes reads
@@ -622,7 +685,7 @@ test("the command fails on a report it cannot read, and on a report of no run, n
   assert.match(empty.stderr, /the report's tool is undefined, not "spec-guard"/);
 });
 
-test("the command refuses a Markdown file git lists that it cannot read, unless git lists it as deleted, and one whose name is not UTF-8", () => {
+test("the command refuses a Markdown file git lists that it cannot read, unless git lists it as deleted, one whose name or bytes are not UTF-8, and Markdown by another extension", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-whole-cli-"));
   try {
     const git = (...args) => {
@@ -647,6 +710,19 @@ test("the command refuses a Markdown file git lists that it cannot read, unless 
     assert.equal(unread.status, 1, unread.stdout);
     assert.match(unread.stderr, /e\.md: a Markdown file git lists that the guard cannot read/);
     fs.writeFileSync(path.join(dir, "e.md"), "# A document\n");
+    assert.equal(cli().status, 0);
+    // A file in UTF-16, which the command reads as bytes and the checks refuse.
+    fs.writeFileSync(path.join(dir, "u.md"), utf16("# A document\n"));
+    const wide = cli();
+    assert.equal(wide.status, 1, wide.stdout);
+    assert.match(wide.stderr, /u\.md: a Markdown file that starts with a byte order mark/);
+    fs.rmSync(path.join(dir, "u.md"));
+    // Markdown by another extension, untracked and unignored.
+    fs.writeFileSync(path.join(dir, "n.mdown"), "# A document\n");
+    const other = cli();
+    assert.equal(other.status, 1, other.stdout);
+    assert.match(other.stderr, /"n\.mdown": a file git lists that GitHub renders as Markdown/);
+    fs.rmSync(path.join(dir, "n.mdown"));
     assert.equal(cli().status, 0);
     // d/<0xe9>.md in the index, a name in Latin-1 that no reader opens as the file git means.
     const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, env: ENV, input: "# x\n", encoding: "utf8" }).stdout.trim();

@@ -13,7 +13,10 @@
 //   says, so that the guard and spec-guard never read one text two ways; a `@spec-item` of the one
 //   form; or one of the exact texts LISTED holds. Directive text with an attribute anywhere else,
 //   its `@` written plain or as a character reference, whatever renders it or hides it, is refused.
-// - A Markdown file git lists whose name is not UTF-8, or that cannot be read, is refused.
+// - A Markdown file git lists whose name is not UTF-8, that cannot be read, or whose bytes are not
+//   exactly UTF-8, with no byte order mark and no NUL byte, is refused: the guard judges only text
+//   every reader decodes one way. So is a file of any extension GitHub renders as Markdown other
+//   than `.md` and `.markdown`, so that the guard's universe is every Markdown file.
 // - spec-guard's report is a closed schema: every key at every level and its allowed value, so a
 //   release that adds an outcome is read again before it is trusted.
 //
@@ -23,8 +26,9 @@
 // says; and these files, which a pull request that changes them runs in its own checks, held by
 // code-owner review and the policy's pins.
 //
-// The checks are here, as functions of git's list, the report and the documents' text, so that
-// the tests run them on planted input; ../guard-whole.mjs reads them and runs the checks.
+// The checks are here, as functions of git's list, the files' bytes and the report, so that the
+// tests run them on planted input; ../guard-whole.mjs reads those and runs the checks, decoding
+// nothing itself.
 
 import { posix } from "node:path";
 
@@ -46,18 +50,52 @@ function names(buffer) {
     });
 }
 
+/// The names GitHub renders as Markdown other than `.md` and `.markdown`: the extensions and the
+/// file name its language list (github-linguist) gives Markdown, and the extensions of the languages
+/// written in Markdown, Literate CoffeeScript, R Markdown and MDX. Refused wherever git lists one,
+/// so that Markdown here is `.md` or `.markdown` alone and the guard reads every Markdown file.
+const OTHER_MARKDOWN = /(?:\.(?:livemd|mdown|mdwn|mkd|mkdn|mkdown|ronn|scd|workbook|litcoffee|rmd|qmd|mdx)|(?:^|\/)contents\.lr)$/i;
+
 /// The Markdown files of git's list, written `-z`, as `{ paths, problems }`: each path whole,
-/// whatever its characters, and a problem for each name that is not UTF-8, which no reader here
-/// opens as the path git means. One reading gives both, so that no caller takes the paths and
+/// whatever its characters; a problem for each name that is not UTF-8, which no reader here opens
+/// as the path git means; and one for each file GitHub renders as Markdown by another extension,
+/// which the guard does not read. One reading gives both, so that no caller takes the paths and
 /// leaves such a file out of scope unreported.
 export function listed(buffer) {
-  const markdown = names(buffer).filter((n) => inUniverse(n.name));
+  const all = names(buffer);
+  const markdown = all.filter((n) => inUniverse(n.name));
   return {
     paths: markdown.filter((n) => n.whole).map((n) => n.name),
-    problems: markdown
-      .filter((n) => !n.whole)
-      .map((n) => `${JSON.stringify(n.name)}: a Markdown file git lists by a name that is not UTF-8, which the guard cannot open as the file git means: rename it`),
+    problems: [
+      ...markdown
+        .filter((n) => !n.whole)
+        .map((n) => `${JSON.stringify(n.name)}: a Markdown file git lists by a name that is not UTF-8, which the guard cannot open as the file git means: rename it`),
+      ...all
+        .filter((n) => OTHER_MARKDOWN.test(n.name))
+        .map((n) => `${JSON.stringify(n.name)}: a file git lists that GitHub renders as Markdown, by an extension other than .md or .markdown, which the guard does not read: rename it to .md`),
+    ],
   };
+}
+
+/// The byte order marks of UTF-8, of UTF-16 big-endian and of UTF-16 little-endian (which UTF-32
+/// little-endian's begins with).
+const MARKS = [
+  [0xef, 0xbb, 0xbf],
+  [0xfe, 0xff],
+  [0xff, 0xfe],
+].map((mark) => Buffer.from(mark));
+
+/// Why the bytes of a Markdown file are not text that every reader decodes one way, as a clause
+/// after "a Markdown file that", or null. spec-guard and editors decode a file by its byte order
+/// mark, as UTF-16 or with the mark stripped, where UTF-8 alone would read it otherwise; UTF-16
+/// without a mark holds NUL bytes; and a byte UTF-8 does not decode becomes another character. So
+/// the guard judges only bytes that UTF-8 decodes and encodes back as they are, with no mark and no
+/// NUL byte (the final pass of pull request 243).
+export function bytesProblem(bytes) {
+  if (MARKS.some((mark) => bytes.subarray(0, mark.length).equals(mark))) return "starts with a byte order mark";
+  if (bytes.includes(0)) return "holds a NUL byte, as UTF-16 text does";
+  if (!Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes)) return "is not UTF-8";
+  return null;
 }
 
 /// The exact texts of a comment spec-guard does not run that a document may hold, each a mark a
@@ -296,4 +334,19 @@ export function reportProblems(report, version) {
 /// documents' comments against the report.
 export function problems(report, documents, version) {
   return [...reportProblems(report, version), ...commentProblems(report, documents)];
+}
+
+/// Every problem of a run of spec-guard over `files`, each `{ path, bytes }`: each file whose bytes
+/// are not text every reader decodes one way, and the problems of the report against the rest, read
+/// as UTF-8. The command reads the bytes and runs this, so that no file reaches the checks decoded
+/// otherwise.
+export function guard(report, files, version) {
+  const found = [];
+  const documents = [];
+  for (const { path, bytes } of files) {
+    const why = bytesProblem(bytes);
+    if (why === null) documents.push({ path, text: bytes.toString("utf8") });
+    else found.push(`${path}: a Markdown file that ${why}, which spec-guard may decode otherwise than the guard does: save it as UTF-8 with no byte order mark`);
+  }
+  return [...found, ...problems(report, documents, version)];
 }
