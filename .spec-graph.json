@@ -1,5 +1,5 @@
 { "ignoreStatus": true,
-  "patterns": ["spec/*.md", "docs/*.md", "README.md", "ROADMAP.md", "CLAUDE.md", "examples/README.md", "benchmark/README.md", "benchmark/control/*.md"],
+  "patterns": ["spec/*.md", "docs/*.md", ".claude/agents/*.md", "README.md", "ROADMAP.md", "CLAUDE.md", "examples/README.md", "benchmark/README.md", "benchmark/control/*.md"],
   "strict": true,
   "ignoreReferences": ["LICENSE-*", "../LICENSE-*"],
   "claims": { "files": ["spec/*.md"], "labels": { "Implemented": "done", "Specified": "open", "Target": "open", "Hypothesis": "open" } },
