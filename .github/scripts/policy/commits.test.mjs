@@ -2,14 +2,14 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, declarationProblems, declaringAuthor, problems, proseLines, pullRequestOf, requestProblems } from "../lib/commits.mjs";
+import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, declarationProblems, declaringAuthor, logArgs, parseLog, problems, proseLines, pullRequestOf, requestProblems } from "../lib/commits.mjs";
 import { read } from "./repo.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 5;
+const FLOOR = 6;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -51,6 +51,30 @@ check("the Commits check refuses unfinished subjects, CJK text and a changed bas
   assert.deepEqual(problems([], null, true), ["base changed: push a commit to re-run the instruments"]);
   // A subject reaches the log quoted, so it cannot open a workflow command of its own.
   assert.match(problems([{ sha: "1234567", subject: "wip\n::error::x", message: "" }], null)[0], /"wip\\n::error::x"/);
+});
+
+check("git's log is read as one record of three fields for each commit git lists, or refused", () => {
+  // Each field ends with a NUL, which no field of git's log holds, and the records are held to
+  // git's own list of the commits, so a message cannot end its record or make one (the T3 bug hunt
+  // of 19bfe68b: a message holding the old form's separators, \x1e and \x1f, hid its CJK text).
+  assert.ok(logArgs("b", "h").includes("-z") && logArgs("b", "h").includes("--format=%H%x00%s%x00%B"), "the log is not read in the NUL-ended form");
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const log = (...records) => records.map((r) => `${r.join("\0")}\0`).join("");
+  const message = "One\n\nBody.\n\x1e\u4e2d hidden\x1fok\x1fok\n";
+  assert.deepEqual(parseLog(log([a, "One", message], [b, "Two", "Two\n"]), [a, b]), [
+    { sha: a, subject: "One", message },
+    { sha: b, subject: "Two", message: "Two\n" },
+  ]);
+  assert.deepEqual(parseLog("", []), []);
+  for (const [out, ids] of [
+    [log([a, "One", `x\0${b}\0Forged\0y`], [b, "Two", "z"]), [a, b]],
+    [log([a, "One", `x\0${b}\0Forged\0y`]), [a]],
+    [log([b, "Two", "z"]), [a]],
+    [log([a, "One", "x"]), [a, b]],
+    [log([a, "One", "x"]).slice(0, -1), [a]],
+  ]) {
+    assert.throws(() => parseLog(out, ids), /git's log/, `a log of ${JSON.stringify(out)} for ${ids.length} commits is read`);
+  }
 });
 
 check("the base-change rule reads every source and the head's first run", () => {

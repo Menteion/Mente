@@ -36,8 +36,8 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "1099e9ffc69a166d6635c51321cb528d0a4585f00877767befef8c187360ddc8"],
-  [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
+  [".github/scripts/policy/modules.json", "af8d10616996bf921bc868d4a898e80d1663360e0f929737dd5c42300e288861"],
+  [".github/scripts/limits.sh", "1cf8119e5a107d1ae28e3fed6bf09cbb4622e059e3729043a4a135512c375b8c"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
   [".github/scripts/lib/job-object.cs", "aa78b142be7db5de8cf53593b6a5eaf9c62f378a85d4584ec341476345bec908"],
@@ -62,7 +62,7 @@ export const PINNED_FILES = new Map([
   // The policy's collector, its run tests and the fixtures they run instead of a text handed to bash
   // (policy-runtime-judge): run by the Documentation job, pinned like every script it runs.
   [".github/scripts/policy-collect.mjs", "8594d53e73f3b014fff01ee9cc1014fa5575a9b3ee9b102fae33c03754b0f6af"],
-  [".github/scripts/policy-run.test.mjs", "8fc45703e8b0cface6b17b005cb5a177299f35336c4cc8cfd196809a332ef18e"],
+  [".github/scripts/policy-run.test.mjs", "c43e786ef5c7c1b792e674fc82e130c45bf504b3c08bf9c1964c2a86cee12a67"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -81,8 +81,8 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/action-pins.mjs", "f08a9cec14bea0adb5a077a2dc33a52b668868bcd6cc15de2691c57ad8e837dc"],
   [".github/scripts/yaml.test.mjs", "4dc4626a1c6ecb74f5c82f82d3994e6d477d30a7ac63b5e25b2b702665f9eab3"],
   [".github/scripts/lib/yaml.mjs", "4c06080bc480b996513b6410b0290e1bc74c569a5a898968af3e8b27cbd88e30"],
-  [".github/scripts/lib/commits.mjs", "0ac75bf9db3625fae54ddcb75fc1e31b68fb61389bd7747b56d637a9edb276a3"],
-  [".github/scripts/commits.mjs", "33c4156781145f9c0a0e127fb99c304a85e1ed508e1321c4e56a3992ce6d4322"],
+  [".github/scripts/lib/commits.mjs", "2555d7279b1265735cfb6eeb0e166897277ab76484e5e834417b7ee82be6266c"],
+  [".github/scripts/commits.mjs", "ebe57c9cfc86b04f295bdf286ded0ebaa41ec808194a47ac34cd354c84734498"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
   // Every file on the API key's path and on the lock's, which run beside the key or as root: a line

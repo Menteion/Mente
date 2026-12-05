@@ -133,17 +133,20 @@ check("limits.sh refuses an alias, a runner or a compiler from outside the repos
     // Sourced on a runner the script knows no limits for, it stops either at a refusal or at the
     // case of the runner, after every refusal passed.
     const run = (vars, cargoHome = home) => {
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|NEXTEST_|RUSTC|RUSTDOC)/i.test(k)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|NEXTEST_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_|BASH_ENV|BASH_FUNC_|LD_|DYLD_)/i.test(k)));
       const r = spawnSync(bashPath(), ["-eo", "pipefail", ".github/scripts/fixtures/source-limits.sh"], { cwd: ROOT, encoding: "utf8", env: { ...env, ...vars, CARGO_HOME: cargoHome.replace(/\\/g, "/"), RUNNER_OS: "Elsewhere" }, timeout: 30000 });
       return `${r.stdout}${r.stderr}`;
     };
     assert.match(run({}), /defines no limits for Elsewhere/, "limits.sh refuses a clean environment");
     assert.match(run({ NEXTEST_PROFILE: "mutants" }), /defines no limits for Elsewhere/, "the mutation runs' profile is refused");
     assert.match(run({ RUSTFLAGS: "-D warnings" }), /defines no limits for Elsewhere/, "the Rust jobs' flags are refused");
+    // The variables that say where a tool lives or how it prints, and the commit of cargo-mutants
+    // the mutation runs build, pass with any value.
+    assert.match(run({ RUSTUP_HOME: "/x", CARGO_TERM_COLOR: "always", CARGO_MUTANTS_REV: "b00aff0" }), /defines no limits for Elsewhere/, "a variable the jobs set is refused");
     // Under the mutation runs' profile, and only there, every build caps the lints at warnings; a
     // cap already in the environment is refused, which could undo the Rust jobs' `-D warnings`.
     const flags = (vars) => {
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|NEXTEST_|RUSTC|RUSTDOC)/i.test(k)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|NEXTEST_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_|BASH_ENV|BASH_FUNC_|LD_|DYLD_)/i.test(k)));
       const r = spawnSync(bashPath(), ["-eo", "pipefail", ".github/scripts/fixtures/limits-flags.sh"], { cwd: ROOT, encoding: "utf8", env: { ...env, ...vars, CARGO_HOME: home.replace(/\\/g, "/"), RUNNER_OS: "Elsewhere" }, timeout: 30000 });
       return /flags=\[([^\]]*)\]/.exec(r.stdout)?.[1];
     };
@@ -170,6 +173,24 @@ check("limits.sh refuses an alias, a runner or a compiler from outside the repos
       { RUSTC: "x" },
       { NEXTEST_RETRIES: "3" },
       { NEXTEST_PROFILE: "default" },
+      // A value is read whole, whatever lines it spans (the T3 bug hunt of 19bfe68b: the first
+      // line of each passed as the allowed value, and the second named no variable).
+      { RUSTFLAGS: "-D warnings\n-C overflow-checks=off" },
+      { RUSTFLAGS: "-D warnings\n" },
+      { NEXTEST_PROFILE: "mutants\nRUSTFLAGS=-C overflow-checks=off" },
+      // Every variable of a family is refused but the few named, not a list of known ones.
+      { CARGO_INCREMENTAL: "0" },
+      { CARGO_TARGET_DIR: "/tmp/t" },
+      { CARGO_UNSTABLE_BUILD_STD: "true" },
+      { RUSTC_BOOTSTRAP: "1" },
+      { RUSTDOC_X: "x" },
+      { RUSTUP_DIST_SERVER: "http://x" },
+      { NEXTEST_HIDE_PROGRESS_BAR: "1" },
+      // Empty, so that the loader of the test's own bash, which reads it too, loads nothing.
+      { LD_PRELOAD: "" },
+      { LD_LIBRARY_PATH: "/tmp" },
+      { DYLD_INSERT_LIBRARIES: "/tmp/x.dylib" },
+      { "BASH_FUNC_cargo%%": "() { :; }" },
     ]) {
       assert.match(run(vars), /::error::a variable above would change what the tests run/, `limits.sh lets through ${JSON.stringify(vars)}`);
     }
@@ -631,6 +652,17 @@ check("the Commits check fails on every event while a base change is newer than 
     const second = push("c\n");
     api.runs.set(second, [{ created_at: "2026-11-12T13:00:00Z" }]);
     assert.equal((await run(second, "synchronize")).status, 0);
+    // A message is read as one record whatever bytes it holds (the T3 bug hunt of 19bfe68b: the
+    // separators of the old form, \x1e and \x1f, ended a message's record early and hid its CJK
+    // text in a record of its own making, whose id nothing checked).
+    const message = path.join(dir, ".git", "forged-message");
+    fs.writeFileSync(message, "Fine subject\n\nBody line.\n\x1e\u4e2d hidden\x1fok\x1fok\n");
+    sh("commit", "-q", "--allow-empty", "--cleanup=verbatim", "-F", message);
+    const forged = sh("rev-parse", "HEAD");
+    api.runs.set(forged, [{ created_at: "2026-11-12T13:00:00Z" }]);
+    const hidden = await run(forged, "synchronize");
+    assert.equal(hidden.status, 1, "a message that holds the old form's separators hid its CJK text");
+    assert.match(hidden.stdout, /::error::commit [0-9a-f]{7} "Fine subject": CJK text in its message, line 4/);
     // In the merge queue, the pull request's head comes from the API: the group's branch names the
     // base, and the group's commit merges the head into it.
     api.head = second;
