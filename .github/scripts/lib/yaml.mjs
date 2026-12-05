@@ -64,6 +64,11 @@ export function parseYaml(text) {
       // the policy would read another key, and so the reader refuses them.
       if (m[1].startsWith('"') && m[1].includes("\\")) fail("an escape in a quoted key");
       const key = unquote(m[1]);
+      // GitHub types a plain key by the same core schema as a value and then makes it a string, so
+      // `0x10:` is "16" and `007:` is "7" there, and `16:` beside `0x10:` is a duplicate it
+      // refuses (the review of 3e7255b7). A plain key is accepted only where its type is a string,
+      // which GitHub keeps as written.
+      if (!/^["']/.test(m[1]) && typeof typedPlain(key, fail) !== "string") fail(`a key GitHub reads as a ${typedPlain(key, fail) === null ? "null" : typeof typedPlain(key, fail)}, not as the string written`);
       if (Object.hasOwn(out, key)) fail(`the key ${key} twice`);
       const at = i;
       i++;
@@ -148,10 +153,7 @@ export function parseYaml(text) {
       // text (the T3 bug hunt of 19bfe68b refused a tab-indented line of a shell script), and a
       // tab within it is refused.
       const ind = /^ */.exec(line)[0].length;
-      if (ind <= keyIndent) {
-        if (line[ind] === "\t") fail("a tab in the indentation");
-        break;
-      }
+      if (ind <= keyIndent) break;
       if (blockIndent < 0) {
         if (line[ind] === "\t") fail("a tab in the indentation");
         blockIndent = ind;
@@ -248,16 +250,20 @@ export function parseYaml(text) {
 /// A plain scalar's value by the YAML 1.2 core schema GitHub's reader types it with
 /// (YamlObjectReader): null, a boolean, a decimal integer, or a string. The forms the core schema
 /// reads as numbers this reader does not build exactly (hexadecimal and octal integers, which
-/// GitHub reads as 32-bit ones, floats with their infinities and NaN, and an integer past what a
-/// double holds exactly) are refused, not read as strings GitHub would read as numbers (the review
+/// GitHub reads as 32-bit ones, floats with their infinities and NaN, a negative zero, and an
+/// integer of 1e15 or more, which GitHub writes with an exponent) are refused, not read as strings GitHub would read as numbers (the review
 /// of 5c01344f: `1.50` reached the runner as `1.5`).
 export function typedPlain(plain, fail) {
   if (/^(null|Null|NULL|~)$/.test(plain)) return null;
   if (/^(true|True|TRUE)$/.test(plain)) return true;
   if (/^(false|False|FALSE)$/.test(plain)) return false;
   if (/^[-+]?[0-9]+$/.test(plain)) {
+    // GitHub prints a number with 15 significant digits ("G15"), so an integer of 1e15 or more is
+    // "1E+15" there, and `-0` is a negative zero JavaScript prints as "0" (the review of
+    // 3e7255b7): only the integers whose text both readers write alike are built.
     const n = Number(plain);
-    if (!Number.isSafeInteger(n)) fail("an integer past what the reader holds exactly");
+    if (!(Math.abs(n) < 1e15)) fail("an integer of 1e15 or more, which GitHub writes in another form");
+    if (Object.is(n, -0)) fail("a negative zero, which GitHub writes in another form");
     return n;
   }
   if (/^0x[0-9a-fA-F]+$/.test(plain) || /^0o[0-7]+$/.test(plain)) fail("a hexadecimal or octal integer, which the reader does not build");

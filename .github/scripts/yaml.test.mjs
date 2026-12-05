@@ -147,14 +147,25 @@ test("plain scalars take the values GitHub's core schema gives them, or are refu
     ["null", null], ["Null", null], ["NULL", null], ["~", null],
     ["true", true], ["True", true], ["TRUE", true],
     ["false", false], ["False", false], ["FALSE", false],
-    ["0", 0], ["-1", -1], ["+1", 1], ["007", 7], ["9007199254740991", 9007199254740991],
+    ["0", 0], ["+0", 0], ["-1", -1], ["+1", 1], ["007", 7], ["999999999999999", 999999999999999], ["-999999999999999", -999999999999999],
     // YAML 1.1's words and spellings are strings in the core schema, for GitHub too.
     ["on", "on"], ["yes", "yes"], ["No", "No"], ["y", "y"], ["1_000", "1_000"], ["nUll", "nUll"], ["tRue", "tRue"], ["1.2.3", "1.2.3"], ["0x", "0x"], ["v1.5", "v1.5"],
   ]) {
     assert.deepEqual(parseYaml(`a: ${plain}\n`), { a: want }, plain);
   }
-  for (const plain of ["0x1F", "0xFFFFFFFF", "0o17", "1.5", "1.50", "-1.5", "+1.5", ".5", "1.", "1e3", "1E-3", "-2e+5", ".inf", "-.Inf", "+.INF", ".nan", ".NaN", ".NAN", "9007199254740993", "-99999999999999999999"]) {
+  for (const plain of ["0x1F", "0xFFFFFFFF", "0o17", "1.5", "1.50", "-1.5", "+1.5", ".5", "1.", "1e3", "1E-3", "-2e+5", ".inf", "-.Inf", "+.INF", ".nan", ".NaN", ".NAN", "9007199254740993", "-99999999999999999999",
+    // The review of 3e7255b7: GitHub writes these as "1E+15", "1.23456789012346E+15" and "-0".
+    "1000000000000000", "-1000000000000000", "1234567890123456", "9007199254740991", "-0", "-00"]) {
     assert.throws(() => parseYaml(`a: ${plain}\n`), /line 1/, plain);
+  }
+});
+
+test("a plain key is accepted only where GitHub reads it as the string written", () => {
+  // The review of 3e7255b7: GitHub types a key by the core schema, then makes it a string, so
+  // `0x10:` is "16" there and `16:` beside it a duplicate.
+  assert.deepEqual(parseYaml("on: push\nyes: 1\n1_0: 2\nv1: 3\n'7': 4\n\"true\": 5\n"), { on: "push", yes: 1, "1_0": 2, v1: 3, 7: 4, true: 5 });
+  for (const bad of ["16: a\n0x10: b\n", "7: a\n007: b\n", "0x10: a\n", "007: a\n", "1: a\n", "True: a\n", "true: a\n", "null: a\n", "NULL: a\n", "1e3: a\n", "1.5: a\n", "jobs:\n  1: a\n"]) {
+    assert.throws(() => parseYaml(bad), /line \d+/, JSON.stringify(bad));
   }
 });
 
@@ -162,6 +173,8 @@ test("whitespace a block scalar or a blank line holds is read as YAML reads it, 
   // Spaces no wider than the indentation are an empty line.
   assert.deepEqual(parseYaml("a: |\n  x\n  \n\n  y\n"), { a: "x\n\n\ny\n" });
   assert.deepEqual(parseYaml("a: |\n\n  x\n"), { a: "\nx\n" });
+  // A leading empty line exactly as wide as the first line of text is an empty line.
+  assert.deepEqual(parseYaml("a: |\n  \n  x\n"), { a: "\nx\n" });
   assert.deepEqual(parseYaml("a: >-\n  x\n\n  y\nb: 1\n"), { a: "x\ny", b: 1 });
   for (const bad of [
     // The review of 5c01344f, L2: forms the reader does not build, and two GitHub's reader refuses.
