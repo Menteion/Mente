@@ -3,7 +3,8 @@
 // a base the instruments never saw.
 //
 // - No commit subject in <base>..<head> is an unfinished one: "WIP" or "[WIP]", "Draft:" or
-//   "[Draft]", "fixup" in any form, "squash!", "squash:" or "[squash]", "amend!".
+//   "[Draft]", "fixup" in any form, "squash!", "squash:" or "[squash]", "amend!"; and none holds a
+//   control or format character, which could hide one.
 // - No commit message, and not the pull request's title or body, holds CJK text: the repository's
 //   text is English (CLAUDE.md, invariant 3). CJK_RANGES are `is_cjk`'s in
 //   compiler/mente-cli/tests/gates.rs, and a test keeps the two equal.
@@ -56,10 +57,16 @@ export function cjkLines(text) {
   return text.split(/\r\n?|\n/).flatMap((line, n) => ([...line].some(isCjk) ? [n + 1] : []));
 }
 
-const UNFINISHED = /^[\s[(]*(wip\b|draft\s*[:\]]|fixup\b|squash\s*[!:\]]|squash\s*$|amend!)/i;
+/// The unfinished starts: `wip` before anything but a letter (so "Wipe" passes), `fixup` in any
+/// spelling (`fixup`, `fix-up`, `fix_up`, `fix up`) before anything, and the others as marked.
+const UNFINISHED = /^[\s[(]*(wip(?![a-z])|draft\s*[:\]]|fix[-_ ]?up|squash\s*[!:\]]|squash\s*$|amend!)/i;
 
-/// Why a subject may not reach `main`, or null.
+/// Why a subject may not reach `main`, or null. A subject holds no control or format character,
+/// which no subject needs and which could hide an unfinished start from the pattern (the T3 bug
+/// hunt of 19bfe68b: "\u200bWIP: x" passed, and so did "Fixups after review" and "fixup_parse").
 export function badSubject(subject) {
+  const hidden = /[\p{Cc}\p{Cf}]/u.exec(subject);
+  if (hidden) return `holds the control or format character U+${hidden[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
   const m = UNFINISHED.exec(subject);
   return m ? `starts with ${JSON.stringify(m[1])}` : null;
 }
@@ -139,8 +146,10 @@ function unquote(line, most = Infinity) {
 ///   the first line that stands left of its item, more than three columns left of the fence; one
 ///   left unclosed hides the rest, as GitHub renders it;
 /// - a line four columns in or more, a code block's or a list item's, which no label starts;
-/// - an HTML block (HTML_BLOCKS), which starts only at the start of a line: an HTML comment opened
-///   inside a line, inside inline code or not, hides nothing after its line.
+/// - an HTML block (HTML_BLOCKS), which starts only at the start of a line. An HTML comment or a
+///   raw-text element opened inside a line and not closed on it can hide the lines after it, as
+///   CommonMark continues inline HTML across a paragraph; declarationProblems refuses one
+///   (openInlineHtml), so no line it reads as prose is one GitHub hides.
 /// Known limit: a list item's fence fewer than four columns in is read as a fence of the body, so a
 /// line at the left edge inside it, which GitHub shows as prose after the item, is read as code.
 export function proseLines(body) {
@@ -182,6 +191,28 @@ export function proseLines(body) {
   return out;
 }
 
+/// The HTML comments and raw-text elements that hide their text, opened inside a line of prose.
+const INLINE_HTML = [
+  { open: /<!--/, end: /--!?>/ },
+  { open: /<(?:pre|script|style|textarea)(?=[\s>/]|$)/i, end: /<\/(?:pre|script|style|textarea)(?:[\s/][^>]*)?>/i },
+];
+
+/// Whether a line of prose opens an HTML comment or a raw-text element that does not close on the
+/// line, outside inline code: one could hide the lines after it, which a reading by lines cannot
+/// follow, so it is refused (the T3 bug hunt of 19bfe68b: `Summary <!--` hid a `Not a fix:` line
+/// GitHub does not show).
+export function openInlineHtml(line) {
+  let rest = line.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, "");
+  for (;;) {
+    const opened = INLINE_HTML.map((h) => ({ h, m: h.open.exec(rest) })).filter((x) => x.m).sort((a, b) => a.m.index - b.m.index)[0];
+    if (!opened) return false;
+    const after = rest.slice(opened.m.index + opened.m[0].length);
+    const end = opened.h.end.exec(after);
+    if (!end) return true;
+    rest = after.slice(end.index + end[0].length);
+  }
+}
+
 /// The author that declares a pull request, given its author and the authors of its commits, each
 /// { sha, login }: its own, while it is one DECLARED_BY_AUTHOR names and every commit is its own;
 /// otherwise none, with the commits that are another's.
@@ -200,6 +231,7 @@ export function declarationProblems(body, author) {
   const found = [];
   const at = new Map(LABELS.map((l) => [l, []]));
   for (const { n, line } of proseLines(body)) {
+    if (openInlineHtml(line)) found.push(`line ${n} opens an HTML comment or element that does not close on the line: close it there, or start it at the start of a line`);
     const label = LABELS.find((l) => line.startsWith(l));
     if (label) {
       at.get(label).push(n);
