@@ -528,8 +528,8 @@ test("the guard reads each directive it accepts as the installed spec-guard runs
     parts.sort(() => random() - 0.5);
     lines.push(`<!-- @${kind}${parts.join("")} -->`);
   }
-  // As the guard cuts a comment, at its first closer.
-  const accepted = lines.filter((l) => l.indexOf("-->") === l.length - 3 && readDirective(l).problem === undefined);
+  // As the guard cuts a comment, at its first closer: a line whose only closer is its end.
+  const accepted = lines.filter((l) => l.endsWith(" -->") && !l.slice(0, -3).includes("-->") && readDirective(l).problem === undefined);
   assert.ok(accepted.length >= 100, `only ${accepted.length} of the random directives are in the one form`);
   const { report: r } = realReport({ "d.md": `# D\n\n${accepted.join("\n")}\n` });
   const disagree = [];
