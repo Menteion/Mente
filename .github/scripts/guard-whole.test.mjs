@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { commentProblems, inUniverse, listedPaths, problems, reportProblems } from "./guard-whole.mjs";
+import { commentProblems, inUniverse, listedPaths, problems, reportProblems } from "./lib/guard-whole.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).devDependencies["@spec-family/spec-guard"];
@@ -184,7 +184,7 @@ test("directive text with an attribute outside a comment spec-guard ran is refus
 test("every Markdown file git lists is read, in any spelling of its extension", () => {
   for (const f of ["a.md", "b/c.MD", "d.markdown", "e.Markdown", "README.md"]) assert.ok(inUniverse(f), f);
   for (const f of ["a.mdx", "a.md.txt", "a.txt", "md", "a.rs"]) assert.ok(!inUniverse(f), f);
-  assert.deepEqual(listedPaths(Buffer.from("a.md\0b/é.md\0c.rs\0")), ["a.md", "b/é.md"]);
+  assert.deepEqual(listedPaths(Buffer.from("a.md\0b/\u00e9.md\0c.rs\0")), ["a.md", "b/\u00e9.md"]);
   assert.match(commentProblems(report([]), [{ path: "x.MARKDOWN", text: "<!-- @spec-ignore -->\n" }]).join("\n"), /^x\.MARKDOWN:1:1: /);
 });
 
@@ -272,7 +272,7 @@ function realRun(files, config = CONFIG) {
 test("the installed spec-guard's report of directives that ran passes, at the places it gives", () => {
   // The places are counted as the release counts them, past a character outside ASCII and one
   // outside the Basic Multilingual Plane.
-  const text = `# D\n\n${DIRECTIVE}\n— ${DIRECTIVE}\n\u{1D400} ${DIRECTIVE}\n`;
+  const text = `# D\n\n${DIRECTIVE}\n\u2014 ${DIRECTIVE}\n\u{1D400} ${DIRECTIVE}\n`;
   assert.deepEqual(realRun({ "d.md": text }), []);
 });
 
@@ -295,4 +295,14 @@ test("each route the installed spec-guard leaves unrun is refused", () => {
   for (const [name, text] of Object.entries(routes)) {
     assert.notDeepEqual(realRun({ "d.md": text }), [], name);
   }
+});
+
+test("the command fails on a report it cannot read, and on a report of no run, naming why", () => {
+  const cli = (input) => spawnSync(process.execPath, [path.join(ROOT, ".github/scripts/guard-whole.mjs")], { cwd: ROOT, input, encoding: "utf8" });
+  const garbled = cli("spec-guard: no report");
+  assert.equal(garbled.status, 1, garbled.stdout);
+  assert.match(garbled.stderr, /not JSON/);
+  const empty = cli("{}");
+  assert.equal(empty.status, 1, empty.stdout);
+  assert.match(empty.stderr, /the report's tool is undefined, not "spec-guard"/);
 });

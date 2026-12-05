@@ -876,7 +876,7 @@ const BEFORE_POLICY: [&str; 2] = [
 
 /// The npm scripts, exactly: no `pre`, `post` or lifecycle script can run before or around one of
 /// them, and `test:ci` runs the policy's suites with no option that could skip a test.
-const SCRIPTS: [(&str, &str); 14] = [
+const SCRIPTS: [(&str, &str); 15] = [
     (
         "spec-guard",
         r#"spec-guard "spec/*.md" "docs/*.md" README.md ROADMAP.md CLAUDE.md"#,
@@ -901,6 +901,7 @@ const SCRIPTS: [(&str, &str); 14] = [
     ("test:harness", "node --test benchmark/harness/harness.test.ts"),
     ("site", "node site/build.mjs"),
     ("test:site", "node --test site/site.test.mjs"),
+    ("test:guard", "node --test .github/scripts/guard-whole.test.mjs"),
     (
         "test:ci",
         "node .github/scripts/policy-collect.mjs && node --test \".github/scripts/policy/*.test.mjs\" .github/scripts/policy-run.test.mjs .github/scripts/yaml.test.mjs",
