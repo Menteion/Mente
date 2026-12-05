@@ -61,8 +61,8 @@ export const PINNED_FILES = new Map([
   [".github/scripts/overflow-proof.sh", "b27d5bf8296337f43d188e5676cef4dde4586c2344882b6aee6b9e9ea0c66ece"],
   // The policy's collector, its run tests and the fixtures they run instead of a text handed to bash
   // (policy-runtime-judge): run by the Documentation job, pinned like every script it runs.
-  [".github/scripts/policy-collect.mjs", "8594d53e73f3b014fff01ee9cc1014fa5575a9b3ee9b102fae33c03754b0f6af"],
-  [".github/scripts/policy-run.test.mjs", "ad55b223806382b9a489750467a397ee61fcb787406d16d6c93eb11818062e6d"],
+  [".github/scripts/policy-collect.mjs", "05c047314060a7790a122c57ecc618784cd4cb98ec440822bd696592c0eb048a"],
+  [".github/scripts/policy-run.test.mjs", "6438762151c373c6dcfc059331ad591e16a18f5295f2c6f7fdcb30433d8831d3"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -73,8 +73,9 @@ export const PINNED_FILES = new Map([
   // workflow with.
   [".github/scripts/build-time-code.mjs", "874280f8818d786a0c6f0bca3a60ced4ae397c0f13169a1244303d4a436487ec"],
   [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
-  [".github/scripts/mutants-floor.mjs", "f158f3b1622ef34914a62ef3f56eee7dd3b36525dcae72535d3055602f4da227"],
-  [".github/scripts/lib/mutants-floor.mjs", "30160eccc713b8f0ee52048538f1c0326ab39b8d4f541e98f8e1b8bf444e6a53"],
+  [".github/scripts/mutants-floor.mjs", "d5d77a5c925392289dc769e1b3c47a0aba73c090a860480c67e44174afd06b77"],
+  [".github/scripts/lib/mutants-floor.mjs", "663bdd1caf04adf7611cfdbab0b5de0b8e6dd96b608d835813e763105b3007fc"],
+  [".github/scripts/lib/git-isolation.mjs", "bccb2d57edf60ef62ae62b678d33a9527960b6a48a4811c1dcf7b089b05943fb"],
   [".github/scripts/watch.mjs", "55168acde1c9d16a823db62389483640e24e745dfd39ad6e984cf88c3200a7d3"],
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
   [".github/scripts/action-pins.mjs", "83f1208532ba0bc01bc19a0546fd49b93520d464c22a3dc3a41f65cfce4db458"],

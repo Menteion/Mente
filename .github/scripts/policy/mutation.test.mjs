@@ -7,7 +7,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
-import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, exitText, quoteArgv, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros, GIT_ISOLATION, gitEnv } from "../lib/mutants-floor.mjs";
+import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, exitText, quoteArgv, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros } from "../lib/mutants-floor.mjs";
+import { GIT_ISOLATION, gitEnv } from "../lib/git-isolation.mjs";
 import { ROOT, read, strings, tracked, workspace } from "./repo.mjs";
 import { steps, workflows } from "./workflows.mjs";
 
@@ -623,19 +624,37 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
     outcome("unviable, only a constant's evaluation", "Unviable", [build({ Failure: 101 })], diagnostic("E0080", [span(3, 15, 22)])),
     outcome("unviable, only an error with no code", "Unviable", [build({ Failure: 101 })], diagnostic(null, [span(12, 9, 27)], "error", "a mutant")),
     outcome("unviable, a constant's evaluation and an error with no code", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0080", [span(3, 15, 22)])}${diagnostic(null, [span(12, 9, 27)], "error", "a mutant")}`),
+    // Each plant below names the layer that refuses it, and was seen to pass with that layer alone
+    // removed (the first review of 37871d9, M1): "sections", the log read by its phases, so that the
+    // quoted diff is never a tool's output (mutantLog, evidence); "head", the log's head held byte for
+    // byte to the outcome's name and diff file (mutantLog); "whole line", rustc's message only as a
+    // whole line from column 0 or after cargo's status word alone (compilerErrors); "runner at 0",
+    // "failed at 12" and "order", nextest's runner line at column 0, a failed test's status
+    // right-aligned in twelve columns, and the runner before the tests start and a failure after
+    // (nextestLines). Where two layers each refuse a plant alone, both are named.
+    //
     // A tool's line read from the diff cargo-mutants quotes, as a comment or a string beside the
     // mutated line can spell it (the blind trial review of 2026-12-05, findings 2 and 3): nextest's
-    // runner line and a failed test in a string of the source, and rustc's diagnostic in a comment.
+    // runner line and a failed test in a string of the source (sections; runner at 0), and rustc's
+    // diagnostic in a comment (sections; whole line). Each diff line starts with its own prefix, so
+    // neither stands at column 0.
     outcome("caught, nextest's lines only in the quoted diff", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `    Starting 3 tests across 1 binary\n${FAILED}`, `${DIFF} const S: &str = "\n info: using target runner \`/opt/mente-test-sandbox/test-sandbox run\` defined by x\n         FAIL [   0.004s] mente-syntax tests::x\n \";\n`),
     outcome("unviable, rustc's error only in the quoted diff", "Unviable", [build({ Failure: 101 })], aborting, `${DIFF} // ${diagnostic("E0308", [])}`),
+    // A source line `  Compiling{json}` in a comment beside the mutated line: with the diff's prefix
+    // it is cargo's status word right-aligned in twelve columns and rustc's message, the shape a
+    // build's output may hold, so the whole-line rule takes it and only the sections refuse it
+    // (sections; the first review of 37871d9).
+    outcome("unviable, rustc's error after a status word in the quoted diff", "Unviable", [build({ Failure: 101 })], aborting, `${DIFF}   Compiling${diagnostic("E0308", [])}`),
     // A line of cargo's own that quotes text the change chose, such as a manifest key it warns of,
     // holding a diagnostic after that text: a message counts only as the whole line, or after
-    // cargo's status word alone (the Manager's review of the design, 2026-12-06).
+    // cargo's status word alone (the Manager's review of the design, 2026-12-06). Both stand in the
+    // Build section itself (whole line).
     outcome("unviable, rustc's error inside cargo's warning", "Unviable", [build({ Failure: 101 })], `warning: unused manifest key: package.${diagnostic("E0308", [])}${aborting}`),
     outcome("unviable, rustc's error after a word that is no status", "Unviable", [build({ Failure: 101 })], `   compiling${diagnostic("E0308", [])}${aborting}`),
     // nextest's lines held to the shapes it writes them in, at column 0: a runner's line indented,
     // a failed test's status not right-aligned in twelve columns (as a test's own output, indented
-    // by nextest, would stand), and a failed test before nextest started the tests.
+    // by nextest, would stand), and a failed test before nextest started the tests (runner at 0;
+    // failed at 12; order). "the runner's line printed by a test" above is held by order too.
     outcome("caught, the runner's line indented", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `  ${SANDBOXED}    Starting 3 tests across 1 binary\n${FAILED}`),
     outcome("caught, a failed test's line indented past nextest's", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}    Starting 3 tests across 1 binary\n            FAIL [   0.004s] mente-syntax tests::x\n`),
     outcome("caught, a failed test's line before the tests started", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}${FAILED}    Starting 3 tests across 1 binary\n`),
@@ -681,6 +700,12 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   };
   const notTestedPlanted = evidence(JSON.parse(read(`${e2e}/outcomes.json`)), planted).map((p) => p.slice(0, p.indexOf(": unviable")));
   assert.deepEqual(notTestedPlanted.sort(), [...ran.expect.evidence].sort(), "a diagnostic spelled in the quoted diff counts as rustc's");
+  // That plant is refused by two layers, each alone (sections; whole line). This one, the source
+  // line `  Compiling{json}`, which the diff's prefix makes twelve columns, by the sections alone.
+  const STATUS = `   Compiling${diagnostic("E0308", []).trim()}`;
+  const plantedStatus = (p) => planted(p).replace(SPELLED, STATUS);
+  const notTestedStatus = evidence(JSON.parse(read(`${e2e}/outcomes.json`)), plantedStatus).map((p) => p.slice(0, p.indexOf(": unviable")));
+  assert.deepEqual(notTestedStatus.sort(), [...ran.expect.evidence].sort(), "a diagnostic after a status word in the quoted diff counts as rustc's");
   // The commands and ends as cargo-mutants writes them (quote_argv and Exit's Debug).
   assert.equal(quoteArgv(["a b", "c\\d", "it's", '"q"', "t\tn\nr\r", "plain"]), 'a\\ b c\\\\d it\\\'s \\"q\\" t\\tn\\nr\\r plain');
   assert.deepEqual(["Success", { Failure: 100 }, "Timeout", { Signalled: 9 }, "Other", { Failure: "x" }, {}, { Failure: 1, Signalled: 2 }, "Killed"].map(exitText), ["Success", "Failure(100)", "Timeout", "Signalled(9)", "Other", null, null, null, null]);
@@ -694,6 +719,10 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
     ["another command", { ...good, log: good.log.replace("nextest run --workspace", "nextest run --workspace --no-fail-fast") }],
     ["another end", { ...good, log: good.log.replace("result: Failure(100)", "result: Failure(1)") }],
     ["another name", { ...good, log: good.log.replace("*** caught\n", "*** caught2\n") }],
+    // The same two of the same length, which only the head's check refuses (head; the first review
+    // of 37871d9): the sections are cut by length, so these parse as the outcome's own otherwise.
+    ["another name of the same length", { ...good, log: good.log.replace("*** caught\n", "*** caugh7\n") }],
+    ["another diff file of the same length", { ...good, diff: DIFF.replace("-    1", "-    2") }],
     ["a section after its end", { ...good, log: `${good.log}\n*** cargo nextest run\n${FAILED}` }],
     ["no end of its build", { ...good, log: good.log.replace("\n*** result: Success\n", "\n") }],
     ["no diff file", { ...good, diff_path: undefined }],
@@ -737,28 +766,111 @@ check("the Mutants floor judges the tree in its own step, between the baseline a
       assert.equal(mutate[0], tree[0] + 1, `${file}#${id} does not run the mutants in the step right after the judging of the tree`);
       assert.doesNotMatch(floor(list[tree[0]]), /\bcargo\b/, `${file}#${id} runs cargo in the step that judges the tree`);
       assert.deepEqual(evidenceAt, mutate, `${file}#${id} reads the run's evidence outside the step that runs the mutants`);
+      // And the three steps run as written, wherever they stand, a job that is not required
+      // included (the first review of 37871d9, L2): the build without a mutant is the last that
+      // writes target/debug before the tree is judged, by its one line of cargo, and the judging
+      // decides. No step of the three, and not the job or the workflow, carries a condition, a
+      // pardon of failure, a shell, a directory or defaults; only the mutation step has an
+      // environment, of the variables named here alone.
+      const lines = (s) => floor(s).split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+      assert.deepEqual([doc.defaults, job.defaults, job["continue-on-error"]], [undefined, undefined, undefined], `${file}#${id} carries defaults or pardons its failure`);
+      for (const [k, keys] of [[baseline[0], ["name", "run"]], [tree[0], ["name", "run"]], [mutate[0], ["name", "env", "run"]]]) {
+        assert.ok(Object.keys(list[k]).every((key) => keys.includes(key)), `${file}#${id}: the step ${list[k].name} carries ${Object.keys(list[k]).filter((key) => !keys.includes(key)).join(", ")}`);
+      }
+      const ENV = { SHARD: "${{ matrix.shard }}", EXAMINE: "${{ inputs.examine }}" };
+      assert.ok(Object.entries(list[mutate[0]].env ?? {}).every(([name, value]) => ENV[name] === value), `${file}#${id}: the mutation step's environment holds a variable other than ${Object.keys(ENV).join(" and ")} as named`);
+      const BASE_HEAD = ["set -o pipefail", ". .github/scripts/limits.sh", "cargo nextest run --workspace 2>&1 | tee baseline.log"];
+      const BASE_SUMMARY = ["{ echo \"## Slowest tests without a mutant\"; echo '```text'", String.raw`sed 's/\x1b\[[0-9;]*m//g' baseline.log | grep -E '^ +PASS \[' | sort -t'[' -k2 -rn | awk 'NR <= 10'`, "echo '```'; } >> \"$GITHUB_STEP_SUMMARY\""];
+      const BASE_TAIL = ["/usr/bin/bash .github/scripts/test-sandbox.sh ran", "/usr/bin/bash .github/scripts/tools.sh verify"];
+      const base = lines(list[baseline[0]]);
+      assert.ok([[...BASE_HEAD, ...BASE_TAIL], [...BASE_HEAD, ...BASE_SUMMARY, ...BASE_TAIL]].some((form) => JSON.stringify(form) === JSON.stringify(base)), `${file}#${id}: the build without a mutant runs other than its one line of cargo, its summary and its checks: ${JSON.stringify(base)}`);
+      assert.deepEqual(lines(list[tree[0]]), [
+        "node .github/scripts/mutants-floor.mjs tree > tree.txt",
+        "if grep -q . tree.txt; then",
+        "{ echo \"## Reads of the tree's own source, position or environment as it compiles\"; echo '```text'; cat tree.txt; echo '```'; } >> \"$GITHUB_STEP_SUMMARY\"",
+        "echo \"::error::code of the tree reads its own source, where it stands or the environment as it compiles\"",
+        "exit 1",
+        "fi",
+        "/usr/bin/bash .github/scripts/tools.sh verify",
+      ], `${file}#${id}: the judging of the tree runs other than its command and its decision`);
     }
   }
   assert.deepEqual(mutating.sort(), ["mutants-full.yml#full", "mutants.yml#shard"]);
 
   // The git the tree step runs starts no program the repository names and fetches nothing: in a
   // partial clone a missing object fails the floor instead of running remote.<name>.uploadpack from
-  // .git/config (the gate-classes design, its finding 18; the same as policy-collect.mjs).
-  const pairs = GIT_ISOLATION.flatMap((arg, k) => (k % 2 === 1 ? [] : [[arg, GIT_ISOLATION[k + 1]]]));
-  assert.ok(pairs.every(([flag]) => flag === "-c"), "GIT_ISOLATION holds an argument that is no -c key=value");
-  for (const key of ["protocol.allow=never", "core.fsmonitor=false", "core.hooksPath=/dev/null"]) assert.ok(pairs.some(([, value]) => value === key), `GIT_ISOLATION lacks -c ${key}`);
+  // .git/config (the gate-classes design, its finding 18). One definition, lib/git-isolation.mjs,
+  // which the floor's wrapper and the policy's collector both import, so that the two cannot drift
+  // (the first review of 37871d9, B1).
+  assert.deepEqual([...GIT_ISOLATION], ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "core.sshCommand=", "-c", "core.askPass=", "-c", "credential.helper=", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gpg.program=", "-c", "protocol.allow=never"]);
   assert.deepEqual(gitEnv({ GIT_DIR: "x", git_no_lazy_fetch: "0", GIT_NO_LAZY_FETCH: "0", PATH: "p" }), { PATH: "p", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "1" });
-  const wrapper = read(".github/scripts/mutants-floor.mjs");
-  // Any call of child_process's, a regular expression's own .exec aside.
-  const spawns = wrapper.match(/(?<![.\w])(?:execFileSync|execSync|spawnSync|spawn|execFile|exec|fork)\(/g) ?? [];
-  const isolated = wrapper.match(/\bexecFileSync\("git", \[\.\.\.GIT_ISOLATION, [^\]]*\], \{[^}]*\benv: gitEnv\(process\.env\) \}\)/g) ?? [];
-  assert.ok(spawns.length >= 1 && isolated.length === spawns.length, "a process mutants-floor.mjs starts is not git with GIT_ISOLATION and gitEnv(process.env)");
+  for (const file of [".github/scripts/mutants-floor.mjs", ".github/scripts/policy-collect.mjs"]) {
+    const text = read(file);
+    // node:child_process gives it execFileSync alone, by the one import, and nothing else names the
+    // module (B2); git's isolation comes from the one definition, and it defines none of its own.
+    assert.deepEqual(text.match(/child_process/g), ["child_process"], `${file} names child_process other than by its one import`);
+    assert.match(text, /^import \{ execFileSync \} from "node:child_process";$/m, `${file} takes from node:child_process other than execFileSync alone`);
+    assert.match(text, /^import \{ GIT_ISOLATION, gitEnv \} from "\.\/lib\/git-isolation\.mjs";$/m, `${file} does not take git's isolation from lib/git-isolation.mjs`);
+    assert.doesNotMatch(text, /\b(?:require|import)\(|\bprocess\.binding\b|\b(?:GIT_ISOLATION|gitEnv|GIT_ENV)\s*=/, `${file} loads code at run time or defines git's isolation of its own`);
+    // Every use of execFileSync but the import is a call of git with both.
+    const uses = text.match(/\bexecFileSync\b/g).length - 1;
+    const isolated = text.match(/\bexecFileSync\("git", \[\.\.\.GIT_ISOLATION, [^\]]*\], \{[^}]*\benv: gitEnv\(process\.env\) \}\)/g) ?? [];
+    assert.ok(uses >= 1 && isolated.length === uses, `a process ${file} starts is not git with GIT_ISOLATION and gitEnv(process.env)`);
+  }
 });
 
 check("the Mutants floor refuses code that reads its own source as it compiles, by its token, file and line", () => {
   // This repository holds none.
   const own = [...tracked()].map((f) => ({ path: f, mode: fs.lstatSync(path.join(ROOT, f)).isSymbolicLink() ? "120000" : "100644" }));
   assert.deepEqual(sourceReads(own, read, allowedMacros(read(ALLOWED_MACROS))), []);
+  // Every key of every TOML file the tree tracks is bare: cargo echoes a manifest's key it does not
+  // use raw, line feeds and all, and nextest its configuration's, so a quoted key can put a line of
+  // any shape into the output the floor reads (the first review of 37871d9, L1: with cargo 1.97.1,
+  // the key below printed rustc's diagnostic as JSON alone at column 0).
+  const ECHOED = '[package]\nname = "x"\n"\\n{\\"reason\\":\\"compiler-message\\",\\"message\\":{\\"level\\":\\"error\\",\\"code\\":{\\"code\\":\\"E0308\\"}}}\\n" = 1\n';
+  assert.deepEqual(sourceReads([{ path: "compiler/x/Cargo.toml", mode: "100644" }], () => ECHOED), ["compiler/x/Cargo.toml: line 3: a quoted key at a line's start, which a tool can echo raw"]);
+  for (const [toml, why] of [
+    ["[package]\n'name' = \"x\"\n", "line 2: a quoted key at a line's start"],
+    ["[package]\nmetadata.\"k\" = 1\n", "line 2: a quoted key at a line's start"],
+    ["[package.\"x\"]\n", "line 1: a quoted key in a table's header"],
+    ["[target.'cfg(unix)'.dependencies]\n", "line 1: a quoted key in a table's header"],
+    ["[[\"bin\"]]\nname = \"x\"\n", "line 1: a quoted key in a table's header"],
+    ["[dependencies]\nfoo = { \"path\" = \"x\" }\n", "line 2: a quoted key in an inline table"],
+    ["[workspace]\nmembers = [\n  { k = 1, 'j' = 2 },\n]\n", "line 3: a quoted key in an inline table"],
+    ["a+b = 1\n", 'line 1: the key "a+b" at a line\'s start, which is not bare'],
+    ["name = \"\"\"x\n", "a TOML file the floor does not read: line 1: a multi-line string with no end"],
+    ["name = \"x\n", "a TOML file the floor does not read: line 1: a string with no end on its line"],
+    ["name = x y\n", "a TOML file the floor does not read: line 1: more on a line after its key and value"],
+    ["= 1\n", "a TOML file the floor does not read: line 1: no key where one stands"],
+    ["a = {\n b = 1 }\n", "a TOML file the floor does not read: line 2: no key where one stands"],
+    ["a = 1\rb = 2\n", 'a TOML file the floor does not read: line 1: a character the floor does not read, "\\r"'],
+  ]) {
+    const found = sourceReads([{ path: "x/CONFIG.TOML", mode: "100644" }], () => toml);
+    assert.equal(found.length, 1, `${JSON.stringify(toml)}: ${JSON.stringify(found)}`);
+    assert.ok(found[0].startsWith(`x/CONFIG.TOML: ${why}`), `${JSON.stringify(toml)}: ${found[0]}`);
+  }
+  // Text that only looks like a quoted key, in a comment or a value, and the forms of TOML's values.
+  const FINE = [
+    "# \"k\" = 1",
+    "[package] # [\"x\"]",
+    "name = \"a \\\" \\\\\" # \"k\" = 1",
+    "lit = 'C:\\x'",
+    "doc = \"\"\"",
+    "\"k\" = 1",
+    "[x.\"y\"]\"\"\"",
+    "raw = '''",
+    "\"k\" = 1''''",
+    "list = [",
+    "  \"a\", # \"k\" = 1",
+    "  { k = 1, j-2_x = [1.5, -3, +inf, 0x1F, true] },",
+    "]",
+    "when = 1979-05-27 07:32:00.999Z",
+    "day = 1979-05-27",
+    "[[bin]]",
+    "[target.x86_64-unknown-linux-gnu.dependencies]",
+    "",
+  ].join("\r\n");
+  assert.deepEqual(sourceReads([{ path: "Cargo.toml", mode: "100644" }], () => FINE), []);
   // A file under test, beside the files git tracks around it.
   const FILE = "compiler/x/src/lib.rs";
   const trackedAround = [

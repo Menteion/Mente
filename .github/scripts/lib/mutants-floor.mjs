@@ -332,7 +332,10 @@ const TESTS_START = /^ {4}Starting \d+ tests? across \d+ binar(?:y|ies)\b/;
 /// What a Test section shows of nextest's own lines, each read whole by its shape: the index of the
 /// line naming the sandbox as the runner, of the first line that starts the tests, and of the first
 /// line of a failed test after it, each -1 where there is none. Before the line that starts the
-/// tests only cargo and nextest write, so the runner's line counts only there. A test's own output,
+/// tests only cargo and nextest write, so the runner's line counts only there. Both echo a key of
+/// their configuration raw, a manifest's or nextest's, line feeds and all, so that text the change
+/// chose could stand there as a line of nextest's; `treeReads` refuses any TOML key that is not bare,
+/// which holds no line feed (the first review of 37871d9, L1). A test's own output,
 /// which nextest prints after it indented by four columns, can still spell a failed test's line;
 /// nextest's exit for a failed run, which the floor requires beside it, needs a test that failed.
 export function nextestLines(section) {
@@ -346,6 +349,9 @@ export function nextestLines(section) {
 /// A command as cargo-mutants writes it into a log before the command's output: its arguments joined
 /// by a space, each tab, line feed and carriage return written as its escape, and each space,
 /// backslash and quote after a backslash (`quote_argv`, src/process.rs of the pinned revision).
+/// An empty argument leaves its separating space here, where cargo-mutants writes nothing for it,
+/// so a command with one fails closed: its log does not parse and its mutant counts for nothing
+/// (the first review of 37871d9, B3). No command the Mutants jobs run has one.
 export function quoteArgv(argv) {
   return argv
     .map((a) =>
@@ -376,8 +382,11 @@ export function exitText(status) {
 /// skipped by its length, read from its own file, and no text inside it is read as a tool's, as a
 /// comment or a string beside a mutated line could be written to look like one (the blind trial
 /// review of 2026-12-05). A middle phase's output ends at the first end of its own followed by the
-/// next phase's command; the last phase's runs to the log's end, which must be its own end. `read`
-/// reads a file of the run by the path the outcome names.
+/// next phase's command; the last phase's runs to the log's end, which must be its own end. A tool
+/// that echoed those marks into a phase's output could end it early; cargo and nextest echo only
+/// keys of their configuration that way, and `treeReads` holds every such key bare, with no line
+/// feed (the first review of 37871d9, L1). `read` reads a file of the run by the path the outcome
+/// names.
 export function mutantLog(o, read) {
   const name = o.scenario?.Mutant?.name;
   let log;
@@ -423,8 +432,11 @@ export function mutantLog(o, read) {
 /// rendering for people, with its code or null. rustc's summary, "aborting due to ...", has none, so
 /// it makes no mutant count.
 /// A message counts only where cargo writes one: as the whole line from column 0, one JSON object
-/// that parses whole, so that a line of cargo's own that quotes text the change chose, such as
-/// `warning: unused manifest key: <key>`, cannot hold one. cargo-mutants writes a build's stdout and
+/// that parses whole, so that text the change chose after cargo's own on a line, such as the key in
+/// `warning: unused manifest key: <key>`, cannot hold one. cargo echoes that key raw, line feeds
+/// and all, so a quoted key could still start a line of its own with one: `treeReads` refuses every
+/// TOML key that is not bare, which holds no line feed, no brace and no quote (the first review of
+/// 37871d9, L1, with cargo 1.97.1). cargo-mutants writes a build's stdout and
 /// stderr into one log, and cargo writes its status word to stderr apart from the rest of its line,
 /// so a message may follow that word alone, right-aligned in twelve columns (the review of 47f423d:
 /// `   Compiling{"reason":"compiler-message",...}`); nothing else may stand before it. A message that
@@ -640,6 +652,175 @@ export function allowedMacros(text) {
   return entries;
 }
 
+/// A bare key of TOML: ASCII letters, digits, `_` and `-`.
+export const BARE_KEY = /^[A-Za-z0-9_-]+$/;
+
+/// The tokens of a TOML file, each `{ t, v, line }`: `nl`, a line's end; `str`, a string of any of
+/// the four forms; `bare`, a run of the characters of a bare key, a number, a date or a word; `p`,
+/// one of `[]{}=,.`. Comments are dropped. Anything else throws: a file this does not read is
+/// refused, not guessed at.
+function tomlTokens(text) {
+  const out = [];
+  let line = 1;
+  let i = 0;
+  const fail = (why) => {
+    throw new Error(`line ${line}: ${why}`);
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === " " || c === "\t") i++;
+    else if (c === "\n" || (c === "\r" && text[i + 1] === "\n")) {
+      out.push({ t: "nl", line });
+      i += c === "\r" ? 2 : 1;
+      line++;
+    } else if (c === "#") {
+      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
+    } else if (text.startsWith('"""', i) || text.startsWith("'''", i)) {
+      const q = text.slice(i, i + 3);
+      const at = line;
+      i += 3;
+      for (;;) {
+        if (i >= text.length) {
+          line = at;
+          fail("a multi-line string with no end");
+        }
+        if (q === '"""' && text[i] === "\\") {
+          if (text[i + 1] === "\n") line++;
+          i += 2;
+        } else if (text.startsWith(q, i)) {
+          i += 3;
+          // Up to two more quotes belong to the string.
+          for (let k = 0; k < 2 && text[i] === q[0]; k++) i++;
+          break;
+        } else {
+          if (text[i] === "\n") line++;
+          i++;
+        }
+      }
+      out.push({ t: "str", line: at });
+    } else if (c === '"' || c === "'") {
+      i++;
+      for (;;) {
+        if (i >= text.length || text[i] === "\n" || text[i] === "\r") fail("a string with no end on its line");
+        if (c === '"' && text[i] === "\\") i += 2;
+        else if (text[i] === c) {
+          i++;
+          break;
+        } else i++;
+      }
+      out.push({ t: "str", line });
+    } else if ("[]{}=,.".includes(c)) {
+      out.push({ t: "p", v: c, line });
+      i++;
+    } else {
+      const m = /[A-Za-z0-9_\-+:]+/y;
+      m.lastIndex = i;
+      const r = m.exec(text);
+      if (!r) fail(`a character the floor does not read, ${JSON.stringify(c)}`);
+      out.push({ t: "bare", v: r[0], line });
+      i = m.lastIndex;
+    }
+  }
+  return out;
+}
+
+/// Each key of a TOML file that is not bare, one message a key, or the one reason the file is not
+/// read: a quoted key, of either quote, at a line's start, in a table's header, after a dot, or in
+/// an inline table, and a key with a character a bare key does not hold. cargo echoes a manifest's
+/// key raw in its warning for a key it does not use, the key's own line feeds included, and so does
+/// nextest for its configuration, so a quoted key can put a line of any shape the change chooses
+/// into a build's or a test's output, a diagnostic as JSON from column 0 or a mark of
+/// cargo-mutants' own among them (the first review of 37871d9, L1, with cargo 1.97.1). A bare key
+/// holds no line feed, no space, no brace and no quote, so no echo of one can. Values are not read.
+export function tomlKeyProblems(text) {
+  let toks;
+  try {
+    toks = tomlTokens(String(text));
+  } catch (e) {
+    return [`a TOML file the floor does not read: ${e.message}`];
+  }
+  const found = [];
+  let i = 0;
+  const isP = (v) => toks[i]?.t === "p" && toks[i].v === v;
+  const skipNl = () => {
+    while (toks[i]?.t === "nl") i++;
+  };
+  const fail = (why) => {
+    throw new Error(`line ${toks[Math.min(i, toks.length - 1)]?.line ?? 1}: ${why}`);
+  };
+  const expect = (v) => {
+    if (!isP(v)) fail(`no ${v} where TOML has one`);
+    i++;
+  };
+  const keyPath = (where) => {
+    for (;;) {
+      const k = toks[i++];
+      if (k?.t === "str") found.push(`line ${k.line}: a quoted key ${where}, which a tool can echo raw`);
+      else if (k?.t === "bare" && !BARE_KEY.test(k.v)) found.push(`line ${k.line}: the key ${JSON.stringify(k.v)} ${where}, which is not bare`);
+      else if (k?.t !== "bare") fail("no key where one stands");
+      if (!isP(".")) return;
+      i++;
+    }
+  };
+  const value = () => {
+    const v = toks[i++];
+    if (v?.t === "str") return;
+    if (v?.t === "bare") {
+      while (isP(".") && toks[i + 1]?.t === "bare") i += 2;
+      // A date and a time apart, by one space.
+      if (/^\d{4}-\d{2}-\d{2}$/.test(v.v) && toks[i]?.t === "bare" && /^\d{2}:/.test(toks[i].v)) {
+        i++;
+        while (isP(".") && toks[i + 1]?.t === "bare") i += 2;
+      }
+      return;
+    }
+    if (v?.t === "p" && v.v === "[") {
+      for (;;) {
+        skipNl();
+        if (isP("]")) return void i++;
+        value();
+        skipNl();
+        if (isP(",")) i++;
+        else return expect("]");
+      }
+    }
+    if (v?.t === "p" && v.v === "{") {
+      if (isP("}")) return void i++;
+      for (;;) {
+        keyPath("in an inline table");
+        expect("=");
+        value();
+        if (isP(",")) i++;
+        else return expect("}");
+      }
+    }
+    i--;
+    fail("no value where one stands");
+  };
+  try {
+    for (;;) {
+      skipNl();
+      if (i >= toks.length) break;
+      if (isP("[")) {
+        i++;
+        const many = isP("[");
+        if (many) i++;
+        keyPath("in a table's header");
+        expect("]");
+        if (many) expect("]");
+      } else {
+        keyPath("at a line's start");
+        expect("=");
+        value();
+      }
+      if (i < toks.length && toks[i].t !== "nl") fail("more on a line after its key and value");
+    }
+  } catch (e) {
+    return [`a TOML file the floor does not read: ${e.message}`];
+  }
+  return found;
+}
+
 /// What code of the tree judged reads of its own source as it compiles, by its tokens: `found`, one
 /// message a finding, each naming the file, the line and the token; and `data`, the files an
 /// accepted `include_str!` or `include_bytes!` names, each a path in the tree. `tracked` is the files
@@ -663,6 +844,9 @@ export function allowedMacros(text) {
 ///   a string literal after it, its message); and either name followed by `as` in a `use` item.
 /// - A `#[path]` attribute, alone or under `cfg_attr`, which makes a file of any name a module.
 /// - A symbolic link anywhere in the tree, which could give a Rust source another name.
+/// - A key that is not bare in any TOML file the tree tracks, a manifest, cargo's or nextest's
+///   configuration among them, and a TOML file this does not read (`tomlKeyProblems`): a tool
+///   echoes such a key raw into the output the floor reads.
 /// - A shebang line, `#!` with anything but Rust's spaces before a `[`, which rustc strips unread
 ///   (the first review of 8297b48: `#!/x /*` hid what followed from this lexer; the Fable pass over
 ///   5d26a39: U+00A0 before the `[`), and a frontmatter, which rustc 1.97.1 refuses and a later
@@ -688,6 +872,17 @@ export function treeReads(tracked, read, allowed = []) {
   for (const { path: file, mode } of tracked) {
     if (mode === "120000") {
       found.push(`${file}: a symbolic link, which could give a Rust source a name the floor's reading of its sources does not take for one`);
+      continue;
+    }
+    if (/\.toml$/i.test(file)) {
+      let toml;
+      try {
+        toml = read(file);
+      } catch (e) {
+        found.push(`${file}: a TOML file the floor cannot read: ${e.message}`);
+        continue;
+      }
+      for (const p of tomlKeyProblems(toml)) found.push(`${file}: ${p}`);
       continue;
     }
     if (!/\.rs$/i.test(file)) continue;
@@ -874,23 +1069,6 @@ export function depInfoReads(files, { root, tracked, data, members }) {
   for (const m of members) if (!judged.has(m)) found.push(`${m}: no dep-info file the floor read names a source of this member of the workspace, so the build it read is not the tree's`);
   return found;
 }
-
-/// git, as .github/scripts/mutants-floor.mjs runs it for `tree`, with every key by which it could
-/// start a program set on its own command line, which wins over the repository's configuration:
-/// `git ls-files` runs core.fsmonitor from .git/config (the review of 100e1e5); and with no fetch of
-/// any kind, so that in a partial clone a missing object fails the floor rather than being fetched
-/// by `remote.<name>.uploadpack` from .git/config (the gate-classes design, its finding 18). The
-/// same isolation as .github/scripts/policy-collect.mjs, kept in step with it.
-export const GIT_ISOLATION = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "core.sshCommand=", "-c", "core.askPass=", "-c", "credential.helper=", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gpg.program=", "-c", "protocol.allow=never"];
-/// git's environment for the same: `env` without any variable git reads (GIT_*), no configuration of
-/// the system or the user, and no lazy fetch of a missing object, set here since every GIT_* of
-/// `env` is dropped.
-export const gitEnv = (env) => ({
-  ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.toUpperCase().startsWith("GIT_"))),
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_NO_LAZY_FETCH: "1",
-});
 
 /// Where the build of the tree judged leaves its dep-info, from the working directory: cargo's target
 /// directory for the dev profile, as every Mutants job builds, with no CARGO_TARGET_DIR. Read here,

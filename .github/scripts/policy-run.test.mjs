@@ -721,8 +721,9 @@ check("the collector reads the repository it is in, and runs no program git's co
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mente-collect-"));
   try {
     const repo = path.join(dir, "repo");
-    fs.mkdirSync(path.join(repo, ".github", "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(repo, ".github", "scripts", "lib"), { recursive: true });
     fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(repo, ".github", "scripts", "policy-collect.mjs"));
+    fs.copyFileSync(path.join(HERE, "lib", "git-isolation.mjs"), path.join(repo, ".github", "scripts", "lib", "git-isolation.mjs"));
     fs.writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n");
     const sh = testGit(repo);
     sh("init", "-q", "-b", "main");
@@ -764,7 +765,7 @@ check("the collector reads the repository it is in, and runs no program git's co
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(marker), "the collector's git runs the fsmonitor of the repository's configuration");
     const facts = JSON.parse(fs.readFileSync(path.join(repo, "target", "policy-facts.json"), "utf8"));
-    assert.deepEqual(facts, { head, tracked: [".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n" });
+    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/git-isolation.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n" });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1364,7 +1365,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), text);
     };
-    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
+    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
     put(".github/scripts/tools.sh", "exit 0\n");
     put(".github/scripts/test-sandbox.sh", 'echo "test-sandbox.sh $*" >> "$RUNNER_TEMP/sandbox.log"\n');
     put(".github/scripts/limits.sh", ": limits\n");
