@@ -1,7 +1,6 @@
 ---
 title: Algebraic Data Types, Flow-Sensitive Union Narrowing, and Null Safety
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

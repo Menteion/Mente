@@ -1,7 +1,6 @@
 ---
 title: The Grammar of Mente's Surface Syntax
 version: 0.2.0
-status: active
 date: 2026-11-11
 ---
 

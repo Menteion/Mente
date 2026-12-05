@@ -1,7 +1,6 @@
 ---
 title: Angle-Bracket Generics and Static-Default Trait Polymorphism
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

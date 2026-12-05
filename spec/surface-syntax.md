@@ -1,7 +1,6 @@
 ---
 title: Surface Syntax, Symmetric Bindings, and Expression Control Flow
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

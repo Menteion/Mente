@@ -1,7 +1,6 @@
 ---
 title: Lifetime-Free Provenance, Lexical Arenas, and Generational Pools
 version: 0.1.0
-status: active
 date: 2026-11-13
 ---
 

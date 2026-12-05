@@ -4,7 +4,7 @@
     "every file": ".",
     "rust inputs": "\\.rs$|(^|/)Cargo\\.(toml|lock)$|^clippy\\.toml$|^rust-toolchain(\\.toml)?$|^\\.config/|^\\.cargo/",
     "programs": "^compiler/|^conformance/|^examples/|^docs/language-card\\.md$|^docs/platform-layer\\.md$",
-    "documents": "\\.md$|^spec/|^docs/",
+    "documents": "\\.[mM][dD]$|\\.[mM][aA][rR][kK][dD][oO][wW][nN]$|^spec/|^docs/|^\\.spec-guard\\.json$|^\\.spec-graph\\.json$|^\\.github/scripts/(guard|graph)-whole(\\.test)?\\.mjs$|^package(-lock)?\\.json$",
     "site": "^site/|^README\\.md$|^spec/|^docs/",
     "benchmark": "^benchmark/",
     "harness": "^benchmark/harness/",
@@ -50,6 +50,12 @@
     },
     { "name": "spec directives", "when": "documents", "run": ["cargo", "run", "--quiet", "--bin", "mn", "--", "spec"] },
     { "name": "documentation tools", "when": "documents", "run": ["npm", "run", "verify:docs"] },
+    {
+      "name": "the comment guard",
+      "when": "documents",
+      "run": ["node", "--test", ".github/scripts/guard-whole.test.mjs"],
+      "why": "The guard verify:docs runs, that every comment of a Markdown file is a directive spec-guard ran, in its kind's one form, or a text allowed, and that spec-guard's report is whole, tested against planted documents and reports and the installed spec-guard (spec-guard-status-cannot-disable: a document's status line turned off its directives, and the check passed). The pattern takes Markdown in any spelling of its extension, both tools' configurations, the guards themselves and the files that pin spec-guard's release. CI runs it in the Documentation job."
+    },
     {
       "name": "records",
       "when": "documents",

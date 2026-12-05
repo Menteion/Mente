@@ -1,7 +1,6 @@
 ---
 title: Mente Milestone Reviews
 version: 0.1.0
-status: active
 date: 2026-11-11
 ---
 

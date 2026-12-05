@@ -85,6 +85,10 @@ export const PINNED_FILES = new Map([
   [".github/scripts/commits.mjs", "33c4156781145f9c0a0e127fb99c304a85e1ed508e1321c4e56a3992ce6d4322"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
+  // The guard over spec-guard's report and every comment of a Markdown file, which verify:docs
+  // runs, and its tests, which the Documentation job runs (spec-guard-status-cannot-disable).
+  [".github/scripts/guard-whole.mjs", "c921fc6d13dd577c37791c20cea4c9929ca1720b45bacdff826d11879aae2af3"],
+  [".github/scripts/guard-whole.test.mjs", "05835dc17c245dadd3e141412be3d8709b410fb3dd7f24d307c68d5656ea4f44"],
   // Every file on the API key's path and on the lock's, which run beside the key or as root: a line
   // added anywhere in one, before the key's line or after it, is a change to a gate review sees
   // (the re-check of 4ab15da: `set -x`, or the key written to a file, passed every rule of
@@ -122,7 +126,7 @@ export const PINNED_JOBS = new Map([
   ["mutants-full.yml#full", "d077e9115ded81b8c9a528e287804d51a035f2949d81009ed177a78b2f2226f5"],
   ["ci.yml#execution-paths", "ffb9b1d7eb4ab57c72f6cb75d3ab6c181f52c749b3a9e6e078ab1475405099cb"],
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
-  ["ci.yml#docs", "9795712883409606684a0f16d9234792a40a76376018d594dc5596673dcae5ed"],
+  ["ci.yml#docs", "ac04ec6137ca8d4ab20d5a411835ac38c6a6e09f147ad5c247f263a2485bcd43"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
   ["benchmark.yml#bench", "5fe155416addc5eae5e51174842ae3bdf8e69ffdd1879ba691c482b60a03c971"],
   ["prelim.yml#prelim", "ac6eadf49ad0da4d645891fc15d16450c3dbd0905926e5c9c92b548ed7557bc7"],
