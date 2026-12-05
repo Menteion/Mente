@@ -332,33 +332,14 @@ These are why the design scored 4 rather than 5. Each problem with a key is an e
 - **Who reviews.**
   - A fresh reviewer hunts: a full review by someone who did not write the change.
   - The same reviewer verifies the fixes within about an hour. After a longer gap, or a restart of its session, a fresh verifier does it, given the earlier report's file and the change since.
-  - On a pull request at a soundness or security boundary, the model the project keeps for soundness makes one final hunting pass, and a verifying reviewer checks the fixes of its findings. The soundness model checks again only a finding of medium severity or higher about soundness. Which model takes each role is the manager's choice, named in the review's brief.
+  - On a pull request at a soundness or security boundary, the model the project keeps for soundness makes one final hunting pass, and a verifying reviewer checks the fixes of its findings. The soundness model checks again only a finding of medium severity or higher about soundness. Which model takes each role is pinned by the reviewers' definitions below.
   - A pull request of documents alone is reviewed by the manager, with CI's spec-graph and spec-brief lint as its checks. Any change to code keeps an independent reviewer.
   - Mechanical facts, a clean rebase, an identical diff, lines only deleted, a link added, are the manager's own git commands, not a reviewer's work.
 - **When.** The first hunting review starts only after CI's "Mutants plan" check passes. Verification rounds need not wait.
 - **Sessions.** One child session serves one bounded queue, and is archived when the queue empties.
-- **The workspace.** The brief names the pull request, its head, the reviewer's scratch directory and what to look at. A reviewer:
-  - reads the head with `git show <sha>:<path>` and the change with `git diff origin/main...<sha>`;
-  - writes only in its scratch directory, with a detached worktree there, removed when done;
-  - deletes no path it did not create;
-  - never changes the main checkout's working tree, index, branches or `.git`.
-- **Running things.** A reviewer:
-  - builds and runs Rust only through the capped tools of `CLAUDE.md`, at four jobs, which the hook of `.claude/settings.json` holds for the common raw forms and the tools' job objects hold for their limits;
-  - runs nothing pathological on the laptop, such as large counts of generated programs, native runs of the whole corpus or inputs of megabytes, since heavy runs belong on GitHub's runners and a reviewer does not dispatch them;
-  - restores every planted file and says so in the report;
-  - uses no Python, never touches the held-out set, never handles a token, and never pushes, comments or approves on GitHub.
-- **Reading.** Never read a large file or log whole, such as the register, `spec/core-calculus.md` or a CI log. Find the part first, with `grep -n`, `git diff --stat`, `git show <sha> -- <path>` or a line range, and read only that.
-- **Method.**
-  - Root cause first: each finding names its root cause, and whether a fix can remove it by structure (one definition, types, exhaustiveness, generated text) or only guard it.
-  - Plant to prove: where a test is claimed to hold something, plant the fault and see the test fail. A finding with a reproduction outweighs one from reading, and the report says which is which.
-  - Name the class of each problem, not only its instance.
-  - Claim no check that was not run.
-- **Verification rounds** only verify: the findings the brief lists, and whether their fixes broke anything; they do not hunt the rest of the pull request again. A class of finding seen a second time in one pull request is closed by structure or by a guard at that second sighting. A new problem noticed anyway is marked either as in the pull request, for a finding of medium severity or higher, a regression a fix caused, or one of the pull request's own class, or as a brief, for any other low, which the manager queues.
-- **The report.** The full report goes to the file the brief names, in English:
-  - every finding with its severity (high, medium, low), its file and line, a concrete failure or reproduction, its root cause and whether it can be removed at the root;
-  - what was checked and found sound;
-  - what was run and what was not.
-  The reviewer's final message is a short summary: the verdict, each finding's one-line label with its severity, and the report's path.
+- **Gates and soundness instruments** (Norman, 2026-12-02; [`review-round-limit`](design-review.md#review-round-limit)). A gate, a sandbox, a policy or a soundness instrument starts from a design of one page that states its input space and why it closes that space by construction, by default-deny with a pinned allowlist, exhaustiveness or types, and the page is reviewed before any code. A design that enumerates bad forms carries a written reason why default-deny cannot serve, and at the round-limit checkpoint a new denylist does not count as revisiting the design.
+- **The reviewers** are the project's subagents in `.claude/agents/`, code-owned: `reviewer`, pinned to Opus, for every review of code, and `reviewer-final`, pinned to Fable, for the final pass on a soundness or security pull request. Each has an explicit list of tools and the standing rules as its own system prompt: [`.claude/agents/reviewer.md`](../.claude/agents/reviewer.md) holds a reviewer's rules, the workspace, running things, reading, the method, verification rounds and the report, and [`.claude/agents/reviewer-final.md`](../.claude/agents/reviewer-final.md) holds the same text with one marked section of its own. `test_every_agent_is_one_the_allowlist_pins` in `compiler/mente-cli/tests/records.rs` holds by default-deny that each file has only the known fields, its pinned model and its pinned tools, and that the two prompts are one text but for the final pass. The model holds by those files only while the spawning call passes no `model`, which Claude Code ranks above an agent's definition: the manager passes none for these agents, held by review only. That a reviewer writes only in its scratch directory and the report's file is held by review only too, since a subagent's tools cannot be limited to a directory.
+- **Reading.** No session, a reviewer or any other, reads a large file or log whole: it finds the part first, with `grep -n`, `git diff --stat` or a line range, and reads only that.
 
 **Reporting**
 

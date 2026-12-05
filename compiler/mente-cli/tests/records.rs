@@ -993,3 +993,152 @@ fn test_the_spec_layout_refuses_each_way_a_spec_breaks_it() {
     let arrows = planted("arrows", &[("README.md", "# A \u{2192} B, x \u{2264} y\n")]);
     assert_eq!(spec_layout(&arrows), Vec::<String>::new());
 }
+
+/// The project's subagents of `.claude/agents/`, by default-deny: each file's stem, the model it
+/// is pinned to and its tools, exactly. Claude Code ignores a key it does not know and says
+/// nothing, so a slip in `model` or `tools` would leave an agent on its caller's model or with
+/// every tool; this list is what refuses one (the review of pull request 242).
+const AGENTS: &[(&str, &str, &str)] = &[
+    ("reviewer", "opus", REVIEWER_TOOLS),
+    ("reviewer-final", "fable", REVIEWER_TOOLS),
+];
+
+/// The tools of both reviewers, by name, in this order.
+const REVIEWER_TOOLS: &str = "Bash, Read, Grep, Glob, Write, Edit, WebFetch, WebSearch, Skill";
+
+/// The fields of an agent's front matter, exactly, in this order.
+const AGENT_FIELDS: &[&str] = &["name", "description", "model", "tools"];
+
+/// The marks around the final pass's own section, the one part of `reviewer-final.md`'s prompt
+/// that is not `reviewer.md`'s.
+const FINAL_PASS: (&str, &str) = (
+    "<!-- final pass -->\n",
+    "<!-- end of the final pass -->\n\n",
+);
+
+/// What is wrong with the agent file of stem `stem`: a name the allowlist does not hold, a front
+/// matter the strict reader refuses, or a name, model or list of tools other than the pinned ones.
+fn agent_faults(stem: &str, text: &str) -> Vec<String> {
+    let Some((_, model, tools)) = AGENTS.iter().find(|(name, _, _)| *name == stem) else {
+        return vec![format!("{stem}: no agent of that name is allowed (AGENTS)")];
+    };
+    let values = match records::front_matter(text, AGENT_FIELDS) {
+        Ok(values) => values,
+        Err(e) => return vec![format!("{stem}: {e}")],
+    };
+    let mut faults = Vec::new();
+    for (field, value, pinned) in [
+        ("name", &values[0], stem),
+        ("model", &values[2], model),
+        ("tools", &values[3], tools),
+    ] {
+        if value != pinned {
+            faults.push(format!("{stem}: `{field}` is `{value}`, not `{pinned}`"));
+        }
+    }
+    faults
+}
+
+/// The prompt of an agent file: what follows its front matter.
+fn agent_body(text: &str) -> &str {
+    text.split_once("\n---\n").map_or("", |(_, body)| body)
+}
+
+/// What is wrong with the two reviewers' prompts: `reviewer-final.md`'s is `reviewer.md`'s byte
+/// for byte, but for one section between the marks of [`FINAL_PASS`], which `reviewer.md` lacks,
+/// so that the standing rules are one text in two system prompts and cannot drift apart.
+fn prompt_faults(reviewer: &str, last: &str) -> Vec<String> {
+    let (open, close) = FINAL_PASS;
+    let (reviewer, last) = (agent_body(reviewer), agent_body(last));
+    if reviewer.contains(open) || reviewer.contains(close) {
+        return vec!["reviewer: its prompt holds a mark of the final pass".to_string()];
+    }
+    let (Some(start), Some(end)) = (last.find(open), last.find(close)) else {
+        return vec!["reviewer-final: its prompt has no section of the final pass".to_string()];
+    };
+    if end < start || last.matches(open).count() != 1 || last.matches(close).count() != 1 {
+        return vec![
+            "reviewer-final: its prompt has more than one section of the final pass".to_string(),
+        ];
+    }
+    let rest = format!("{}{}", &last[..start], &last[end + close.len()..]);
+    if rest != reviewer {
+        return vec![
+            "reviewer-final: its prompt outside the final pass is not reviewer's".to_string(),
+        ];
+    }
+    Vec::new()
+}
+
+/// Every file of `.claude/agents/` is an agent the allowlist names, with the pinned front matter,
+/// every agent the allowlist names is there, and the two reviewers' prompts are one text.
+#[test]
+fn test_every_agent_is_one_the_allowlist_pins() {
+    let dir = root().join(".claude/agents");
+    let mut stems = Vec::new();
+    let mut faults = Vec::new();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let Some(stem) = name.strip_suffix(".md") else {
+            faults.push(format!("{name}: no Markdown file of an agent"));
+            continue;
+        };
+        faults.extend(agent_faults(stem, &fs::read_to_string(&path).unwrap()));
+        stems.push(stem.to_string());
+    }
+    stems.sort();
+    let mut pinned: Vec<String> = AGENTS.iter().map(|(name, _, _)| name.to_string()).collect();
+    pinned.sort();
+    assert_eq!(
+        stems, pinned,
+        "the agents of .claude/agents and AGENTS differ"
+    );
+    let read = |stem: &str| fs::read_to_string(dir.join(format!("{stem}.md"))).unwrap();
+    faults.extend(prompt_faults(&read("reviewer"), &read("reviewer-final")));
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// Each slip the allowlist exists to refuse is refused, planted into the real files: a key spelled
+/// wrong (`modle:`, `tool:`), a model spelled wrong (`fabel`), a tool the list does not hold, a key
+/// it does not know, an agent it does not name, and a reviewer-final whose rules differ by a byte.
+#[test]
+fn test_each_slip_of_an_agent_is_refused() {
+    let dir = root().join(".claude/agents");
+    let reviewer = fs::read_to_string(dir.join("reviewer.md")).unwrap();
+    let last = fs::read_to_string(dir.join("reviewer-final.md")).unwrap();
+    assert_eq!(agent_faults("reviewer-final", &last), Vec::<String>::new());
+    let planted = |from: &str, to: &str| {
+        assert_eq!(last.matches(from).count(), 1, "{from}");
+        last.replacen(from, to, 1)
+    };
+    for (from, to) in [
+        ("\nmodel: fable\n", "\nmodle: fable\n"),
+        ("\nmodel: fable\n", "\nmodel: fabel\n"),
+        ("\nmodel: fable\n", "\nmodel: opus\n"),
+        ("\ntools: ", "\ntool: "),
+        (", Skill\n", ", Skill, Agent\n"),
+        ("\ntools: ", "\neffort: high\ntools: "),
+        ("\nname: reviewer-final\n", "\nname: reviewer\n"),
+    ] {
+        assert!(
+            !agent_faults("reviewer-final", &planted(from, to)).is_empty(),
+            "{to:?} was not refused"
+        );
+    }
+    assert!(
+        !agent_faults("reviewr", &reviewer).is_empty(),
+        "an agent AGENTS does not name was not refused"
+    );
+    assert_eq!(prompt_faults(&reviewer, &last), Vec::<String>::new());
+    let drifted = planted("No Python.", "No Python!");
+    assert!(
+        !prompt_faults(&reviewer, &drifted).is_empty(),
+        "a rule changed in reviewer-final alone was not refused"
+    );
+    let unmarked = planted("<!-- final pass -->\n", "");
+    assert!(
+        !prompt_faults(&reviewer, &unmarked).is_empty(),
+        "a final pass with no mark was not refused"
+    );
+}

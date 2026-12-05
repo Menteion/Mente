@@ -147,6 +147,7 @@ export const GATE_FILES = [
   "/clippy.toml",
   "/CLAUDE.md",
   "/spec/philosophy.md",
+  "/.claude/agents/",
   "/package.json",
   "/package-lock.json",
   "/.spec-guard.json",

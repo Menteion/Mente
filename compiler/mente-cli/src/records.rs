@@ -160,6 +160,11 @@ pub const DOCUMENTS: &[Documents] = &[
         why: "each is the one page of its subject, read whole",
     },
     Documents {
+        patterns: &[".claude/agents/*.md"],
+        what: "the project's subagents, the reviewers among them",
+        why: "each defines one agent whole, its model, its tools and its standing prompt, and Claude Code reads it as one file",
+    },
+    Documents {
         patterns: &["spec/*.md"],
         what: "the specification, one mechanism a file, and its index `spec/README.md`",
         why: "a spec is a document of one decision, not a record; the spec layout's test holds its names",
