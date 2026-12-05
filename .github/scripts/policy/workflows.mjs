@@ -224,7 +224,14 @@ export function repoPaths(texts) {
     if (!imported && !JS_MODULE.test(file)) return;
     // Read from its tokens, so that no spacing or comment hides an import from the closure (the
     // review of b2be87b: `import"../../docs/leak2.mjs"` was past the regular expression before).
-    for (const { v } of jsImports(jsTokens(read(file))).specifiers.filter((s) => /^\.{1,2}\//.test(s.v))) {
+    // A module the reading cannot take apart fails the check that reads it, naming the file.
+    let toks;
+    try {
+      toks = jsTokens(read(file));
+    } catch (e) {
+      throw new Error(`${file}: ${e.message}`);
+    }
+    for (const { v } of jsImports(toks).specifiers.filter((s) => /^\.{1,2}\//.test(s.v))) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), v));
       if (files.has(target)) addScript(target, true);
     }
@@ -242,9 +249,9 @@ export function repoPaths(texts) {
         // A glob names paths only with a directory in it: a bare `*)` is a shell case's default.
         if (!/[\w.-]\//.test(token)) continue;
         const re = globToRegExp(token);
-        [...files].filter((f) => re.test(f)).forEach(addScript);
+        [...files].filter((f) => re.test(f)).forEach((f) => addScript(f));
       } else if (files.has(token)) addScript(token);
-      else filesUnder(token).forEach(addScript);
+      else filesUnder(token).forEach((f) => addScript(f));
     }
   }
   return out;

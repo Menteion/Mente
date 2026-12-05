@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { globToRegExp } from "../lib/watch.mjs";
-import { JS_MODULE, jsImports, jsTokens } from "./js.mjs";
+import { JS_MODULE, UnreadableModule, jsImports, jsTokens } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, isPolicy, jobDigest, owns } from "./pins.mjs";
 import { FACTS, ROOT, digest, filesUnder, gitHead, read, readFacts, tracked, workspace } from "./repo.mjs";
 import { LEFT_OUTSIDE } from "./sandbox.mjs";
@@ -289,7 +289,14 @@ export function policyModules(entries, readText) {
     const file = todo.shift();
     if (modules.includes(file)) continue;
     modules.push(file);
-    const found = jsImports(jsTokens(readText(file)));
+    let found;
+    try {
+      found = jsImports(jsTokens(readText(file)));
+    } catch (e) {
+      if (!(e instanceof UnreadableModule)) throw e;
+      problems.push(`${file}: ${e.message}`);
+      continue;
+    }
     for (const line of found.unreadable) problems.push(`${file}:${line}: an import the policy cannot follow`);
     for (const s of found.specifiers) {
       if (/^\.{1,2}\//.test(s.v)) todo.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), s.v)));
@@ -305,7 +312,13 @@ export function policyModules(entries, readText) {
 /// gives it git's facts, and the run tests run the tree's scripts. Its runtime enforces this from the
 /// next step of that sequence on; until then, this reading of the text holds it.
 export function judgeSpawnProblems(text) {
-  const toks = jsTokens(text);
+  let toks;
+  try {
+    toks = jsTokens(text);
+  } catch (e) {
+    if (!(e instanceof UnreadableModule)) throw e;
+    return [e.message];
+  }
   const imports = jsImports(toks).specifiers.filter((s) => /^node:(child_process|worker_threads|cluster)$/.test(s.v)).map((s) => `line ${s.line}: imports ${s.v}`);
   const reaches = toks.filter((t) => t.t === "id" && t.v === "getBuiltinModule").map((t) => `line ${t.line}: getBuiltinModule`);
   return [...imports, ...reaches];
@@ -318,7 +331,7 @@ check("every module the workflow policy's tests load, directly or through anothe
   const judged = policyModules(policyEntries().filter(isPolicy), read).modules;
   assert.ok(judged.includes(".github/scripts/lib/build-time-code.mjs") && judged.includes(".github/scripts/lib/watch.mjs") && judged.includes(".github/scripts/lib/commits.mjs"), judged.join(", "));
   assert.deepEqual(judged.flatMap((f) => judgeSpawnProblems(read(f)).map((p) => `${f}: ${p}`)), [], "the policy, or a module it loads, may start a process");
-  for (const plant of ['import { spawnSync } from "node:child_process";\n', 'const cp = await import("node:child_process");\n', 'import { Worker } from "node:worker_threads";\n', 'const c = process.getBuiltinModule("node:child_process");\n']) {
+  for (const plant of ['import { spawnSync } from "node:child_process";\n', 'const cp = await import("node:child_process");\n', 'import { Worker } from "node:worker_threads";\n', 'const c = process.getBuiltinModule("node:child_process");\n', 'if (1) /\'/.test(""); const cp = await import("node:child_process"); //\'\n', 'let a = 1;\nconst q = a++ / 2; const cp = await import("node:child_process"); const r = 1 / 1;\n']) {
     assert.ok(judgeSpawnProblems(plant).length > 0, `the policy may start a process through ${plant.trim()}`);
   }
   // Planted through a module it loads: a library that spawns, reached by an import of the policy's.
@@ -328,6 +341,13 @@ check("every module the workflow policy's tests load, directly or through anothe
   ]);
   const reached = policyModules([`${POLICY_DIR}x.test.mjs`], (f) => spawning.get(f) ?? "").modules;
   assert.ok(reached.flatMap((f) => judgeSpawnProblems(spawning.get(f) ?? "")).length > 0, "a library the policy loads may start a process");
+  // The T3 bug hunt of 19bfe68b: the same library reached by an import a misread `/` hid, or by
+  // one behind a `/` the reading cannot tell, is followed or refused, never left out.
+  for (const hiding of ['if (1) /\'/.test(""); await import("../lib/x.mjs"); //\'\n', '{}\n/\'/.test(""); await import("../lib/x.mjs"); //\'\n']) {
+    const hid = new Map([...spawning, [`${POLICY_DIR}x.test.mjs`, hiding]]);
+    const { modules, problems } = policyModules([`${POLICY_DIR}x.test.mjs`], (f) => hid.get(f) ?? "");
+    assert.ok(problems.length > 0 || modules.flatMap((f) => judgeSpawnProblems(hid.get(f) ?? "")).length > 0, `a library the policy loads past ${hiding.trim()} may start a process`);
+  }
   // The quick check of d471f7e: the policy imported tools/quick.mjs, which no pattern of
   // .github/CODEOWNERS held, and one line there turned the strict assertions into no-ops: this
   // policy passed 70 of 70 with a computed key planted in the harness. No module it loads may be
