@@ -62,7 +62,7 @@ export const PINNED_FILES = new Map([
   // The policy's collector, its run tests and the fixtures they run instead of a text handed to bash
   // (policy-runtime-judge): run by the Documentation job, pinned like every script it runs.
   [".github/scripts/policy-collect.mjs", "8594d53e73f3b014fff01ee9cc1014fa5575a9b3ee9b102fae33c03754b0f6af"],
-  [".github/scripts/policy-run.test.mjs", "13289385696ef5aeac67f8ad97d22fb8d9dc8f3dc9dc88c9a84cfbfa0a71b56f"],
+  [".github/scripts/policy-run.test.mjs", "ad55b223806382b9a489750467a397ee61fcb787406d16d6c93eb11818062e6d"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -74,7 +74,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/build-time-code.mjs", "874280f8818d786a0c6f0bca3a60ced4ae397c0f13169a1244303d4a436487ec"],
   [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
   [".github/scripts/mutants-floor.mjs", "e9d2c1f72dd9ce31817b4c8fdb99fcfeb44f5aa49df862d6913e53a78b4a4c70"],
-  [".github/scripts/lib/mutants-floor.mjs", "002d7d25ed91d115c26ee2ee456e5574960471bc95f1215ba8ac7d7288c4810a"],
+  [".github/scripts/lib/mutants-floor.mjs", "e4b95d540152f36df3561776583395e701dda96010ed83f0cd60dc3ff508c3eb"],
   [".github/scripts/watch.mjs", "55168acde1c9d16a823db62389483640e24e745dfd39ad6e984cf88c3200a7d3"],
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
   [".github/scripts/action-pins.mjs", "83f1208532ba0bc01bc19a0546fd49b93520d464c22a3dc3a41f65cfce4db458"],

@@ -573,7 +573,7 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   const SANDBOXED = "\x1b[1minfo\x1b[0m: using target runner `\x1b[1m/opt/mente-test-sandbox/test-sandbox run\x1b[0m` defined by environment variable `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`\n";
   const real = [
     outcome("caught", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}    Starting 3 tests across 1 binary\n${FAILED}`),
-    outcome("timeout", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}        TIMEOUT [  40.104s] mente-cli::bin/mn x\n`),
+    outcome("timeout", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}    Starting 891 tests across 27 binaries (12 tests skipped)\n     TIMEOUT [  40.104s] (  7/891) mente-cli::bin/mn x\n`),
     outcome("unviable", "Unviable", [build({ Failure: 101 })], `${diagnostic("E0277", [span(12, 9, 27)])}${aborting}`),
     // Wherever rustc places the error: in another file, on another line, with no span, at an
     // operand of the operator the mutant replaced (the run of #234 at 58ac59b), or through a macro.
@@ -628,6 +628,17 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
     // runner line and a failed test in a string of the source, and rustc's diagnostic in a comment.
     outcome("caught, nextest's lines only in the quoted diff", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `    Starting 3 tests across 1 binary\n${FAILED}`, `${DIFF} const S: &str = "\n info: using target runner \`/opt/mente-test-sandbox/test-sandbox run\` defined by x\n         FAIL [   0.004s] mente-syntax tests::x\n \";\n`),
     outcome("unviable, rustc's error only in the quoted diff", "Unviable", [build({ Failure: 101 })], aborting, `${DIFF} // ${diagnostic("E0308", [])}`),
+    // A line of cargo's own that quotes text the change chose, such as a manifest key it warns of,
+    // holding a diagnostic after that text: a message counts only as the whole line, or after
+    // cargo's status word alone (the Manager's review of the design, 2026-12-06).
+    outcome("unviable, rustc's error inside cargo's warning", "Unviable", [build({ Failure: 101 })], `warning: unused manifest key: package.${diagnostic("E0308", [])}${aborting}`),
+    outcome("unviable, rustc's error after a word that is no status", "Unviable", [build({ Failure: 101 })], `   compiling${diagnostic("E0308", [])}${aborting}`),
+    // nextest's lines held to the shapes it writes them in, at column 0: a runner's line indented,
+    // a failed test's status not right-aligned in twelve columns (as a test's own output, indented
+    // by nextest, would stand), and a failed test before nextest started the tests.
+    outcome("caught, the runner's line indented", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `  ${SANDBOXED}    Starting 3 tests across 1 binary\n${FAILED}`),
+    outcome("caught, a failed test's line indented past nextest's", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}    Starting 3 tests across 1 binary\n            FAIL [   0.004s] mente-syntax tests::x\n`),
+    outcome("caught, a failed test's line before the tests started", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}${FAILED}    Starting 3 tests across 1 binary\n`),
   ];
   assert.deepEqual(evidence({ outcomes: stubbed }, logs(stubbed)).map((p) => p.split(":")[0]), stubbed.map((o) => o.scenario.Mutant.name));
   // rustc 1.97.1's own diagnostics (.github/scripts/fixtures/unviable-rustc-1.97.1.json): each real
@@ -645,6 +656,18 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   const ran = JSON.parse(read(`${e2e}/crate.json`));
   const notTested = evidence(JSON.parse(read(`${e2e}/outcomes.json`)), (p) => read(`${e2e}/${p}`)).map((p) => p.slice(0, p.indexOf(": unviable")));
   assert.deepEqual(notTested.sort(), [...ran.expect.evidence].sort(), "the floor reads a real cargo-mutants run otherwise than its fixture expects");
+  // And a shard of the full run 47546669805 on Linux, at the pinned cargo-mutants under nextest, as
+  // the Mutants jobs run it: two mutants caught and one unviable, their logs as cargo-mutants wrote
+  // them but for the lines of each passing or starting test and each artefact cargo built, which the
+  // floor does not read (.github/scripts/fixtures/cargo-mutants-b00aff0c-linux.json, as JSON so
+  // that it stays ASCII). Every line the floor reads stands in the shape it requires.
+  const shard = JSON.parse(read(".github/scripts/fixtures/cargo-mutants-b00aff0c-linux.json"));
+  assert.deepEqual(shard.outcomes.map((o) => o.summary).sort(), ["CaughtMutant", "CaughtMutant", "Unviable"]);
+  const shardFile = (p) => {
+    if (typeof shard.files[p] !== "string") throw new Error(`no file ${p}`);
+    return shard.files[p];
+  };
+  assert.deepEqual(evidence(shard, shardFile), [], "the floor refuses a real run of the Mutants jobs");
   // The same run with a comment beside g's code that spells rustc's E0308 as JSON, which
   // cargo-mutants quotes in each of g's diffs and logs: g's four mutants still stand as not tested
   // (the blind trial review of 2026-12-05, finding 2, planted on this fixture).
@@ -664,7 +687,7 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   // A log not as cargo-mutants writes it shows nothing: its quoted diff not its diff file's, a
   // command or an end not the phase's own, another mutant's name, a section after its end, a
   // phase it does not end, no diff file, no command named.
-  const good = outcome("caught", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}${FAILED}`);
+  const good = outcome("caught", "CaughtMutant", [build("Success"), test({ Failure: 100 })], `${SANDBOXED}    Starting 3 tests across 1 binary\n${FAILED}`);
   assert.deepEqual(evidence({ outcomes: [good] }, logs([good])), []);
   const broken = [
     ["another diff file", { ...good, diff: `${DIFF} \n` }],

@@ -303,9 +303,15 @@ function dealtNames(text) {
   return names;
 }
 
-/// What nextest prints for a test that failed, in its output and so in a mutant's Test section: FAIL,
-/// a timeout, a leak that fails, or a signal or an abort.
-const FAILED_TEST = /^\s+(FAIL|TIMEOUT|LEAK-FAIL|SIG[A-Z]+|ABORT) \[/m;
+/// Whether a line, its colours stripped, is nextest's own for a test that failed, as nextest writes
+/// it in a mutant's Test section: its status, FAIL, a timeout, a leak that fails, or a signal or an
+/// abort, right-aligned in twelve columns from column 0, then the test's time and, as nextest 0.9
+/// writes it, its place in the run (the logs of the full run 47546669805: `        FAIL [   0.018s]
+/// (  5/891) mente-ast tests::x`).
+export function failedTestLine(line) {
+  const status = line.slice(0, 12);
+  return /^ *(FAIL|TIMEOUT|LEAK-FAIL|SIG[A-Z]+|ABORT)$/.test(status) && /^ \[ *\d+\.\d{3}s\] (?:\( *\d+\/\d+\) )?\S/.test(line.slice(12));
+}
 
 /// The sandbox's one program, as setup installs it and test-sandbox.sh names it cargo's runner,
 /// `test-sandbox run` (.github/scripts/test-sandbox.rs). The policy holds the script, the program
@@ -317,9 +323,25 @@ export const SANDBOX_PROGRAM = "/opt/mente-test-sandbox/test-sandbox";
 /// mutant's tests from another's. A test's own output lands in the same section, so the line counts
 /// only where nextest alone writes: before its line that starts the tests, and so before any failed
 /// test.
-const SANDBOX_RUNNER = new RegExp(`^\\s*info: (?:for the \\w+ platform, )?using target runner \`${SANDBOX_PROGRAM.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")} run\``, "m");
-/// nextest's line that starts the tests, after which a test's output may appear.
-const TESTS_START = /^\s*Starting \d+ tests? across /m;
+/// It stands at column 0, as nextest writes it.
+const SANDBOX_RUNNER = new RegExp(`^info: (?:for the \\w+ platform, )?using target runner \`${SANDBOX_PROGRAM.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")} run\` defined by `);
+/// nextest's line that starts the tests, after which a test's output may appear: its status
+/// right-aligned in twelve columns from column 0.
+const TESTS_START = /^ {4}Starting \d+ tests? across \d+ binar(?:y|ies)\b/;
+
+/// What a Test section shows of nextest's own lines, each read whole by its shape: the index of the
+/// line naming the sandbox as the runner, of the first line that starts the tests, and of the first
+/// line of a failed test after it, each -1 where there is none. Before the line that starts the
+/// tests only cargo and nextest write, so the runner's line counts only there. A test's own output,
+/// which nextest prints after it indented by four columns, can still spell a failed test's line;
+/// nextest's exit for a failed run, which the floor requires beside it, needs a test that failed.
+export function nextestLines(section) {
+  const lines = String(section).split("\n");
+  const start = lines.findIndex((l) => TESTS_START.test(l));
+  const runner = lines.findIndex((l, k) => (start < 0 || k < start) && SANDBOX_RUNNER.test(l));
+  const failed = start < 0 ? -1 : lines.findIndex((l, k) => k > start && failedTestLine(l));
+  return { runner, start, failed };
+}
 
 /// A command as cargo-mutants writes it into a log before the command's output: its arguments joined
 /// by a space, each tab, line feed and carriage return written as its escape, and each space,
@@ -400,14 +422,19 @@ export function mutantLog(o, read) {
 /// one `compiler-message` line each, at the level `error`, as rustc structures it, never its
 /// rendering for people, with its code or null. rustc's summary, "aborting due to ...", has none, so
 /// it makes no mutant count.
-/// cargo-mutants writes a build's stdout and stderr into one log, so a message may follow another
-/// line's text on its line (the review of 47f423d: `   Compiling{"reason":"compiler-message",...}`);
-/// it is read from where it starts. A message that does not parse whole is no error: an error
-/// counts only as rustc wrote it. `evidence` gives it the Build phase's output alone (`mutantLog`).
+/// A message counts only where cargo writes one: as the whole line from column 0, one JSON object
+/// that parses whole, so that a line of cargo's own that quotes text the change chose, such as
+/// `warning: unused manifest key: <key>`, cannot hold one. cargo-mutants writes a build's stdout and
+/// stderr into one log, and cargo writes its status word to stderr apart from the rest of its line,
+/// so a message may follow that word alone, right-aligned in twelve columns (the review of 47f423d:
+/// `   Compiling{"reason":"compiler-message",...}`); nothing else may stand before it. A message that
+/// does not parse whole is no error: an error counts only as rustc wrote it. `evidence` gives it the
+/// Build phase's output alone (`mutantLog`), its colours stripped.
 export function compilerErrors(log) {
   const out = [];
+  const OPEN = '{"reason":"compiler-message"';
   for (const line of String(log).split("\n")) {
-    const at = line.indexOf('{"reason":"compiler-message"');
+    const at = line.startsWith(OPEN) ? 0 : /^ *[A-Z][a-z]+$/.test(line.slice(0, 12)) && line.startsWith(OPEN, 12) ? 12 : -1;
     if (at < 0) continue;
     let m;
     try {
@@ -441,7 +468,9 @@ export const CONSTANT_EVALUATION = "E0080";
 /// refused `budget * GRACE` over two `Duration`s for an error at `GRACE`). What a fake still has, held
 /// by review only: a value a constant computes from its own source, position or environment that
 /// reaches a type and fails there, a macro arm that matches the mutated tokens and expands to a type
-/// error, and text the change controls that cargo prints as it is into a Build section. A stub in
+/// error, a line that starts with text the change controls, should cargo print one so, in a Build
+/// section, and a test's own output that spells nextest's line for a failed test after the tests
+/// started, beside nextest's exit for a failed run, which needs a test that failed. A stub in
 /// place of nextest or cargo, which exits at once, would otherwise make every mutant caught or
 /// unviable, and the floor count them all as tested. Times cannot tell: a caught mutant's tests took
 /// 0.15 s in the runs of #120. `read` reads a file of the run by the path an outcome names.
@@ -462,12 +491,11 @@ export function evidence(outcomes, read) {
       const test = phase("Test");
       const log = section("Test");
       if (test?.process_status?.Failure !== 100) found.push(`${name}: caught, but its tests did not end as nextest ends a failed run (${JSON.stringify(test?.process_status ?? null)})`);
-      else if (!FAILED_TEST.test(log)) found.push(`${name}: caught, but no test failed in its Test section`);
       else {
-        const runner = log.search(SANDBOX_RUNNER);
-        const start = log.search(TESTS_START);
-        const before = runner >= 0 && runner < log.search(FAILED_TEST) && (start < 0 || runner < start);
-        if (!before) found.push(`${name}: caught, but its Test section does not show nextest handing its tests to the sandbox before they started`);
+        const seen = nextestLines(log);
+        if (seen.start < 0) found.push(`${name}: caught, but its Test section holds no line of nextest's that starts the tests`);
+        else if (seen.failed < 0) found.push(`${name}: caught, but no test failed in its Test section after nextest started the tests`);
+        else if (seen.runner < 0) found.push(`${name}: caught, but its Test section does not show nextest handing its tests to the sandbox before they started`);
       }
     } else {
       const build = phase("Build");

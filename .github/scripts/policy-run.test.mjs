@@ -1389,7 +1389,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
         'import fs from "node:fs";',
         "const out = process.argv[2];",
         'const names = JSON.parse(fs.readFileSync(process.env.STUB_TESTED, "utf8"));',
-        "const log = \"info: using target runner `/opt/mente-test-sandbox/test-sandbox run` defined by environment variable `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`\\n        FAIL [   0.004s] mente-syntax tests::x\\n\";",
+        "const log = \"info: using target runner `/opt/mente-test-sandbox/test-sandbox run` defined by environment variable `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`\\n    Starting 1 test across 1 binary\\n        FAIL [   0.004s] (1/1) mente-syntax tests::x\\n\";",
         // As cargo-mutants writes a log: the name, the quoted diff, the same text as the diff
         // file, and each phase's command, output and end.
         'const diff = "--- compiler/a/src/lib.rs\\n+++ replace\\n@@ -1,1 +1,1 @@\\n-a\\n+b\\n";',
