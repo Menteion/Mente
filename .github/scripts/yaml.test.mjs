@@ -87,3 +87,42 @@ test("a character GitHub's reader could break a line at, or any other outside pr
   }
   assert.deepEqual(parseYaml("a: 1\r\nb: 2\r\n"), { a: 1, b: 2 });
 });
+
+test("block and plain scalars are read by YAML's grammar, or refused", () => {
+  // The T3 bug hunt of 19bfe68b. A tab past a block scalar's indentation is its text.
+  assert.deepEqual(parseYaml("run: |\n  if true; then\n  \techo x\n  fi\n"), { run: "if true; then\n\techo x\nfi\n" });
+  // A plain scalar may hold a colon, a hyphen or a question mark that starts nothing.
+  assert.deepEqual(parseYaml("a: -1\nb: x:y\nc: https://x/y\nd: ?x\ne: x # c: d\nf: [x, 'y: z', -1]\n"), { a: -1, b: "x:y", c: "https://x/y", d: "?x", e: "x", f: ["x", "y: z", -1] });
+  for (const bad of [
+    // A tab within a block scalar's indentation.
+    "run: |\n\tx\n",
+    "run: |\n  \tx\n",
+    "a:\n  run: |\n    x\n\tb: 1\n",
+    // A folded scalar with a more indented line, whose breaks folding keeps.
+    "run: >\n  # note\n    cargo t\n",
+    "run: >-\n  a\n  \tb\n",
+    // A mapping, a sequence or an indicator where a plain scalar stands.
+    "steps:\n  - run : echo x\n",
+    "steps:\n  - uses : someone/action@main\n",
+    "a:\n  - - x\n",
+    "b: [push, pull_request_target: x]\n",
+    "b: [push, pull_request_target:]\n",
+    "a: b: c\n",
+    "a: x:\n",
+    "a: - x\n",
+    "a: -\n",
+    "a: ? x\n",
+    "a: |2\n  x\n",
+    "a: @x\n",
+    "a: `x\n",
+    "a: %x\n",
+    "a: ,x\n",
+    "a:\n  - |x\n",
+    // An empty item, or a comment, in a flow sequence.
+    "a: [x, ]\n",
+    "a: [x,, y]\n",
+    "a: [x #c]\n",
+  ]) {
+    assert.throws(() => parseYaml(bad), /line \d+/, JSON.stringify(bad));
+  }
+});
