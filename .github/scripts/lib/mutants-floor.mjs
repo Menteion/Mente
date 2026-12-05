@@ -332,10 +332,12 @@ const TESTS_START = /^ {4}Starting \d+ tests? across \d+ binar(?:y|ies)\b/;
 /// What a Test section shows of nextest's own lines, each read whole by its shape: the index of the
 /// line naming the sandbox as the runner, of the first line that starts the tests, and of the first
 /// line of a failed test after it, each -1 where there is none. Before the line that starts the
-/// tests only cargo and nextest write, so the runner's line counts only there. Both echo a key of
-/// their configuration raw, a manifest's or nextest's, line feeds and all, so that text the change
-/// chose could stand there as a line of nextest's; `treeReads` refuses any TOML key that is not bare,
-/// which holds no line feed (the first review of 37871d9, L1). A test's own output,
+/// tests only cargo and nextest write, so the runner's line counts only there. Both echo text of
+/// their configuration raw, line feeds and all, cargo a manifest's keys and values, nextest its own
+/// keys, so that text the change chose could stand there as a line of nextest's. `treeReads` holds
+/// every TOML key bare and no string of a manifest with a line break, so no such echo starts a line
+/// (the first review of 37871d9, L1; the Fable pass over d12e0457). Held by review only: an echo of
+/// a value of nextest's configuration, whose filters may span lines, none known. A test's own output,
 /// which nextest prints after it indented by four columns, can still spell a failed test's line;
 /// nextest's exit for a failed run, which the floor requires beside it, needs a test that failed.
 export function nextestLines(section) {
@@ -383,10 +385,11 @@ export function exitText(status) {
 /// comment or a string beside a mutated line could be written to look like one (the blind trial
 /// review of 2026-12-05). A middle phase's output ends at the first end of its own followed by the
 /// next phase's command; the last phase's runs to the log's end, which must be its own end. A tool
-/// that echoed those marks into a phase's output could end it early; cargo and nextest echo only
-/// keys of their configuration that way, and `treeReads` holds every such key bare, with no line
-/// feed (the first review of 37871d9, L1). `read` reads a file of the run by the path the outcome
-/// names.
+/// that echoed those marks into a phase's output could end it early: cargo echoes a manifest's keys
+/// and values raw, and nextest its configuration's keys, and `treeReads` holds every TOML key bare
+/// and no string of a manifest with a line break (the first review of 37871d9, L1; the Fable pass
+/// over d12e0457); rustc's own output, which `global_asm!` could spell, is held by the workspace's
+/// `unsafe_code = "forbid"`. `read` reads a file of the run by the path the outcome names.
 export function mutantLog(o, read) {
   const name = o.scenario?.Mutant?.name;
   let log;
@@ -433,10 +436,12 @@ export function mutantLog(o, read) {
 /// it makes no mutant count.
 /// A message counts only where cargo writes one: as the whole line from column 0, one JSON object
 /// that parses whole, so that text the change chose after cargo's own on a line, such as the key in
-/// `warning: unused manifest key: <key>`, cannot hold one. cargo echoes that key raw, line feeds
-/// and all, so a quoted key could still start a line of its own with one: `treeReads` refuses every
-/// TOML key that is not bare, which holds no line feed, no brace and no quote (the first review of
-/// 37871d9, L1, with cargo 1.97.1). cargo-mutants writes a build's stdout and
+/// `warning: unused manifest key: <key>`, cannot hold one. cargo echoes a manifest's keys and
+/// values raw, line feeds and all (`warning: invalid feature` for a required feature), so a quoted
+/// key or a value with a line break could still start a line of its own with one: `treeReads`
+/// holds every TOML key bare and no string of a manifest with a line break, so no echo of a
+/// manifest's text starts a line (the first review of 37871d9, L1, and the Fable pass over
+/// d12e0457, each with cargo 1.97.1). cargo-mutants writes a build's stdout and
 /// stderr into one log, and cargo writes its status word to stderr apart from the rest of its line,
 /// so a message may follow that word alone, right-aligned in twelve columns (the review of 47f423d:
 /// `   Compiling{"reason":"compiler-message",...}`); nothing else may stand before it. A message that
@@ -655,10 +660,22 @@ export function allowedMacros(text) {
 /// A bare key of TOML: ASCII letters, digits, `_` and `-`.
 export const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 
+/// Whether the escape at `text[k]`, a backslash in a basic string, writes a line feed or a carriage
+/// return: `\n`, `\r`, or `\u` or `\U` with the code point of either, in any case.
+function escapesABreak(text, k) {
+  const e = text[k + 1];
+  if (e === "n" || e === "r") return true;
+  if (e === "u") return /^0{3}[aAdD]$/.test(text.slice(k + 2, k + 6));
+  if (e === "U") return /^0{7}[aAdD]$/.test(text.slice(k + 2, k + 10));
+  return false;
+}
+
 /// The tokens of a TOML file, each `{ t, v, line }`: `nl`, a line's end; `str`, a string of any of
 /// the four forms; `bare`, a run of the characters of a bare key, a number, a date or a word; `p`,
 /// one of `[]{}=,.`. Comments are dropped. Anything else throws: a file this does not read is
-/// refused, not guessed at.
+/// refused, not guessed at. A string's token says whether its value may hold a line feed or a
+/// carriage return (`breaks`): one written raw in a multi-line string, a backslash that ends a line
+/// included, or by an escape (`escapesABreak`).
 function tomlTokens(text) {
   const out = [];
   let line = 1;
@@ -678,6 +695,7 @@ function tomlTokens(text) {
     } else if (text.startsWith('"""', i) || text.startsWith("'''", i)) {
       const q = text.slice(i, i + 3);
       const at = line;
+      let breaks = false;
       i += 3;
       for (;;) {
         if (i >= text.length) {
@@ -685,6 +703,8 @@ function tomlTokens(text) {
           fail("a multi-line string with no end");
         }
         if (q === '"""' && text[i] === "\\") {
+          // An escape, or a backslash that ends a line, whose raw line feed counts too.
+          breaks ||= escapesABreak(text, i) || text[i + 1] === "\n" || text[i + 1] === "\r";
           if (text[i + 1] === "\n") line++;
           i += 2;
         } else if (text.startsWith(q, i)) {
@@ -693,22 +713,26 @@ function tomlTokens(text) {
           for (let k = 0; k < 2 && text[i] === q[0]; k++) i++;
           break;
         } else {
+          if (text[i] === "\n" || text[i] === "\r") breaks = true;
           if (text[i] === "\n") line++;
           i++;
         }
       }
-      out.push({ t: "str", line: at });
+      out.push({ t: "str", line: at, breaks });
     } else if (c === '"' || c === "'") {
+      let breaks = false;
       i++;
       for (;;) {
         if (i >= text.length || text[i] === "\n" || text[i] === "\r") fail("a string with no end on its line");
-        if (c === '"' && text[i] === "\\") i += 2;
-        else if (text[i] === c) {
+        if (c === '"' && text[i] === "\\") {
+          breaks ||= escapesABreak(text, i);
+          i += 2;
+        } else if (text[i] === c) {
           i++;
           break;
         } else i++;
       }
-      out.push({ t: "str", line });
+      out.push({ t: "str", line, breaks });
     } else if ("[]{}=,.".includes(c)) {
       out.push({ t: "p", v: c, line });
       i++;
@@ -731,15 +755,20 @@ function tomlTokens(text) {
 /// nextest for its configuration, so a quoted key can put a line of any shape the change chooses
 /// into a build's or a test's output, a diagnostic as JSON from column 0 or a mark of
 /// cargo-mutants' own among them (the first review of 37871d9, L1, with cargo 1.97.1). A bare key
-/// holds no line feed, no space, no brace and no quote, so no echo of one can. Values are not read.
-export function tomlKeyProblems(text) {
+/// holds no line feed, no space, no brace and no quote, so no echo of one can. cargo echoes a
+/// manifest's values raw too (`warning: invalid feature` for a `required-features` entry, the
+/// Fable pass over d12e0457), so in a manifest (`manifest`) every string, key or value, whose value
+/// may hold a line feed or a carriage return is refused as well, and no echo of a manifest's text
+/// can start a line. Other TOML files may hold such strings, nextest's filters among them; their
+/// keys stay bare.
+export function tomlKeyProblems(text, { manifest = false } = {}) {
   let toks;
   try {
     toks = tomlTokens(String(text));
   } catch (e) {
     return [`a TOML file the floor does not read: ${e.message}`];
   }
-  const found = [];
+  const found = manifest ? toks.filter((t) => t.t === "str" && t.breaks).map((t) => `line ${t.line}: a string that holds a line break, which cargo can echo raw to start a line of its output`) : [];
   let i = 0;
   const isP = (v) => toks[i]?.t === "p" && toks[i].v === v;
   const skipNl = () => {
@@ -845,8 +874,9 @@ export function tomlKeyProblems(text) {
 /// - A `#[path]` attribute, alone or under `cfg_attr`, which makes a file of any name a module.
 /// - A symbolic link anywhere in the tree, which could give a Rust source another name.
 /// - A key that is not bare in any TOML file the tree tracks, a manifest, cargo's or nextest's
-///   configuration among them, and a TOML file this does not read (`tomlKeyProblems`): a tool
-///   echoes such a key raw into the output the floor reads.
+///   configuration among them, a string of a manifest, key or value, that holds a line break, and
+///   a TOML file this does not read (`tomlKeyProblems`): cargo and nextest echo such text raw into
+///   the output the floor reads.
 /// - A shebang line, `#!` with anything but Rust's spaces before a `[`, which rustc strips unread
 ///   (the first review of 8297b48: `#!/x /*` hid what followed from this lexer; the Fable pass over
 ///   5d26a39: U+00A0 before the `[`), and a frontmatter, which rustc 1.97.1 refuses and a later
@@ -860,8 +890,11 @@ export function tomlKeyProblems(text) {
 /// no cargo configuration, a pinned release, and every target of the workspace built from a `.rs`
 /// file in edition 2021 (.github/scripts/build-time-code.mjs, the first step of every Mutants job),
 /// so no code of the tree runs as it compiles but rustc's own evaluation; a stable release, so no
-/// intrinsic that names a location and no decl_macro; and the approved crates (dependency-approval),
-/// whose own macros and build scripts read nothing of the workspace.
+/// intrinsic that names a location and no decl_macro; the approved crates (dependency-approval),
+/// whose own macros and build scripts read nothing of the workspace; and the workspace's
+/// `unsafe_code = "forbid"`, which refuses `global_asm!`, whose assembler directives can print to
+/// rustc's output raw, the marks of cargo-mutants and nextest's lines among what they could spell
+/// (the Fable pass over d12e0457).
 export function treeReads(tracked, read, allowed = []) {
   const found = [];
   const data = new Set();
@@ -882,7 +915,7 @@ export function treeReads(tracked, read, allowed = []) {
         found.push(`${file}: a TOML file the floor cannot read: ${e.message}`);
         continue;
       }
-      for (const p of tomlKeyProblems(toml)) found.push(`${file}: ${p}`);
+      for (const p of tomlKeyProblems(toml, { manifest: /(?:^|\/)cargo\.toml$/i.test(file) })) found.push(`${file}: ${p}`);
       continue;
     }
     if (!/\.rs$/i.test(file)) continue;

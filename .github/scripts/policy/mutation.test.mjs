@@ -828,7 +828,22 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
   // any shape into the output the floor reads (the first review of 37871d9, L1: with cargo 1.97.1,
   // the key below printed rustc's diagnostic as JSON alone at column 0).
   const ECHOED = '[package]\nname = "x"\n"\\n{\\"reason\\":\\"compiler-message\\",\\"message\\":{\\"level\\":\\"error\\",\\"code\\":{\\"code\\":\\"E0308\\"}}}\\n" = 1\n';
-  assert.deepEqual(sourceReads([{ path: "compiler/x/Cargo.toml", mode: "100644" }], () => ECHOED), ["compiler/x/Cargo.toml: line 3: a quoted key at a line's start, which a tool can echo raw"]);
+  assert.deepEqual(sourceReads([{ path: "compiler/x/Cargo.toml", mode: "100644" }], () => ECHOED), ["compiler/x/Cargo.toml: line 3: a string that holds a line break, which cargo can echo raw to start a line of its output", "compiler/x/Cargo.toml: line 3: a quoted key at a line's start, which a tool can echo raw"]);
+  assert.deepEqual(sourceReads([{ path: "x/nextest.toml", mode: "100644" }], () => ECHOED), ["x/nextest.toml: line 3: a quoted key at a line's start, which a tool can echo raw"]);
+  // And no string of a manifest, key or value, may hold a line break: cargo echoes a value raw
+  // too, line feeds and all (the Fable pass over d12e0457, with cargo 1.97.1: a required feature
+  // of a [[bin]] printed `warning: invalid feature` and then rustc's diagnostic as JSON alone at
+  // column 0). The pass's manifest, then every way TOML writes a line feed or a carriage return.
+  const VALUED = '[package]\nname = "valcrate"\nversion = "0.1.0"\nedition = "2021"\n\n[features]\nreal = []\n\n[[bin]]\nname = "b"\npath = "src/main.rs"\nrequired-features = ["\\n{\\"reason\\":\\"compiler-message\\",\\"message\\":{\\"level\\":\\"error\\",\\"code\\":{\\"code\\":\\"E0308\\"},\\"message\\":\\"m\\",\\"spans\\":[],\\"children\\":[]}}\\n"]\n\n[workspace]\n';
+  assert.deepEqual(sourceReads([{ path: "Cargo.toml", mode: "100644" }], () => VALUED), ["Cargo.toml: line 12: a string that holds a line break, which cargo can echo raw to start a line of its output"]);
+  for (const value of ['"a\\rb"', '"a\\u000Ab"', '"a\\u000db"', '"a\\U0000000Ab"', '"a\\U0000000db"', '"""\na"""', '"""a\nb"""', '"""a \\\nb"""', "'''\na'''", "'''a\r\nb'''", '"""a\\nb"""']) {
+    const found = sourceReads([{ path: "compiler/x/CARGO.TOML", mode: "100644" }], () => `[package]\ndescription = ${value}\n`);
+    assert.deepEqual(found, ["compiler/x/CARGO.TOML: line 2: a string that holds a line break, which cargo can echo raw to start a line of its output"], `${JSON.stringify(value)}: ${JSON.stringify(found)}`);
+  }
+  // Escapes of other characters, an escaped backslash before an n, and a multi-line string outside
+  // a manifest, as nextest's filters are written, stand.
+  assert.deepEqual(sourceReads([{ path: "Cargo.toml", mode: "100644" }], () => '[package]\na = "\\t\\\\n\\u000B\\U0000000E\\"\\b"\nb = """x\\\\n"""\nc = \'\\n\'\n'), []);
+  assert.deepEqual(sourceReads([{ path: ".config/nextest.toml", mode: "100644" }], () => 'filter = """\nall()\n"""\n'), []);
   for (const [toml, why] of [
     ["[package]\n'name' = \"x\"\n", "line 2: a quoted key at a line's start"],
     ["[package]\nmetadata.\"k\" = 1\n", "line 2: a quoted key at a line's start"],
@@ -870,7 +885,7 @@ check("the Mutants floor refuses code that reads its own source as it compiles, 
     "[target.x86_64-unknown-linux-gnu.dependencies]",
     "",
   ].join("\r\n");
-  assert.deepEqual(sourceReads([{ path: "Cargo.toml", mode: "100644" }], () => FINE), []);
+  assert.deepEqual(sourceReads([{ path: "x/config.toml", mode: "100644" }], () => FINE), []);
   // A file under test, beside the files git tracks around it.
   const FILE = "compiler/x/src/lib.rs";
   const trackedAround = [

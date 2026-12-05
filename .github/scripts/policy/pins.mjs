@@ -74,7 +74,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/build-time-code.mjs", "874280f8818d786a0c6f0bca3a60ced4ae397c0f13169a1244303d4a436487ec"],
   [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
   [".github/scripts/mutants-floor.mjs", "d5d77a5c925392289dc769e1b3c47a0aba73c090a860480c67e44174afd06b77"],
-  [".github/scripts/lib/mutants-floor.mjs", "663bdd1caf04adf7611cfdbab0b5de0b8e6dd96b608d835813e763105b3007fc"],
+  [".github/scripts/lib/mutants-floor.mjs", "687e9bab4553969a7ba9ada603ec7c738345497ed0075a1bf8a5cb70a8b32693"],
   [".github/scripts/lib/git-isolation.mjs", "bccb2d57edf60ef62ae62b678d33a9527960b6a48a4811c1dcf7b089b05943fb"],
   [".github/scripts/watch.mjs", "55168acde1c9d16a823db62389483640e24e745dfd39ad6e984cf88c3200a7d3"],
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
