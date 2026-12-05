@@ -1,7 +1,6 @@
 ---
 title: The Core Calculus
 version: 0.2.0
-status: active
 date: 2026-11-14
 ---
 

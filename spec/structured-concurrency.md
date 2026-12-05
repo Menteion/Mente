@@ -1,7 +1,6 @@
 ---
 title: Colorless Concurrency and Lexical Structured Task Trees
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

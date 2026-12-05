@@ -1,7 +1,6 @@
 ---
 title: First-Principles Design Philosophy and Founding Axioms
 version: 0.2.0
-status: active
 date: 2026-11-13
 ---
 

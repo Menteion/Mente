@@ -1,7 +1,6 @@
 ---
 title: Disjoint Partition Parallelism, Ownership Channels, and Mutex
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

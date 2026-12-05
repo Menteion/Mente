@@ -1,7 +1,6 @@
 ---
 title: Orthogonal Error Union Model and Carry-Flag Zero-Overhead ABI
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

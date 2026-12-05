@@ -1,7 +1,6 @@
 ---
 title: Zero-Macro Compile-Time Metaprogramming, FFI Quarantine, and Toolchain
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 
