@@ -1,7 +1,6 @@
 ---
 title: Morphic Data Layouts, Exact Byte Layouts, and Bit-Level Structs
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

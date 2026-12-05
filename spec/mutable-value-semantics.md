@@ -1,7 +1,6 @@
 ---
 title: Sigil-Free Mutable Value Semantics and the Law of Exclusivity
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

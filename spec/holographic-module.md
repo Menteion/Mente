@@ -1,7 +1,6 @@
 ---
 title: Holographic Single-File Module Model and Dual AST Hashing
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

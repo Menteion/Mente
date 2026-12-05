@@ -1,7 +1,6 @@
 ---
 title: First-Class Refinement Intervals, Dependent Slice Indexing, and Fixed-Point Algebra
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

@@ -1,7 +1,6 @@
 ---
 title: Two-Tier SMT Ghost Contracts and Constructive Totality
 version: 0.1.0
-status: active
 date: 2026-11-04
 ---
 

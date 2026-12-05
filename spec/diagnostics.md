@@ -1,7 +1,6 @@
 ---
 title: Structured Diagnostics, Fixes and the Error-Code Catalogue
 version: 0.1.0
-status: active
 date: 2026-11-08
 ---
 
