@@ -4,7 +4,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { FACTS, read } from "./repo.mjs";
-import { SANDBOX_SOURCES, runnersOf } from "./sandbox.mjs";
+import { SANDBOX_SOURCES, cargoForm, runnersOf } from "./sandbox.mjs";
 import { ASSIGNING_BUILTINS, BASH_VARIABLES, BUILTINS, UnreadableScript, andOrsOf, commandText, commandsOf, ownShellCommands, pipelineText, readShell, wordsOf } from "./shell.mjs";
 import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, needsOf, normalize, requiredChecks, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -504,30 +504,86 @@ const TIMEOUTS = new Map([
 /// nextest's limits do not reach them, since they run through `cargo test` to show their output.
 const IGNORED_TEST_LIMIT = "15m";
 
+/// The commands of a bash script that run ignored tests through `cargo test`, each with whether it
+/// stands in a pipe, its own or one around the subshell, group or compound command that holds it,
+/// and whether it stands in a substitution, whose status the command around it may drop: by
+/// cargo's form (cargoForm), a test binary's argument `--ignored` or `--include-ignored`,
+/// libtest's two options that run them, or one an expansion builds, which could be either (the T3
+/// bug hunt of 19bfe68b: `--include-ignored` escaped a pattern that knew only `--ignored`).
+export function ignoredTestRuns(script) {
+  const out = [];
+  const list = (l, piped, substituted) => {
+    for (const { node } of l?.items ?? []) {
+      for (const pl of [node.first, ...node.rest.map((r) => r.pipeline)]) {
+        for (const c of pl.commands) command(c, piped || pl.commands.length > 1, substituted);
+      }
+    }
+  };
+  const words = (ws) => {
+    for (const w of ws) for (const s of w?.subs ?? []) list(s, false, true);
+  };
+  const command = (c, piped, substituted) => {
+    const form = cargoForm(c);
+    if (form?.sub === "test" && form.kind === "runs" && (form.test ?? []).some((a) => a === null || a === "--ignored" || a === "--include-ignored")) {
+      out.push({ form, text: commandText(c), piped, substituted });
+    }
+    words((c.redirs ?? []).map((r) => r.target));
+    if (c.type === "simple") words(c.items.map((it) => it.word ?? it.target));
+    if (c.type === "subshell" || c.type === "group") list(c.body, piped, substituted);
+    if (c.type === "if") {
+      for (const arm of c.arms) [arm.cond, arm.body].forEach((l) => list(l, piped, substituted));
+      list(c.otherwise, piped, substituted);
+    }
+    if (c.type === "while" || c.type === "until") [c.cond, c.body].forEach((l) => list(l, piped, substituted));
+    if (c.type === "for") {
+      words(c.words ?? []);
+      list(c.body, piped, substituted);
+    }
+    if (c.type === "case") {
+      words([c.subject]);
+      for (const arm of c.arms) list(arm.body, piped, substituted);
+    }
+    if (c.type === "function") command(c.body, false, false);
+  };
+  list(readShell(script), false, false);
+  return out;
+}
+
 check("every ignored test a required job runs has a time limit of its own", () => {
   let found = 0;
   for (const { file, doc, id, job } of requiredJobs()) {
     for (const s of steps(job)) {
-      for (const line of logicalLines(s.run ?? "")) {
-        // Every timeout runs in bash, GNU's: Windows' own shell finds timeout.exe, which only
-        // waits. A job's default shell is bash only on a Linux runner named as such.
-        const shell = s.shell ?? job.defaults?.run?.shell ?? doc.defaults?.run?.shell;
-        const linux = /^ubuntu-/.test(String(job["runs-on"]));
-        if (/(^|[\s(&;|])timeout\s+\d/.test(line)) {
-          assert.ok(shell === "bash" || (shell === undefined && linux), `${stepKey(file, id, s)} runs timeout in ${shell ?? "the runner's default shell"}, not bash`);
-        }
-        if (!/\bcargo\s+test\b.*\s--ignored\b/.test(line)) continue;
+      if (typeof s.run !== "string") continue;
+      // Every timeout runs in bash, GNU's: Windows' own shell finds timeout.exe, which only waits.
+      // A job's default shell is bash only on a Linux runner named as such. A script in another
+      // shell is not read, so it may name neither timeout nor libtest's ignored tests.
+      const shell = s.shell ?? job.defaults?.run?.shell ?? doc.defaults?.run?.shell;
+      const linux = /^ubuntu-/.test(String(job["runs-on"]));
+      if (!(shell === "bash" || (shell === undefined && linux))) {
+        assert.doesNotMatch(s.run, /(^|[\s(&;|])timeout\s+\d/, `${stepKey(file, id, s)} runs timeout in ${shell ?? "the runner's default shell"}, not bash`);
+        assert.doesNotMatch(s.run, /--(include-)?ignored\b/, `${stepKey(file, id, s)} runs ignored tests in ${shell ?? "the runner's default shell"}, which the policy does not read`);
+        continue;
+      }
+      for (const { form, text, piped, substituted } of ignoredTestRuns(s.run)) {
         found++;
-        assert.match(line, new RegExp(`(^|[\\s(&;])timeout ${IGNORED_TEST_LIMIT} cargo test\\b`), `${stepKey(file, id, s)} runs ignored tests without their limit: timeout ${IGNORED_TEST_LIMIT} cargo test ...`);
+        assert.ok(!substituted, `${stepKey(file, id, s)} runs ignored tests in a substitution, whose status the command around it may drop: ${text}`);
+        assert.equal(form.timeout, IGNORED_TEST_LIMIT, `${stepKey(file, id, s)} runs ignored tests without their limit: timeout ${IGNORED_TEST_LIMIT} cargo test ...: ${text}`);
         // Piped, its timeout would fail only the last command of the pipe without pipefail, which
         // GitHub's bash has only when a step names it.
-        if (/(^|[^|])\|([^|]|$)/.test(line)) {
-          assert.ok(shell === "bash" || /\bset\s+-[a-z]*o\s+pipefail\b/.test(String(s.run)), `${stepKey(file, id, s)} pipes ignored tests under timeout without pipefail`);
-        }
+        if (piped) assert.ok(shell === "bash" || /\bset\s+-[a-z]*o\s+pipefail\b/.test(s.run), `${stepKey(file, id, s)} pipes ignored tests under timeout without pipefail`);
       }
     }
   }
   assert.ok(found >= 6, "the policy reads the commands that run ignored tests");
+  const limits = (script) => ignoredTestRuns(script).map(({ form }) => form.timeout);
+  assert.deepEqual(limits("timeout 15m cargo test --release -- --ignored x\n"), ["15m"]);
+  assert.deepEqual(limits("cargo test --release -- --include-ignored x\n"), [null], "--include-ignored is read as no ignored test");
+  assert.deepEqual(limits('cargo test --release -- "$which" x\n'), [null], "an argument an expansion builds is read as no ignored test");
+  assert.deepEqual(limits("(cd b && timeout 15m cargo test -- --ignored x)\n"), ["15m"], "an ignored test in a subshell is not read");
+  assert.deepEqual(ignoredTestRuns("cargo test -- --ignored x | tee y\n(cd b && cargo test -- --ignored x) | tee y\ncargo test -- --ignored x\n").map((r) => r.piped), [true, true, false]);
+  assert.deepEqual(ignoredTestRuns("y=$(cargo test -- --ignored x)\n").map((r) => r.substituted), [true]);
+  assert.deepEqual(limits("cargo test --ignored\ncargo test --locked --no-run\n"), [], "cargo's own arguments, or a build, read as running ignored tests");
+  assert.deepEqual(limits("cargo test -- --skip --ignored\n"), [null], "an --ignored that may be the value of --skip is left unread");
 });
 
 check("every required job takes at most the time the policy holds for it", () => {
