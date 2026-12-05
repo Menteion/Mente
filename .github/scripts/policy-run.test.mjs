@@ -721,8 +721,9 @@ check("the collector reads the repository it is in, and runs no program git's co
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mente-collect-"));
   try {
     const repo = path.join(dir, "repo");
-    fs.mkdirSync(path.join(repo, ".github", "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(repo, ".github", "scripts", "lib"), { recursive: true });
     fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(repo, ".github", "scripts", "policy-collect.mjs"));
+    fs.copyFileSync(path.join(HERE, "lib", "git-isolation.mjs"), path.join(repo, ".github", "scripts", "lib", "git-isolation.mjs"));
     fs.writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n");
     const sh = testGit(repo);
     sh("init", "-q", "-b", "main");
@@ -764,7 +765,7 @@ check("the collector reads the repository it is in, and runs no program git's co
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(marker), "the collector's git runs the fsmonitor of the repository's configuration");
     const facts = JSON.parse(fs.readFileSync(path.join(repo, "target", "policy-facts.json"), "utf8"));
-    assert.deepEqual(facts, { head, tracked: [".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n" });
+    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/git-isolation.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n" });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1349,7 +1350,8 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
   const job = parseYaml(read(`${WORKFLOWS}/mutants.yml`)).jobs.shard;
   const listing = job.steps.find((s) => s.name === "This shard's mutants, as the plan dealt them, before any code of the change runs");
   const mutate = job.steps.find((s) => s.name === "Mutate this shard's mutants");
-  assert.ok(listing && mutate, "mutants.yml's shard has no listing step or no step that mutates, by those names");
+  const judge = job.steps.find((s) => s.name === "Judge the tree the mutants run on, as the build without a mutant read it");
+  assert.ok(listing && mutate && judge, "mutants.yml's shard has no listing step, no step that judges the tree or no step that mutates, by those names");
   // Where the shard downloads the plan, read from its own download step, so that the steps below
   // find the plan only where the workflow puts it (the review of 996aea6: a download moved, and the
   // reads not, would deal no shard of its own pull request and break every shard after it).
@@ -1363,7 +1365,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), text);
     };
-    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
+    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
     put(".github/scripts/tools.sh", "exit 0\n");
     put(".github/scripts/test-sandbox.sh", 'echo "test-sandbox.sh $*" >> "$RUNNER_TEMP/sandbox.log"\n');
     put(".github/scripts/limits.sh", ": limits\n");
@@ -1388,10 +1390,17 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
         'import fs from "node:fs";',
         "const out = process.argv[2];",
         'const names = JSON.parse(fs.readFileSync(process.env.STUB_TESTED, "utf8"));',
-        "const log = \"info: using target runner `/opt/mente-test-sandbox/test-sandbox run` defined by environment variable `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`\\n        FAIL [   0.004s] mente-syntax tests::x\\n\";",
+        "const log = \"info: using target runner `/opt/mente-test-sandbox/test-sandbox run` defined by environment variable `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`\\n    Starting 1 test across 1 binary\\n        FAIL [   0.004s] (1/1) mente-syntax tests::x\\n\";",
+        // As cargo-mutants writes a log: the name, the quoted diff, the same text as the diff
+        // file, and each phase's command, output and end.
+        'const diff = "--- compiler/a/src/lib.rs\\n+++ replace\\n@@ -1,1 +1,1 @@\\n-a\\n+b\\n";',
+        'const build = ["cargo", "nextest", "run", "--no-run"];',
+        'const test = ["cargo", "nextest", "run"];',
+        'fs.mkdirSync(`${out}/diff`, { recursive: true });',
         "const outcomes = names.map((name, k) => {",
-        "  fs.writeFileSync(`${out}/log/m${k}.log`, log);",
-        '  return { scenario: { Mutant: { name, file: "compiler/a/src/lib.rs" } }, summary: "CaughtMutant", log_path: `log/m${k}.log`, phase_results: [{ phase: "Build", process_status: "Success" }, { phase: "Test", process_status: { Failure: 100 } }] };',
+        "  fs.writeFileSync(`${out}/diff/m${k}.diff`, diff);",
+        '  fs.writeFileSync(`${out}/log/m${k}.log`, `\\n*** ${name}\\n\\n*** mutation diff:\\n${diff}\\n\\n*** ${build.join(" ")}\\n\\n*** result: Success\\n\\n*** ${test.join(" ")}\\n${log}\\n*** result: Failure(100)\\n`);',
+        '  return { scenario: { Mutant: { name, file: "compiler/a/src/lib.rs" } }, summary: "CaughtMutant", log_path: `log/m${k}.log`, diff_path: `diff/m${k}.diff`, phase_results: [{ phase: "Build", process_status: "Success", argv: build }, { phase: "Test", process_status: { Failure: 100 }, argv: test }] };',
         "});",
         'fs.writeFileSync(`${out}/outcomes.json`, JSON.stringify({ outcomes: [{ scenario: "Baseline", summary: "Success" }, ...outcomes] }));',
         'fs.writeFileSync(`${out}/caught.txt`, names.map((n) => `${n}\\n`).join(""));',
@@ -1465,13 +1474,16 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     const untested = run(mutate.run, { tested: both.slice(1) });
     assert.equal(untested.status, 1, `a run that left a dealt name untested passes: ${untested.out}`);
     assert.match(untested.out, /::error::1 of this shard's mutants were tested otherwise than the plan dealt them/);
-    // The floor judges the tree the step runs in, as the command runs (the first review of
-    // 8297b48, its medium): a source that reads itself as it compiles, a symbolic link git tracks,
-    // a variable the build read, and a build that left no dep-info each fail the run, naming what
+    // The floor judges the tree the step before the mutants runs in, as the command runs (the
+    // first review of 8297b48, its medium; the blind trial review of 2026-12-05 moved it out of the
+    // step that mutates): a source that reads itself as it compiles, a symbolic link git tracks, a
+    // variable the build read, and a build that left no dep-info each fail that step, naming what
     // they found.
+    const judged = run(judge.run, {});
+    assert.equal(judged.status, 0, `the judging of a tree that reads nothing fails: ${judged.out}`);
     const refused = (what, finding) => {
       fs.rmSync(path.join(dir, "summary.md"), { force: true });
-      const r = run(mutate.run, {});
+      const r = run(judge.run, {});
       const summary = fs.existsSync(path.join(dir, "summary.md")) ? fs.readFileSync(path.join(dir, "summary.md"), "utf8") : "";
       assert.equal(r.status, 1, `a run over ${what} passes: ${r.out}`);
       assert.match(`${summary}${r.out}`, finding, what);
@@ -1485,7 +1497,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     // Pinned in the tree's allowlist, by the digest the refusal named, the macro passes.
     put(".config/allowed-macros.txt", `compiler/a/src/lib.rs m ${crypto.createHash("sha256").update("macro_rules! m { ($e:expr) => { $e } }").digest("hex")}\n`);
     git("add", "-A");
-    const pinned = run(mutate.run, {});
+    const pinned = run(judge.run, {});
     assert.equal(pinned.status, 0, `a run over a pinned macro fails: ${pinned.out}`);
     put(".config/allowed-macros.txt", "# none\n");
     put("compiler/a/src/lib.rs", "pub fn f() -> bool {\n    true\n}\n");
@@ -1502,8 +1514,8 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
     put(DEP_INFO, `${posix(path.join(dir, "target", "debug", "deps", "a-1.d"))}: /registry/x-1.0/src/lib.rs\n`);
     refused("a build that judged no member", /compiler\/a: no dep-info file the floor read names a source of this member of the workspace/);
     depInfo();
-    const again = run(mutate.run, {});
-    assert.equal(again.status, 0, `the run fails once the tree is restored: ${again.out}`);
+    const again = run(judge.run, {});
+    assert.equal(again.status, 0, `the judging fails once the tree is restored: ${again.out}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
