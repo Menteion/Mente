@@ -1,13 +1,50 @@
 // The workflow policy's reading of JavaScript and TypeScript modules (README.md in this
 // directory): their tokens and what they import.
 
+/// A module the reading cannot take apart into tokens for certain: a literal or a comment that does
+/// not close, or a `/` that its tokens cannot tell for a division or the start of a regular
+/// expression. jsTokens throws it, so that no rule reads past the point (the T3 bug hunt of
+/// 19bfe68b: a regular expression after `if (x)` read as a division, and a division after `a++`
+/// read as a regular expression, each made a token that closed, swallowed an `import(...)`, and
+/// every rule but one read on).
+export class UnreadableModule extends Error {
+  constructor(line, reason) {
+    super(`line ${line}: ${reason}, which the policy cannot read as tokens`);
+    this.line = line;
+  }
+}
+
+/// What a `/` is after each word a module may hold that is no plain name: the start of a regular
+/// expression after a word an expression follows ("re"), a division after a word that is a value
+/// ("div"), and unreadable after every other one, which tokens alone cannot settle ("?"). Its keys
+/// are ES2024's reserved words, its strict mode's, and the contextual words of JavaScript and
+/// TypeScript; the exhaustiveness check holds them to those lists, so a word added later lands in no
+/// guess. Any other name is a value, and a `/` after it divides.
+export const SLASH_AFTER_WORD = new Map([
+  ...["await", "case", "default", "delete", "do", "else", "extends", "in", "instanceof", "new", "return", "throw", "typeof", "void", "yield"].map((w) => [w, "re"]),
+  ...["false", "null", "super", "this", "true"].map((w) => [w, "div"]),
+  ...[
+    // Reserved, and reserved in strict code.
+    "break", "catch", "class", "const", "continue", "debugger", "enum", "export", "finally", "for", "function", "if", "import", "switch", "try", "var", "while", "with",
+    "implements", "interface", "let", "package", "private", "protected", "public", "static",
+    // Contextual: a name in one place, a keyword in another.
+    "accessor", "as", "async", "from", "get", "meta", "of", "set", "target",
+    "abstract", "asserts", "declare", "infer", "is", "keyof", "module", "namespace", "out", "override", "readonly", "satisfies", "type", "unique",
+  ].map((w) => [w, "?"]),
+]);
+
+/// A numeric literal of ES2024 at the start of a text that starts with a digit: hexadecimal, octal,
+/// binary or decimal, with separators, a fraction, an exponent and a BigInt's `n`.
+const NUMBER = /^(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[oO][0-7](?:_?[0-7])*|0[bB][01](?:_?[01])*|\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)n?/;
+
 /// A JavaScript or TypeScript module as tokens, its comments dropped: identifiers, string literals
 /// with their values, template literals (an interpolation's code read as code), regular expression
 /// literals, numbers and single punctuators, each with its line. A rule over a module reads these,
 /// not its text, so that a comment, a string or a regular expression holds no import and no name
 /// of it, and spacing changes nothing (the review of b2be87b: `import/**/(x)`, `import"x"` and
-/// `from"x"` past the regular expressions before). A literal or a comment that does not close is
-/// marked `bad`, so that a misread `/` hides nothing from a rule that refuses those.
+/// `from"x"` past the regular expressions before). Every `/` is decided by slashAfter, which is
+/// total; where it cannot tell, and where a literal or a comment does not close, it throws
+/// UnreadableModule.
 export function jsTokens(text) {
   const out = [];
   const n = text.length;
@@ -23,17 +60,50 @@ export function jsTokens(text) {
     }
     return lo + 1;
   };
-  const push = (t, v, at, extra = {}) => out.push({ t, v, line: lineOf(at), ...extra });
+  const starts2 = [];
+  const push = (t, v, at, extra = {}) => {
+    if (extra.bad) throw new UnreadableModule(lineOf(at), t === "punct" ? "a comment that does not close" : "a literal that does not close");
+    starts2.push(at);
+    out.push({ t, v, line: lineOf(at), ...extra });
+  };
   let k = text.startsWith("#!") ? Math.max(text.indexOf("\n"), 0) : 0;
   let depth = 0;
   const resume = [];
-  const regexAllowed = () => {
-    const p = out[out.length - 1];
-    if (!p) return true;
-    if (p.t === "punct") return !/^[)\]}]$/.test(p.v);
-    if (p.t === "tpl") return Boolean(p.open);
-    if (p.t === "id") return /^(return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/.test(p.v);
-    return false;
+  // Each open parenthesis, whether it holds the condition of `if`, `while`, `for` or `with`: after
+  // the `)` that closes one a statement starts, and a `/` begins a regular expression; after any
+  // other `)` an expression ends, and a `/` divides.
+  const parens = [];
+  // A member's name: after the one `.` of an access or of `?.`, not after a spread's three dots.
+  const member = (j) => out[j - 1]?.t === "punct" && out[j - 1].v === "." && out[j - 2]?.v !== ".";
+  const isName = (t, j) => t?.t === "id" && (!SLASH_AFTER_WORD.has(t.v) || member(j) || SLASH_AFTER_WORD.get(t.v) === "div");
+  // Whether the token at j ends an expression: a value, a property's name, or a closing bracket of
+  // one.
+  const endsValue = (j) => {
+    const p = out[j];
+    if (!p) return false;
+    if (p.t === "num" || p.t === "str" || p.t === "re") return true;
+    if (p.t === "tpl") return !p.open;
+    if (p.t === "id") return isName(p, j);
+    return p.t === "punct" && (p.v === "]" || (p.v === ")" && !p.condition));
+  };
+  // What a `/` at `at` is, from the tokens before it: "re", "div", or the reason it is unreadable.
+  const slashAfter = () => {
+    const j = out.length - 1;
+    const p = out[j];
+    if (!p) return "re";
+    if (p.t === "num" || p.t === "str" || p.t === "re") return "div";
+    if (p.t === "tpl") return p.open ? "re" : "div";
+    if (p.t === "id") {
+      if (member(j)) return "div";
+      const w = SLASH_AFTER_WORD.get(p.v) ?? "div";
+      return w === "?" ? `a \`/\` after \`${p.v}\`` : w;
+    }
+    if (p.v === "]") return "div";
+    if (p.v === ")") return p.condition ? "re" : "div";
+    if (p.v === "}") return "a `/` after `}`, a block's end or an object's";
+    if ((p.v === "+" || p.v === "-") && out[j - 1]?.v === p.v && starts2[j - 1] === starts2[j] - 1) return `a \`/\` after \`${p.v}${p.v}\`, postfix or prefix`;
+    if (p.v === "!" && endsValue(j - 1)) return "a `/` after a `!` that follows a value, TypeScript's non-null or a negation";
+    return "re";
   };
   const template = (at) => {
     let v = "";
@@ -89,7 +159,9 @@ export function jsTokens(text) {
       depth = resume.pop();
       k++;
       template(at);
-    } else if (c === "/" && regexAllowed()) {
+    } else if (c === "/" && slashAfter() !== "div") {
+      const decided = slashAfter();
+      if (decided !== "re") throw new UnreadableModule(lineOf(at), decided);
       let j = k + 1;
       let inClass = false;
       while (j < n && text[j] !== "\n" && (text[j] !== "/" || inClass)) {
@@ -109,14 +181,20 @@ export function jsTokens(text) {
       push("id", text.slice(k, j), at);
       k = j;
     } else if (/[0-9]/.test(c)) {
-      let j = k + 1;
-      while (j < n && /[\w.]/.test(text[j])) j++;
-      push("num", text.slice(k, j), at);
+      // A numeric literal by its grammar, so that no name joined to it is taken into it (`1..x` is
+      // a number, a dot and a name); a name or a digit right after one is unreadable.
+      const m = NUMBER.exec(text.slice(k, k + 512));
+      const j = k + m[0].length;
+      if (/[\w$]/.test(text[j] ?? "")) throw new UnreadableModule(lineOf(at), "a number joined to a name");
+      push("num", m[0], at);
       k = j;
     } else {
       if (c === "{") depth++;
       if (c === "}") depth--;
-      push("punct", c, at);
+      const p = out[out.length - 1];
+      const condition = c === "(" && p?.t === "id" && /^(if|while|for|with)$/.test(p.v) && out[out.length - 2]?.v !== ".";
+      if (c === "(") parens.push(condition);
+      push("punct", c, at, c === ")" && parens.pop() ? { condition: true } : {});
       k++;
     }
   }

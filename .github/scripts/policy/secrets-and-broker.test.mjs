@@ -5,7 +5,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
-import { JS_MODULE, holds, jsImports, jsTokens } from "./js.mjs";
+import { JS_MODULE, SLASH_AFTER_WORD, UnreadableModule, holds, jsImports, jsTokens } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, read, tracked } from "./repo.mjs";
 import { BROKER_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, SECRET_JOBS, SECRET_SHELL, isStep, secretStepsEnd } from "./secrets.mjs";
@@ -16,7 +16,7 @@ import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJo
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 6;
+const FLOOR = 7;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -219,12 +219,17 @@ export function readSecretModule(file, text) {
   if (named && lines.filter((l) => l === named.line).length !== 1) problems.push(`${file}: its named load is not the one line \`${named.line.trim()}\`, once`);
   if (/[^\t\n -~]/.test(text)) problems.push(`${file}: a character outside printable ASCII, tab and LF`);
   // The named load's line is read as blank, keeping every other line's number.
-  const toks = jsTokens(named ? lines.map((l) => (l === named.line ? "" : l)).join("\n") : text);
+  let toks;
+  try {
+    toks = jsTokens(named ? lines.map((l) => (l === named.line ? "" : l)).join("\n") : text);
+  } catch (e) {
+    if (!(e instanceof UnreadableModule)) throw e;
+    return { problems: [...problems, `${file}: ${e.message}`], imports };
+  }
   const where = (t) => `${file}:${t.line}`;
   const prior = (i) => toks[i - 1] ?? { t: "start", v: "" };
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
-    if (t.bad) problems.push(`${where(t)}: a literal or a comment that does not close`);
     if (t.t === "punct" && t.v === "\\") problems.push(`${where(t)}: a backslash outside a literal, as in an escaped name`);
     if ((t.t === "id" || t.t === "str" || t.t === "tpl") && REFUSED_NAMES.has(t.v)) problems.push(`${where(t)}: ${t.v}, a way to run or load code that a reading of its imports does not see`);
     if ((t.t === "str" || t.t === "tpl") && t.v === "constructor") problems.push(`${where(t)}: "constructor", the way to Function`);
@@ -942,4 +947,44 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
   ]) {
     assert.ok(secretModuleProblems("benchmark/check.mjs", plant).length > 0, "the checker's git lets through a call it does not name");
   }
+});
+
+check("every slash of a module is read as its tokens decide, or the module is refused as unreadable", () => {
+  // The T3 bug hunt of 19bfe68b: each of these hid a real `import()` from every reader of the
+  // modules but one, which node then ran. Each is now read with its import, or refused.
+  const payload = (s) => {
+    try {
+      return jsImports(jsTokens(s)).specifiers.map((x) => x.v);
+    } catch (e) {
+      if (e instanceof UnreadableModule) return "unreadable";
+      throw e;
+    }
+  };
+  const hidden = {
+    "a regular expression after a condition's `)`": ['const x = 1;\nif (x) /\'/.test(""); await import("./payload.mjs"); //\'\n', ["./payload.mjs"]],
+    "a regular expression after `while (...)`": ['while (x) /\'/.test(s); await import("./payload.mjs"); //\'\n', ["./payload.mjs"]],
+    "a regular expression after `export default`": ['export default /\'/.source; await import("./payload.mjs"); //\'\n', ["./payload.mjs"]],
+    "a regular expression after a spread of `typeof`": ['f(...typeof /\'/.x); await import("./payload.mjs"); //\'\n', ["./payload.mjs"]],
+    "a division after a keyword as a member's name": ['const q = o.return / 2; await import("./payload.mjs"); const r = 1 / 1;\n', ["./payload.mjs"]],
+    "a `/` after a block's `}`": ['{}\n/\'/.test(""); await import("./payload.mjs"); //\'\n', "unreadable"],
+    "a `/` after `a++`": ['let a = 1;\nconst q = a++ / 2; await import("./payload.mjs"); const r = 1 / 1;\n', "unreadable"],
+    "a `/` after a non-null `!`": ['const q = x! / 2; await import("./payload.mjs"); const r = 1 / 1;\n', "unreadable"],
+    "a name joined to a number": ["const n = 1xconstructor;\n", "unreadable"],
+    "a string that does not close": ['const s = "a;\nimport("./payload.mjs");\n', "unreadable"],
+  };
+  for (const [what, [text, read]] of Object.entries(hidden)) assert.deepEqual(payload(text), read, `${what}: ${text}`);
+  // Through the readers that take a module's problems: the secret jobs' rule names the load or the
+  // unreadable point, never nothing.
+  for (const [text] of Object.values(hidden)) assert.ok(secretModuleProblems("benchmark/harness/api.ts", text).length > 0, `the rule for a secret job's modules lets through ${text}`);
+  // Read as they are: divisions and regular expressions in their common places.
+  const kinds = (s) => jsTokens(s).filter((t) => t.t === "re" || t.v === "/").map((t) => (t.t === "re" ? "re" : "div"));
+  assert.deepEqual(kinds("x = (a + b) / 2; y = a[0] / 2; z = this / 2; w = f(x) / g.default / 1;"), ["div", "div", "div", "div", "div"]);
+  assert.deepEqual(kinds("x = /a/; f(/b/); if (y) /c/.test(s); return /d/; t = `${/e/}`; n = !/f/.test(s); for (;;) /g/;"), ["re", "re", "re", "re", "re", "re", "re"]);
+  assert.deepEqual(jsTokens("1..toString(); 1.5e-3; 10n; 0x1F; 1_000;").filter((t) => t.t === "num").map((t) => t.v), ["1.", "1.5e-3", "10n", "0x1F", "1_000"], "numbers read by their grammar");
+  // Every reserved word of ES2024, of its strict mode, and every contextual word of JavaScript and
+  // TypeScript has its one entry: none is guessed for a plain name.
+  const reserved = "await break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield";
+  const strict = "implements interface let package private protected public static";
+  const contextual = "accessor as async from get meta of set target abstract asserts declare infer is keyof module namespace out override readonly satisfies type unique";
+  assert.deepEqual([...SLASH_AFTER_WORD.keys()].sort(), `${reserved} ${strict} ${contextual}`.split(" ").sort(), "SLASH_AFTER_WORD holds other words than the reserved and contextual ones");
 });
