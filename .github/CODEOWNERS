@@ -26,6 +26,10 @@
 /CLAUDE.md @Dancraft3746
 /spec/philosophy.md @Dancraft3746
 
+# The project's subagents, the reviewers among them: their models, tools and standing rules decide
+# what a review checks (Norman, 2026-12-02).
+/.claude/agents/ @Dancraft3746
+
 # The pinned documentation tools and their configuration.
 /package.json @Dancraft3746
 /package-lock.json @Dancraft3746
