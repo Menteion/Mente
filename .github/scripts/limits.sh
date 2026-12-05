@@ -23,9 +23,8 @@
 # First, nothing from outside the repository may change what the tests run. No cargo
 # configuration file may exist from here up or in CARGO_HOME: one can hold an alias, a runner for
 # the test binaries or an [env] table, in more spellings than a check could read, and the
-# repository keeps none (the workflow policy refuses a tracked one). No variable may name an alias
-# of a cargo command, a runner, the compiler, a wrapper around it or the target, nor set nextest
-# but the mutation runs' profile.
+# repository keeps none (the workflow policy refuses a tracked one). No variable of the families
+# cargo, rustc, rustup, nextest, bash or the loader reads may be set, but the few named below.
 limits_home=${CARGO_HOME:-$HOME/.cargo}
 limits_dir=$PWD
 # On Windows, as this shell names paths: `C:/a` would walk up to `.`, never to `/`.
@@ -50,13 +49,31 @@ if [ "${#limits_found[@]}" -gt 0 ]; then
   echo "::error::a cargo configuration file outside the repository could change what the tests run: ${limits_found[*]}"
   exit 1
 fi
-# Nor may one change how the tests are built: flags beyond the Rust jobs' `-D warnings`, another
-# toolchain, a profile's debug assertions or overflow checks, or a script every bash runs first.
-if env | grep -Ei '^(CARGO_ALIAS_|NEXTEST_|CARGO_TARGET_[A-Z0-9_]*_(RUNNER|LINKER|RUSTFLAGS)=|CARGO_BUILD_(RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTDOC|TARGET|RUSTFLAGS|RUSTDOCFLAGS)=|RUSTC=|RUSTDOC=|RUSTC_WRAPPER=|RUSTC_WORKSPACE_WRAPPER=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|RUSTDOCFLAGS=|CARGO_ENCODED_RUSTDOCFLAGS=|RUSTUP_TOOLCHAIN=|BASH_ENV=|CARGO_PROFILE_[A-Z0-9_]*_(DEBUG_ASSERTIONS|OVERFLOW_CHECKS)=)' | grep -vx -e 'NEXTEST_PROFILE=mutants' -e 'RUSTFLAGS=-D warnings'; then
+# Nor may a variable change how the tests are built or run. Every variable of a family that cargo,
+# rustc, rustdoc, rustup, nextest, bash or the dynamic loader reads is refused, but the two the
+# jobs set to one value, compared whole, and the three that only say where a tool lives or how
+# it prints. The variables are read by name from `env -0`, so a value is one value whatever it
+# holds (the T3 bug hunt of 19bfe68b: `RUSTFLAGS=$'-D warnings\n-C overflow-checks=off'` passed a
+# check of `env`'s lines, its first line allowed and its second named nothing). Windows reads a
+# name in any case, so the families are matched in upper case. Outside the families, and so held
+# by review and by the policy's rule over what a job sets: PATH, HOME, TMPDIR and the variables of
+# git, node and a proxy.
+limits_refused=()
+while IFS= read -r -d '' limits_entry; do
+  limits_name=${limits_entry%%=*}
+  case "${limits_name^^}" in
+    CARGO_HOME | RUSTUP_HOME | CARGO_TERM_COLOR | CARGO_MUTANTS_REV) ;;
+    RUSTFLAGS) if [ "$limits_entry" != "RUSTFLAGS=-D warnings" ]; then limits_refused+=("$limits_name"); fi ;;
+    NEXTEST_PROFILE) if [ "$limits_entry" != "NEXTEST_PROFILE=mutants" ]; then limits_refused+=("$limits_name"); fi ;;
+    CARGO_* | RUSTC* | RUSTDOC* | RUSTUP_* | NEXTEST_* | BASH_ENV | BASH_FUNC_* | LD_* | DYLD_*) limits_refused+=("$limits_name") ;;
+  esac
+done < <(env -0)
+if [ "${#limits_refused[@]}" -gt 0 ]; then
+  printf '%s\n' "${limits_refused[@]}"
   echo "::error::a variable above would change what the tests run"
   exit 1
 fi
-unset limits_home limits_found limits_dir limits_file limits_up
+unset limits_home limits_found limits_dir limits_file limits_up limits_refused limits_entry limits_name
 # The mutation runs build with every lint capped at a warning, so that a lint the change denies
 # cannot make a mutant fail to build and count as unviable, not missed. The baseline gets the same
 # flags as every mutant, which cargo-mutants passes through as they are, so that the first mutant

@@ -308,17 +308,27 @@ export function bodyMain(args, readFile) {
   return { lines: [...found, "Edit the text and run this again; the Commits check runs the same rules on GitHub."], code: 1 };
 }
 
-/// The commits of git's log in the form .github/scripts/commits.mjs asks for, oldest first: each
-/// record its id, its subject and its message, separated by \x1f and ended by \x1e.
-export function parseLog(out) {
-  return out
-    .split("\x1e")
-    .map((record) => record.replace(/^\n/, ""))
-    .filter((record) => record !== "")
-    .map((record) => {
-      const [sha, subject, message] = record.split("\x1f");
-      return { sha, subject, message };
-    });
+/// git's arguments for the commits reachable from `head` and not from `base`, oldest first: the
+/// log parseLog reads, each commit's id, subject and message each ended by a NUL, and the list of
+/// their ids it checks the log against.
+export const logArgs = (base, head) => ["log", "--reverse", "-z", "--format=%H%x00%s%x00%B", `${base}..${head}`];
+export const idsArgs = (base, head) => ["rev-list", "--reverse", `${base}..${head}`];
+
+/// The commits of git's log as logArgs asks for it, oldest first, read as one record of three
+/// fields for each id of `ids`, git's own list of the same commits in the same order, or refused:
+/// a message that holds a NUL, or anything else that makes the fields other than three a commit
+/// with each record's id the one listed, is an error, never records of the message's own making
+/// (the T3 bug hunt of 19bfe68b: a message holding the separators of the old form, \x1e and \x1f,
+/// ended its own record early and hid its CJK text in a record whose id nothing checked).
+export function parseLog(out, ids) {
+  const fields = out.split("\0");
+  if (fields.pop() !== "") throw new Error("git's log does not end with a NUL");
+  if (fields.length !== 3 * ids.length) throw new Error(`git's log holds ${fields.length} fields for ${ids.length} commits, not three each`);
+  return ids.map((id, i) => {
+    const [sha, subject, message] = fields.slice(3 * i, 3 * i + 3);
+    if (sha !== id) throw new Error(`git's log names ${JSON.stringify(sha)} where its list of commits names ${id}`);
+    return { sha, subject, message };
+  });
 }
 
 /// Whether the pull request's base changed after its head was pushed: the newest
