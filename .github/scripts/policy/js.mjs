@@ -84,5 +84,13 @@ export function jsImports(ast) {
   return { specifiers, unreadable };
 }
 
-/// Whether `toks` hold `seq`, a run of token values, anywhere.
-export const holds = (toks, seq) => toks.some((t, i) => seq.every((v, k) => toks[i + k]?.v === v));
+/// Whether `toks` hold `seq` anywhere: a run of tokens, each a string for a token of code (a name,
+/// a keyword, a number or a punctuator) of that text, or `{ str }` for a string literal of that value,
+/// so that a string "===" never stands for the operator, nor a name for a string (the first review of
+/// PR 254: the kind was not read).
+export const holds = (toks, seq) =>
+  toks.some((_, i) => seq.every((want, k) => {
+    const t = toks[i + k];
+    if (t === undefined) return false;
+    return typeof want === "string" ? t.t !== "str" && t.t !== "tpl" && t.v === want : t.t === "str" && t.v === want.str;
+  }));

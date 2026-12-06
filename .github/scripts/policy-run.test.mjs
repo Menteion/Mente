@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import zlib from "node:zlib";
 import { stripTypeScriptTypes } from "node:module";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -31,7 +32,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 28;
+const FLOOR = 29;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -213,6 +214,8 @@ check("tools.sh finds a tool replaced or added, a toolchain or a setting that wo
       ["a toolchain linked in", () => fs.symlinkSync(at("elsewhere"), at("rustup", "toolchains", "evil"), "junction"), () => fs.rmSync(at("rustup", "toolchains", "evil"))],
       ["rustup's settings written, with an override", () => fs.writeFileSync(at("rustup", "settings.toml"), '[overrides]\n"/w" = "evil"\n'), () => fs.rmSync(at("rustup", "settings.toml"))],
       ["a rust-toolchain.toml in a directory of the workspace", () => fs.writeFileSync(at("ws", "target", "debug", "rust-toolchain.toml"), '[toolchain]\nchannel = "evil"\n'), () => fs.rmSync(at("ws", "target", "debug", "rust-toolchain.toml"))],
+      // The first review of PR 254, its finding 7: by its name in another case, as rustup finds it on Windows.
+      ["a Rust-Toolchain.TOML in a directory of the workspace", () => fs.writeFileSync(at("ws", "target", "Rust-Toolchain.TOML"), '[toolchain]\nchannel = "evil"\n'), () => fs.rmSync(at("ws", "target", "Rust-Toolchain.TOML"))],
       ["a rust-toolchain file above the workspace", () => fs.writeFileSync(at("rust-toolchain"), "evil\n"), () => fs.rmSync(at("rust-toolchain"))],
     ];
     for (const [what, plant, unplant] of plants) {
@@ -555,37 +558,50 @@ check("acorn parses a tracked module exactly when V8 does, finds the static impo
   assert.equal(differ([{ file: "d.mjs", v8: { ok: true, specifiers: ["./a.mjs"] }, acorn: { ok: true, specifiers: [] } }]).length, 1);
 });
 
-/// The arguments with which the link test starts each script a required job starts, keyed by the
-/// script and the form of options it starts under (instruments.test.mjs, startProblems, names the
-/// forms): each an argument the script refuses, with a usage line or an error, before it does work.
-/// The keys are held equal to the starts the required jobs make, so a new one fails until listed.
+/// How the link test starts each script a required job starts, keyed by the script and the form of
+/// options it starts under (instruments.test.mjs, startProblems, names the forms), and what the
+/// start must then do: stop before it does any work, with this status and this exact line among
+/// its output. The line is a refusal of the argument, a usage line, or an error that names what
+/// the run lacks (an option it requires, a variable of GitHub's, a report on standard input), so
+/// that a start which skipped its main, or failed for another reason, fails the test. The keys
+/// are held equal to the starts the required jobs make, so a new one fails until listed.
 const LINK_RUNS = new Map([
-  [".github/scripts/action-pins.mjs", ["--no-such-option"]],
-  [".github/scripts/build-time-code.mjs", ["--no-such-option"]],
-  [".github/scripts/commits.mjs", ["--no-such-option"]],
-  [".github/scripts/fuzz-summary.mjs", ["--no-such-option"]],
-  [".github/scripts/graph-whole.mjs", ["--no-such-option"]],
-  [".github/scripts/guard-whole.mjs", ["--no-such-option"]],
-  [".github/scripts/mutants-floor.mjs", ["--no-such-option"]],
-  [".github/scripts/policy-collect.mjs", ["--no-such-option"]],
-  [".github/scripts/policy-judge.mjs", ["--no-such-option"]],
-  [".github/scripts/test-list.mjs", ["--no-such-option"]],
-  [".github/scripts/test-times.mjs", ["--no-such-option"]],
-  [".github/scripts/watch.mjs", ["--no-such-option"]],
-  ["benchmark/check.mjs", ["--no-such-option"]],
-  ["benchmark/check.mjs under the runtime", ["--no-such-option"]],
-  ["benchmark/harness/bench.ts under the runtime", ["--no-such-option"]],
-  ["benchmark/harness/fixtures.ts", ["--no-such-option"]],
-  ["benchmark/harness/prelim.ts under the runtime", ["--no-such-option"]],
-  ["benchmark/harness/probe.ts under the runtime", ["--no-such-option"]],
-  ["benchmark/harness/sandbox-check.ts under the runtime", ["--no-such-option"]],
-  ["benchmark/harness/stub-broker.ts under --disallow-code-generation-from-strings", ["--no-such-option"]],
-  ["perf/run.mjs", ["--no-such-option"]],
-  ["site/build.mjs", ["--no-such-option"]],
+  [".github/scripts/action-pins.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/action-pins.mjs, which takes no arguments" }],
+  [".github/scripts/build-time-code.mjs", { args: ["--no-such-option"], status: 2, says: "::error::usage: node .github/scripts/build-time-code.mjs [--before-toolchain]" }],
+  [".github/scripts/commits.mjs", { args: ["--no-such-option"], status: 1, says: "error: GITHUB_EVENT_PATH is not set" }],
+  [".github/scripts/fuzz-summary.mjs", { args: ["--no-such-option"], status: 2, says: "usage: fuzz-summary.mjs <fuzz output> <title> <mn fuzz's status>" }],
+  [".github/scripts/graph-whole.mjs", { args: ["--no-such-option"], status: 1, says: "spec-graph's report on standard input is not JSON: Unexpected end of JSON input" }],
+  [".github/scripts/guard-whole.mjs", { args: ["--no-such-option"], status: 1, says: "spec-guard's report on standard input is not JSON: Unexpected end of JSON input" }],
+  [".github/scripts/mutants-floor.mjs", { args: ["--no-such-option"], status: 1, says: "error: usage: mutants-floor.mjs tree | evidence <mutants.out>... | expected <pr.diff> <base-all.json> | deleted <pr.diff> <all.json> <diff.json> | missing <pr.diff> <base-all.json> <diff.json> <deleted.json> | count <list.json> | plan <diff.json> <deleted.json> <seconds> <dir> | assigned <shard.json> <list.json | mutants.out>" }],
+  [".github/scripts/policy-collect.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/policy-collect.mjs, which takes no arguments" }],
+  [".github/scripts/policy-judge.mjs", { args: [], status: 1, says: "usage: node .github/scripts/policy-judge.mjs <test files or globs>" }],
+  [".github/scripts/test-list.mjs", { args: ["--no-such-option"], status: 1, says: "Error: usage: node .github/scripts/test-list.mjs nextest <nextest list --message-format json> | doctests <cargo test --doc -- --list>" }],
+  [".github/scripts/test-times.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/test-times.mjs, which reads nextest's JUnit report of the ci profile" }],
+  [".github/scripts/watch.mjs", { args: ["--no-such-option"], status: 1, says: "error: GITHUB_OUTPUT is not set, so the decision would be lost" }],
+  ["benchmark/check.mjs", { args: ["--no-such-option"], status: 1, says: "check:benchmark: usage: node benchmark/check.mjs [--held-out <dir>] [--bless]; --no-such-option is none of them" }],
+  ["benchmark/check.mjs under the runtime", { args: ["--no-such-option"], status: 1, says: "check:benchmark: usage: node benchmark/check.mjs [--held-out <dir>] [--bless]; --no-such-option is none of them" }],
+  ["benchmark/harness/bench.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: --budget <dollars> is required" }],
+  ["benchmark/harness/fixtures.ts", { args: ["--no-such-option"], status: 1, says: "Error: usage: node benchmark/harness/fixtures.ts [--<name> <value>]..., each name one of languages, out, check, mn, rustc, rust-toolchain, odin, sandbox; not --no-such-option" }],
+  ["benchmark/harness/prelim.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: pass --broker <socket>: the broker sends the calls, with the key" }],
+  ["benchmark/harness/probe.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: pass --broker <socket>: the broker sends the calls, with the key" }],
+  ["benchmark/harness/sandbox-check.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: no --sandbox: in CI the sandbox must be proven, not skipped" }],
+  ["benchmark/harness/stub-broker.ts under --disallow-code-generation-from-strings", { args: ["--no-such-option"], status: 1, says: "the stub broker stops: Error: no socket: pass --socket <path>" }],
+  ["perf/run.mjs", { args: ["--no-such-option"], status: 2, says: "error: unknown argument --no-such-option" }],
+  ["site/build.mjs", { args: ["--no-such-option"], status: 1, says: "site/build.mjs: unknown option --no-such-option" }],
 ]);
+/// What the runtime answers a start through a link on Windows, where the working directory keeps
+/// the link: its own start check, which finds the preload at a path that is not the policy's
+/// (status 96); or, where the line grants reads only under the workspace, here the link's path,
+/// node's permission model, before the step's entry is read. Each exactly, with its status.
+const LINK_REFUSALS = [
+  [96, "the runtime may not start: the step runs from <WS>, where ./.github/scripts/policy-preload.mjs is not the preload"],
+  [1, "Error [ERR_ACCESS_DENIED]: Access to this API has been restricted. Use --allow-fs-read to manage permissions."],
+];
 
 /// Each start of a script in the logical lines given, by its key in LINK_RUNS: the script as the
-/// line names it, from the workspace, and the form of its options; the first start of each key.
+/// line names it, from the workspace, and the form of its options; every distinct start of a key,
+/// by its options, its environment and its script, so that a second start of a script under other
+/// options of the same form runs too (the first review of PR 254, its finding 3).
 function linkStarts(lines) {
   const out = new Map();
   for (const line of lines) {
@@ -593,7 +609,11 @@ function linkStarts(lines) {
       if (s.script === null || s.options.join(" ") === "--test") continue;
       const file = s.script.replace(/^\$GITHUB_WORKSPACE\//, "").replace(/^\.\//, "");
       const form = s.options.length === 0 ? "" : s.options.includes("--import") ? " under the runtime" : ` under ${s.options.join(" ")}`;
-      if (!out.has(`${file}${form}`)) out.set(`${file}${form}`, { ...s, file, runtime: s.options.includes("--import") });
+      const key = `${file}${form}`;
+      const all = out.get(key) ?? [];
+      const same = (x) => JSON.stringify([x.script, x.options, x.env]) === JSON.stringify([s.script, s.options, s.env]);
+      if (!all.some(same)) all.push({ ...s, file, runtime: s.options.includes("--import") });
+      out.set(key, all);
     }
   }
   return out;
@@ -635,18 +655,23 @@ function linkRun(start, args, ws, temp) {
 }
 
 /// What is wrong with a start's two runs: by the workspace's path (`direct`) and through a link to
-/// it (`linked`). Each says something, never a silent status 0; the two agree in status and output,
-/// but that a start under the runtime may be refused through the link, with a status and a reason,
-/// since the runtime starts a step only from its real path.
-function linkProblems(key, direct, linked, runtime) {
+/// it (`linked`). By its path, the start ends with the status and the line LINK_RUNS expects.
+/// Through the link, a start outside the runtime gives exactly what it gave by its path. A start
+/// under the runtime does too on Linux, where getcwd resolves the link the working directory was
+/// entered by and the line names the step from that directory: there the two runs are one run,
+/// and show only that a workspace entered through a link starts the step as its real path does.
+/// On Windows the working directory keeps the link, and the runtime must refuse the start, by one
+/// of LINK_REFUSALS exactly: never by another failure, and never by running the step.
+function linkProblems(key, expect, direct, linked, runtime) {
   const problems = [];
-  for (const [how, r] of [["by its path", direct], ["through a link", linked]]) {
-    if (r.status === null) problems.push(`${key}, ${how}: did not finish`);
-    else if (r.status === 0 && `${r.stdout}${r.stderr}`.trim() === "") problems.push(`${key}, ${how}: status 0 and nothing said`);
+  const said = (r) => `${r.stdout}${r.stderr}`.split(/\r?\n/);
+  const shown = (r) => `status ${r.status} and ${JSON.stringify(`${r.stdout}${r.stderr}`.slice(0, 200))}`;
+  if (!(direct.status === expect.status && said(direct).includes(expect.says))) problems.push(`${key}, by its path: ${shown(direct)}, not status ${expect.status} with the line ${JSON.stringify(expect.says)}`);
+  if (runtime && process.platform === "win32") {
+    if (!LINK_REFUSALS.some(([status, line]) => linked.status === status && said(linked).includes(line))) problems.push(`${key}, through a link: ${shown(linked)}, which is none of the runtime's refusals`);
+  } else if (!(direct.status === linked.status && direct.stdout === linked.stdout && direct.stderr === linked.stderr)) {
+    problems.push(`${key}: through a link gives ${shown(linked)}, by its path ${shown(direct)}`);
   }
-  const same = direct.status === linked.status && direct.stdout === linked.stdout && direct.stderr === linked.stderr;
-  const refused = runtime && linked.status !== 0 && linked.status !== null && linked.stderr.trim() !== "";
-  if (!same && !refused) problems.push(`${key}: through a link gives status ${linked.status} and ${JSON.stringify(`${linked.stdout}${linked.stderr}`.slice(0, 200))}, by its path status ${direct.status} and ${JSON.stringify(`${direct.stdout}${direct.stderr}`.slice(0, 200))}`);
   return problems;
 }
 
@@ -664,9 +689,9 @@ check("every script a required job starts runs its main through a link to the wo
     const link = path.join(base, "workspace");
     fs.symlinkSync(ROOT, link, "junction");
     const problems = [];
-    for (const [key, start] of starts) {
-      const args = LINK_RUNS.get(key);
-      problems.push(...linkProblems(key, linkRun(start, args, ROOT, temp), linkRun(start, args, link, temp), start.runtime));
+    for (const [key, all] of starts) {
+      const expect = LINK_RUNS.get(key);
+      for (const start of all) problems.push(...linkProblems(key, expect, linkRun(start, expect.args, ROOT, temp), linkRun(start, expect.args, link, temp), start.runtime));
     }
     assert.deepEqual(problems, []);
     // Planted: a CLI that runs its main only when the path it was started by is its own, and says
@@ -677,14 +702,97 @@ check("every script a required job starts runs its main through a link to the wo
     fs.writeFileSync(path.join(plant, "quiet.mjs"), "\n");
     const plantLink = path.join(temp, "plant-link");
     fs.symlinkSync(plant, plantLink, "junction");
-    const [cli] = linkStarts(["node cli.mjs"]).values();
+    const [[cli]] = linkStarts(["node cli.mjs"]).values();
+    const usage = { args: [], status: 2, says: "usage: cli.mjs" };
     const direct = linkRun(cli, [], plant, temp);
-    assert.deepEqual([direct.status, direct.stderr], [2, "usage: cli.mjs\n"], "the planted CLI, by its path, runs its main");
-    assert.equal(linkProblems("cli.mjs", direct, linkRun(cli, [], plantLink, temp), false).length, 1, "a CLI that skips its main through a link passed");
-    const [quiet] = linkStarts(["node quiet.mjs"]).values();
-    assert.equal(linkProblems("quiet.mjs", linkRun(quiet, [], plant, temp), linkRun(quiet, [], plantLink, temp), false).length, 2, "a CLI that says nothing passed");
+    assert.deepEqual(linkProblems("cli.mjs", usage, direct, direct, false), [], "the planted CLI, by its path, runs its main");
+    assert.equal(linkProblems("cli.mjs", usage, direct, linkRun(cli, [], plantLink, temp), false).length, 1, "a CLI that skips its main through a link passed");
+    const [[quiet]] = linkStarts(["node quiet.mjs"]).values();
+    assert.equal(linkProblems("quiet.mjs", usage, linkRun(quiet, [], plant, temp), linkRun(quiet, [], plantLink, temp), false).length, 1, "a CLI that says nothing passed");
+    // And a start under the runtime: through a link, a failure that is none of its refusals, or
+    // a run of the step, fails, on Windows by LINK_REFUSALS and on Linux as a run that differs.
+    const bench = LINK_RUNS.get("benchmark/harness/bench.ts under the runtime");
+    const ran = { status: 1, stdout: "", stderr: `${bench.says}\n` };
+    for (const linked of [{ status: 1, stdout: "", stderr: "Error: another failure\n" }, { status: 0, stdout: "ran\n", stderr: "" }]) {
+      assert.equal(linkProblems("bench.ts under the runtime", bench, ran, linked, true).length, 1, `a start under the runtime passed through a link with ${JSON.stringify(linked)}`);
+    }
+    // Two starts of one key under other options each run.
+    assert.equal(linkStarts(["node --import ./p.mjs a.mjs", "node --import ./p.mjs --permission a.mjs"]).get("a.mjs under the runtime").length, 2);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+check("acorn-upgrade.mjs reads a tarball only as the registry's integrity and POSIX ustar give it, each file once", () => {
+  // The first review of PR 254, its finding 6: the script's refusals had no test, a member named
+  // ./package/... counted apart from package/..., and the ustar magic and checksum went unchecked.
+  // Each tarball is planted, from no download: the committed files, under the names the script
+  // takes them from, with one thing changed at a time.
+  const script = path.join(ROOT, ".github/scripts/vendor/acorn-upgrade.mjs");
+  const acorn = fs.readFileSync(path.join(ROOT, ".github/scripts/vendor/acorn.mjs"));
+  const license = fs.readFileSync(path.join(ROOT, ".github/scripts/vendor/acorn.LICENSE"));
+  const header = ({ name, size, type = "0", magic = "ustar\u000000", sum = null }) => {
+    const h = Buffer.alloc(512);
+    h.write(name, 0, "latin1");
+    h.write("0000644\0", 100, "latin1");
+    h.write(size.toString(8).padStart(11, "0") + "\0", 124, "latin1");
+    h.write(type, 156, "latin1");
+    h.write(magic, 257, "latin1");
+    h.fill(0x20, 148, 156);
+    const total = h.reduce((t, b) => t + b, 0);
+    h.write(sum ?? total.toString(8).padStart(6, "0") + "\0 ", 148, "latin1");
+    return h;
+  };
+  const tar = (entries) =>
+    zlib.gzipSync(Buffer.concat([...entries.flatMap((e) => {
+      const body = e.body ?? Buffer.alloc(0);
+      return [header({ ...e, size: body.length }), body, Buffer.alloc((512 - (body.length % 512)) % 512)];
+    }), Buffer.alloc(1024)]));
+  const both = [{ name: "package/dist/acorn.mjs", body: acorn }, { name: "package/LICENSE", body: license }];
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mente-acorn-upgrade-"));
+  try {
+    const run = (gz, ...args) => {
+      const file = path.join(temp, "acorn.tgz");
+      fs.writeFileSync(file, gz);
+      const integrity = "sha512-" + crypto.createHash("sha512").update(gz).digest("base64");
+      const r = spawnSync(process.execPath, [script, ...(args.length ? args : ["8.19.0", "--tarball", file, "--integrity", integrity])], { cwd: ROOT, encoding: "utf8", timeout: 60000 });
+      return { status: r.status, out: r.stdout + r.stderr };
+    };
+    // The control: the committed files read through, and only the integrity, a planted tarball's,
+    // differs from VENDORED's.
+    const control = run(tar(both));
+    assert.equal(control.status, 1, control.out);
+    assert.match(control.out, /error: VENDORED's integrity is sha512-/);
+    assert.doesNotMatch(control.out, /is not the tarball's|VENDORED holds|VENDORED lists/);
+    for (const [why, gz, want] of [
+      ["the integrity", null, /the tarball's integrity is sha512-.*, not sha512-/],
+      ["a second copy under ./", tar([...both, { name: "./package/LICENSE", body: license }]), /package\/LICENSE appears 2 times in the tarball, not once/],
+      ["a second copy under //", tar([...both, { name: "package//dist/acorn.mjs", body: acorn }]), /package\/dist\/acorn.mjs appears 2 times/],
+      ["a missing file", tar([both[1]]), /package\/dist\/acorn.mjs appears 0 times/],
+      ["a name with ..", tar([...both, { name: "package/../x", body: license }]), /a member's name this reading refuses/],
+      ["an absolute name", tar([{ name: "/package/LICENSE", body: license }, ...both]), /a member's name this reading refuses/],
+      ["no ustar magic", tar([{ ...both[0], magic: "ustar  \0" }, both[1]]), /no POSIX ustar header/],
+      ["a wrong checksum", tar([{ ...both[0], sum: "0000000\0" }, both[1]]), /a header whose checksum is "0000000", not /],
+      ["a link", tar([...both, { name: "package/link", type: "2" }]), /an entry of type "2", which this reading refuses/],
+      ["a pax header", tar([{ name: "PaxHeader/x", type: "x", body: Buffer.from("20 path=package/x\n") }, ...both]), /an entry of type "x", which this reading refuses/],
+    ]) {
+      const r = gz === null ? (() => {
+        const file = path.join(temp, "acorn.tgz");
+        fs.writeFileSync(file, tar(both));
+        const p = spawnSync(process.execPath, [script, "8.19.0", "--tarball", file, "--integrity", "sha512-" + "A".repeat(86) + "=="], { cwd: ROOT, encoding: "utf8", timeout: 60000 });
+        return { status: p.status, out: p.stdout + p.stderr };
+      })() : run(gz);
+      assert.equal(r.status, 2, `${why}: ${r.out}`);
+      assert.match(r.out, want, why);
+    }
+    // And its arguments: no version, a word it does not take, an option with no value.
+    for (const [args, want] of [[[], /error: usage: node .github\/scripts\/vendor\/acorn-upgrade.mjs <version>/], [["8.19.0", "--bogus"], /an argument this script does not take: --bogus/], [["8.19.0", "--tarball"], /an argument this script does not take: --tarball/]]) {
+      const r = spawnSync(process.execPath, [script, ...args], { cwd: ROOT, encoding: "utf8", timeout: 60000 });
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, want);
+    }
+  } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });

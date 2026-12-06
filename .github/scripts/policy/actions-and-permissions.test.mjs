@@ -60,11 +60,18 @@ check("every file under .github/, and every gate script, holds only printable AS
   assert.equal(textProblem(acorn, bytes), null);
   assert.equal(textProblem(acorn, Buffer.concat([bytes, Buffer.from("\n")])), "byte 0xe2 at offset " + bytes.indexOf(0xe2));
   assert.match(textProblem(".github/x.mjs", Buffer.from("// \u2014\n")), /^byte 0xe2/);
-  assert.equal(codePointsOf(Buffer.from("a\u2014b\u2026\u2014")).codePoints.join(), "8212,8230");
+  assert.equal(codePointsOf(Buffer.from('// a\u2014b\nconst s = "\u2026";\nconst t = `\u2014`;\n'), "x.mjs").codePoints.join(), "8212,8230");
   for (const [text, why] of [["\u2028", /U\+2028, neither/], ["\u202e", /U\+202E, neither/], ["\u0085", /U\+0085, neither/], ["\u00e9", /U\+00E9, neither/], ["\ufeffx", /byte order mark/]]) {
-    assert.match(codePointsOf(Buffer.from(text)).problem, why, JSON.stringify(text));
+    assert.match(codePointsOf(Buffer.from(text), "x.mjs").problem, why, JSON.stringify(text));
   }
-  assert.match(codePointsOf(Buffer.from([0x61, 0xc3])).problem, /not exactly UTF-8/);
+  assert.match(codePointsOf(Buffer.from([0x61, 0xc3]), "x.mjs").problem, /not exactly UTF-8/);
+  // The first review of PR 254, its finding 4: punctuation and symbols a name may hold, each in a
+  // module's code, are refused; and a file that is no module holds none at all.
+  for (const text of ["const a\u00b7b = 1;", "const a\u203fb = 1;", "const a\uff3fb = 1;", "const \u2118 = 1;", "const \u212e = 1;", "const \u309b = 1;", "x(); // ok\nconst y\u00b7 = 2;"]) {
+    assert.match(codePointsOf(Buffer.from(text), "x.mjs").problem ?? "", /outside a comment or a literal/, JSON.stringify(text));
+  }
+  assert.match(codePointsOf(Buffer.from("\u2014\n"), "acorn.LICENSE").problem, /is no module/);
+  assert.match(codePointsOf(Buffer.from("// \u2014\nconst = ;\n"), "x.mjs").problem, /does not parse/);
   // The readers refuse such a character too, so that no later reading can depend on this check.
   const nel = String.fromCharCode(0x85);
   assert.throws(() => parseYaml(`jobs:\n  a:\n    steps:\n      - run: x\n      # x${nel}        continue-on-error: true\n`), /outside printable ASCII/);

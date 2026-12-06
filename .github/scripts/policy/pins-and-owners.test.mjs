@@ -31,8 +31,6 @@ function check(name, fn) {
 after(() => {
   assert.ok(ran >= FLOOR, `${ran} of the policy's ${FLOOR} checks of pins-and-owners.test.mjs ran: a skip or a filter left the rest out`);
 });
-/// A file that runs as a script: a module by its name, or a shell or PowerShell script.
-const isScript = (f) => JS_MODULE.test(f) || /\.(sh|ps1)$/.test(f);
 /// The directory of the policy's files.
 const POLICY_DIR = ".github/scripts/policy/";
 
@@ -71,9 +69,14 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
     });
   const gateFiles = [...tracked()].filter((f) => GATE_FILES.some((p) => owns(p, f))).sort();
   assert.deepEqual(classProblems(gateFiles, bytesOf), []);
-  // Each pin is a tracked gate file, and each class of GATE_EXEMPT takes one, and names the
-  // extensions it takes where a pattern names a directory or holds a `*`.
+  // Each pin is a tracked gate file, and so is each file VENDORED names (the first review of PR 254,
+  // its finding 5: with acorn.LICENSE removed, the classification, which reads only tracked files,
+  // still passed); and each class of GATE_EXEMPT takes one, and names the extensions it takes where
+  // a pattern names a directory or holds a `*`.
   assert.deepEqual([...PINNED_FILES.keys()].filter((f) => !gateFiles.includes(f)), [], "a pin that is no tracked gate file");
+  const untracked = (names) => names.filter((f) => !gateFiles.includes(f));
+  assert.deepEqual(untracked([...vendoredFiles().keys()]), [], "a file VENDORED names that is no tracked gate file");
+  assert.deepEqual(untracked([...vendoredFiles().keys(), ".github/scripts/vendor/acorn.NOTICE"]), [".github/scripts/vendor/acorn.NOTICE"], "a vendored file missing passed");
   for (const e of GATE_EXEMPT) {
     assert.ok(gateFiles.some((f) => exemptTakes(e, f)), `GATE_EXEMPT's class "${e.why}" takes no gate file`);
     assert.ok(e.extensions !== undefined || e.patterns.every((p) => !p.endsWith("/") && !p.includes("*")), `GATE_EXEMPT's class "${e.why}" names a directory, or a pattern with a *, and no extensions`);
@@ -124,6 +127,10 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
     fewer.delete(f);
     assert.ok(unpinnedBeforeSecrets(fewer).some((p) => p.includes(` runs ${f} `)), `${f}, run before the secrets, left out of the pins passes`);
   }
+  // The first review of PR 254, its finding 2: a tracked file with a shebang and no extension, and
+  // a data file, each named before the secrets, are files the prefix pins.
+  const named = secretPrefixFiles({}, { steps: [{ run: "./tools/git-hooks/pre-push --x\nwc -l LICENSE-MIT" }, BROKER_STEP] });
+  for (const f of ["tools/git-hooks/pre-push", "LICENSE-MIT"]) assert.ok(named.includes(f), `${f}, named before the secrets, is no file the prefix pins`);
   // And an edit to one, as the review planted it, changes the digest the pin holds.
   const installer = "benchmark/harness/install-toolchains.sh";
   // That no shell script a secret job runs before its secrets are in reach starts node, but
@@ -142,11 +149,14 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
   assert.notEqual(jobDigest({}, job), jobDigest({ env: { A: "1" } }, job));
   assert.equal(digest("a\r\nb\n"), digest("a\nb\n"));
 });
-/// The files a secret job runs up to the end of its secret steps, the held-out step and the
-/// broker's, with every module those import: the scripts and modules, not the data they read.
+/// The files a secret job names up to the end of its secret steps, the held-out step and the
+/// broker's, with every module those import: every tracked file, whatever its kind, the scripts,
+/// the modules and the data they read alike. No predicate of what runs as a script decides it, so a
+/// file with a shebang and no extension is pinned as a .sh is (the first review of PR 254, its
+/// finding 2: a second definition of a script, without the shebang, left one unpinned).
 export function secretPrefixFiles(doc, job) {
   const prefix = { ...job, steps: steps(job).slice(0, secretStepsEnd(steps(job))) };
-  const files = [...repoPaths(scriptTexts(doc, prefix))].filter((f) => isScript(f) && !isPolicy(f));
+  const files = [...repoPaths(scriptTexts(doc, prefix))].filter((f) => !isPolicy(f));
   // The broker, whose path start-broker.sh builds from the workspace's, which no reading of a path
   // follows.
   return prefix.steps.some((s) => isStep(s, BROKER_STEP)) ? [...files, PERMISSION.broker.script] : files;

@@ -191,7 +191,7 @@ export function localLimitsProblems({ quick, limits, capped, mn, cargo, map }) {
   for (const s of ["capped.mjs", "x86_64-pc-windows-msvc", "config.toml"]) if (!strings.has(s)) problems.push(`tools/local-limits.mjs does not name ${s} in the runner it requires`);
   // The line it tells the laptop to add, and what it takes for that runner, both with --mente-only.
   if (!/^export const runnerLine = [^\n]*"capped\.mjs"[^\n]*, "--mente-only", "--"\]`;$/m.test(limits)) problems.push("tools/local-limits.mjs tells the laptop to add a runner line other than tools/capped.mjs --mente-only --");
-  if (!holds(l, ["words", "[", "2", "]", "===", "--mente-only"]) || !holds(l, ["words", "[", "3", "]", "===", "--"])) problems.push("tools/local-limits.mjs takes a runner without --mente-only -- for the capped one");
+  if (!holds(l, ["words", "[", "2", "]", "===", { str: "--mente-only" }]) || !holds(l, ["words", "[", "3", "]", "===", { str: "--" }])) problems.push("tools/local-limits.mjs takes a runner without --mente-only -- for the capped one");
   for (const [file, text] of [["tools/mn.mjs", mn], ["tools/cargo.mjs", cargo]]) {
     const t = read(file, text).toks;
     const calls = (name, dotted) => t.map((x, i) => (x.t === "id" && x.v === name && t[i + 1]?.v === "(" && (t[i - 1]?.v === ".") === dotted ? i : -1)).filter((i) => i >= 0);
@@ -214,6 +214,11 @@ check("the quick checks run every command in one of the machine's build slots, u
   // of two build slots for the machine (tools/local-limits.mjs). Read as text, never run.
   const texts = { quick: read("tools/quick.mjs"), limits: read("tools/local-limits.mjs"), capped: read("tools/capped.ps1"), mn: read("tools/mn.mjs"), cargo: read("tools/cargo.mjs"), map: JSON.parse(read(QUICK_MAP)) };
   for (const f of LOCAL_LIMITS) assert.ok(tracked().has(f), `${f} is not in the repository`);
+  // The reading these rules stand on matches each token by its kind: a string "===" is not the
+  // operator, nor a name the string of its text.
+  const kinds = readModule("x.mjs", 'if (w === "--") f("===", "w");\n').toks;
+  assert.ok(holds(kinds, ["w", "===", { str: "--" }]));
+  for (const seq of [[{ str: "w" }, "==="], ["(", "==="], ["===", "--"], [",", "w"]]) assert.ok(!holds(kinds, seq), `holds() matched ${JSON.stringify(seq)} across kinds`);
   // Each is a gate file, so that no edit lifts a limit without its owner's review (the review of
   // 8f03074's round: cargo's runner, tools/capped.mjs, came in without an owner).
   for (const f of LOCAL_LIMITS) assert.ok(GATE_FILES.some((p) => owns(p, f)), `${f}, one of the local limits, has no owner in .github/CODEOWNERS`);

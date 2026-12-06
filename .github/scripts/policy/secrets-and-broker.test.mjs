@@ -95,24 +95,104 @@ const SECRET_MODULE = /\.(mjs|js|ts)$/;
 /// `process` stands only as the object of one of these members, by name: no alias, no
 /// destructuring, no computed key, no `process` passed as a value; and `globalThis` and `global`,
 /// which reach it by another name, not at all.
+/// This is a reading aid, and it does not hold `process`: a module reaches the object without
+/// naming it, as the receiver of a getter it defines on Object.prototype, which node's own
+/// internals also hand `process` (the first review of PR 254, its finding 1). The guard of that
+/// route is the runtime's, by design and not yet built: an allowlist over `process`'s members in
+/// the preload, and `--frozen-intrinsics` (step 3b, F2). Until it lands, the known-limit plant
+/// below shows the route admitted.
 const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "platform"]);
 /// The names by which a module reaches the global object, and through it `process`.
 const GLOBAL_NAMES = new Set(["globalThis", "global"]);
+/// The names a module of a secret job may not use, as a name or a string, each a way to run or
+/// load code that a reading of its imports does not see, or a way to reach one: eval and Function,
+/// the loaders and their hooks, the native loaders, workers, WebAssembly, and the objects that
+/// reach any global by a computed name. Like PROCESS_MEMBERS, these narrow what a module can spell
+/// and hold nothing at run time; they stay so that this reading admits nothing main's did, until
+/// the runtime holds each route (step 3b).
+const REFUSED_NAMES = new Set([
+  "eval",
+  "Function",
+  "AsyncFunction",
+  "require",
+  "createRequire",
+  "register",
+  "_load",
+  "getBuiltinModule",
+  "binding",
+  "_linkedBinding",
+  "dlopen",
+  "Worker",
+  "WebAssembly",
+  "globalThis",
+  "global",
+  "Reflect",
+  "Proxy",
+  "getPrototypeOf",
+  "setPrototypeOf",
+  "prototype",
+  "defineProperty",
+  "defineProperties",
+  "__proto__",
+  "arguments",
+  "module",
+  "exports",
+]);
+/// The one module through which the modules of a secret job read or write a member by a computed
+/// key, by its text: it reads only an object's own property and defines only an own property, so
+/// that no key, however it is made, reaches what a prototype holds (`constructor`, and through it
+/// Function). Every other computed member access in those modules is refused.
+const OWN_FILE = "benchmark/own.mjs";
+const OWN_TEXT = [
+  "// The one way a module of a job that holds a secret reads or writes a member by a computed key",
+  "// (docs/design-review.md, untrusted-test-isolation). It reads only an object's own property and",
+  "// defines only an own property, so that no key, however it is made, reaches what a prototype",
+  "// holds: `constructor`, and through it Function, above all. The key becomes a property key once,",
+  "// and that one is both checked and used: a key whose `toString` answers otherwise the second time",
+  "// would otherwise pass the check as one name and read another. The workflow policy refuses every",
+  "// other computed member access in those modules, and holds this file's text.",
+  "",
+  "/** A key as the property key it names, made once. */",
+  "const keyOf = (key) => (typeof key === \"symbol\" ? key : String(key));",
+  "",
+  "/** The own property `key` of `object`, or undefined: never one its prototypes hold. */",
+  "export function own(object, key) {",
+  "  const k = keyOf(key);",
+  "  return object !== null && object !== undefined && Object.hasOwn(Object(object), k) ? object[k] : undefined;",
+  "}",
+  "",
+  "/** Defines `key` as an own property of `object`, whatever its prototypes hold, and returns `value`. */",
+  "export function setOwn(object, key, value) {",
+  "  Object.defineProperty(object, keyOf(key), { value, writable: true, enumerable: true, configurable: true });",
+  "  return value;",
+  "}",
+  "",
+].join("\n");
+/// The nodes that read or name a member by a computed key: `o[k]`, `o?.[k]`, `{ [k]: v }`,
+/// `const { [k]: f } = o`, and a class's `[k]() {}` or `[k] = v`.
+const COMPUTED = new Set(["MemberExpression", "Property", "MethodDefinition", "PropertyDefinition"]);
 
 /// A module of a secret job, read on its syntax tree (js.mjs, acorn): an ES module whose imports
 /// are static, each of a relative literal that is a file of the repository or of NODE_MODULES
 /// (child_process only in SPAWNERS, used as named there), and which names `process` only as
-/// `process.<member>` of PROCESS_MEMBERS, and neither `globalThis` nor `global`. The one computed
-/// load allowed is COMPUTED_LOADS's line. Returns the problems, the files its relative imports name,
-/// and the builtins it imports but child_process, by name after `node:`.
-/// What the module loads and runs past its imports is the runtime's to hold, not this reading's:
-/// each secret step starts under the policy's preload, whose hooks load only the step's closure and
-/// builtins, with code generation from strings disallowed and the members of `process` that reach
-/// past the hooks removed (lib/policy-runtime.mjs). Printable ASCII, which a runtime cannot hold, is
-/// held for every gate script (pins-and-owners.test.mjs). The code owner's review holds the rest
-/// (docs/design-review.md, trust-from-structure).
+/// `process.<member>` of PROCESS_MEMBERS, and neither `globalThis` nor `global`; it uses none of
+/// REFUSED_NAMES, as a name or a string, `constructor` only to define a class's, no escaped name,
+/// and no computed member access, which only OWN_FILE makes; and it holds nothing outside printable
+/// ASCII, tab and LF. The one computed load allowed is COMPUTED_LOADS's line. Returns the problems,
+/// the files its relative imports name, and the builtins it imports but child_process, by name
+/// after `node:`.
+/// These rules are a reading aid: they narrow what a module can spell, and cannot decide what
+/// arbitrary code does. They do not hold `process`, which a module reaches without naming it (see
+/// PROCESS_MEMBERS). What the module loads and runs past its imports is the runtime's to hold: each
+/// secret step starts under the policy's preload, whose hooks load only the step's closure and
+/// builtins, with code generation from strings disallowed and five members of `process` removed
+/// (lib/policy-runtime.mjs), a denylist that step 3b replaces with an allowlist. The code owner's
+/// review holds the rest (docs/design-review.md, trust-from-structure).
 export function readSecretModule(file, text) {
+  // OWN_FILE is held by its whole text, which no rule below need read.
+  if (file === OWN_FILE) return { problems: text === OWN_TEXT ? [] : [`${file}: its text is not the one the policy holds (OWN_TEXT)`], imports: [], builtins: [] };
   const problems = [];
+  if (/[^\t\n -~]/.test(text)) problems.push(`${file}: a character outside printable ASCII, tab and LF`);
   // An ES module alone: `.cjs` and `.cts` are CommonJS, whose `arguments`, `require` and
   // `module` load any module by a computed name (the re-check of da58409).
   if (!SECRET_MODULE.test(file)) problems.push(`${file}: no .mjs, .js or .ts module, which the package's "type": "module" makes ES modules`);
@@ -135,8 +215,29 @@ export function readSecretModule(file, text) {
     if (GLOBAL_NAMES.has(n.node.name)) problems.push(`${at}: ${n.node.name}, which reaches process and every global by another name`);
     if (n.node.name !== "process") continue;
     const p = n.parent;
-    const member = p?.type === "MemberExpression" && n.key === "object" && !p.computed && p.property.type === "Identifier" ? p.property.name : null;
+    const member = p?.type === "MemberExpression" && n.key === "object" && !p.computed && !p.optional && p.property.type === "Identifier" ? p.property.name : null;
     if (member === null || !PROCESS_MEMBERS.has(member)) problems.push(`${at}: process other than as process.${[...PROCESS_MEMBERS].join(", process.")}`);
+  }
+  // Main's rules over the tokens, kept beside the tree's: each refused name as a name or a
+  // string, `constructor` but as the name of a class's constructor, and a name written with an
+  // escape, whose token is its source text and so would be no refused name.
+  const definitions = new Map();
+  for (const { node } of nodes(ast)) {
+    if (node.type === "MethodDefinition" && node.kind === "constructor" && !node.computed && node.key.type === "Identifier") definitions.set(node.key.loc.start.line, (definitions.get(node.key.loc.start.line) ?? 0) + 1);
+    if (COMPUTED.has(node.type) && node.computed) {
+      problems.push(`${file}:${node.loc.start.line}: a member read or named by a computed key, which only ${OWN_FILE}'s own() and setOwn() do`);
+    }
+  }
+  for (const t of toks) {
+    const at = `${file}:${t.line}`;
+    if ((t.t === "id" || t.t === "str" || t.t === "tpl") && REFUSED_NAMES.has(t.v)) problems.push(`${at}: ${t.v}, a way to run or load code that a reading of its imports does not see`);
+    if ((t.t === "str" || t.t === "tpl") && t.v === "constructor") problems.push(`${at}: "constructor", the way to Function`);
+    if (t.t === "id" && t.v.includes("\\")) problems.push(`${at}: a name written with an escape, ${t.v}`);
+    if (t.t === "id" && t.v === "constructor") {
+      const left = definitions.get(t.line) ?? 0;
+      if (left > 0) definitions.set(t.line, left - 1);
+      else problems.push(`${at}: constructor, other than defining a class's, the way to Function`);
+    }
   }
   const found = jsImports(ast);
   for (const line of found.unreadable) problems.push(`${file}:${line}: an import the policy cannot read as a static import of a literal`);
@@ -1034,11 +1135,51 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     assert.ok(holdsSecret(held), `a secret read as none: ${JSON.stringify(held)}`);
   }
   // And the modules: a load the policy cannot follow, a process started outside SPAWNERS, process
-  // past its members, and a text that does not parse. The routes that loaded or ran code by a name
+  // past its members, and a text that does not parse. The routes that load or run code by a name
   // (eval, Function and its kin, createRequire, register, Worker, a computed member, an escaped
-  // name) are the runtime's now, each refused under it in policy-run.test.mjs: the preload's hooks
-  // load only the step's closure and builtins, and no code is generated from strings.
+  // name) are refused here as on main, and each under the runtime in policy-run.test.mjs: the
+  // preload's hooks load only the step's closure and builtins, and no code is generated from strings.
   for (const [file, text] of [
+    // Main's plants of the names, the constructor and the computed members, kept (the first review
+    // of PR 254, its finding 1: this reading admits nothing main's refused).
+    ["benchmark/harness/api.ts", 'register("../../docs/hooks.mjs", import.meta.url);'],
+    ["benchmark/harness/api.ts", "Function(code)();"],
+    ["benchmark/harness/api.ts", "(0, eval)(code);"],
+    ["benchmark/harness/api.ts", "M._load(path, null, false);"],
+    ["benchmark/harness/api.ts", 'const f = (() => {})["constr" + "uctor"];'],
+    ["benchmark/harness/api.ts", "const f = (() => {}).constructor;"],
+    ["benchmark/harness/api.ts", "const { constructor: F } = Object.getPrototypeOf(async () => {});"],
+    ["benchmark/harness/api.ts", "\\u0065val(code);"],
+    ["benchmark/harness/api.ts", "const p = pro\\u0063ess;"],
+    ["benchmark/harness/api.ts", 'const e = "ev\\x61l";'],
+    ["benchmark/harness/api.ts", `const e = "${String.fromCharCode(0x435)}val";`],
+    ["benchmark/harness/api.ts", "process?.env;"],
+    ["benchmark/harness/api.ts", '(() => 0)["constr" + "uctor"]("return 1")();'],
+    ["benchmark/harness/api.ts", "const v = xs[i];"],
+    ["benchmark/harness/api.ts", "const v = f(x)[0];"],
+    ["benchmark/harness/api.ts", "const v = x?.[k];"],
+    ["benchmark/harness/api.ts", 'const v = "abc"[k];'],
+    ["benchmark/harness/api.ts", "const v = (a || b)[k];"],
+    ["benchmark/harness/api.ts", "obj[k] = v;"],
+    ["benchmark/harness/api.ts", 'Object.defineProperty(Object.prototype, "shell", { value: "/bin/sh" });'],
+    ["benchmark/own.mjs", "export const own = (o, k) => o[k];\n"],
+    ["benchmark/harness/api.ts", "const [, r] = arguments;"],
+    ["benchmark/harness/api.ts", "module.require(name);"],
+    ["benchmark/harness/api.ts", "exports.x = 1;"],
+    ["benchmark/harness/api.ts", "const { [k]: F } = Array.of;"],
+    ["benchmark/harness/api.ts", "const o = { [k]: 1 };"],
+    ["benchmark/harness/api.ts", "const o = { a: 1, [k]: 2 };"],
+    ["benchmark/harness/api.ts", "class A {\n  x = 1;\n  [k]() {}\n}"],
+    ["benchmark/harness/api.ts", "class A {\n  [k] = 1;\n}"],
+    ["benchmark/harness/api.ts", "const f = Array.of[k];"],
+    ["benchmark/harness/api.ts", "const f = m.delete[k];"],
+    ["benchmark/harness/api.ts", "const f = o.catch(x)[k];"],
+    ["benchmark/harness/api.ts", "const f = o?.for[k];"],
+    ["benchmark/harness/api.ts", "class A {\n  m() { return this.constructor; }\n}"],
+    ["benchmark/harness/api.ts", "class A {\n  constructor() {}\n}\nconst F = A.constructor;"],
+    // The first review of PR 254, its finding 1, as it was written: process as the receiver of a
+    // getter on Object.prototype, which this PR's first head admitted.
+    ["benchmark/harness/report.ts", 'Object.defineProperty(Object.prototype, "zz", { get() { return this; }, configurable: true });\nconst p = zz.process;\np._getActiveHandles();'],
     ["benchmark/harness/api.ts", 'const m = await import(new URL("../" + "reference.mjs", import.meta.url));'],
     ["benchmark/harness/tasks.ts", 'import { execSync as sh } from "child_process";\nsh(`${mn} explain ${code}`);'],
     ["benchmark/harness/tasks.ts", 'const cp = await import("node:child_process");'],
@@ -1108,6 +1249,17 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["./a.mjs", "./b.mjs", "./c.mjs", "./f.mjs"],
   );
   assert.deepEqual(secretModuleProblems("benchmark/harness/api.ts", 'import { x } from "./tasks.ts";\nimport fs from "node:fs";\n// eval(code)\nconst s = "rpn-eval";\nclass A {\n  constructor(t) { this.t = t; }\n}\nconst v = own(xs, i) + own(m, "k") + process.env.HOME + process.argv.length;\nconst [a, b] = xs;\nlet [c] = ys;\nfor (const [k, w] of zs) if (k) [a, b] = [b, a];\nf(a, [b, c]);\nconst n = ![x].length;\nconst o = { a: [1, 2], b, process: 1 };\no.process = 2;\nx = 1;\n[a, b] = [b, a];\nif (process.platform === "linux") process.exit(1);'), []);
+  // A known limit, not a refusal: the first review of PR 254, its finding 1, in the spelling main's
+  // reading also admits. A module reaches Object.prototype through descriptors, defines a getter on
+  // it with no refused name, and reads `process` as that getter's receiver; then a member past
+  // PROCESS_MEMBERS on an alias. No reading of names closes this, since node's own internals hand
+  // `process` to such a getter. Its guard is the runtime's, by design and not yet built: the
+  // preload's allowlist over `process`'s members and --frozen-intrinsics (step 3b, F2), whose pull
+  // request flips this plant to one refused at run time.
+  const knownLimit =
+    'const op = Object.values(Object.getOwnPropertyDescriptors(Object)).find((d) => typeof d.value === "object" && d.value !== null && Object.hasOwn(d.value, "hasOwnProperty")).value;\n' +
+    'op.__defineGetter__("zz", function () { return this; });\nconst p = zz.process;\np.execPath = "/bin/sh";\np._debugProcess(1);\n';
+  assert.deepEqual(secretModuleProblems("benchmark/harness/report.ts", knownLimit), [], "the known limit of step 3b is refused by the reading: move its plant to the runtime's");
   // The review of b2be87b: a `}}` inside a quoted string of the expression, and the named load of
   // check.mjs moved or joined by another.
   for (const held of ["${{ '}}' && secrets.ANTHROPIC_API_KEY }}", "${{ format('{0}}}', secrets.ANTHROPIC_API_KEY) }}", "${{ secrets.A != '' }} ${{ secrets.B }}"]) {

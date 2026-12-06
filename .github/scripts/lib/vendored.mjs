@@ -5,6 +5,8 @@
 // and by the upgrade script (vendor/acorn-upgrade.mjs), which re-derives every field from the
 // tarball. No side effect runs on import.
 
+import { parse } from "../vendor/acorn.mjs";
+
 export const VENDORED = Object.freeze([
   Object.freeze({
     name: "acorn",
@@ -21,12 +23,20 @@ export const VENDORED = Object.freeze([
 /// Every vendored file's path, with its entry and its file record.
 export const vendoredFiles = () => new Map(VENDORED.flatMap((v) => Object.entries(v.files).map(([file, rec]) => [file, { entry: v, ...rec }])));
 
+/// The vendored files read as modules, by their names: each may hold a code point outside printable
+/// ASCII only inside a comment, a string or a template's text, as acorn's own tokens of it show.
+/// Any other vendored file holds none.
+const MODULE = /\.(mjs|js)$/;
+
 /// The code points a file's bytes hold outside printable ASCII, tab and LF, read strictly: exactly
 /// UTF-8, with no byte order mark. Returns the sorted list, or the reason the bytes are refused.
 /// Only punctuation and symbols (`\p{P}`, `\p{S}`) may be listed: never a control or format
 /// character (NEL, the bidirectional and zero-width marks, U+FEFF), a separator (U+2028 and U+2029,
-/// which end a `//` comment), a private-use, unassigned or surrogate code point, or a letter.
-export function codePointsOf(bytes) {
+/// which end a `//` comment), a private-use, unassigned or surrogate code point, or a letter. And
+/// each must stand inside a comment or a literal of a module, never in its code: punctuation and
+/// symbols include characters a name may hold (U+00B7, U+203F, U+FF3F, U+2118, U+212E, U+309B),
+/// which would make a name a reviewer reads as another (the first review of PR 254, its finding 4).
+export function codePointsOf(bytes, file) {
   let text;
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -42,6 +52,29 @@ export function codePointsOf(bytes) {
   const codePoints = [...found].sort((a, b) => a - b);
   const odd = codePoints.filter((c) => !/^[\p{P}\p{S}]$/u.test(String.fromCodePoint(c)));
   if (odd.length > 0) return { problem: `it holds ${odd.map(hex).join(", ")}, neither punctuation nor a symbol` };
+  if (codePoints.length === 0) return { codePoints };
+  if (!MODULE.test(file ?? "")) return { problem: `it holds ${codePoints.map(hex).join(", ")} and is no module, whose comments and literals alone may` };
+  const inside = [];
+  try {
+    parse(text, {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      allowHashBang: true,
+      onComment: (_block, _text, start, end) => inside.push([start, end]),
+      onToken: (t) => {
+        if (t.type.label === "string" || t.type.label === "template") inside.push([t.start, t.end]);
+      },
+    });
+  } catch (e) {
+    return { problem: `it does not parse as a module: ${e.message}` };
+  }
+  for (let i = 0; i < text.length; i++) {
+    const c = text.codePointAt(i);
+    if (c > 0x7e) {
+      if (!inside.some(([start, end]) => i >= start && i < end)) return { problem: `it holds ${hex(c)} at offset ${i}, outside a comment or a literal` };
+      if (c > 0xffff) i++;
+    }
+  }
   return { codePoints };
 }
 

@@ -20,9 +20,21 @@ import { VENDORED, codePointsOf, hex } from "../lib/vendored.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
+/// A member's name in the one form the archive's files are looked up by: `./` and empty segments
+/// dropped, so that `./package/LICENSE` and `package//LICENSE` are `package/LICENSE`, and so a
+/// second copy under another spelling counts (the first review of PR 254, its finding 6). A name
+/// that is absolute, holds `..` or a backslash, or is empty is refused.
+export function memberName(raw) {
+  if (raw.startsWith("/") || raw.includes("\\")) throw new Error(`${JSON.stringify(raw)}: a member's name this reading refuses`);
+  const parts = raw.split("/").filter((p) => p !== "" && p !== ".");
+  if (parts.length === 0 || parts.includes("..")) throw new Error(`${JSON.stringify(raw)}: a member's name this reading refuses`);
+  return parts.join("/");
+}
+
 /// The regular files of a gzipped ustar archive by name, each name with every copy of it, so that a
-/// name that appears twice is seen. Any entry this reading does not know (a pax or GNU long-name
-/// header, a link) is refused, not skipped.
+/// name that appears twice is seen. Each header must carry POSIX ustar's magic and version
+/// (`ustar\0` and `00`) and the checksum of its bytes, the checksum field read as spaces. Any
+/// entry this reading does not know (a pax or GNU long-name header, a link) is refused, not skipped.
 export function untar(gz) {
   const tar = zlib.gunzipSync(gz);
   const files = new Map();
@@ -30,9 +42,13 @@ export function untar(gz) {
   for (let at = 0; at + 512 <= tar.length; ) {
     const header = tar.subarray(at, at + 512);
     if (header.every((b) => b === 0)) break;
-    const name = field(header, 0, 100);
+    const raw = field(header, 0, 100);
+    if (header.subarray(257, 265).toString("latin1") !== "ustar\u000000") throw new Error(`${JSON.stringify(raw)}: no POSIX ustar header`);
+    const sum = header.reduce((total, b, i) => total + (i >= 148 && i < 156 ? 0x20 : b), 0);
+    const held = field(header, 148, 8).trim();
+    if (!/^[0-7]+$/.test(held) || parseInt(held, 8) !== sum) throw new Error(`${JSON.stringify(raw)}: a header whose checksum is ${JSON.stringify(held)}, not ${sum.toString(8)}`);
     const prefix = field(header, 345, 155);
-    const full = prefix ? `${prefix}/${name}` : name;
+    const full = memberName(prefix ? `${prefix}/${raw}` : raw);
     const size = parseInt(field(header, 124, 12).trim() || "0", 8);
     const type = String.fromCharCode(header[156]);
     if (!Number.isSafeInteger(size) || size < 0) throw new Error(`${full}: a size this reading cannot take`);
@@ -83,7 +99,7 @@ async function main(args) {
     const copies = entries.get(rec.from) ?? [];
     if (copies.length !== 1) throw new Error(`${rec.from} appears ${copies.length} times in the tarball, not once`);
     const bytes = copies[0];
-    const points = codePointsOf(bytes);
+    const points = codePointsOf(bytes, file);
     if (points.problem) throw new Error(`${rec.from}: ${points.problem}`);
     const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
     files[file] = { from: rec.from, sha256, codePoints: points.codePoints };

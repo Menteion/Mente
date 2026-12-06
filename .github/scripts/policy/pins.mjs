@@ -19,7 +19,7 @@ export { GATE_FILES, VENDORED, owns, vendoredFiles };
 export function textProblem(file, bytes) {
   const vendored = vendoredFiles().get(file);
   if (vendored && crypto.createHash("sha256").update(bytes).digest("hex") === vendored.sha256) {
-    const read = codePointsOf(bytes);
+    const read = codePointsOf(bytes, file);
     if (read.problem) return read.problem;
     const want = [...vendored.codePoints];
     if (JSON.stringify(read.codePoints) !== JSON.stringify(want)) return `it holds ${read.codePoints.map(hex).join(" ") || "none"} outside printable ASCII, tab and LF, where VENDORED lists ${want.map(hex).join(" ") || "none"}`;
@@ -69,7 +69,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/install-nextest.sh", "0ab5aa5d6feb4cad3d93e9ff5cbffcc27ec4a8b2ef37e47657bc85884bda9dab"],
   [".github/scripts/publish-tag.sh", "d2c7229991d14351b3f1a061af77caacacc04edb3083b355f4a135969a23cbd6"],
   [".github/scripts/commit-on-main.sh", "ff3e3901d0f81fd54bbee91bf170454a082a4ef868d9e8fb490a98f5ef0da0f8"],
-  [".github/scripts/lib/vendored.mjs", "b52f90b5b1e9b0be3a79625ce6305bdb304fa974091283a011bb9db0f4a685c6"],
+  [".github/scripts/lib/vendored.mjs", "92518a2d62c0a69500b9d84ec03104e33fce980c74e2178fee0a22008c0f7a67"],
   [".github/scripts/fuzz-summary.mjs", "5f434a6b1c82003c27e5b531609d2877e0e8c61628bd49261f0f045df4616fea"],
   [".github/scripts/nightly-alarm.mjs", "4d6a389e64a183ea0935fee1060d02a02a68e3dd40f2b7b6bd5c0daa47e1da59"],
   [".github/scripts/lib/nightly-alarm.mjs", "6ec77c6bcf004da4da9896d70839f1b843e7c0ba44f324c18231dc697741a5df"],
@@ -79,7 +79,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/test-list.mjs", "9aab6d21844be4b964bcfa9e19257c4b2c61ce3cf40f03a0319b1a759bc05b6b"],
   [".github/scripts/lib/test-times.mjs", "3ca15a31f747f5125186af1648202803a2563f347a326a13c06642cc5a9bc372"],
   [".github/scripts/test-times.mjs", "397e521bd3c3932429a6c16b5634c0de99ec9b2cf3203eb148ee51c462a392e9"],
-  [".github/scripts/tools.sh", "be739d95c47e3db461739df8ffefe0fcce7894361e53cddadead4d4a0a379276"],
+  [".github/scripts/tools.sh", "225879a047f3321bb29f8ea02f15d717093ad5990fa8c496f2cc09e8e0073778"],
   [".github/scripts/test-sandbox.sh", "9ac640fe36800bc80902151031552ff8f218c104f03c85a3a79951df880a7bbd"],
   // The sandbox's one program, cargo's runner and the namespace's first process, which
   // test-sandbox.sh builds at setup and every command runs through.
@@ -96,7 +96,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "cd1b8c5d7b437e3cbf194abc4b99f5c144dc0e3ff17ce66342d54450e396ad26"],
   [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
-  [".github/scripts/policy-run.test.mjs", "87f96931f0e55a0effd291911149688ef65af9af16d3f0a8093e344ec88f3c7d"],
+  [".github/scripts/policy-run.test.mjs", "96b89dd4e228ce0e8993223779d4415e0aadaf6920b740d1cc86f5a270b5353e"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -139,8 +139,11 @@ export const PINNED_FILES = new Map([
   // Every file a secret job runs before its secret steps, with every module those import: none of
   // them can leave the secret steps an environment, a program first on PATH or a library to preload
   // without an edit review sees (secretPrefixFiles; the re-check of c55cf8f). And the pins of
-  // toolchains.json, which choose what install-toolchains.sh installs and runs outside the sandbox.
+  // toolchains.json, which choose what install-toolchains.sh installs and runs outside the sandbox,
+  // and of corpus.lock, whose held-out line chooses the commit the held-out token fetches: a data
+  // file the prefix reads is pinned as a script is (the first review of PR 254, its finding 2).
   ["benchmark/harness/install-toolchains.sh", "203c53c0196c482005db46ac598011eb5fc83cd6f389b2325487e3841801c136"],
+  ["benchmark/corpus.lock", "971b53cf48eb52a898f989dd537cf3fea74b9be341da97b4d5f71ea543b85da0"],
   ["benchmark/harness/toolchains.json", "cd656ee22820f70bb218457f5941066bde4d3ae758355251830646bcaf4034e8"],
   ["benchmark/harness/sandbox.sh", "e07589a6e45ed458002d77165e37866ac9987098ae705f5a9405ca672317c218"],
   ["benchmark/harness/sandbox-check.ts", "a2adcc08a2c3f4d244ea96519c60cd574d5cb3b1cc54f2e2aef0be7a49af0325"],
@@ -153,7 +156,7 @@ export const PINNED_FILES = new Map([
   // checks' map and the gates' set (the design review of step 3, its finding 4).
   [".github/scripts/coverage-drops.mjs", "44a5ee5fca04a04f891536a5959352e067bd9354e01b41dcb1b8b8c9e135d19f"],
   [".github/scripts/graph-whole.mjs", "beac67dd171cf959e5bff97d2a6e7a3c8f5d00d12defabc0882280817a79a4ec"],
-  [".github/scripts/vendor/acorn-upgrade.mjs", "160e76562ff9469321f876b369575b997d57f73b5aaa093f15df78945eef6c06"],
+  [".github/scripts/vendor/acorn-upgrade.mjs", "6bd04815dc30128d8cc1ed083f2f026a6bc71eae3a0142772e162902c7da9b90"],
   [".github/tool-env/benchmark.bench.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
   [".github/tool-env/passed.txt", "8f3ad0d8f5555ac1ca269afd149ee0ebd055302cc3cc8c8ca6795e905f3891d0"],
   [".github/tool-env/prelim.prelim.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
@@ -247,7 +250,7 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/.github/gate-commands.txt", "/.github/instrument-paths.txt", "/.github/required-checks.txt"], why: "a list the policy and the Rust gates hold against the workflows" },
   { patterns: ["/.github/scripts/fixtures/"], extensions: [".json", ".diff", ".log"], why: "data the run tests and the policy read, what each expects of it held in that test" },
   { patterns: ["/.github/scripts/policy/README.md"], why: "describes the policy, and nothing reads it" },
-  { patterns: ["/.cargo/mutants.toml"], why: "cargo-mutants' options, read only in the Mutants jobs, which PINNED_JOBS holds whole" },
+  { patterns: ["/.cargo/mutants.toml"], why: "cargo-mutants' options: the Mutants job of a pull request runs under the base branch's copy (mutants.yml), so a change to them takes effect only once merged, and mutation.test.mjs reads them in the few forms it takes" },
   { patterns: ["/.claude/agents/"], extensions: [".md"], why: "the instructions of the agents that review, which no job reads" },
   { patterns: ["/.claude/settings.json"], why: "the laptop's hooks for a session, which no job reads" },
   { patterns: ["/.config/"], extensions: [".txt", ".toml"], why: "lists and limits the Rust gates and nextest read, each held by its gate's test" },
@@ -255,7 +258,6 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/Cargo.toml", "/Cargo.lock", "/rust-toolchain.toml", "/clippy.toml", "/compiler/*/Cargo.toml", "/spikes/*/Cargo.toml"], extensions: [".toml", ".lock"], why: "what cargo reads to build, held by the build-time check and the Rust gates' rules of crates and of the lock" },
   { patterns: ["/package.json", "/package-lock.json"], why: "npm's manifest and lock: npm ci installs exactly the lock" },
   { patterns: ["/.spec-guard.json", "/.spec-graph.json", "/.spec-brief.json", "/CLAUDE.md", "/spec/philosophy.md"], why: "documentation, and the configuration of its tools, held by the Documentation job's checks" },
-  { patterns: ["/benchmark/corpus.lock"], why: "the corpus's digests, which check.mjs computes again and compares" },
   { patterns: ["/benchmark/harness/fixtures/"], extensions: [".md", ".mn", ".odin", ".rs", ".json"], why: "tasks and programs the harness's tests read and run, what each gives held by those tests" },
   { patterns: ["/compiler/*/src/", "/compiler/mente-cli/tests/"], extensions: [".rs"], why: "Rust source of a gate: cargo builds it, and the required jobs run its tests" },
   { patterns: ["/compiler/mente-cli/src/front-matter/"], extensions: [".txt", ".md"], why: "the cases of the front matter's reader, which its gate test reads" },

@@ -31,13 +31,13 @@ record=$(posix "$RUNNER_TEMP")/tools.sha256
 # a share/ directory, which holds documentation and manual pages, read by neither rustup nor cargo to
 # choose or run a toolchain; so a toolchain added, or one a link names, is a change. Every
 # rust-toolchain file under the workspace, target/ included, which rustup reads from a step that
-# starts in its directory.
+# starts in its directory: by its name in any case, since on Windows rustup finds one so.
 paths() {
   /usr/bin/find "$cargo_home/bin" "$@"
   /usr/bin/find "$cargo_home" -maxdepth 1 -name 'config*' "$@"
   if [ -d "$toolchains" ]; then /usr/bin/find "$toolchains" -mindepth 1 -not -path '*/share/*' "$@"; fi
   /usr/bin/find .github .config "$@"
-  /usr/bin/find . -path ./.git -prune -o \( -name rust-toolchain -o -name rust-toolchain.toml \) "$@"
+  /usr/bin/find . -path ./.git -prune -o \( -iname rust-toolchain -o -iname rust-toolchain.toml \) "$@"
 }
 # The files that would choose a toolchain at fixed paths, each there or not: rustup's settings, which
 # hold its default and its directory overrides, and a rust-toolchain file in each directory above the
