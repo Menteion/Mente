@@ -604,8 +604,12 @@ const requiredLines = () => requiredJobs().flatMap(({ doc, job }) => scriptTexts
 
 /// One start run as its job's line makes it, from the workspace `ws` (the repository, or a link to
 /// it): node itself, the line's options and environment, with the workspace and the runner's
-/// temporary directory put in for their variables, the script as the line names it, and `args`. A
-/// start under the runtime gets exactly its line's environment, as `env -i` gives it, with this
+/// temporary directory put in for their variables, the script as the line names it, and `args`.
+/// Outside the runtime, a script the line names from the workspace is named from `ws`, so that a
+/// run from the link starts it by a path through the link: on Linux, getcwd resolves a link the
+/// working directory was entered by, and a relative path would reach the script by its real one.
+/// The runtime starts a step only as its line names it, from its real path. A start under the
+/// runtime gets exactly its line's environment, as `env -i` gives it, with this
 /// machine's PATH and home; any other gets the caller's, with no variable of GitHub's or of node's
 /// test runner. Its status and its output, with the workspace's path, and the repository's real one
 /// that a stack names, written <WS>.
@@ -623,7 +627,9 @@ function linkRun(start, args, ws, temp) {
       env[name] = name === "PATH" ? process.env.PATH : name === "HOME" ? os.homedir() : known(value.join("=").replaceAll("$GITHUB_SHA", "0".repeat(40)));
     }
   }
-  const r = spawnSync(process.execPath, [...start.options.map(known), known(start.script), ...args], { cwd: ws, env, encoding: "utf8", timeout: 120000 });
+  const script = known(start.script);
+  const at = start.runtime || path.isAbsolute(script) ? script : path.join(ws, script);
+  const r = spawnSync(process.execPath, [...start.options.map(known), at, ...args], { cwd: ws, env, encoding: "utf8", timeout: 120000 });
   const plain = (text) => [ws, ROOT].flatMap((p) => [pathToFileURL(p).href, p, posixPath(p)]).reduce((t, p) => t.replaceAll(p, "<WS>"), String(text ?? ""));
   return { status: r.status, stdout: plain(r.stdout), stderr: plain(r.stderr) };
 }
