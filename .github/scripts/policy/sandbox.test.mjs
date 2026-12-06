@@ -8,6 +8,7 @@ import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missin
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
 import { read, tracked } from "./repo.mjs";
 import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runnersOf } from "./sandbox.mjs";
+import { KEEP_STATUS, SECRET_JOBS } from "./secrets.mjs";
 import { allJobs, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -329,11 +330,21 @@ check("every required job on Linux runs the change's code in the sandbox, or say
   assert.equal(runnersOf({ "runs-on": "${{ matrix.os }}", strategy: { matrix: "${{ fromJSON('[]') }}" } }), null);
 });
 
-/// A plan (`--plan`, a word of its line: planOf in secrets.mjs) chooses the runs and stops before
-/// any call or build, so it measures nothing: the harness plans the benchmark under its secret
-/// step's line on every change. Every other line of bench.ts measures, the harness's run against
-/// the stub broker included.
-const measures = (s) => typeof s.run === "string" && logicalLines(s.run).some((l) => /benchmark\/harness\/bench\.ts/.test(l) && !l.trim().split(/\s+/).includes("--plan"));
+/// A plan (planOf in secrets.mjs) chooses the runs and stops before any call or build, so it
+/// measures nothing: the harness plans each secret run under its secret step's line on every
+/// change. A line is a plan exactly when it is a node line of a secret job, as that job holds it,
+/// followed by ` --plan`: nodeLine ends with the arguments, so that is nodeLine of planOf of the
+/// line, and the secrets check holds every node line of a secret job equal to its derived line.
+/// Every other line that names bench.ts measures, the harness's run against the stub broker
+/// included, and so does any line a word `--plan` merely stands in.
+const withoutKept = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
+const PLANS = new Set(
+  allJobs()
+    .filter(({ file, id }) => SECRET_JOBS.has(`${file}#${id}`))
+    .flatMap(({ job }) => steps(job).flatMap((s) => (typeof s.run === "string" ? logicalLines(s.run) : [])))
+    .map((l) => `${withoutKept(l.trim())} --plan`),
+);
+const measures = (s, plans = PLANS) => typeof s.run === "string" && logicalLines(s.run).some((l) => /benchmark\/harness\/bench\.ts/.test(l) && !plans.has(withoutKept(l.trim())));
 /// The one condition the sandbox check and a measured run may carry: the watch's, which skips both
 /// together, and never one that runs a step after an earlier one failed.
 const WATCHED = "steps.watch.outputs.run != 'false'";
@@ -342,7 +353,7 @@ check("every measured benchmark run proves its sandbox first", () => {
   let measured = 0;
   for (const { file, id, job } of allJobs()) {
     const all = steps(job);
-    const run = all.findIndex(measures);
+    const run = all.findIndex((s) => measures(s));
     if (run < 0) continue;
     measured++;
     const check = all.findIndex((s) => /benchmark\/harness\/sandbox-check\.ts/.test(String(s.run ?? "")));
@@ -356,7 +367,19 @@ check("every measured benchmark run proves its sandbox first", () => {
     }
   }
   assert.ok(measured > 0, "no workflow runs benchmark/harness/bench.ts");
-  assert.ok(!measures({ run: "node benchmark/harness/bench.ts --runs 1 --plan" }) && !measures({ run: "node benchmark/harness/bench.ts --runs 1 --plan || { exit 1; }" }) && measures({ run: "node benchmark/harness/bench.ts --plan-x" }) && measures({ run: "node benchmark/harness/bench.ts --runs 1" }), "a plan read as a measured run, or a run as a plan");
+  // A plan is a secret line and ` --plan`, kept or not; a line that only holds the word measures.
+  const line = "node benchmark/harness/bench.ts --runs 1";
+  const plans = new Set([`${line} --plan`]);
+  for (const plan of [`${line} --plan`, `${line} --plan${KEEP_STATUS}`]) assert.ok(!measures({ run: plan }, plans), `a plan read as a measured run: ${plan}`);
+  for (const run of [line, `${line}; echo --plan`, `${line} --tasks --plan`, `${line} # --plan`, `${line} --plan || { exit 1; }`, "node benchmark/harness/bench.ts --plan", `${line} --plan-x`]) {
+    assert.ok(measures({ run }, plans), `a run read as a plan: ${run}`);
+  }
+  // The harness's plan of the benchmark is one, by the secret job's own line.
+  const harness = allJobs().find(({ file, id }) => file === "harness.yml" && id === "fixtures");
+  assert.ok(
+    steps(harness.job).some((s) => typeof s.run === "string" && logicalLines(s.run).some((l) => /benchmark\/harness\/bench\.ts/.test(l)) && !measures(s)),
+    "the harness's plan of the benchmark is read as a measured run",
+  );
 });
 
 /// The sandbox every job that confines agent code names, and nothing else may change.

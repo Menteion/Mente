@@ -9,7 +9,7 @@ import { JS_MODULE, holds, jsImports, jsTokens } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, read, tracked } from "./repo.mjs";
 import { runtimeConfig } from "../lib/policy-runtime.mjs";
-import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, isStep, jobEnvFile, nodeLine, parseJobEnv, parsePassed, planOf, secretStepsEnd, writesOf } from "./secrets.mjs";
+import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, isStep, jobEnvFile, nodeLine, parseJobEnv, parsePassed, planOf, secretStepsEnd, writesOf } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -669,8 +669,6 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
 /// A logical line that starts node: the word, bare or as the last part of a path, as a command.
 const STARTS_NODE = /(^|[\s;&|(/])node(["\s]|$)/;
 
-/// The one suffix a node line may carry, a gate command's, before an `exit "$status"` later in its step.
-const KEEP_STATUS = " || status=$?";
 
 /// What is wrong with the node lines of the job `key`: each of its lines that starts node (`all`, a
 /// job of SECRET_NODE_LINES) or names the script of an entry of permission.json's steps (one of

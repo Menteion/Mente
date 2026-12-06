@@ -66,13 +66,13 @@ export const PINNED_FILES = new Map([
   // tests and the fixtures they run instead of a text handed to bash (policy-runtime-judge): run by
   // the Documentation job, pinned like every script it runs.
   [".github/scripts/policy-judge.mjs", "d33b3d8299e87d9765f3c02676e243833e533f67791ea623a151d55ef521ba6f"],
-  [".github/scripts/policy-preload.mjs", "258c268abe12b79580e30442f0e88b78826135be3e0d9b4518f02c969791d7b0"],
+  [".github/scripts/policy-preload.mjs", "3cb1e2f70d4d5f366bf5d9e4d83397bf46ae71789b99de5039bb07457f30c948"],
   [".github/scripts/policy-hooks.mjs", "7313fada4c112443366413c6978825ee42ce282cf620108b9e5cf2ba68cc36c9"],
   [".github/scripts/lib/policy-runtime.mjs", "d062bcf7e61da4135c4b77021866e9dc249782bddc0de242c0372adfe6ee9164"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "6976df4ef4bac49c540fd3beab2b1462c6330be09c948920e248e40db9b9e2a1"],
   [".github/scripts/policy-collect.mjs", "05c047314060a7790a122c57ecc618784cd4cb98ec440822bd696592c0eb048a"],
-  [".github/scripts/policy-run.test.mjs", "68d67014e13df75079814e40fb462feb38f1b359fd119e73da27e8c9221e6f2b"],
+  [".github/scripts/policy-run.test.mjs", "3952750bef0302a95744e09ad7cd04a3f2387ef550a8442cd4de4972a8fba9db"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],

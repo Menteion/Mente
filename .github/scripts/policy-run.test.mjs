@@ -1764,6 +1764,18 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       const r = step("via-spawner.mjs");
       assert.ok(r.status !== 0 && r.stdout === "" && r.stderr.includes("the runtime's configuration"), `the preload started under ${JSON.stringify(bad)}:\n${r.stderr}`);
     }
+
+    // Both ways to end the process early are wrapped, and each ends the run with status 1 whatever
+    // code it is given, before the statement after it; an unwrapped one would end it with 0.
+    for (const member of ["exit", "reallyExit"]) {
+      const early = path.join(root, `early-${member}.mjs`);
+      const mark = path.join(temp, `after-${member}`);
+      fs.writeFileSync(early, `import fs from "node:fs";\nprocess.${member}(0);\nfs.writeFileSync(${JSON.stringify(mark)}, "ran");\n`);
+      writeConfig(root, list, [...copy.own, early]);
+      const run = started([], early);
+      assert.equal(run.status, 1, `process.${member}(0) ended the run with ${run.status}, not 1:\n${run.stderr}`);
+      assert.ok(!fs.existsSync(mark), `the statement after process.${member}(0) ran`);
+    }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

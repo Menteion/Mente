@@ -4,9 +4,12 @@
 // step of a job that holds a secret (benchmark/harness/permission.json, whose line the policy
 // derives). It reads its configuration (MENTE_RUNTIME, and MENTE_RUNTIME_ENTRY for a step); then
 // it checks the state node reports: no grant but workers and, exactly where the configuration
-// names a spawner, a child process, no NODE_OPTIONS, and no code loaded before or beside it. Then
-// it removes the members of `process` that reach past the hooks, wraps those that end the process
-// so that an early end always fails, and registers the hooks (policy-hooks.mjs) on node's loader
+// names a spawner, a child process, no NODE_OPTIONS, and no option that loads code before or
+// beside it. A module loaded before this one could hide itself from that state, so the check holds
+// only a start with no module before it; what keeps such a module out is the launcher's refusal of
+// its own options and of NODE_OPTIONS, and each secret step's exact line under env -i. Then it
+// removes the members of `process` that reach past the hooks, wraps those that end the process so
+// that an early end always fails, and registers the hooks (policy-hooks.mjs) on node's loader
 // thread, where nothing the run patches reaches them. node:module and node:worker_threads are never
 // builtins a configuration may list (RUNTIME_BUILTINS), so no module after this one can register a
 // hook or start a thread.

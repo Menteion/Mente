@@ -139,6 +139,9 @@ export function nodeLine(permission, { pinned, passed }, [entry, args]) {
 /// A plan of a line: the same step with the same arguments and `--plan` appended, so that it
 /// chooses its runs and stops before any call or build.
 export const planOf = ([entry, args]) => [entry, `${args} --plan`];
+/// The one suffix a node line of a step that reports its status may carry: it keeps the status for
+/// the step's report (STATUS_REPORTS) and its last line, `exit "$status"`.
+export const KEEP_STATUS = " || status=$?";
 
 const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"';
 const BENCH_ARGS = '--budget "$BUDGET" --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket"';
