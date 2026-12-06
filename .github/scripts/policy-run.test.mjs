@@ -1780,7 +1780,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     const anchored = { ...good, writes: ["$RUNNER_TEMP/runs/*"] };
     stepConfig(anchored);
     const anchoredOptions = stepOptions(anchored, () => temp);
-    const unanchored = step("via-spawner.mjs", anchoredOptions);
+    const unanchored = step("via-spawner.mjs", anchoredOptions, Object.fromEntries(Object.entries(stepEnv).filter(([k]) => k !== "RUNNER_TEMP")));
     assert.ok(unanchored.status !== 0 && unanchored.stdout === "" && unanchored.stderr.includes("name $RUNNER_TEMP, which its environment does not hold"), `a step started with an anchor its environment does not hold:\n${unanchored.stderr}`);
     const passed = step("via-spawner.mjs", anchoredOptions, { ...stepEnv, RUNNER_TEMP: temp });
     assert.deepEqual([passed.status, passed.stdout], [1, "child"], `a step whose anchor its environment holds did not start:\n${passed.stderr}`);
