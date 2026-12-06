@@ -118,6 +118,25 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
   }
   // And an edit to one, as the review planted it, changes the digest the pin holds.
   const installer = "benchmark/harness/install-toolchains.sh";
+  // No shell script a secret job runs before its secrets are in reach starts node, but
+  // start-broker.sh, whose one node line startBrokerProblems holds: a node started anywhere else
+  // runs outside the runtime the secret steps' lines start under (L3 of the gate classes' first
+  // review: install-toolchains.sh read its pins with `node -e`). A reading aid for the pinned
+  // scripts' review, which holds a node reached another way, such as through a variable.
+  const startsNode = (line) => /(^|[\s;&|(/"'`])node"?(\s|$)/.test(line.replace(/(^|\s)#.*$/, ""));
+  const nodeStarters = (readText) =>
+    [...SECRET_JOBS.keys()].flatMap((key) => {
+      const [file, id] = key.split("#");
+      const w = workflows().find((x) => x.file === file);
+      return secretPrefixFiles(w.doc, w.doc.jobs[id])
+        .filter((f) => f.endsWith(".sh") && f !== "benchmark/harness/start-broker.sh" && readText(f).split("\n").some(startsNode))
+        .map((f) => `${key} runs ${f}, which starts node`);
+    });
+  assert.deepEqual(nodeStarters(read), [], "a script a secret job runs before its secrets starts node outside the runtime");
+  for (const planted of [`pin() { node -e 'x' "$1"; }`, 'v="$(node x.mjs)"', "exec node x.mjs", '"/opt/node/bin/node" x.mjs']) {
+    assert.ok(nodeStarters((f) => (f === installer ? `${read(f)}${planted}\n` : read(f))).some((p) => p.includes(installer)), `install-toolchains.sh starting node passes: ${planted}`);
+  }
+  assert.ok(!startsNode("# node, in a comment") && !startsNode("echo nodes") && !startsNode("x=node_modules"), "a word that only holds node is read as a start of it");
   assert.notEqual(digest(`${read(installer)}echo "BASH_ENV=$RUNNER_TEMP/x.sh" >> "$GITHUB_ENV"\n`), PINNED_FILES.get(installer), "an edit to install-toolchains.sh keeps its pin");
   // Every file a pinned job or file runs, through the closure from the jobs' scripts (`start`) and
   // the pins, that `pinned` does not hold.

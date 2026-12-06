@@ -39,7 +39,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "d1679617bdd724d82a6443518bdc9d14dbeab2d4eef37a8995af673095417b90"],
+  [".github/scripts/policy/modules.json", "4a0cfd0392dcc7d91e401b00c752ba9022c1ced7f8ab2864ad765744ae0af021"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -52,6 +52,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/nightly-alarm.mjs", "6ec77c6bcf004da4da9896d70839f1b843e7c0ba44f324c18231dc697741a5df"],
   [".github/scripts/install-mdbook.sh", "1bbc5b95423f7c849ab9e2e036108fc198120177beee4bf6d8d239bb7832eef6"],
   [".github/scripts/test-list.mjs", "6aa8a0c532adf0a5ccef1e65b9a4a0f05090929db3be40d667d9ebefc828df09"],
+  [".github/scripts/lib/coverage-profiles.mjs", "2dc3b012731d1f75103b5c95f3e896da184c1e2a4b3ad5198871c27cd723a169"],
   [".github/scripts/lib/test-list.mjs", "9aab6d21844be4b964bcfa9e19257c4b2c61ce3cf40f03a0319b1a759bc05b6b"],
   [".github/scripts/lib/test-times.mjs", "3ca15a31f747f5125186af1648202803a2563f347a326a13c06642cc5a9bc372"],
   [".github/scripts/test-times.mjs", "397e521bd3c3932429a6c16b5634c0de99ec9b2cf3203eb148ee51c462a392e9"],
@@ -66,13 +67,13 @@ export const PINNED_FILES = new Map([
   // tests and the fixtures they run instead of a text handed to bash (policy-runtime-judge): run by
   // the Documentation job, pinned like every script it runs.
   [".github/scripts/policy-judge.mjs", "d33b3d8299e87d9765f3c02676e243833e533f67791ea623a151d55ef521ba6f"],
-  [".github/scripts/policy-preload.mjs", "3cb1e2f70d4d5f366bf5d9e4d83397bf46ae71789b99de5039bb07457f30c948"],
+  [".github/scripts/policy-preload.mjs", "510fbb0e5f8f25f42f1fa6a5a5a0ba725f5694c2c1f24297843461183964f07b"],
   [".github/scripts/policy-hooks.mjs", "7313fada4c112443366413c6978825ee42ce282cf620108b9e5cf2ba68cc36c9"],
-  [".github/scripts/lib/policy-runtime.mjs", "d062bcf7e61da4135c4b77021866e9dc249782bddc0de242c0372adfe6ee9164"],
+  [".github/scripts/lib/policy-runtime.mjs", "dfb8443665adb6950bd4e607a56ea611247c315a2d87f97110e31e329d25aae7"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "6976df4ef4bac49c540fd3beab2b1462c6330be09c948920e248e40db9b9e2a1"],
   [".github/scripts/policy-collect.mjs", "05c047314060a7790a122c57ecc618784cd4cb98ec440822bd696592c0eb048a"],
-  [".github/scripts/policy-run.test.mjs", "3952750bef0302a95744e09ad7cd04a3f2387ef550a8442cd4de4972a8fba9db"],
+  [".github/scripts/policy-run.test.mjs", "aa25187f5c43b59a613d100a73403a4f1b8e823b34c7b6676bc63dd06f5cce85"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -116,7 +117,7 @@ export const PINNED_FILES = new Map([
   // them can leave the secret steps an environment, a program first on PATH or a library to preload
   // without an edit review sees (secretPrefixFiles; the re-check of c55cf8f). And the pins of
   // toolchains.json, which choose what install-toolchains.sh installs and runs outside the sandbox.
-  ["benchmark/harness/install-toolchains.sh", "db0719972981e0e212a3052c4439239852a75da432a9556f5c1200d4e57ac9f7"],
+  ["benchmark/harness/install-toolchains.sh", "cb8bfc89308389e96d2cd0a873e5de2c45ab21870b316352669aa32f56bdc3b7"],
   ["benchmark/harness/toolchains.json", "cd656ee22820f70bb218457f5941066bde4d3ae758355251830646bcaf4034e8"],
   ["benchmark/harness/sandbox.sh", "e07589a6e45ed458002d77165e37866ac9987098ae705f5a9405ca672317c218"],
   ["benchmark/harness/sandbox-check.ts", "982132df137c367d307fdc3a7d45761b45bd9a214860cf63262f5752d9114a54"],

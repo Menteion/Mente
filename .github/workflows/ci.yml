@@ -178,7 +178,19 @@ jobs:
         run: command -v cargo-llvm-cov || cargo install cargo-llvm-cov --locked --version "$CARGO_LLVM_COV_VERSION"
       - name: Measure
         run: |
-          cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+          cargo llvm-cov --workspace --locked --no-report
+          # llvm-profdata merges no set that holds a profile it cannot read, as one a child killed in
+          # its own exit writes half: each such profile is dropped by name first
+          # (lib/coverage-profiles.mjs). The plant, a real profile's header cut short, must be
+          # dropped, so the check is seen to be real.
+          profiles=target/llvm-cov-target
+          dropped=target/llvm-cov-dropped
+          set -- "$profiles"/*.profraw
+          head -c 16 "$1" > "$profiles/planted-corrupt.profraw"
+          profdata="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-profdata"
+          node .github/scripts/coverage-profiles.mjs "$profiles" "$profdata" "$dropped"
+          test -f "$dropped/planted-corrupt.profraw"
+          cargo llvm-cov report --lcov --output-path lcov.info
           {
             echo '## Line coverage'
             echo '```text'

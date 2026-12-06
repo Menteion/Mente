@@ -1741,7 +1741,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     const stepConfig = (s) => fs.writeFileSync(path.join(root, "steps.json"), JSON.stringify({ steps: { s } }));
     stepConfig({ script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"] });
     const stepArgs = ["--permission", "--allow-worker", "--disable-warning=PERM0006", `--allow-fs-read=${root}${path.sep}*`, "--disallow-code-generation-from-strings"];
-    const step = (entry, child = true) => spawnSync(process.execPath, [...stepArgs, ...(child ? ["--allow-child-process"] : []), "--import", copy.preload, entry], { cwd: root, env: { ...bareEnv(), MENTE_RUNTIME: "steps.json", MENTE_RUNTIME_ENTRY: "s" }, encoding: "utf8" });
+    const step = (entry, child = true, extra = []) => spawnSync(process.execPath, [...stepArgs, ...(child ? ["--allow-child-process"] : []), ...extra, "--import", copy.preload, entry], { cwd: root, env: { ...bareEnv(), MENTE_RUNTIME: "steps.json", MENTE_RUNTIME_ENTRY: "s" }, encoding: "utf8" });
     for (const entry of ["via-spawner.mjs", "via-plain.mjs"]) {
       const b = spawnSync(process.execPath, [entry], { cwd: root, env: bareEnv(), encoding: "utf8" });
       assert.equal(b.status, 0, `${entry} fails bare:\n${b.stderr}`);
@@ -1764,6 +1764,19 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       const r = step("via-spawner.mjs");
       assert.ok(r.status !== 0 && r.stdout === "" && r.stderr.includes("the runtime's configuration"), `the preload started under ${JSON.stringify(bad)}:\n${r.stderr}`);
     }
+    // A secret step's options are an allowlist, its line's and nothing else (F1 of the final pass
+    // on 251 and 252): an option node takes in a spelling the policy's code-loading list does not
+    // name passed that list. Each is refused by the preload before the script runs; the control is
+    // the allowed start above.
+    stepConfig({ script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"] });
+    fs.writeFileSync(path.join(root, "loader.mjs"), "export {};\n");
+    fs.writeFileSync(path.join(root, "node.config.json"), "{}\n");
+    fs.writeFileSync(path.join(root, "step.env"), "A=1\n");
+    for (const extra of [[`--experimental_loader=${pathToFileURL(path.join(root, "loader.mjs")).href}`], ["--experimental-default-config-file"], [`--env-file=${path.join(root, "step.env")}`], ["--title=step"], ["--import", copy.preload]]) {
+      const r = step("via-spawner.mjs", true, extra);
+      assert.ok(r.status !== 0 && r.stdout === "" && r.stderr.includes("the runtime may not start"), `a step started with ${extra.join(" ")}:\n${r.stderr}`);
+    }
+    assert.deepEqual(codeLoadingOptions(["--experimental_loader=x", "--experimental-default-config-file"]), [], "the code-loading list names a spelling the plants use, so they show nothing");
 
     // Both ways to end the process early are wrapped, and each ends the run with status 1 whatever
     // code it is given, before the statement after it; an unwrapped one would end it with 0.

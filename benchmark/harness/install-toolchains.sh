@@ -11,7 +11,9 @@ set -euo pipefail
 
 dest="${1:?usage: install-toolchains.sh <directory for Odin>}"
 here="$(cd "$(dirname "$0")" && pwd)"
-pin() { node -e 'const pins = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(process.argv[2].split(".").reduce((o, k) => o[k], pins));' "$here/toolchains.json" "$1"; }
+# A pin of toolchains.json, read by jq: no node starts in a secret job but by a line the workflow
+# policy derives, under the runtime of its step (L3 of the gate classes' first review).
+pin() { jq -er --arg key "$1" 'getpath($key | split("."))' "$here/toolchains.json"; }
 
 rust="$(pin rust.toolchain)"
 rustup toolchain install "$rust" --profile minimal

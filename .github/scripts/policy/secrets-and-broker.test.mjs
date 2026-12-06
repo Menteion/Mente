@@ -7,8 +7,9 @@ import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { JS_MODULE, holds, jsImports, jsTokens } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
-import { digest, read, tracked } from "./repo.mjs";
-import { runtimeConfig } from "../lib/policy-runtime.mjs";
+import { pathToFileURL } from "node:url";
+import { ROOT, digest, read, tracked } from "./repo.mjs";
+import { runtimeConfig, stepOptionProblems } from "../lib/policy-runtime.mjs";
 import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, isStep, jobEnvFile, nodeLine, parseJobEnv, parsePassed, planOf, secretStepsEnd, writesOf } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
@@ -706,6 +707,25 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   assert.deepEqual(Object.keys(PERMISSION.steps).sort(), [...new Set(all.map(([, [e]]) => e))].sort(), "permission.json's steps are not the entries the node lines name");
   for (const entry of Object.keys(PERMISSION.steps)) assert.deepEqual(permissionStepProblems(PERMISSION, entry), []);
   for (const [job, line] of all) assert.deepEqual(lineEnvProblems(PERMISSION, job, line), []);
+  // Every option a derived line gives node is one the preload's allowlist takes
+  // (stepOptionProblems), so the two cannot drift apart: an option nodeLine gains that the
+  // allowlist lacks fails here, not in a paid run. An option no line gives, or a child's where the
+  // step names no spawner, is refused.
+  const self = pathToFileURL(path.join(ROOT, PRELOAD)).href;
+  for (const [job, line] of all) {
+    const words = nodeLine(PERMISSION, stepEnv(job, line[0]), line)
+      .match(/(?:[^\s"]+|"[^"]*")+/g)
+      .map((w) => w.replace(/"/g, ""));
+    const at = words.findIndex((w) => w.endsWith("/bin/node"));
+    const options = words.slice(at + 1, words.indexOf("--import", at) + 2);
+    const child = PERMISSION.steps[line[0]].spawners.length > 0;
+    assert.deepEqual(stepOptionProblems(options, { self, cwd: ROOT, child }), [], `${job}'s line of ${line[0]}: ${options.join(" ")}`);
+    assert.notDeepEqual(stepOptionProblems([...options, "--title=x"], { self, cwd: ROOT, child }), [], "an option no line gives passes");
+    if (!child) assert.notDeepEqual(stepOptionProblems([...options, "--allow-child-process"], { self, cwd: ROOT, child }), [], "a child's option passes a step with no spawner");
+  }
+  assert.deepEqual(stepOptionProblems(["--permission", "--import=./x.mjs", "--import", self], { self, cwd: ROOT, child: false }), ["the step imports ./x.mjs, which is not the preload", "the step imports the preload 2 times, not once"]);
+  assert.deepEqual(stepOptionProblems(["--permission"], { self, cwd: ROOT, child: false }), ["the step imports the preload 0 times, not once"]);
+  assert.deepEqual(stepOptionProblems(["--allow-fs-read=", "--import", self], { self, cwd: ROOT, child: false }), ["the step was started with --allow-fs-read=, which no line of a secret step holds"]);
   for (const [n, reason] of PASSED) assert.ok(!SECRET_NAME.test(n) && !n.startsWith("NODE_") && !n.startsWith("MENTE_RUNTIME") && reason !== "", `${PASSED_FILE} passes ${n}`);
   assert.deepEqual([...SECRET_NODE_LINES.keys()].sort(), [...SECRET_JOBS.keys()].sort(), "SECRET_NODE_LINES does not name every job of SECRET_JOBS");
   // Each pinned file stands for a secret job, and each secret job has one.

@@ -4,6 +4,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { doctestProblems, problems as testListProblems, overrideTests } from "../lib/test-list.mjs";
+import * as coverage from "../lib/coverage-profiles.mjs";
 import * as times from "../lib/test-times.mjs";
 import { PINNED_JOBS } from "./pins.mjs";
 import { filesUnder, read, tomlSubset, workspace } from "./repo.mjs";
@@ -14,7 +15,7 @@ import { logicalLines, repoPaths, scriptTexts, stepKey, steps, workflows } from 
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 5;
+const FLOOR = 6;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -607,4 +608,35 @@ check("every artifact a workflow downloads lands outside the checkout, so the tr
     assert.deepEqual(downloadProblems(job(step), none), [], `${why} is refused`);
   }
   assert.equal(downloadProblems(job(), { scriptsOf: () => ['out="$RUNNER_TEMP/got"'] }).length, 1, "a file the job runs that names it passes");
+});
+
+check("a coverage profile llvm-profdata cannot read is dropped by name, and the Coverage job plants one first", () => {
+  // A child killed in its own exit writes its profile half, and llvm-profdata merges no set that
+  // holds one (main's push run at 77069f28). The profiles it reads are kept, each it cannot is
+  // dropped with its message, a tool that does not run at all fails rather than dropping all, and
+  // no profile left is a failure.
+  const verdicts = new Map([["a.profraw", null], ["b.profraw", "error: b.profraw: invalid instrumentation profile data (file header is corrupt)\nmore"], ["c.profraw", null]]);
+  const sorted = coverage.sortProfiles(["c.profraw", "Mente-profraw-list", "b.profraw", "a.profraw"], (n) => verdicts.get(n));
+  assert.deepEqual(sorted, { kept: ["a.profraw", "c.profraw"], dropped: [["b.profraw", verdicts.get("b.profraw")]] });
+  const shown = coverage.report(sorted);
+  assert.equal(shown.status, 0);
+  assert.deepEqual(shown.lines, ["::warning title=Coverage::dropped b.profraw, which llvm-profdata cannot read: error: b.profraw: invalid instrumentation profile data (file header is corrupt)", "coverage profiles: 2 kept, 1 dropped"]);
+  assert.match(coverage.report({ kept: [], dropped: [["x.profraw", "100% bad"]] }).lines[0], /100%25 bad$/);
+  assert.equal(coverage.report({ kept: [], dropped: [["x.profraw", "bad"]] }).status, 1, "no profile left passed");
+  assert.throws(() => coverage.sortProfiles(["a.profraw"], () => { throw new Error("cannot run llvm-profdata"); }), /cannot run/);
+  // The job: its tests write the profiles, a real one's header cut short is planted beside them,
+  // the CLI drops what llvm-profdata cannot read, the plant must be among the dropped, and only then
+  // are the rest merged into the report.
+  const job = workflows().find((w) => w.file === "ci.yml").doc.jobs.coverage;
+  const lines = steps(job).flatMap((s) => (typeof s.run === "string" ? logicalLines(s.run).map((l) => l.trim()) : []));
+  const order = [
+    (l) => l === "cargo llvm-cov --workspace --locked --no-report",
+    (l) => /^head -c 16 "\$1" > "\$profiles\/planted-corrupt\.profraw"$/.test(l),
+    (l) => l === 'node .github/scripts/coverage-profiles.mjs "$profiles" "$profdata" "$dropped"',
+    (l) => l === 'test -f "$dropped/planted-corrupt.profraw"',
+    (l) => l === "cargo llvm-cov report --lcov --output-path lcov.info",
+  ];
+  const at = order.map((is) => lines.findIndex(is));
+  assert.ok(at.every((i, k) => i >= 0 && (k === 0 || i > at[k - 1])), `the Coverage job does not test, plant, drop, check the plant and report, in that order:\n${lines.join("\n")}`);
+  assert.ok(!lines.some((l) => /^cargo llvm-cov\b/.test(l) && !order.some((is) => is(l)) && !/report --summary-only$/.test(l)), "the Coverage job merges its profiles another way");
 });

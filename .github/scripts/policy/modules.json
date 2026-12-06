@@ -37,7 +37,7 @@
     ".github/scripts/policy/sandbox.test.mjs": 5,
     ".github/scripts/policy/secrets-and-broker.test.mjs": 7,
     ".github/scripts/policy/site.test.mjs": 1,
-    ".github/scripts/policy/test-runs.test.mjs": 5,
+    ".github/scripts/policy/test-runs.test.mjs": 6,
     ".github/scripts/yaml.test.mjs": 9
   }
 }

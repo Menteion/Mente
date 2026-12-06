@@ -145,6 +145,12 @@ benchmark/**
 .github/scripts/policy-hooks.mjs
 .github/scripts/lib/policy-runtime.mjs
 .github/tool-env/**
+# What derives the secret lines the harness runs, and the jobs that hold them: a change to either
+# changes a line the harness runs as its secret step runs it.
+.github/scripts/policy/secrets.mjs
+.github/workflows/benchmark.yml
+.github/workflows/prelim.yml
+.github/workflows/probe.yml
 compiler/**
 # Compiled into the crates by include_str!: the language card is part of mn.
 docs/language-card.md
