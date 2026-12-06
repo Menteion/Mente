@@ -3,9 +3,30 @@
 
 import { digest, read } from "./repo.mjs";
 import { triggers } from "./workflows.mjs";
+import crypto from "node:crypto";
 import { GATE_FILES, owns } from "../lib/gate-files.mjs";
+import { VENDORED, codePointsOf, hex, vendoredFiles } from "../lib/vendored.mjs";
 
-export { GATE_FILES, owns };
+export { GATE_FILES, VENDORED, owns, vendoredFiles };
+
+/// Why a file's bytes are refused by the rule that a gate file holds only printable ASCII, tab and
+/// LF, or null: GitHub's YAML reader breaks a line at NEL and the line separators, and a
+/// bidirectional mark or a look-alike shows a reviewer other text than the one that runs. A vendored
+/// file alone may hold more, exactly the code points VENDORED lists for it (punctuation and symbols
+/// only, read strictly as UTF-8), and only while its bytes are the ones VENDORED's SHA-256 names;
+/// any other byte, or any edit, falls under the rule again.
+export function textProblem(file, bytes) {
+  const vendored = vendoredFiles().get(file);
+  if (vendored && crypto.createHash("sha256").update(bytes).digest("hex") === vendored.sha256) {
+    const read = codePointsOf(bytes);
+    if (read.problem) return read.problem;
+    const want = [...vendored.codePoints];
+    if (JSON.stringify(read.codePoints) !== JSON.stringify(want)) return `it holds ${read.codePoints.map(hex).join(" ") || "none"} outside printable ASCII, tab and LF, where VENDORED lists ${want.map(hex).join(" ") || "none"}`;
+    return null;
+  }
+  const k = bytes.findIndex((b) => b !== 0x09 && b !== 0x0a && (b < 0x20 || b > 0x7e));
+  return k < 0 ? null : `byte 0x${bytes[k].toString(16)} at offset ${k}`;
+}
 
 /// The policy's own files, listed once in modules.json beside them, which PINNED_FILES pins: the
 /// test modules node runs, the libraries they share, and the checks they hold in all.
@@ -47,6 +68,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/install-nextest.sh", "0ab5aa5d6feb4cad3d93e9ff5cbffcc27ec4a8b2ef37e47657bc85884bda9dab"],
   [".github/scripts/publish-tag.sh", "d2c7229991d14351b3f1a061af77caacacc04edb3083b355f4a135969a23cbd6"],
   [".github/scripts/commit-on-main.sh", "ff3e3901d0f81fd54bbee91bf170454a082a4ef868d9e8fb490a98f5ef0da0f8"],
+  [".github/scripts/lib/vendored.mjs", "b52f90b5b1e9b0be3a79625ce6305bdb304fa974091283a011bb9db0f4a685c6"],
   [".github/scripts/fuzz-summary.mjs", "5f434a6b1c82003c27e5b531609d2877e0e8c61628bd49261f0f045df4616fea"],
   [".github/scripts/nightly-alarm.mjs", "4d6a389e64a183ea0935fee1060d02a02a68e3dd40f2b7b6bd5c0daa47e1da59"],
   [".github/scripts/lib/nightly-alarm.mjs", "6ec77c6bcf004da4da9896d70839f1b843e7c0ba44f324c18231dc697741a5df"],

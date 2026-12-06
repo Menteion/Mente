@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { pins as actionPins, problems as actionPinProblems, taggedCommit } from "../lib/action-pins.mjs";
+import { codePointsOf } from "../lib/vendored.mjs";
+import { VENDORED, textProblem } from "./pins.mjs";
 import { ROOT, read, tracked } from "./repo.mjs";
 import { RUNNERS, runnersOf } from "./sandbox.mjs";
 import { BROKER_STEP, HELD_OUT_STEP, SECRET_SHELL, isStep } from "./secrets.mjs";
@@ -34,14 +36,27 @@ check("every file under .github/ holds only printable ASCII, tab and LF", () => 
   // The first check, before any rule reads a workflow: GitHub's YAML reader breaks a line at NEL
   // (U+0085) and the line separators, where JavaScript's `.` and the readers here did not, so a
   // comment here was a step there, with no pin moved (the fourth review of PR 137). Every gate file
-  // is ASCII today; anything else is refused, not read.
+  // is ASCII today but the vendored files, each held to the code points VENDORED lists while its
+  // bytes are VENDORED's (textProblem); anything else is refused, not read.
   const odd = [];
   for (const f of [...tracked()].filter((x) => x.startsWith(".github/"))) {
-    const bytes = fs.readFileSync(path.join(ROOT, f));
-    const k = bytes.findIndex((b) => b !== 0x09 && b !== 0x0a && (b < 0x20 || b > 0x7e));
-    if (k >= 0) odd.push(`${f}: byte 0x${bytes[k].toString(16)} at offset ${k}`);
+    const problem = textProblem(f, fs.readFileSync(path.join(ROOT, f)));
+    if (problem) odd.push(`${f}: ${problem}`);
   }
   assert.deepEqual(odd, [], "files under .github/ hold bytes outside printable ASCII, tab and LF");
+  // The exclusion is exactly that: the vendored file edited by one byte, a code point VENDORED does
+  // not list, one it lists missing, a control or separator, and a byte order mark are each refused.
+  const acorn = ".github/scripts/vendor/acorn.mjs";
+  const bytes = fs.readFileSync(path.join(ROOT, acorn));
+  assert.equal(VENDORED.length, 1);
+  assert.equal(textProblem(acorn, bytes), null);
+  assert.equal(textProblem(acorn, Buffer.concat([bytes, Buffer.from("\n")])), "byte 0xe2 at offset " + bytes.indexOf(0xe2));
+  assert.match(textProblem(".github/x.mjs", Buffer.from("// \u2014\n")), /^byte 0xe2/);
+  assert.equal(codePointsOf(Buffer.from("a\u2014b\u2026\u2014")).codePoints.join(), "8212,8230");
+  for (const [text, why] of [["\u2028", /U\+2028, neither/], ["\u202e", /U\+202E, neither/], ["\u0085", /U\+0085, neither/], ["\u00e9", /U\+00E9, neither/], ["\ufeffx", /byte order mark/]]) {
+    assert.match(codePointsOf(Buffer.from(text)).problem, why, JSON.stringify(text));
+  }
+  assert.match(codePointsOf(Buffer.from([0x61, 0xc3])).problem, /not exactly UTF-8/);
   // The readers refuse such a character too, so that no later reading can depend on this check.
   const nel = String.fromCharCode(0x85);
   assert.throws(() => parseYaml(`jobs:\n  a:\n    steps:\n      - run: x\n      # x${nel}        continue-on-error: true\n`), /outside printable ASCII/);
