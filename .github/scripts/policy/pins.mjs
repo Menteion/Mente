@@ -39,7 +39,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "af8d10616996bf921bc868d4a898e80d1663360e0f929737dd5c42300e288861"],
+  [".github/scripts/policy/modules.json", "1aa1622d93431f868b25217935cdc898d1be6cefca9d3c7ed9ad0935f95ff247"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -62,15 +62,17 @@ export const PINNED_FILES = new Map([
   [".github/scripts/test-sandbox.rs", "8ce1084352c530f615812a052dcbf527f92dafc098d1310e8b64888a42e19b80"],
   [".github/scripts/test-sandbox-env.sh", "f78020328d4fed7700655d3cf5825d4cf9372c9931f168b39114cf3dd5f10d8a"],
   [".github/scripts/overflow-proof.sh", "b27d5bf8296337f43d188e5676cef4dde4586c2344882b6aee6b9e9ea0c66ece"],
-  // The policy's collector, its runtime (the launcher, its preload and their library), its run
+  // The policy's collector, its runtime (the launcher, its preload, its hooks and their libraries), its run
   // tests and the fixtures they run instead of a text handed to bash (policy-runtime-judge): run by
   // the Documentation job, pinned like every script it runs.
-  [".github/scripts/policy-judge.mjs", "757f0a1d68855b83b22c1c56b1b227c6b4f3473e7941cba8d64227637665ec12"],
-  [".github/scripts/policy-preload.mjs", "bdda47fd1d986354da7b4b6adace30bea272983d46ccf0206e39f29ef73822aa"],
-  [".github/scripts/lib/policy-runtime.mjs", "56b582e1b168a284b1662cf2123a7d8f75b06b455bba70a9c26e1bcec380582b"],
+  [".github/scripts/policy-judge.mjs", "ce5440369701183f42e339f478f6179582139affa4931e8c6434304a572532f3"],
+  [".github/scripts/policy-preload.mjs", "0dac12507e493fa556fd446749eee9d0213715ba50fcc7b0a1a50c17f07de130"],
+  [".github/scripts/policy-hooks.mjs", "5bcf5d2f670a734217e29565c0cf1cdc4efc9963d8bb8f0bcc5370788a80ba12"],
+  [".github/scripts/lib/policy-runtime.mjs", "5cfae6eb70a5c8716f29c06665d13b97d19ffd9049bb5fbfd35d00f923870407"],
+  [".github/scripts/lib/policy-launch.mjs", "d1196817bf198072725dcc57d285570993c76582edc41fdf82cec8b5aa30f938"],
   [".github/scripts/lib/gate-files.mjs", "6976df4ef4bac49c540fd3beab2b1462c6330be09c948920e248e40db9b9e2a1"],
   [".github/scripts/policy-collect.mjs", "05c047314060a7790a122c57ecc618784cd4cb98ec440822bd696592c0eb048a"],
-  [".github/scripts/policy-run.test.mjs", "a36e6bbfc8f59f696c718c7918aee0076de6155492a037aeb7b449ea9f07c939"],
+  [".github/scripts/policy-run.test.mjs", "f973d2a3edac7eade20b5977d76802a13e84550dfc66116f496b0a4402134745"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],

@@ -39,12 +39,14 @@ gates test holds. A check's own helpers and constants lie in its module. A value
 lies in one library of this directory, which the modules import, so that each fact has one
 definition, and two changes to different concerns touch different files.
 
-`modules.json` lists the policy's own files once: its test modules, its libraries, and the checks
-the modules hold in all. The policy and the gates test hold this directory to exactly those files,
-this README and the list, with no dotfile, which node's glob would not run; the modules' checks add
-up to the list's total; and the pins exempt exactly the listed files, while any other script here
-that a pinned job runs is pinned like every other. `PINNED_FILES` pins the list, so a new module, a
-module renamed or a lower total changes a digest the owner holds. `tools/verify-policy-move.mjs`
+`modules.json` lists the policy's own files once: its test modules, its libraries, and the exact
+number of tests each file the launcher runs holds, the YAML reader's tests included. The policy and
+the gates test hold this directory to exactly those files, this README and the list, with no
+dotfile, which node's glob would not run; each module's checks equal its count; the launcher
+(`policy-judge.mjs`) fails a run in which a file ran other than its count; and the pins exempt
+exactly the listed files, while any other script here that a pinned job runs is pinned like every
+other. `PINNED_FILES` pins the list, so a new module, a module renamed or a lower count changes a
+digest the owner holds. `tools/verify-policy-move.mjs`
 compares the old `policy.test.mjs` with the modules, statement by statement.
 
 | Module | Concern |

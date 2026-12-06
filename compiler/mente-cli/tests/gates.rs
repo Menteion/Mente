@@ -922,12 +922,20 @@ const POLICY_DIR: &str = ".github/scripts/policy/";
 struct PolicyList {
     modules: Vec<String>,
     libraries: Vec<String>,
-    checks: usize,
+    checks: Vec<(String, usize)>,
+}
+
+impl PolicyList {
+    /// The exact count of tests the list pins for `file`, if it pins one.
+    fn count(&self, file: &str) -> Option<usize> {
+        self.checks.iter().find(|(f, _)| f == file).map(|(_, n)| *n)
+    }
 }
 
 /// Reads the policy's list from its text: `modules` and `libraries` each one array of plain
-/// strings, `checks` one number. A key written twice, which a JSON reader would take the last of,
-/// or an entry of any other kind is refused, so that the list is never read as fewer files.
+/// strings, `checks` one object from plain strings to numbers, each file's exact count of tests. A
+/// key written twice, which a JSON reader would take the last of, or an entry of any other kind is
+/// refused, so that the list is never read as fewer files.
 fn policy_list(text: &str) -> Result<PolicyList, String> {
     let after_key = |key: &str| -> Result<&str, String> {
         let quoted = format!("\"{key}\"");
@@ -957,24 +965,47 @@ fn policy_list(text: &str) -> Result<PolicyList, String> {
             })
             .collect()
     };
-    let checks = after_key("checks")?;
-    let digits: String = checks.chars().take_while(char::is_ascii_digit).collect();
-    if !checks[digits.len()..].trim_start().starts_with(['}', ',']) {
-        return Err(format!("checks is {checks}, no number"));
+    let body = after_key("checks")?
+        .strip_prefix('{')
+        .and_then(|r| r.split_once('}'))
+        .ok_or("checks is no object".to_string())?
+        .0;
+    let mut checks: Vec<(String, usize)> = Vec::new();
+    for entry in body.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (key, value) = entry
+            .split_once(':')
+            .ok_or(format!("checks holds {entry}, no file and count"))?;
+        let file = key
+            .trim()
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .filter(|s| !s.contains(['"', '\\']))
+            .ok_or(format!("checks holds {key}, no plain string"))?;
+        let value = value.trim();
+        if value.is_empty() || !value.chars().all(|c| c.is_ascii_digit()) {
+            return Err(format!("checks gives {file} {value}, no number"));
+        }
+        if checks.iter().any(|(f, _)| f == file) {
+            return Err(format!("checks names {file} twice"));
+        }
+        checks.push((
+            file.to_string(),
+            value.parse().map_err(|e| format!("checks: {e}"))?,
+        ));
     }
     Ok(PolicyList {
         modules: strings("modules")?,
         libraries: strings("libraries")?,
-        checks: digits.parse().map_err(|e| format!("checks: {e}"))?,
+        checks,
     })
 }
 
 /// What keeps the policy's directory from holding exactly its listed files, given the names it
 /// holds (`entries`), the list, and a reader of a file's text: no dotfile, which node's glob does not
 /// run; nothing but the listed modules and libraries, README.md and the list; every listed file
-/// there; every module a `.test.mjs` and no library a test file; and the modules' checks adding up to
-/// the list's total (the review of f217d1e: a module renamed out of the glob left every count
-/// passing).
+/// there; every module a `.test.mjs` and no library a test file; and each module's checks the exact
+/// count the list pins for it (the review of f217d1e: a module renamed out of the glob left every
+/// count passing).
 fn policy_dir_problems(
     entries: &[String],
     list: &PolicyList,
@@ -1018,17 +1049,20 @@ fn policy_dir_problems(
             problems.push(format!("{f}, listed as a library, is a test file"));
         }
     }
-    let total: usize = list
-        .modules
-        .iter()
-        .filter_map(|f| read(f))
-        .map(|text| text.lines().filter(|l| l.starts_with("check(\"")).count())
-        .sum();
-    if total != list.checks {
-        problems.push(format!(
-            "the policy's modules hold {total} checks, not the {} modules.json pins",
-            list.checks
-        ));
+    for f in &list.modules {
+        let Some(text) = read(f) else { continue };
+        let checks = text.lines().filter(|l| l.starts_with("check(\"")).count();
+        if list.count(f) != Some(checks) {
+            problems.push(format!(
+                "{f} holds {checks} checks, not the {:?} modules.json pins for it",
+                list.count(f)
+            ));
+        }
+    }
+    for (f, _) in &list.checks {
+        if f.starts_with(POLICY_DIR) && !list.modules.contains(f) {
+            problems.push(format!("{f} has a count, but is no module the list names"));
+        }
     }
     problems
 }
@@ -1215,17 +1249,21 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
     let dropped = PolicyList {
         modules: list.modules[1..].to_vec(),
         libraries: list.libraries.clone(),
-        checks: list.checks,
+        checks: list.checks.clone(),
     };
     let lowered = PolicyList {
         modules: list.modules.clone(),
         libraries: list.libraries.clone(),
-        checks: list.checks - 1,
+        checks: list
+            .checks
+            .iter()
+            .map(|(f, n)| (f.clone(), if *f == list.modules[0] { n - 1 } else { *n }))
+            .collect(),
     };
     let ghost = PolicyList {
         modules: [&list.modules[..], &[format!("{POLICY_DIR}ghost.test.mjs")]].concat(),
         libraries: list.libraries.clone(),
-        checks: list.checks,
+        checks: list.checks.clone(),
     };
     let mut extra = entries.clone();
     extra.push("extra.test.mjs".to_string());
@@ -1253,7 +1291,7 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
         ),
         (
             policy_dir_problems(&entries, &lowered, read),
-            "the total lowered",
+            "a module's count lowered",
         ),
     ] {
         assert!(!problems.is_empty(), "{what} passed");
@@ -1261,6 +1299,15 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
     // The list is read as written or refused: a second key, or an entry that is no plain string.
     let text = fs::read_to_string(root.join(POLICY_DIR).join("modules.json")).unwrap();
     assert!(policy_list(&text.replacen("\"checks\"", "\"checks\": 1, \"checks\"", 1)).is_err());
+    assert!(policy_list(&text.replacen(
+        "\"checks\": {",
+        "\"checks\": {\".github/scripts/yaml.test.mjs\": 1, ",
+        1
+    ))
+    .is_err());
+    assert!(
+        policy_list(&text.replacen("\"checks\": {", "\"checks\": {\"x\": \"1\", ", 1)).is_err()
+    );
     assert!(policy_list(&text.replacen("\"modules\": [", "\"modules\": [1, ", 1)).is_err());
     let policy: Vec<String> = list
         .modules
