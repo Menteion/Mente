@@ -12,6 +12,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GIT_ISOLATION, gitEnv } from "./lib/git-isolation.mjs";
 
+// It takes no arguments, and refuses one before it reads anything.
+if (process.argv.slice(2).length > 0) {
+  console.error("usage: node .github/scripts/policy-collect.mjs, which takes no arguments");
+  process.exit(2);
+}
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 /// git isolated from every program the repository's configuration names and from any fetch
 /// (lib/git-isolation.mjs, which .github/scripts/mutants-floor.mjs imports too).

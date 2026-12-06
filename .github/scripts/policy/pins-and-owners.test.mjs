@@ -136,7 +136,8 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
   assert.ok(vendoredHeld(acorn, acornBytes), "the vendored acorn is not the bytes VENDORED names");
   assert.ok(!vendoredHeld(acorn, Buffer.concat([acornBytes, Buffer.from("\n")])), "the vendored acorn, one byte added, is held");
   // Every file a pinned job or file runs, through the closure from the jobs' scripts (`start`) and
-  // the pins, that `pinned` does not hold.
+  // the pins, that `pinned` does not hold: a policy module is held by the policy's own list and its
+  // owner (POLICY_FILES), a vendored file by its bytes, and what either imports is followed still.
   const unpinned = (pinned, start, readText = read) => {
     const todo = [...start, ...[...pinned.keys()].map((f) => ["PINNED_FILES", f])];
     const seen = new Set();
@@ -145,7 +146,7 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
       const [from, f] = todo.pop();
       if (seen.has(f)) continue;
       seen.add(f);
-      if (!pinned.has(f) && !vendoredHeld(f, fs.readFileSync(path.join(ROOT, f)))) found.push(`${from} runs ${f}, which PINNED_FILES does not hold`);
+      if (!pinned.has(f) && !isPolicy(f) && !vendoredHeld(f, fs.readFileSync(path.join(ROOT, f)))) found.push(`${from} runs ${f}, which PINNED_FILES does not hold`);
       for (const g of namedScripts(readText(f))) todo.push([f, g]);
       // A pinned module's imports are pinned too, and the scripts it names by its own directory.
       if (JS_MODULE.test(f)) {

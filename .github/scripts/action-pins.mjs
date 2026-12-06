@@ -3,6 +3,12 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { main } from "./lib/action-pins.mjs";
 
+// It takes no arguments, and refuses one before it asks any repository.
+if (process.argv.slice(2).length > 0) {
+  console.error("usage: node .github/scripts/action-pins.mjs, which takes no arguments");
+  process.exit(2);
+}
+
 // git ls-remote for one tag, within a minute, tried twice: a network that does not answer fails the
 // check, never passes it.
 const lsRemote = (repo, tag) => {

@@ -17,6 +17,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
+import { logicalLines, nodeStarts, requiredJobs, scriptTexts } from "./policy/workflows.mjs";
 import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -30,7 +31,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 26;
+const FLOOR = 27;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -535,6 +536,134 @@ check("acorn parses a tracked module exactly when V8 does, finds the static impo
   assert.equal(differ([{ file: "d.mjs", v8: { ok: true, specifiers: ["./a.mjs"] }, acorn: { ok: true, specifiers: [] } }]).length, 1);
 });
 
+/// The arguments with which the link test starts each script a required job starts, keyed by the
+/// script and the form of options it starts under (instruments.test.mjs, startProblems, names the
+/// forms): each an argument the script refuses, with a usage line or an error, before it does work.
+/// The keys are held equal to the starts the required jobs make, so a new one fails until listed.
+const LINK_RUNS = new Map([
+  [".github/scripts/action-pins.mjs", ["--no-such-option"]],
+  [".github/scripts/build-time-code.mjs", ["--no-such-option"]],
+  [".github/scripts/commits.mjs", ["--no-such-option"]],
+  [".github/scripts/fuzz-summary.mjs", ["--no-such-option"]],
+  [".github/scripts/graph-whole.mjs", ["--no-such-option"]],
+  [".github/scripts/guard-whole.mjs", ["--no-such-option"]],
+  [".github/scripts/mutants-floor.mjs", ["--no-such-option"]],
+  [".github/scripts/policy-collect.mjs", ["--no-such-option"]],
+  [".github/scripts/policy-judge.mjs", ["--no-such-option"]],
+  [".github/scripts/test-list.mjs", ["--no-such-option"]],
+  [".github/scripts/test-times.mjs", ["--no-such-option"]],
+  [".github/scripts/watch.mjs", ["--no-such-option"]],
+  ["benchmark/check.mjs", ["--no-such-option"]],
+  ["benchmark/check.mjs under the runtime", ["--no-such-option"]],
+  ["benchmark/harness/bench.ts under the runtime", ["--no-such-option"]],
+  ["benchmark/harness/fixtures.ts", ["--no-such-option"]],
+  ["benchmark/harness/prelim.ts under the runtime", ["--no-such-option"]],
+  ["benchmark/harness/probe.ts under the runtime", ["--no-such-option"]],
+  ["benchmark/harness/sandbox-check.ts under the runtime", ["--no-such-option"]],
+  ["benchmark/harness/stub-broker.ts under --disallow-code-generation-from-strings", ["--no-such-option"]],
+  ["perf/run.mjs", ["--no-such-option"]],
+  ["site/build.mjs", ["--no-such-option"]],
+]);
+
+/// Each start of a script in the logical lines given, by its key in LINK_RUNS: the script as the
+/// line names it, from the workspace, and the form of its options; the first start of each key.
+function linkStarts(lines) {
+  const out = new Map();
+  for (const line of lines) {
+    for (const s of nodeStarts(line)) {
+      if (s.script === null || s.options.join(" ") === "--test") continue;
+      const file = s.script.replace(/^\$GITHUB_WORKSPACE\//, "").replace(/^\.\//, "");
+      const form = s.options.length === 0 ? "" : s.options.includes("--import") ? " under the runtime" : ` under ${s.options.join(" ")}`;
+      if (!out.has(`${file}${form}`)) out.set(`${file}${form}`, { ...s, file, runtime: s.options.includes("--import") });
+    }
+  }
+  return out;
+}
+
+/// The logical lines of every required job's scripts, comments aside.
+const requiredLines = () => requiredJobs().flatMap(({ doc, job }) => scriptTexts(doc, job).flatMap((text) => logicalLines(String(text)).filter((line) => !/^\s*#/.test(line))));
+
+/// One start run as its job's line makes it, from the workspace `ws` (the repository, or a link to
+/// it): node itself, the line's options and environment, with the workspace and the runner's
+/// temporary directory put in for their variables, the script as the line names it, and `args`. A
+/// start under the runtime gets exactly its line's environment, as `env -i` gives it, with this
+/// machine's PATH and home; any other gets the caller's, with no variable of GitHub's or of node's
+/// test runner. Its status and its output, with the workspace's path, and the repository's real one
+/// that a stack names, written <WS>.
+function linkRun(start, args, ws, temp) {
+  const known = (word) => {
+    const put = word.replaceAll("$GITHUB_WORKSPACE", ws).replaceAll("$RUNNER_TEMP", temp);
+    assert.ok(!put.includes("$"), `${start.file}: the link test does not know the variable in ${word}`);
+    return put;
+  };
+  let env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GITHUB_|NODE_OPTIONS$|NODE_TEST_)/i.test(k)));
+  if (start.runtime) {
+    env = Object.fromEntries(["SYSTEMROOT", "WINDIR"].filter((k) => process.platform === "win32" && process.env[k] !== undefined).map((k) => [k, process.env[k]]));
+    for (const word of start.env) {
+      const [name, ...value] = word.split("=");
+      env[name] = name === "PATH" ? process.env.PATH : name === "HOME" ? os.homedir() : known(value.join("=").replaceAll("$GITHUB_SHA", "0".repeat(40)));
+    }
+  }
+  const r = spawnSync(process.execPath, [...start.options.map(known), known(start.script), ...args], { cwd: ws, env, encoding: "utf8", timeout: 120000 });
+  const plain = (text) => [ws, ROOT].flatMap((p) => [pathToFileURL(p).href, p, posixPath(p)]).reduce((t, p) => t.replaceAll(p, "<WS>"), String(text ?? ""));
+  return { status: r.status, stdout: plain(r.stdout), stderr: plain(r.stderr) };
+}
+
+/// What is wrong with a start's two runs: by the workspace's path (`direct`) and through a link to
+/// it (`linked`). Each says something, never a silent status 0; the two agree in status and output,
+/// but that a start under the runtime may be refused through the link, with a status and a reason,
+/// since the runtime starts a step only from its real path.
+function linkProblems(key, direct, linked, runtime) {
+  const problems = [];
+  for (const [how, r] of [["by its path", direct], ["through a link", linked]]) {
+    if (r.status === null) problems.push(`${key}, ${how}: did not finish`);
+    else if (r.status === 0 && `${r.stdout}${r.stderr}`.trim() === "") problems.push(`${key}, ${how}: status 0 and nothing said`);
+  }
+  const same = direct.status === linked.status && direct.stdout === linked.stdout && direct.stderr === linked.stderr;
+  const refused = runtime && linked.status !== 0 && linked.status !== null && linked.stderr.trim() !== "";
+  if (!same && !refused) problems.push(`${key}: through a link gives status ${linked.status} and ${JSON.stringify(`${linked.stdout}${linked.stderr}`.slice(0, 200))}, by its path status ${direct.status} and ${JSON.stringify(`${direct.stdout}${direct.stderr}`.slice(0, 200))}`);
+  return problems;
+}
+
+check("every script a required job starts runs its main through a link to the workspace as by its path, and says something", () => {
+  const starts = linkStarts(requiredLines());
+  assert.deepEqual([...starts.keys()].sort(), [...LINK_RUNS.keys()].sort(), "LINK_RUNS lists exactly the starts the required jobs make");
+  // A new start, or one under other options, is a key LINK_RUNS does not hold.
+  assert.deepEqual([...linkStarts(["x=$(node .github/scripts/new.mjs a)", "node --test-only .github/scripts/watch.mjs", "node --test a.test.mjs"]).keys()], [".github/scripts/new.mjs", ".github/scripts/watch.mjs under --test-only"]);
+  // The link lives under target/, inside the workspace's own grants of the runtime's reads, and is
+  // removed whole: rm does not follow a link.
+  const base = path.join(ROOT, "target", `link-runs-${process.pid}`);
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mente-link-runs-"));
+  try {
+    fs.mkdirSync(base, { recursive: true });
+    const link = path.join(base, "workspace");
+    fs.symlinkSync(ROOT, link, "junction");
+    const problems = [];
+    for (const [key, start] of starts) {
+      const args = LINK_RUNS.get(key);
+      problems.push(...linkProblems(key, linkRun(start, args, ROOT, temp), linkRun(start, args, link, temp), start.runtime));
+    }
+    assert.deepEqual(problems, []);
+    // Planted: a CLI that runs its main only when the path it was started by is its own, and says
+    // so otherwise, through a link, and one that says nothing; each is found, beside the control, the same CLI by its path.
+    const plant = path.join(temp, "plant");
+    fs.mkdirSync(plant);
+    fs.writeFileSync(path.join(plant, "cli.mjs"), 'import { fileURLToPath } from "node:url";\nif (process.argv[1] === fileURLToPath(import.meta.url)) {\n  console.error("usage: cli.mjs");\n  process.exit(2);\n} else console.log("main skipped");\n');
+    fs.writeFileSync(path.join(plant, "quiet.mjs"), "\n");
+    const plantLink = path.join(temp, "plant-link");
+    fs.symlinkSync(plant, plantLink, "junction");
+    const [cli] = linkStarts(["node cli.mjs"]).values();
+    const direct = linkRun(cli, [], plant, temp);
+    assert.deepEqual([direct.status, direct.stderr], [2, "usage: cli.mjs\n"], "the planted CLI, by its path, runs its main");
+    assert.equal(linkProblems("cli.mjs", direct, linkRun(cli, [], plantLink, temp), false).length, 1, "a CLI that skips its main through a link passed");
+    const [quiet] = linkStarts(["node quiet.mjs"]).values();
+    assert.equal(linkProblems("quiet.mjs", linkRun(quiet, [], plant, temp), linkRun(quiet, [], plantLink, temp), false).length, 2, "a CLI that says nothing passed");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 check("timeout, in bash, stops a command at its limit and passes one within it", () => {
   // The form the rule pins works where the steps run it, in bash: GNU timeout stops the command at
   // its limit (exit 124) and passes a command within it, where a timeout that only waits, as
@@ -824,7 +953,7 @@ check("the collector reads the repository it is in, and runs no program git's co
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(marker), "the collector's git runs the fsmonitor of the repository's configuration");
     const facts = JSON.parse(fs.readFileSync(path.join(repo, "target", "policy-facts.json"), "utf8"));
-    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/git-isolation.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n" });
+    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/git-isolation.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n", stripped: {} });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

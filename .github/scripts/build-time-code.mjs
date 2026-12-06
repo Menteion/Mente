@@ -14,9 +14,16 @@ const cargoMetadata = (root) => execFileSync("cargo", ["metadata", "--format-ver
 /// The files git tracks in the repository at `root`.
 const tracked = (root) => execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
 
+/// The arguments after the script's path: none, or `--before-toolchain` alone.
+const ARGS = process.argv.slice(2);
+if (!(ARGS.length === 0 || (ARGS.length === 1 && ARGS[0] === "--before-toolchain"))) {
+  console.log("::error::usage: node .github/scripts/build-time-code.mjs [--before-toolchain]");
+  process.exit(2);
+}
+
 try {
   const root = process.cwd();
-  const { problems, summary } = main(root, cargoMetadata, { beforeToolchain: process.argv.slice(2).includes("--before-toolchain"), toolchain: { tracked: tracked(root) } });
+  const { problems, summary } = main(root, cargoMetadata, { beforeToolchain: ARGS.length === 1, toolchain: { tracked: tracked(root) } });
   if (problems.length > 0) {
     for (const p of problems) console.log(`::error::${p}`);
     process.exit(1);
