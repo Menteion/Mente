@@ -1612,6 +1612,12 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     } catch (e) {
       if (e.code !== "EPERM") throw e;
     }
+    // A directory link, which Windows grants any user as a junction: a file named through it is
+    // admitted by that path and refused by its real one, the same route on every platform.
+    fs.mkdirSync(path.join(root, "away"));
+    fs.writeFileSync(path.join(root, "away", "hidden.mjs"), "export default 1;\n");
+    fs.symlinkSync(path.join(root, "away"), path.join(root, "jdir"), "junction");
+    plants.push(["a file through a directory link", `${head}import hidden from "./jdir/hidden.mjs";\ntest("p", () => assert.equal(hidden, 1));\n`, "which is no file the run may load"]);
     const files = plants.map(([name, text], i) => {
       const file = path.join(root, `plant-${i}.test.mjs`);
       fs.writeFileSync(file, text);
@@ -1622,7 +1628,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     const list = path.join(root, "runtime.json");
     const admitted = [".github/scripts/policy-preload.mjs", ".github/scripts/lib/policy-runtime.mjs", ...files.map(([, f]) => path.relative(root, f))];
     const policyConfig = (more) => JSON.stringify({ files: [...admitted, ...more], builtins: [...BUILTINS], spawners: [], exit: false });
-    fs.writeFileSync(list, policyConfig(linked ? ["link.mjs"] : []));
+    fs.writeFileSync(list, policyConfig([...(linked ? ["link.mjs"] : []), "jdir/hidden.mjs"]));
     const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => !["NODE_OPTIONS", "NODE_TEST_CONTEXT"].includes(k.toUpperCase())));
     const preload = pathToFileURL(path.join(root, ".github/scripts/policy-preload.mjs")).href;
     for (const [i, [name, file]] of files.entries()) {

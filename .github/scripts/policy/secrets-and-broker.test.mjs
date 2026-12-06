@@ -549,11 +549,16 @@ check("a node line without the flag that refuses code from strings is read as on
 /// script's imports (the files it loads, their builtins, the spawners among them, and whether one
 /// of them ends the run early).
 const STEP_KEYS = ["builtins", "env", "exit", "files", "reads", "script", "spawners", "writes"];
-/// The places a step may be granted, each as its line writes it: everything (reads alone, for the
-/// sandbox check, which looks for what an escape left anywhere), a directory of the workspace, of
-/// the runner's temp or of its home, and the sandbox's configuration. No quote, space or `$` but
+/// The places a step may be granted, each as its line writes it: everything (reads by any step that
+/// looks for what an escape left anywhere; writes by WRITES_EVERYWHERE's alone), a directory of the
+/// workspace, of the runner's temp or of its home, and the sandbox's configuration. No quote, space or `$` but
 /// the variable's own, so that no grant reads as two flags in the shell.
 const GRANT = /^(\*|\$(GITHUB_WORKSPACE|RUNNER_TEMP|HOME)(\/[A-Za-z0-9._-]+)*\/\*|\/etc\/mente-sandbox\.conf)$/;
+/// The one step that may write everywhere, with its reason: the sandbox check's control run,
+/// unconfined on purpose, leaves a marker in every directory up to two levels below each mount the
+/// runner's user can write, and the check removes each it finds; it runs before the held-out set
+/// or the key is in reach, which the secret jobs' check holds.
+const WRITES_EVERYWHERE = new Map([["sandbox-check", "its control run marks every directory the runner's user can write, and it removes each mark"]]);
 /// A name a step's environment may carry, as env -i is given it.
 const STEP_ENV = /^[A-Z][A-Z0-9_]*$/;
 /// The files every node step reads before its script: the preload, its library, its
@@ -618,7 +623,8 @@ export function permissionStepProblems(permission, entry) {
   for (const k of ["reads", "writes", "env"]) if (!list(s[k])) found.push(`permission.json's step ${entry}: its ${k} is no list of distinct strings`);
   if (found.length > 0) return found;
   for (const g of [...s.reads, ...s.writes]) if (!GRANT.test(g)) found.push(`permission.json's step ${entry} grants ${g}, which is none of the places a step may be granted`);
-  if (s.writes.includes("*")) found.push(`permission.json's step ${entry} may write everywhere`);
+  if (s.writes.includes("*") && !WRITES_EVERYWHERE.has(entry)) found.push(`permission.json's step ${entry} may write everywhere`);
+  if (s.writes.includes("*") && s.writes.length > 1) found.push(`permission.json's step ${entry} names other writes beside everywhere`);
   for (const f of [...RUNTIME_READS, ...derived.files.filter((x) => tracked().has(x))]) {
     if (!s.reads.some((g) => covers(g, f))) found.push(`permission.json's step ${entry} reads no ${f}, which it loads`);
   }
@@ -703,6 +709,10 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   ]) {
     assert.notDeepEqual(permissionStepProblems(p, "bench"), [], what);
   }
+  // The one step that writes everywhere names nothing beside it.
+  const sc = PERMISSION.steps["sandbox-check"];
+  assert.deepEqual(sc.writes, ["*"]);
+  assert.notDeepEqual(permissionStepProblems({ ...PERMISSION, steps: { ...PERMISSION.steps, "sandbox-check": { ...sc, writes: ["*", "$RUNNER_TEMP/*"] } } }, "sandbox-check"), [], "other writes beside everywhere");
 });
 
 /// The other jobs that name an environment, each with its name: the Pages deployment, whose

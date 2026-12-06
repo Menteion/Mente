@@ -101,11 +101,10 @@ jobs:
           /usr/bin/env -i PATH="$PATH" HOME="$HOME" CI="$CI" RUNNER_TEMP="$RUNNER_TEMP"
           RUSTUP_HOME="$RUSTUP_HOME" CARGO_HOME="$CARGO_HOME" MENTE_RUNTIME=benchmark/harness/permission.json
           MENTE_RUNTIME_ENTRY=sandbox-check "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node"
-          --disallow-code-generation-from-strings --permission --allow-fs-read="*"
-          --allow-fs-write="$RUNNER_TEMP/*" --allow-fs-write="$HOME/.config/*"
-          --allow-fs-write="$GITHUB_WORKSPACE/.held-out-stand-in/*" --allow-child-process
-          --import ./.github/scripts/policy-preload.mjs benchmark/harness/sandbox-check.ts --odin "$ODIN"
-          --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"
+          --disallow-code-generation-from-strings --permission --allow-fs-read="*" --allow-fs-write="*"
+          --allow-child-process --import ./.github/scripts/policy-preload.mjs
+          benchmark/harness/sandbox-check.ts --odin "$ODIN" --sandbox "$SANDBOX"
+          --out "$RUNNER_TEMP/runs/sandbox-check"
       - name: Plan the benchmark's run under the line of its secret step
         # Each node step of a job that holds a secret runs by one line, under the runtime its
         # script's imports derive (benchmark/harness/permission.json, held by the workflow policy):

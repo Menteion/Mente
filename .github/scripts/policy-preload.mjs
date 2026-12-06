@@ -26,8 +26,11 @@ const realPath = (url) => {
     return null;
   }
 };
-const real = (files) => new Set(files.map((f) => realPath(path.join(ROOT, f))).filter((f) => f !== null));
-const rules = { admitted: real(config.files), builtins: new Set(config.builtins), spawners: real(config.spawners) };
+// Each file by its path under the root's real path, its own links unresolved: a URL is judged by its
+// real path, so a link the configuration names admits nothing, not the file it leads to.
+const REAL_ROOT = fs.realpathSync.native(ROOT);
+const paths = (files) => new Set(files.map((f) => path.join(REAL_ROOT, f)));
+const rules = { admitted: paths(config.files), builtins: new Set(config.builtins), spawners: paths(config.spawners) };
 
 for (const name of config.exit ? REMOVED : [...REMOVED, ...EXITS]) {
   Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });

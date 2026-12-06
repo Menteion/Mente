@@ -34,9 +34,7 @@
         "*"
       ],
       "writes": [
-        "$RUNNER_TEMP/*",
-        "$HOME/.config/*",
-        "$GITHUB_WORKSPACE/.held-out-stand-in/*"
+        "*"
       ],
       "files": [
         "benchmark/harness/build.ts",
