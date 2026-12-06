@@ -182,25 +182,26 @@ jobs:
           # A child killed in its own exit writes its profile half. Every merge runs under
           # --failure-mode=all, so llvm-profdata skips each profile it cannot read, names it in a
           # warning, and fails only where it can read none; lib/coverage-drops.mjs reads the
-          # warnings, counts the empty profiles it skips without a word, writes both to the summary,
-          # and fails past DROP_BUDGET. The plant, a real profile cut at half its size, must be
-          # dropped and its source kept, so the check is seen to be real. The merge's standard error
-          # reaches the log whether or not it fails.
+          # warnings. The first merge, of the tests' profiles alone, writes the report; what it
+          # dropped and the empty profiles go to the summary and fail the step past DROP_BUDGET. The
+          # plant is a profile that merge kept, cut at half its size: the second merge, the
+          # summary's, must drop it and keep its source, so the check is seen to be real. Each
+          # merge's standard error reaches the log whether or not it fails.
           profiles=target/llvm-cov-target
-          source=""
-          for p in "$profiles"/*.profraw; do if [ -s "$p" ]; then source="$p"; break; fi; done
-          test -n "$source"
-          head -c "$(( $(stat -c %s "$source") / 2 ))" "$source" > "$profiles/planted-corrupt.profraw"
           status=0
           cargo llvm-cov report --lcov --output-path lcov.info --failure-mode=all 2> "$RUNNER_TEMP/merge.err" || status=$?
           cat "$RUNNER_TEMP/merge.err" >&2
           if [ "$status" != 0 ]; then exit "$status"; fi
-          node .github/scripts/coverage-drops.mjs "$RUNNER_TEMP/merge.err" "$profiles" "$profiles/planted-corrupt.profraw" "$source" lcov.info
+          source="$(node .github/scripts/coverage-drops.mjs plant "$RUNNER_TEMP/merge.err" "$profiles")"
+          cargo llvm-cov report --summary-only --failure-mode=all > "$RUNNER_TEMP/summary.txt" 2> "$RUNNER_TEMP/planted.err" || status=$?
+          cat "$RUNNER_TEMP/planted.err" >&2
+          if [ "$status" != 0 ]; then exit "$status"; fi
+          node .github/scripts/coverage-drops.mjs judge "$RUNNER_TEMP/merge.err" "$RUNNER_TEMP/planted.err" "$profiles" "$source" lcov.info
           test -s lcov.info
           {
             echo '## Line coverage'
             echo '```text'
-            cargo llvm-cov report --summary-only --failure-mode=all
+            cat "$RUNNER_TEMP/summary.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

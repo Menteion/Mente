@@ -8,7 +8,7 @@ import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullR
 import { JS_MODULE, holds, jsImports, jsTokens } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, read, tracked } from "./repo.mjs";
-import { grantAnchors, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
+import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
 import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, secretStepsEnd, writesOf } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
@@ -552,14 +552,22 @@ check("a node line without the flag that refuses code from strings is read as on
 /// derives (writesOf). Its environment is no key: the job's pinned file, the passed names its scripts
 /// read and the anchors its grants start with give it.
 const STEP_KEYS = ["builtins", "files", "reads", "script", "spawners", "writes"];
-/// The places a step may read, each as its line writes it: everything (READS_EVERYWHERE's alone), a
-/// directory of the workspace, of the runner's temp or of its home, and the sandbox's configuration.
-/// No quote, space or `$` but the variable's own, so that no grant reads as two flags in the shell.
-const GRANT = /^(\*|\$(GITHUB_WORKSPACE|RUNNER_TEMP|HOME)(\/[A-Za-z0-9._-]+)*\/\*|\/etc\/mente-sandbox\.conf)$/;
-/// The places a step may write, as writesOf derives them from its `--out`: everywhere
-/// (WRITES_EVERYWHERE's alone), or a directory below the runner's temp or below the workspace,
-/// never the workspace whole or HOME, which holds it.
-const WRITE_GRANT = /^(\*|\$(RUNNER_TEMP|GITHUB_WORKSPACE)(\/[A-Za-z0-9._-]+)+\/\*)$/;
+/// The sandbox's configuration, the one file a step may be granted by its absolute path.
+const SANDBOX_CONF = "/etc/mente-sandbox.conf";
+/// Whether `grant` is a place a step may read, each as its line writes it, its form read by
+/// parseGrant alone (lib/policy-runtime.mjs), the reader runtimeConfig refuses by: everything
+/// (READS_EVERYWHERE's alone), everything below an anchor, or the sandbox's configuration.
+const readPlace = (grant) => {
+  const p = parseGrant(grant);
+  return p !== null && (p.everywhere || (p.anchor !== null && p.wildcard) || grant === SANDBOX_CONF);
+};
+/// Whether `grant` is a place a step may write, as writesOf derives them from its `--out`:
+/// everywhere (WRITES_EVERYWHERE's alone), or everything in a directory below the runner's temp or
+/// below the workspace, never the workspace whole or HOME, which holds it.
+const writePlace = (grant) => {
+  const p = parseGrant(grant);
+  return p !== null && (p.everywhere || ((p.anchor === "RUNNER_TEMP" || p.anchor === "GITHUB_WORKSPACE") && p.names.length > 0 && p.wildcard));
+};
 /// The files every node step reads before its script: the preload, its hooks and their library,
 /// its configuration, and the package's manifest, whose `"type": "module"` makes ES modules of `.ts`.
 const RUNTIME_READS = [PRELOAD, ".github/scripts/policy-hooks.mjs", ".github/scripts/lib/policy-runtime.mjs", RUNTIME_CONFIG, "package.json"];
@@ -608,10 +616,9 @@ export const stepEnv = (job, entry, passed = PASSED, pinnedText = read(jobEnvFil
 
 /// Whether a grant of reads covers a file of the repository.
 const covers = (grant, file) => {
-  if (grant === "*") return true;
-  const m = /^\$GITHUB_WORKSPACE((?:\/[^/*]+)*)\/\*$/.exec(grant);
-  if (!m) return false;
-  const dir = m[1].slice(1);
+  const p = parseGrant(grant);
+  if (p === null || !(p.everywhere || (p.anchor === "GITHUB_WORKSPACE" && p.wildcard))) return false;
+  const dir = p.names.join("/");
   return dir === "" || file === dir || file.startsWith(`${dir}/`);
 };
 
@@ -638,20 +645,21 @@ export function permissionStepProblems(permission, entry) {
     if (!(Array.isArray(s[k]) && s[k].every((x) => typeof x === "string") && new Set(s[k]).size === s[k].length)) found.push(`permission.json's step ${entry}: its ${k} is no list of distinct strings`);
   }
   if (found.length > 0) return found;
-  for (const g of s.reads) if (!GRANT.test(g)) found.push(`permission.json's step ${entry} grants ${g}, which is none of the places a step may be granted`);
+  for (const g of s.reads) if (!readPlace(g)) found.push(`permission.json's step ${entry} grants ${g}, which is none of the places a step may be granted`);
   if (s.reads.includes("*") && !READS_EVERYWHERE.has(entry)) found.push(`permission.json's step ${entry} may read everywhere, and READS_EVERYWHERE does not name it`);
   if (s.reads.includes("*") && s.reads.length > 1) found.push(`permission.json's step ${entry} names other reads beside everywhere`);
   for (const f of [...RUNTIME_READS, ...derived.files.filter((x) => tracked().has(x))]) {
     if (!s.reads.some((g) => covers(g, f))) found.push(`permission.json's step ${entry} reads no ${f}, which it loads`);
   }
-  // Each write is of WRITE_GRANT's places, with no file it loads beneath it, since the hooks read a
+  // Each write is of writePlace's places, with no file it loads beneath it, since the hooks read a
   // file by the path they judged; only WRITES_EVERYWHERE's step, which runs before any other node
   // step of its job and loads only by static imports, writes everywhere.
   for (const w of s.writes) {
-    if (!WRITE_GRANT.test(w)) found.push(`permission.json's step ${entry} writes ${w}, which is none of the places a step may write`);
+    if (!writePlace(w)) found.push(`permission.json's step ${entry} writes ${w}, which is none of the places a step may write`);
     if (w === "*" && !WRITES_EVERYWHERE.has(entry)) found.push(`permission.json's step ${entry} writes everywhere`);
-    const m = /^\$GITHUB_WORKSPACE\/(.+)\/\*$/.exec(w);
-    for (const f of m ? s.files : []) if (f.startsWith(`${m[1]}/`)) found.push(`permission.json's step ${entry} writes ${w}, beneath which it loads ${f}`);
+    const p = parseGrant(w);
+    const dir = p?.anchor === "GITHUB_WORKSPACE" && p.names.length > 0 ? p.names.join("/") : null;
+    for (const f of dir === null ? [] : s.files) if (f.startsWith(`${dir}/`)) found.push(`permission.json's step ${entry} writes ${w}, beneath which it loads ${f}`);
   }
   return found;
 }
@@ -817,6 +825,9 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["a relative grant", plant({ reads: [...s.reads, "benchmark/*"] })],
     ["a grant under an anchor the preload does not know", plant({ writes: ["$OTHER/runs/*"] })],
     ["a grant whose anchor runs into a name", plant({ writes: ["$RUNNER_TEMPX/runs/*"] })],
+    ["a backtick in a grant", plant({ writes: ["$RUNNER_TEMP/runs/`id`/*"] })],
+    ["a bang in a grant", plant({ reads: [...s.reads.filter((g) => g !== "$RUNNER_TEMP/*"), "$RUNNER_TEMP/!x/*"] })],
+    ["a name of dots in a grant", plant({ writes: ["$RUNNER_TEMP/runs/../*"] })],
     ["an early end", plant({ exit: true })],
   ]) {
     assert.notDeepEqual(permissionStepProblems(p, "bench"), [], what);

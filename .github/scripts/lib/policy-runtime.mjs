@@ -86,19 +86,52 @@ export const PRELOAD_IMPORT = "./.github/scripts/policy-preload.mjs";
 /// The anchors a grant may start with, each a directory the runner gives: the workspace, the
 /// runner's temporary directory and its home.
 export const ANCHORS = ["GITHUB_WORKSPACE", "RUNNER_TEMP", "HOME"];
-const ANCHORED = new RegExp(`^\\$(${ANCHORS.join("|")})(/[^$"\\s]*)?$`);
+/// A name in a grant's path: letters, digits, `.`, `_` and `-`, an allowlist, so that no
+/// character the line's shell reads (a quote, a space, `$`, a backtick, `!`, a glob) stands in a
+/// grant; never `.` or `..` alone.
+const GRANT_NAME = /^(?!\.+$)[A-Za-z0-9._-]+$/;
 
-/// Whether `grant`, a place a step may read or write, has one of the closed forms a grant takes:
-/// everything (`*`), an absolute path, or an anchor of ANCHORS and a path below it; never a relative
-/// path, another variable, a quote or a space, which the line's shell would read otherwise.
-export function grantForm(grant) {
-  if (typeof grant !== "string" || /["\s]/.test(grant)) return false;
-  if (grant === "*" || ANCHORED.test(grant)) return true;
-  return !grant.includes("$") && (path.posix.isAbsolute(grant) || path.win32.isAbsolute(grant));
+/// The parts of `grant`, a place a step may read or write, or null where it has none of the closed
+/// forms a grant takes: everything (`*`); or an anchor of ANCHORS (`$NAME`), a posix root (`/`) or
+/// a drive (`C:` and one separator throughout), then names of GRANT_NAME, each after a separator,
+/// and at most one `*` last. An anchor may stand alone; a root or a drive needs a name or the `*`.
+/// The one reader of a grant's form: runtimeConfig refuses what it gives null for, and the policy
+/// judges the places of a step's entry by its parts.
+export function parseGrant(grant) {
+  if (typeof grant !== "string") return null;
+  if (grant === "*") return { everywhere: true, anchor: null, root: null, names: [], wildcard: true };
+  let anchor = null;
+  let root = null;
+  let rest;
+  let sep = "/";
+  const named = /^\$([A-Za-z0-9_]+)(.*)$/s.exec(grant);
+  const drive = /^([A-Za-z]:)([\\/].*)$/s.exec(grant);
+  if (named !== null) {
+    if (!ANCHORS.includes(named[1])) return null;
+    [, anchor, rest] = named;
+  } else if (grant.startsWith("/")) {
+    [root, rest] = ["/", grant];
+  } else if (drive !== null) {
+    [, root, rest] = drive;
+    sep = rest[0];
+  } else {
+    return null;
+  }
+  if (rest === "") return { everywhere: false, anchor, root, names: [], wildcard: false };
+  if (!rest.startsWith(sep)) return null;
+  const names = rest.slice(1).split(sep);
+  const wildcard = names.at(-1) === "*";
+  if (wildcard) names.pop();
+  if (!names.every((n) => GRANT_NAME.test(n))) return null;
+  if (anchor === null && names.length === 0 && !wildcard) return null;
+  return { everywhere: false, anchor, root, names, wildcard };
 }
 
+/// Whether `grant` has one of the closed forms a grant takes (parseGrant).
+export const grantForm = (grant) => parseGrant(grant) !== null;
+
 /// The anchors `grants` start with, each once, in ANCHORS' order.
-export const grantAnchors = (grants) => ANCHORS.filter((a) => grants.some((g) => ANCHORED.exec(g)?.[1] === a));
+export const grantAnchors = (grants) => ANCHORS.filter((a) => grants.some((g) => parseGrant(g)?.anchor === a));
 
 /// A step's exact node options, in order, from its configuration (an entry of
 /// benchmark/harness/permission.json's `steps`): RUNTIME_FLAGS, a read of each of its `reads`, a
@@ -108,8 +141,8 @@ export const grantAnchors = (grants) => ANCHORS.filter((a) => grants.some((g) =>
 /// requires node's options to equal these. The one place a step's options are spelled.
 export function stepOptions(step, anchor) {
   const place = (g) => {
-    const m = ANCHORED.exec(g);
-    return m ? `${anchor(m[1])}${m[2] ?? ""}` : g;
+    const a = parseGrant(g)?.anchor ?? null;
+    return a === null ? g : `${anchor(a)}${g.slice(a.length + 1)}`;
   };
   return [
     ...RUNTIME_FLAGS,

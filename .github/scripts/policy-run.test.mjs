@@ -16,7 +16,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
-import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -1942,11 +1942,15 @@ check("the runtime's library resolves a junction, reads the options that load co
     assert.equal(runtimeConfig(ok), ok);
     assert.equal(runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [], writes: [] } } }, "s").files, ok.files);
     // A step's grants take a closed form: everywhere, an absolute path, or an anchor the preload
-    // knows, alone or followed by a path.
-    for (const grant of ["*", "/etc/mente-sandbox.conf", "C:\\work\\*", "$HOME", "$GITHUB_WORKSPACE/*", "$RUNNER_TEMP/runs/bench/*"]) {
+    // knows, alone or followed by a path, each name of an allowlist of characters, with at most one
+    // `*`, last. parseGrant is the one reader of that form; the policy judges places by its parts.
+    for (const grant of ["*", "/etc/mente-sandbox.conf", "C:\\work\\*", "C:/work/a.b_c-d/*", "/*", "$HOME", "$GITHUB_WORKSPACE/*", "$RUNNER_TEMP/runs/bench/*", "$HOME/.cargo"]) {
       assert.equal(runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [grant], writes: [] } } }, "s").files, ok.files, grant);
     }
-    for (const grant of ["", "relative/*", "./x", "$OTHER/x", "$RUNNER_TEMPX/x", "$HOME$HOME", "/a/$HOME", "/a b", '/a"b', "~/x", 1]) {
+    assert.deepEqual(parseGrant("$RUNNER_TEMP/runs/bench/*"), { everywhere: false, anchor: "RUNNER_TEMP", root: null, names: ["runs", "bench"], wildcard: true });
+    assert.deepEqual(parseGrant("C:\\work\\x"), { everywhere: false, anchor: null, root: "C:", names: ["work", "x"], wildcard: false });
+    assert.deepEqual(parseGrant("*"), { everywhere: true, anchor: null, root: null, names: [], wildcard: true });
+    for (const grant of ["", "relative/*", "./x", "$OTHER/x", "$RUNNER_TEMPX/x", "$HOME$HOME", "/a/$HOME", "/a b", '/a"b', "~/x", 1, "/a/`id`", "/a/!x", "$RUNNER_TEMP/$(id)", "/a/'b'", "/a/b;c", "/a/b*", "/a/**", "/a/*/b", "/a/../b", "/a/./b", "/a//b", "/a/", "C:\\a/b", "C:", "/", "$HOME/", "$home/x", "\\\\server\\share\\*"]) {
       assert.throws(() => runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [], writes: [grant] } } }, "s"), /the runtime's configuration s/, JSON.stringify(grant));
     }
     assert.throws(() => runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [] } } }, "s"), /does not name its reads and writes/);
