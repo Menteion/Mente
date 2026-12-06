@@ -52,8 +52,8 @@ export const REFUSED_STATUS = 97;
 /// exactly one `--import` of itself. A reading aid, not a boundary: node takes spellings no list
 /// names (`--experimental_loader`, `--experimental-default-config-file`, the final pass on 251 and
 /// 252), and what holds those runs is the launcher's refusal of its own options and of NODE_OPTIONS,
-/// which run() would pass to every test process. A secret step's options are judged by an allowlist
-/// instead (stepOptionProblems).
+/// which run() would pass to every test process. A secret step's options are judged otherwise: they
+/// must equal its line's (stepOptionProblems).
 const CODE_LOADING = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader"]);
 
 /// Each code-loading option of `execArgv`, as [option, value].
@@ -73,50 +73,83 @@ export function codeLoadingOptions(execArgv) {
 /// Whether `value`, the value of an `--import`, names the preload at `self` from `cwd`.
 const importsSelf = (value, self, cwd) => (value.startsWith("file:") ? value : pathToFileURL(path.resolve(cwd, value)).href) === self;
 
-/// The options a secret step's line gives node, as nodeLine (.github/scripts/policy/secrets.mjs)
-/// writes them: the flags every step takes, those of a child process where the configuration names
-/// a spawner, a grant of reads or writes, and one `--import` of the preload. An allowlist, so that
-/// an option node takes in a spelling no list names, or adds in a later release, is refused for
-/// being none of these. A grant's value is its line's, which the policy holds equal to the derived
-/// line; here only its form is judged.
-const STEP_FLAGS = new Set(["--disallow-code-generation-from-strings", "--permission", "--allow-worker", "--disable-warning=PERM0006"]);
-const CHILD_FLAGS = new Set(["--allow-child-process", "--disable-warning=PERM0002"]);
-const GRANT_FLAGS = ["--allow-fs-read=", "--allow-fs-write="];
+/// The flags every run of the runtime starts with: no code from strings, and the permission model
+/// with workers for node's loader thread, which the hooks run on, its warning silenced by its code.
+/// The policy's test processes (runtimeExecArgv) and each secret step (stepOptions) take them from
+/// here.
+export const RUNTIME_FLAGS = ["--disallow-code-generation-from-strings", "--permission", "--allow-worker", "--disable-warning=PERM0006"];
+/// A child process, where a step's configuration names a spawner, and its warning, which says no
+/// more than that the grant is made, silenced by its code.
+const CHILD_FLAGS = ["--allow-child-process", "--disable-warning=PERM0002"];
+/// The preload as every step's line imports it, from the repository root, its working directory.
+export const PRELOAD_IMPORT = "./.github/scripts/policy-preload.mjs";
+/// The anchors a grant may start with, each a directory the runner gives: the workspace, the
+/// runner's temporary directory and its home.
+export const ANCHORS = ["GITHUB_WORKSPACE", "RUNNER_TEMP", "HOME"];
+const ANCHORED = new RegExp(`^\\$(${ANCHORS.join("|")})(/[^$"\\s]*)?$`);
 
-/// Why a secret step may not start with `execArgv`: each option none of its line's, and an import
-/// of the preload that is not exactly one; `child`, whether its configuration names a spawner.
-export function stepOptionProblems(execArgv, { self, cwd, child }) {
-  const problems = [];
-  let imports = 0;
-  for (let i = 0; i < execArgv.length; i++) {
-    const arg = execArgv[i];
-    if (STEP_FLAGS.has(arg) || (child && CHILD_FLAGS.has(arg)) || GRANT_FLAGS.some((g) => arg.startsWith(g) && arg.length > g.length)) continue;
-    if (arg === "--import" || arg.startsWith("--import=")) {
-      const value = arg === "--import" ? (execArgv[++i] ?? "") : arg.slice("--import=".length);
-      imports++;
-      if (!importsSelf(value, self, cwd)) problems.push(`the step imports ${value}, which is not the preload`);
-      continue;
-    }
-    problems.push(`the step was started with ${arg}, which no line of a secret step holds`);
+/// Whether `grant`, a place a step may read or write, has one of the closed forms a grant takes:
+/// everything (`*`), an absolute path, or an anchor of ANCHORS and a path below it; never a relative
+/// path, another variable, a quote or a space, which the line's shell would read otherwise.
+export function grantForm(grant) {
+  if (typeof grant !== "string" || /["\s]/.test(grant)) return false;
+  if (grant === "*" || ANCHORED.test(grant)) return true;
+  return !grant.includes("$") && (path.posix.isAbsolute(grant) || path.win32.isAbsolute(grant));
+}
+
+/// The anchors `grants` start with, each once, in ANCHORS' order.
+export const grantAnchors = (grants) => ANCHORS.filter((a) => grants.some((g) => ANCHORED.exec(g)?.[1] === a));
+
+/// A step's exact node options, in order, from its configuration (an entry of
+/// benchmark/harness/permission.json's `steps`): RUNTIME_FLAGS, a read of each of its `reads`, a
+/// write of each of its `writes`, CHILD_FLAGS exactly where it names a spawner, and the import of
+/// the preload. `anchor(name)` gives an anchor's text: `$NAME` in the line the policy derives
+/// (nodeLine, .github/scripts/policy/secrets.mjs), the directory itself in the preload, which
+/// requires node's options to equal these. The one place a step's options are spelled.
+export function stepOptions(step, anchor) {
+  const place = (g) => {
+    const m = ANCHORED.exec(g);
+    return m ? `${anchor(m[1])}${m[2] ?? ""}` : g;
+  };
+  return [
+    ...RUNTIME_FLAGS,
+    ...step.reads.map((g) => `--allow-fs-read=${place(g)}`),
+    ...step.writes.map((g) => `--allow-fs-write=${place(g)}`),
+    ...(step.spawners.length > 0 ? CHILD_FLAGS : []),
+    "--import",
+    PRELOAD_IMPORT,
+  ];
+}
+
+/// Why a secret step may not start with `execArgv`: where it differs from `expected`, its
+/// stepOptions, the first position and both values. Equality, so that an option added, dropped,
+/// doubled, widened or moved is refused, whatever its spelling.
+export function stepOptionProblems(execArgv, expected) {
+  const n = Math.max(execArgv.length, expected.length);
+  for (let i = 0; i < n; i++) {
+    if (execArgv[i] !== expected[i]) return [`the step's options are not its line's: at ${i}, ${execArgv[i] ?? "nothing"} where its line gives ${expected[i] ?? "nothing"}`];
   }
-  if (imports !== 1) problems.push(`the step imports the preload ${imports} times, not once`);
-  return problems;
+  return [];
 }
 
 /// Why a runtime run may not start, checked by the preload before it registers anything, from the
 /// state node reports: `has`, `process.permission.has`; `execArgv`; `nodeOptions`, NODE_OPTIONS or
 /// undefined; `self`, the preload's own URL; `cwd`, against which a relative `--import` resolves;
-/// `child`, whether the configuration names a spawner; `step`, whether it is a secret step's, whose
-/// options are an allowlist (stepOptionProblems). The run's flags grant workers, for node's
+/// `child`, whether the configuration names a spawner; `step`, a secret step's stepOptions, which
+/// its options must equal (stepOptionProblems), or null for a test process of the policy's, whose
+/// own options run() adds to. The run's flags grant workers, for node's
 /// loader thread, and a child process exactly where a spawner may start one; `has` answers false
 /// for a scope it does not know, so its true answer for `worker` is what shows the scopes are real.
-export function startProblems({ has, execArgv, nodeOptions, self, cwd, child = false, step = false }) {
+export function startProblems({ has, execArgv, nodeOptions, self, cwd, child = false, step = null }) {
   const problems = [];
   for (const scope of ["addon", "wasi", "inspector"]) if (has(scope) !== false) problems.push(`the run may use ${scope}, which the runtime never grants`);
   if (has("child") !== child) problems.push(child ? "the run may not start a process, which its spawners do" : "the run may start a process, and its configuration names no spawner");
   if (has("worker") !== true) problems.push("the run may not start node's loader thread, which the runtime's hooks run on");
   if (nodeOptions !== undefined) problems.push("NODE_OPTIONS is set, which can grant what the run's flags withhold");
-  if (step) return [...problems, ...stepOptionProblems(execArgv, { self, cwd, child })];
+  if (step !== null) {
+    if (!importsSelf(PRELOAD_IMPORT, self, cwd)) problems.push(`the step runs from ${cwd}, where ${PRELOAD_IMPORT} is not the preload`);
+    return [...problems, ...stepOptionProblems(execArgv, step)];
+  }
   const loading = codeLoadingOptions(execArgv);
   if (!(loading.length === 1 && loading[0][0] === "--import" && importsSelf(loading[0][1], self, cwd))) {
     problems.push(`the run loads code before or beside the preload: ${loading.map(([o, v]) => `${o} ${v}`).join(", ") || "none"}`);
@@ -150,12 +183,13 @@ export function realPath(url) {
 
 /// The keys a configuration of the runtime may hold: what the preload reads, and, in an entry of
 /// benchmark/harness/permission.json's `steps`, the step's script and reads, which its line holds.
-const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "script", "reads"]);
+const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "script", "reads", "writes"]);
 
 /// What a run of the runtime may load, as the preload reads it from MENTE_RUNTIME (a JSON file) and
 /// MENTE_RUNTIME_ENTRY (a key of its `steps`, if given): `files`, paths relative to the repository
 /// root with no `..`, the only files it loads; `builtins`, the only builtins, each of
-/// RUNTIME_BUILTINS; `spawners`, the files among `files` that alone may load `node:child_process`.
+/// RUNTIME_BUILTINS; `spawners`, the files among `files` that alone may load `node:child_process`;
+/// and for a step, `reads` and `writes`, the places its line grants, each of a form grantForm takes.
 /// The policy's run is written by its launcher; each secret step's is its entry of
 /// benchmark/harness/permission.json, which the policy derives from the step's imports. Any other
 /// shape is refused, so that a missing or misspelt field never reads as a grant.
@@ -174,6 +208,11 @@ export function runtimeConfig(json, entry) {
   if (stray.length > 0) throw new Error(`the runtime's configuration${name} names files outside the repository: ${stray.join(", ")}`);
   const outside = config.spawners.filter((f) => !config.files.includes(f));
   if (outside.length > 0) throw new Error(`the runtime's configuration${name} names spawners it does not load: ${outside.join(", ")}`);
+  if (entry !== undefined) {
+    if (!strings(config.reads) || !strings(config.writes)) throw new Error(`the runtime's configuration${name} does not name its reads and writes`);
+    const bad = [...config.reads, ...config.writes].filter((g) => !grantForm(g));
+    if (bad.length > 0) throw new Error(`the runtime's configuration${name} grants places of no form a grant takes: ${bad.join(", ")}`);
+  }
   return config;
 }
 
@@ -216,14 +255,11 @@ export function inside(dir, file) {
 export function runtimeExecArgv({ root, temp, reads, preload }) {
   const all = (dir) => `${dir}${path.sep}*`;
   return [
-    "--permission",
-    "--allow-worker",
-    "--disable-warning=PERM0006",
+    ...RUNTIME_FLAGS,
     `--allow-fs-read=${all(root)}`,
     ...reads.map((d) => `--allow-fs-read=${all(d)}`),
     `--allow-fs-read=${all(temp)}`,
     `--allow-fs-write=${all(temp)}`,
-    "--disallow-code-generation-from-strings",
     "--import",
     preload,
   ];

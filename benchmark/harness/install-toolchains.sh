@@ -11,8 +11,8 @@ set -euo pipefail
 
 dest="${1:?usage: install-toolchains.sh <directory for Odin>}"
 here="$(cd "$(dirname "$0")" && pwd)"
-# A pin of toolchains.json, read by jq: no node starts in a secret job but by a line the workflow
-# policy derives, under the runtime of its step (L3 of the gate classes' first review).
+# A pin of toolchains.json, read by jq: this script starts no node of its own (L3 of the gate
+# classes' first review), which its code owner's review holds.
 pin() { jq -er --arg key "$1" 'getpath($key | split("."))' "$here/toolchains.json"; }
 
 rust="$(pin rust.toolchain)"

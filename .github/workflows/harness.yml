@@ -131,17 +131,17 @@ jobs:
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
-            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
-            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
-            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
-            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
-            --allow-child-process --disable-warning=PERM0002 --import \
-            ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
-            --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
-            --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
-            "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
-            --plan || status=$?
+            RUNNER_TEMP="$RUNNER_TEMP" MENTE_RUNTIME=benchmark/harness/permission.json \
+            MENTE_RUNTIME_ENTRY=bench "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
+            --disallow-code-generation-from-strings --permission --allow-worker \
+            --disable-warning=PERM0006 --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-read="$RUNNER_TEMP/*" --allow-fs-read="/etc/mente-sandbox.conf" \
+            --allow-fs-write="$RUNNER_TEMP/runs/bench/*" --allow-child-process \
+            --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
+            benchmark/harness/bench.ts --budget "$BUDGET" --models "$MODELS" --languages \
+            "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn \
+            "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out \
+            "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" --plan || status=$?
           if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
           exit "$status"
       - name: Plan the preliminary run under the line of its secret step
@@ -156,15 +156,16 @@ jobs:
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
-            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=prelim \
-            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
-            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
-            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/prelim/*" \
-            --allow-child-process --disable-warning=PERM0002 --import \
-            ./.github/scripts/policy-preload.mjs benchmark/harness/prelim.ts --sandbox "$SANDBOX" \
-            --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out \
-            "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket" --plan || status=$?
+            RUNNER_TEMP="$RUNNER_TEMP" MENTE_RUNTIME=benchmark/harness/permission.json \
+            MENTE_RUNTIME_ENTRY=prelim "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
+            --disallow-code-generation-from-strings --permission --allow-worker \
+            --disable-warning=PERM0006 --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-read="$RUNNER_TEMP/*" --allow-fs-read="/etc/mente-sandbox.conf" \
+            --allow-fs-write="$RUNNER_TEMP/runs/prelim/*" --allow-child-process \
+            --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
+            benchmark/harness/prelim.ts --sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks \
+            "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
+            "$RUNNER_TEMP/broker/socket" --plan || status=$?
           if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
           exit "$status"
       - name: Plan the probe under the line of its secret step
@@ -260,17 +261,17 @@ jobs:
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
-            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
-            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
-            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
-            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
-            --allow-child-process --disable-warning=PERM0002 --import \
-            ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
-            --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
-            --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
-            "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
-            || status=$?
+            RUNNER_TEMP="$RUNNER_TEMP" MENTE_RUNTIME=benchmark/harness/permission.json \
+            MENTE_RUNTIME_ENTRY=bench "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
+            --disallow-code-generation-from-strings --permission --allow-worker \
+            --disable-warning=PERM0006 --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-read="$RUNNER_TEMP/*" --allow-fs-read="/etc/mente-sandbox.conf" \
+            --allow-fs-write="$RUNNER_TEMP/runs/bench/*" --allow-child-process \
+            --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
+            benchmark/harness/bench.ts --budget "$BUDGET" --models "$MODELS" --languages \
+            "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn \
+            "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out \
+            "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" || status=$?
           if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
           exit "$status"
       - name: Run the preliminary run against the stub broker, under the line of its secret step
@@ -285,15 +286,16 @@ jobs:
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
-            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=prelim \
-            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
-            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
-            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/prelim/*" \
-            --allow-child-process --disable-warning=PERM0002 --import \
-            ./.github/scripts/policy-preload.mjs benchmark/harness/prelim.ts --sandbox "$SANDBOX" \
-            --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out \
-            "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket" || status=$?
+            RUNNER_TEMP="$RUNNER_TEMP" MENTE_RUNTIME=benchmark/harness/permission.json \
+            MENTE_RUNTIME_ENTRY=prelim "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
+            --disallow-code-generation-from-strings --permission --allow-worker \
+            --disable-warning=PERM0006 --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-read="$RUNNER_TEMP/*" --allow-fs-read="/etc/mente-sandbox.conf" \
+            --allow-fs-write="$RUNNER_TEMP/runs/prelim/*" --allow-child-process \
+            --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
+            benchmark/harness/prelim.ts --sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks \
+            "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
+            "$RUNNER_TEMP/broker/socket" || status=$?
           if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
           exit "$status"
       - name: Remove the stand-in held-out set and stop the stub broker

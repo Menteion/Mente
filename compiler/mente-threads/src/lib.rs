@@ -383,9 +383,10 @@ impl Fed {
 
     /// Stops the child, and gives how it ended: its input is closed, and it has [`STOP_GRACE`] to
     /// end of itself, as an idle worker does at the end of its input; one still running then,
-    /// busy, is killed. So a child is never killed in its own exit, where an instrumented build
-    /// writes its coverage profile, which a kill there leaves half written (the Coverage job's
-    /// "file header is corrupt", 2026-12-06).
+    /// busy, is killed. So an idle child is never killed in its own exit, where an instrumented
+    /// build writes its coverage profile, which a kill there leaves half written (the Coverage
+    /// job's "file header is corrupt", 2026-12-06). A busy child, or one [`ended`] kills past its
+    /// limit, still can be; the Coverage job drops such a profile by name, within a budget.
     pub fn stop(self) -> io::Result<ExitStatus> {
         let Fed { mut child, stdin } = self;
         drop(stdin);

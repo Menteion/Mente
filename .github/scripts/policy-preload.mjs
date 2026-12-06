@@ -4,13 +4,15 @@
 // step of a job that holds a secret (benchmark/harness/permission.json, whose line the policy
 // derives). It reads its configuration (MENTE_RUNTIME, and MENTE_RUNTIME_ENTRY for a step); then
 // it checks the state node reports: no grant but workers and, exactly where the configuration
-// names a spawner, a child process, and no NODE_OPTIONS. A secret step's options must each be one
-// its line gives (an allowlist, stepOptionProblems); a test process of the policy's must load no
-// code before or beside this one by the options of a list, which is a reading aid, not a boundary,
-// since node takes spellings no list names. A module loaded before this one could hide itself from
-// that state anyway, so these checks hold only a start with no module before it: what keeps such a
-// module out is the launcher's refusal of its own options and of NODE_OPTIONS, and each secret
-// step's exact line under env -i. Then it
+// names a spawner, a child process, and no NODE_OPTIONS. A secret step's options must equal its
+// line's, which stepOptions builds from its configuration as the policy's line does; a test process
+// of the policy's must load no code before or beside this one by the options of a list, which is a
+// reading aid, not a boundary, since node takes spellings no list names. No check inside the process
+// judges a start that earlier code controls: a module loaded before this one (`-r`, a loader, a
+// config file's import) can rewrite execArgv to what this one expects, or keep it from running. So
+// these checks hold only a start with no module before it, and what keeps such a module out is the
+// launcher's refusal of its own options and of NODE_OPTIONS, and each secret step's exact line under
+// env -i, which the policy holds equal to its derived line (nodeLineProblems). Then it
 // removes the members of `process` that reach past the hooks, wraps those that end the process so
 // that an early end always fails, and registers the hooks (policy-hooks.mjs) on node's loader
 // thread, where nothing the run patches reaches them. node:module and node:worker_threads are never
@@ -21,12 +23,22 @@ import fs from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXITS, REFUSED_STATUS, REMOVED, runtimeConfig, runtimeRules, startProblems } from "./lib/policy-runtime.mjs";
+import { EXITS, REFUSED_STATUS, REMOVED, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const file = process.env.MENTE_RUNTIME;
 if (!file) throw new Error("policy-preload.mjs: MENTE_RUNTIME names no configuration");
-const config = runtimeConfig(JSON.parse(fs.readFileSync(path.resolve(ROOT, file), "utf8")), process.env.MENTE_RUNTIME_ENTRY || undefined);
+const entry = process.env.MENTE_RUNTIME_ENTRY || undefined;
+const config = runtimeConfig(JSON.parse(fs.readFileSync(path.resolve(ROOT, file), "utf8")), entry);
+// A step's anchors, as its line's shell expanded them: the workspace, the repository root this file
+// lies in; the home and the runner's temporary directory, from the environment env -i passed. One
+// its grants name that the environment lacks refuses the start, never an empty value.
+const anchor = (name) => {
+  if (name === "GITHUB_WORKSPACE") return ROOT;
+  const value = process.env[name];
+  if (value === undefined || value === "") throw new Error(`the runtime may not start: the step's grants name $${name}, which its environment does not hold`);
+  return value;
+};
 
 const problems = startProblems({
   has: (scope) => process.permission?.has(scope),
@@ -35,7 +47,7 @@ const problems = startProblems({
   self: import.meta.url,
   cwd: process.cwd(),
   child: config.spawners.length > 0,
-  step: Boolean(process.env.MENTE_RUNTIME_ENTRY),
+  step: entry === undefined ? null : stepOptions(config, anchor),
 });
 if (problems.length > 0) throw new Error(`the runtime may not start: ${problems.join("; ")}`);
 

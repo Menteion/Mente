@@ -4,7 +4,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { doctestProblems, problems as testListProblems, overrideTests } from "../lib/test-list.mjs";
-import * as coverage from "../lib/coverage-profiles.mjs";
+import * as coverage from "../lib/coverage-drops.mjs";
 import * as times from "../lib/test-times.mjs";
 import { PINNED_JOBS } from "./pins.mjs";
 import { filesUnder, read, tomlSubset, workspace } from "./repo.mjs";
@@ -610,33 +610,77 @@ check("every artifact a workflow downloads lands outside the checkout, so the tr
   assert.equal(downloadProblems(job(), { scriptsOf: () => ['out="$RUNNER_TEMP/got"'] }).length, 1, "a file the job runs that names it passes");
 });
 
-check("a coverage profile llvm-profdata cannot read is dropped by name, and the Coverage job plants one first", () => {
+check("the Coverage job's merge drops each profile it cannot read by name, within a budget, and a planted one shows it real", () => {
   // A child killed in its own exit writes its profile half, and llvm-profdata merges no set that
-  // holds one (main's push run at 77069f28). The profiles it reads are kept, each it cannot is
-  // dropped with its message, a tool that does not run at all fails rather than dropping all, and
-  // no profile left is a failure.
-  const verdicts = new Map([["a.profraw", null], ["b.profraw", "error: b.profraw: invalid instrumentation profile data (file header is corrupt)\nmore"], ["c.profraw", null]]);
-  const sorted = coverage.sortProfiles(["c.profraw", "Mente-profraw-list", "b.profraw", "a.profraw"], (n) => verdicts.get(n));
-  assert.deepEqual(sorted, { kept: ["a.profraw", "c.profraw"], dropped: [["b.profraw", verdicts.get("b.profraw")]] });
-  const shown = coverage.report(sorted);
-  assert.equal(shown.status, 0);
-  assert.deepEqual(shown.lines, ["::warning title=Coverage::dropped b.profraw, which llvm-profdata cannot read: error: b.profraw: invalid instrumentation profile data (file header is corrupt)", "coverage profiles: 2 kept, 1 dropped"]);
-  assert.match(coverage.report({ kept: [], dropped: [["x.profraw", "100% bad"]] }).lines[0], /100%25 bad$/);
-  assert.equal(coverage.report({ kept: [], dropped: [["x.profraw", "bad"]] }).status, 1, "no profile left passed");
-  assert.throws(() => coverage.sortProfiles(["a.profraw"], () => { throw new Error("cannot run llvm-profdata"); }), /cannot run/);
-  // The job: its tests write the profiles, a real one's header cut short is planted beside them,
-  // the CLI drops what llvm-profdata cannot read, the plant must be among the dropped, and only then
-  // are the rest merged into the report.
+  // holds one (main's push run at 77069f28). Under --failure-mode=all it skips each it cannot read
+  // and names it in a warning; the reader takes those lines alone, each path once.
+  const p = (n) => `/w/target/llvm-cov-target/${n}`;
+  const err = [
+    `warning: ${p("a.profraw")}: invalid instrumentation profile data (file header is corrupt)`,
+    `warning: ${p("a.profraw")}: said again`,
+    `warning: ${p(coverage.PLANT)}: truncated profile data`,
+    `error: ${p("b.profraw")}: no profile can be merged`,
+    `warning: ${p("c.profdata")}: a profile of another kind`,
+    `  warning: ${p("d.profraw")}: indented`,
+    "warning: 2 of 9 inputs were skipped",
+    `warning: ${p("e.profraw")} named with no message`,
+  ].join("\n");
+  assert.deepEqual(coverage.droppedProfiles(err), [
+    [p("a.profraw"), "invalid instrumentation profile data (file header is corrupt)"],
+    [p(coverage.PLANT), "truncated profile data"],
+  ]);
+  assert.deepEqual(coverage.droppedProfiles(`warning: ${p("f.profraw")}: x\r\nwarning: ${p("g.profraw")}: y`).length, 2, "a line ending in CR LF is not read");
+  // The verdict: the plant dropped, its source kept, a report that is not empty, and no more than
+  // DROP_BUDGET profiles besides the plant lost, an empty one counted beside the dropped.
+  const plant = p(coverage.PLANT);
+  const source = p("s.profraw");
+  const dropped = (...names) => [[plant, "truncated"], ...names.map((n) => [p(n), "corrupt"])];
+  const ok = { dropped: dropped(), empty: [], plant, source, lcovBytes: 10 };
+  assert.deepEqual(coverage.dropProblems(ok), []);
+  const budget = Array.from({ length: coverage.DROP_BUDGET }, (_, i) => `k${i}.profraw`);
+  assert.deepEqual(coverage.dropProblems({ ...ok, dropped: dropped(...budget) }), [], "the budget's own count fails");
+  assert.deepEqual(coverage.dropProblems({ ...ok, dropped: dropped(...budget.slice(1)), empty: [p("z.profraw")] }), [], "the budget's own count, an empty profile among it, fails");
+  for (const [what, v] of [
+    ["the plant kept", { ...ok, dropped: [] }],
+    ["the source dropped", { ...ok, dropped: [...dropped(), [source, "corrupt"]] }],
+    ["an empty report", { ...ok, lcovBytes: 0 }],
+    ["one past the budget", { ...ok, dropped: dropped(...budget, "over.profraw") }],
+    ["one past the budget, by an empty profile", { ...ok, dropped: dropped(...budget), empty: [p("z.profraw")] }],
+  ]) {
+    assert.equal(coverage.dropProblems(v).length, 1, what);
+  }
+  assert.deepEqual(coverage.dropProblems({ ...ok, dropped: dropped("k.profraw"), empty: [p("k.profraw")] }), [], "a profile both dropped and empty is counted twice");
+  assert.deepEqual(coverage.dropSummary({ dropped: dropped("k.profraw"), empty: [p("z.profraw")], plant }), [
+    "## Coverage profiles dropped",
+    "",
+    `2 dropped by llvm-profdata, 1 empty (budget ${coverage.DROP_BUDGET} besides the plant)`,
+    "",
+    `- \`${coverage.PLANT}\` (the plant): truncated`,
+    "- `k.profraw`: corrupt",
+    "- `z.profraw`: empty",
+  ]);
+  // The job: its tests write the profiles, a real one cut at half its size is planted beside
+  // them, the report merges under --failure-mode=all with its standard error kept and passed to
+  // the log, the drops are judged, and the report is not empty; and every report it runs merges
+  // under --failure-mode=all, so none fails on a profile the first one dropped.
   const job = workflows().find((w) => w.file === "ci.yml").doc.jobs.coverage;
   const lines = steps(job).flatMap((s) => (typeof s.run === "string" ? logicalLines(s.run).map((l) => l.trim()) : []));
   const order = [
     (l) => l === "cargo llvm-cov --workspace --locked --no-report",
-    (l) => /^head -c 16 "\$1" > "\$profiles\/planted-corrupt\.profraw"$/.test(l),
-    (l) => l === 'node .github/scripts/coverage-profiles.mjs "$profiles" "$profdata" "$dropped"',
-    (l) => l === 'test -f "$dropped/planted-corrupt.profraw"',
-    (l) => l === "cargo llvm-cov report --lcov --output-path lcov.info",
+    (l) => l === 'head -c "$(( $(stat -c %s "$source") / 2 ))" "$source" > "$profiles/planted-corrupt.profraw"',
+    (l) => l === 'cargo llvm-cov report --lcov --output-path lcov.info --failure-mode=all 2> "$RUNNER_TEMP/merge.err" || status=$?',
+    (l) => l === 'cat "$RUNNER_TEMP/merge.err" >&2',
+    (l) => l === 'if [ "$status" != 0 ]; then exit "$status"; fi',
+    (l) => l === 'node .github/scripts/coverage-drops.mjs "$RUNNER_TEMP/merge.err" "$profiles" "$profiles/planted-corrupt.profraw" "$source" lcov.info',
+    (l) => l === "test -s lcov.info",
   ];
   const at = order.map((is) => lines.findIndex(is));
-  assert.ok(at.every((i, k) => i >= 0 && (k === 0 || i > at[k - 1])), `the Coverage job does not test, plant, drop, check the plant and report, in that order:\n${lines.join("\n")}`);
-  assert.ok(!lines.some((l) => /^cargo llvm-cov\b/.test(l) && !order.some((is) => is(l)) && !/report --summary-only$/.test(l)), "the Coverage job merges its profiles another way");
+  assert.ok(at.every((i, k) => i >= 0 && (k === 0 || i > at[k - 1])), `the Coverage job does not test, plant, merge keeping its errors, log them, judge the drops and check the report, in that order:\n${lines.join("\n")}`);
+  const unmerged = (ls) => ls.filter((l) => /\bllvm-cov\s+report\b/.test(l) && !l.split(/\s+/).includes("--failure-mode=all"));
+  assert.deepEqual(unmerged(lines), [], "a report of the Coverage job merges without --failure-mode=all");
+  assert.equal(lines.filter((l) => /\bllvm-cov\s+report\b/.test(l)).length, 2, "the Coverage job runs other reports than its lcov and its summary");
+  for (const planted of ["cargo llvm-cov report --summary-only", "cargo llvm-cov  report --lcov --failure-mode=any", "cargo llvm-cov report --lcov --failure-mode=all2"]) {
+    assert.deepEqual(unmerged([...lines, planted]), [planted], planted);
+  }
+  assert.ok(!lines.some((l) => !l.startsWith("#") && /\bllvm-profdata\b/.test(l)), "the Coverage job runs llvm-profdata beside cargo-llvm-cov");
 });
