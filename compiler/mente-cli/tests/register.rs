@@ -123,7 +123,6 @@ const BEFORE_THE_RULE: &[(&str, Option<&str>)] = &[
     ("loop-exits", Some("2026-11-08")),
     ("benchmark-corpus", Some("2026-11-09")),
     ("milestone-tags", Some("2026-11-09")),
-    ("dependency-approval", Some("2026-11-09")),
     ("example-bodies", Some("2026-11-09")),
     ("m2-design-closure", Some("2026-11-11")),
     ("example-binary-search-m2", Some("2026-11-11")),
