@@ -1,17 +1,29 @@
-// The workflow policy's preload (policy-runtime-judge in docs/design-review.md): node runs it with
-// `--import` before any test module, in each test process the launcher starts under the permission
-// model (policy-judge.mjs, policy-launch.mjs). First it checks the state node reports: no grant but
-// workers, no NODE_OPTIONS, and no option that loads code before or beside it. A module loaded before
-// this one could hide itself from that state, so the check holds only a start with no module before
-// it; the launcher's refusal of its own options and of NODE_OPTIONS keeps such a module out. Then it
+// The runtime's preload (policy-runtime-judge in docs/design-review.md): node runs it with
+// `--import` before any other module, under the permission model, in each test process of the
+// workflow policy the launcher starts (policy-judge.mjs, lib/policy-launch.mjs) and in each node
+// step of a job that holds a secret (benchmark/harness/permission.json, whose line the policy
+// derives). It reads its configuration (MENTE_RUNTIME, and MENTE_RUNTIME_ENTRY for a step); then
+// it checks the state node reports: no grant but workers and, exactly where the configuration
+// names a spawner, a child process, no NODE_OPTIONS, and no option that loads code before or
+// beside it. A module loaded before this one could hide itself from that state, so the check holds
+// only a start with no module before it; what keeps such a module out is the launcher's refusal of
+// its own options and of NODE_OPTIONS, and each secret step's exact line under env -i. Then it
 // removes the members of `process` that reach past the hooks, wraps those that end the process so
 // that an early end always fails, and registers the hooks (policy-hooks.mjs) on node's loader
-// thread, where nothing the run patches reaches them. node:module and node:worker_threads are no
-// builtins of BUILTINS, so no module after this one can register a hook or start a thread.
+// thread, where nothing the run patches reaches them. node:module and node:worker_threads are never
+// builtins a configuration may list (RUNTIME_BUILTINS), so no module after this one can register a
+// hook or start a thread.
 
 import fs from "node:fs";
 import { register } from "node:module";
-import { EXITS, REFUSED_STATUS, REMOVED, startProblems } from "./lib/policy-runtime.mjs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { EXITS, REFUSED_STATUS, REMOVED, runtimeConfig, runtimeRules, startProblems } from "./lib/policy-runtime.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const file = process.env.MENTE_RUNTIME;
+if (!file) throw new Error("policy-preload.mjs: MENTE_RUNTIME names no configuration");
+const config = runtimeConfig(JSON.parse(fs.readFileSync(path.resolve(ROOT, file), "utf8")), process.env.MENTE_RUNTIME_ENTRY || undefined);
 
 const problems = startProblems({
   has: (scope) => process.permission?.has(scope),
@@ -19,12 +31,11 @@ const problems = startProblems({
   nodeOptions: process.env.NODE_OPTIONS,
   self: import.meta.url,
   cwd: process.cwd(),
+  child: config.spawners.length > 0,
 });
-if (problems.length > 0) throw new Error(`the workflow policy's runtime may not start: ${problems.join("; ")}`);
+if (problems.length > 0) throw new Error(`the runtime may not start: ${problems.join("; ")}`);
 
-const list = process.env.MENTE_POLICY_ADMITTED;
-if (!list) throw new Error("policy-preload.mjs: MENTE_POLICY_ADMITTED names no list of admitted files");
-const admitted = JSON.parse(fs.readFileSync(list, "utf8"));
+const rules = runtimeRules(config, fs.realpathSync.native(ROOT));
 
 for (const name of REMOVED) {
   Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });
@@ -50,4 +61,4 @@ process.on("exit", () => {
   if (refused()) process.exitCode = REFUSED_STATUS;
 });
 
-register("./policy-hooks.mjs", { parentURL: import.meta.url, data: { admitted, flag: flag.buffer } });
+register("./policy-hooks.mjs", { parentURL: import.meta.url, data: { ...rules, flag: flag.buffer } });

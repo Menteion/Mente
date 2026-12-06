@@ -94,10 +94,213 @@ jobs:
           ODIN: ${{ steps.toolchains.outputs.odin }}
         run: node benchmark/harness/fixtures.ts --check document --odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/document"
       - name: Prove the sandbox denies the key and the network
+        if: steps.watch.outputs.run != 'false'
+        env:
+          ODIN: ${{ steps.toolchains.outputs.odin }}
+        run: |
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true RUNNER_TEMP="$RUNNER_TEMP" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=sandbox-check \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 --allow-fs-read="*" \
+            --allow-fs-write="*" --allow-child-process --disable-warning=PERM0002 --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/sandbox-check.ts --odin "$ODIN" \
+            --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"
+      - name: Plan the benchmark's run under the line of its secret step
+        # Each node step of a job that holds a secret runs by one line, under the runtime its
+        # script's imports derive (benchmark/harness/permission.json, held by the workflow policy):
+        # here the same lines run on every change, the sandbox check for real above, each script that
+        # calls the API as a plan with its run's arguments, and the corpus checker on the public
+        # corpus, so that every grant, the preload and each step's configuration load as they do
+        # beside a secret.
         if: "!cancelled() && steps.watch.outputs.run != 'false'"
         env:
           ODIN: ${{ steps.toolchains.outputs.odin }}
-        run: node benchmark/harness/sandbox-check.ts --odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"
+          BUDGET: "1"
+          MODELS: claude-sonnet-5-5,claude-haiku-5-5
+          LANGUAGES: mente,rust,odin
+          MILESTONE: M1
+          RUNS: "1"
+          TASKS: all
+        run: |
+          held_out=()
+          status=0
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
+            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
+            --allow-child-process --disable-warning=PERM0002 --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
+            --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
+            --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
+            "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
+            --plan || status=$?
+          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          exit "$status"
+      - name: Plan the preliminary run under the line of its secret step
+        if: "!cancelled() && steps.watch.outputs.run != 'false'"
+        env:
+          TASKS: core
+          RUNS: "1"
+          BUDGET: "1"
+        run: |
+          status=0
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=prelim \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
+            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/prelim/*" \
+            --allow-child-process --disable-warning=PERM0002 --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/prelim.ts --sandbox "$SANDBOX" \
+            --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out \
+            "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket" --plan || status=$?
+          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          exit "$status"
+      - name: Plan the probe under the line of its secret step
+        if: "!cancelled() && steps.watch.outputs.run != 'false'"
+        env:
+          RUNS: "1"
+          BUDGET: "1"
+        run: |
+          status=0
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner GITHUB_SHA="$GITHUB_SHA" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=probe \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-write="$GITHUB_WORKSPACE/probe-out/*" \
+            --allow-child-process --disable-warning=PERM0002 --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/probe.ts --runs "$RUNS" --budget \
+            "$BUDGET" --out probe-out --broker "$RUNNER_TEMP/broker/socket" --plan || status=$?
+          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          exit "$status"
+      - name: Check the public corpus under the line of the benchmark's corpus check
+        if: "!cancelled() && steps.watch.outputs.run != 'false'"
+        run: |
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=check \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-child-process --disable-warning=PERM0002 \
+            --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs
+      - name: Check a stand-in for the held-out set under the line of its secret step
+        # A set of the real one's shape with fake content (benchmark/harness/fixtures/held-out-set),
+        # committed where a measured run checks the real one out. The checker must stop at its last
+        # stage, the commit corpus.lock names, so that both of its computed imports, every task's
+        # check and both of its git calls ran under the runtime: never a refusal (97), nor an earlier
+        # error, which a missing directory gives too.
+        if: steps.watch.outputs.run != 'false'
+        run: |
+          set="$GITHUB_WORKSPACE/held-out-set"
+          cp -r benchmark/harness/fixtures/held-out-set "$set"
+          git -C "$set" init -q
+          git -C "$set" add -A
+          git -C "$set" -c user.name=harness -c user.email=harness@localhost commit -q -m "A stand-in for the held-out set"
+          status=0
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=check \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-child-process --disable-warning=PERM0002 \
+            --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs --held-out \
+            held-out-set 2> "$RUNNER_TEMP/held-out-check.err" || status=$?
+          want="check:benchmark: corpus.lock names held-out commit $(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock), but $set is at $(git -C "$set" rev-parse HEAD)"
+          if [ "$status" = 1 ] && [ "$(cat "$RUNNER_TEMP/held-out-check.err")" = "$want" ]; then status=0; else
+            echo "::error::the held-out check of the stand-in ended with status $status, not 1 at its last stage, the commit:"
+            cat "$RUNNER_TEMP/held-out-check.err"
+            status=1
+          fi
+          exit "$status"
+      - name: Start the stub broker
+        # The broker's own class and socket, answering every call with one fixed reply, with no key
+        # and no network (benchmark/harness/stub-broker.ts), so that the benchmark and the
+        # preliminary run below go past their first call, through their builds and writes.
+        if: steps.watch.outputs.run != 'false'
+        run: |
+          mkdir -m 0700 "$RUNNER_TEMP/broker"
+          node --disallow-code-generation-from-strings benchmark/harness/stub-broker.ts --socket "$RUNNER_TEMP/broker/socket" --budget 1 > "$RUNNER_TEMP/broker/log" 2>&1 &
+          for _ in $(seq 100); do if [ -S "$RUNNER_TEMP/broker/socket" ]; then break; fi; sleep 0.1; done
+          cat "$RUNNER_TEMP/broker/log"
+          test -S "$RUNNER_TEMP/broker/socket"
+      - name: Run the benchmark against the stub broker, under the line of its secret step
+        # One public task and the stand-in held-out set, one run, one model, in every language: the
+        # toolchains' probes, the sandbox, mn and the writes under the runtime, as a measured run
+        # takes them past its first call.
+        if: steps.watch.outputs.run != 'false'
+        env:
+          ODIN: ${{ steps.toolchains.outputs.odin }}
+          BUDGET: "1"
+          MODELS: claude-haiku-5-5
+          LANGUAGES: mente,rust,odin
+          MILESTONE: M1
+          RUNS: "1"
+          TASKS: clamp
+        run: |
+          held_out=(--held-out held-out-set)
+          status=0
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
+            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
+            --allow-child-process --disable-warning=PERM0002 --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
+            --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
+            --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
+            "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
+            || status=$?
+          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          exit "$status"
+      - name: Run the preliminary run against the stub broker, under the line of its secret step
+        if: steps.watch.outputs.run != 'false'
+        env:
+          TASKS: count-primes-below
+          RUNS: "1"
+          BUDGET: "1"
+        run: |
+          status=0
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=prelim \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
+            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/prelim/*" \
+            --allow-child-process --disable-warning=PERM0002 --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/prelim.ts --sandbox "$SANDBOX" \
+            --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out \
+            "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket" || status=$?
+          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          exit "$status"
+      - name: Remove the stand-in held-out set and stop the stub broker
+        if: "!cancelled() && steps.watch.outputs.run != 'false'"
+        run: |
+          rm -rf held-out-set "$RUNNER_TEMP/runs/bench/held-out"
+          pkill -f benchmark/harness/stub-broker.ts || true
       - name: Test the harness
         if: steps.watch.outputs.run != 'false'
         run: npm run test:harness

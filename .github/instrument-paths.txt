@@ -139,6 +139,12 @@ rust-toolchain.toml
 
 [harness.yml]
 benchmark/**
+# The runtime each node step of a secret job starts under, and the pinned environment of each
+# secret job, whose lines the harness runs.
+.github/scripts/policy-preload.mjs
+.github/scripts/policy-hooks.mjs
+.github/scripts/lib/policy-runtime.mjs
+.github/tool-env/**
 compiler/**
 # Compiled into the crates by include_str!: the language card is part of mn.
 docs/language-card.md

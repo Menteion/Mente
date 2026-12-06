@@ -130,7 +130,17 @@ jobs:
         # stops the run (benchmark/harness/sandbox-check.ts).
         env:
           ODIN: ${{ steps.toolchains.outputs.odin }}
-        run: node --disallow-code-generation-from-strings benchmark/harness/sandbox-check.ts --odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"
+        run: |
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true RUNNER_TEMP="$RUNNER_TEMP" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=sandbox-check \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 --allow-fs-read="*" \
+            --allow-fs-write="*" --allow-child-process --disable-warning=PERM0002 --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/sandbox-check.ts --odin "$ODIN" \
+            --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"
       - name: Find the held-out commit corpus.lock names
         id: lock
         if: env.HAS_HELD_OUT == 'true'
@@ -139,9 +149,8 @@ jobs:
         # Quietly, at the commit corpus.lock names: nothing of the held-out repository, no subject,
         # file or name, reaches this public log, which actions/checkout's "HEAD is now at" line did.
         # The token reaches git masked, through git's config environment alone, never on a command
-        # line or in .git/config. The step's shell drops what bash would read before its first line
-        # (BASH_ENV, ENV, SHELLOPTS, BASHOPTS), and every bash is privileged, importing no exported
-        # function; every command is named by its path; the token reaches
+        # line or in .git/config. The step's shell is a privileged bash, which runs no BASH_ENV or ENV, ignores
+        # SHELLOPTS and BASHOPTS and imports no exported function, as is every bash it starts; every command is named by its path; the token reaches
         # the script on its standard input, never on a command line; and the script runs under env -i,
         # with a fresh HOME, so that nothing of the job's environment reaches it
         # (benchmark/harness/fetch-held-out.sh).
@@ -149,14 +158,27 @@ jobs:
         env:
           HELD_OUT_TOKEN: ${{ secrets.MENTE_BENCH_HELDOUT_TOKEN }}
           HELD_OUT_COMMIT: ${{ steps.lock.outputs.commit }}
-        shell: /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
+        shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
         run: |
           home="$(/usr/bin/mktemp -d)"
           printf '%s\n' "$HELD_OUT_TOKEN" | /usr/bin/env -i PATH=/usr/bin:/bin HOME="$home" HELD_OUT_COMMIT="$HELD_OUT_COMMIT" /usr/bin/bash --noprofile --norc -p benchmark/harness/fetch-held-out.sh
       - name: Check the held-out set against corpus.lock
         if: env.HAS_HELD_OUT == 'true'
         # The checker's messages could name held-out tasks, so only its verdict reaches the log.
-        run: node --disallow-code-generation-from-strings benchmark/check.mjs --held-out held-out-set > /dev/null 2>&1 || { echo "the held-out set does not match corpus.lock"; exit 1; }
+        run: |
+          status=0
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=check \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-child-process --disable-warning=PERM0002 \
+            --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs --held-out \
+            held-out-set > /dev/null 2>&1 || status=$?
+          case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac
+          exit "$status"
       - name: The broker, the one process that holds the API key
         # The key reaches the broker on its standard input and in no environment. Under Node's
         # permission model and the flags of benchmark/harness/permission.json it can start no process,
@@ -170,7 +192,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           BUDGET: ${{ inputs.budget }}
-        shell: /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
+        shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
         run: /usr/bin/bash -p benchmark/harness/start-broker.sh
       - name: Run
         timeout-minutes: 340
@@ -187,9 +209,24 @@ jobs:
           if [ "$HAS_HELD_OUT" = true ]; then held_out=(--held-out held-out-set); fi
           # The output lies outside the workspace, which the sandbox hides, since every build's
           # working directory is inside it.
-          node --disallow-code-generation-from-strings benchmark/harness/bench.ts --budget "$BUDGET" --models "$MODELS" --languages "$LANGUAGES" \
-            --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" \
-            --sandbox "$SANDBOX" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket"
+          status=0
+          /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-worker --disable-warning=PERM0006 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
+            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
+            --allow-child-process --disable-warning=PERM0002 --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
+            --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
+            --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
+            "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
+            || status=$?
+          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

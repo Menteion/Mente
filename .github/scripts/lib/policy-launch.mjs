@@ -8,24 +8,34 @@
 
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
-import { eventProblems, inside, launcherProblems, runtimeEnv, runtimeExecArgv } from "./policy-runtime.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { BUILTINS, eventProblems, inside, launcherProblems, runtimeConfig, runtimeEnv, runtimeExecArgv } from "./policy-runtime.mjs";
 
 /// Runs `files` (absolute paths) under the runtime and gives the problems that keep the run from
 /// showing every expected test passed (`expected`, a Map from each file to its exact count), the
 /// text of every failure and of the processes' standard error (`report`), and the events. `admitted`
-/// is the list of admitted real paths and `list` the file it was written to; `temp` the one directory
-/// the run may write, in which no admitted file may lie, since the hooks read a file by the path they
-/// judged. `quiet` keeps the readable report off this process's standard error.
-export async function launch({ root, temp, reads, preload, files, expected, admitted, list, env, platform, quiet = false }) {
+/// is the list of files the run may load, as absolute paths under `root` (the real path of the
+/// repository), and `config` the file the run's configuration is written to (runtimeConfig): those
+/// files, the policy's builtins, no spawner. `temp` is the one directory the run may write, in which
+/// no admitted file may lie, since the hooks read a file by the path they judged. `quiet` keeps the
+/// readable report off this process's standard error.
+export async function launch({ root, temp, reads, preload, files, expected, admitted, config, env, platform, quiet = false }) {
   const problems = launcherProblems(process.execArgv, process.env);
-  for (const f of admitted) if (inside(temp, f)) problems.push(`${f} is admitted, but lies in ${temp}, which the run may write`);
+  for (const f of admitted) {
+    if (!inside(root, f)) problems.push(`${f} is admitted, but lies outside ${root}`);
+    if (inside(temp, f)) problems.push(`${f} is admitted, but lies in ${temp}, which the run may write`);
+  }
   if (problems.length > 0) return { problems, report: "", events: [] };
+  const json = { files: admitted.map((f) => path.relative(root, f).split(path.sep).join("/")), builtins: [...BUILTINS], spawners: [] };
+  runtimeConfig(json);
+  fs.writeFileSync(config, JSON.stringify(json));
   const stream = run({
     files,
     cwd: root,
     isolation: "process",
     execArgv: runtimeExecArgv({ root, temp, reads, preload }),
-    env: runtimeEnv(env, list, temp, platform),
+    env: runtimeEnv(env, config, temp, platform),
   });
   const events = [];
   let report = "";

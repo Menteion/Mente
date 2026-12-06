@@ -56,17 +56,18 @@ async function main(patterns) {
   for (const f of named) if (!Object.hasOwn(checks, f)) problems.push(`${f} runs, but the policy's list pins no count for it`);
   for (const f of Object.keys(checks)) if (!named.includes(f)) problems.push(`${f} has a count in the policy's list, but does not run`);
   if (problems.length === 0) {
-    const admitted = admittedFiles(tracked, GATE_FILES, owns).map((f) => fs.realpathSync.native(path.join(root, f)));
+    // Each by its path under the root's real path: the hooks judge a URL by its real path, so a
+    // tracked link admits nothing.
+    const admitted = admittedFiles(tracked, GATE_FILES, owns).map((f) => path.join(root, f));
     // Outside the directory the run may write, so no test can change what the preload admits.
-    const list = path.join(root, "target", "policy-admitted.json");
-    fs.mkdirSync(path.dirname(list), { recursive: true });
-    fs.writeFileSync(list, JSON.stringify(admitted));
+    const config = path.join(root, "target", "policy-runtime.json");
+    fs.mkdirSync(path.dirname(config), { recursive: true });
     const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mente-policy-")));
     try {
       const files = named.map((f) => path.join(root, f));
       const expected = new Map(named.map((f) => [path.join(root, f), checks[f]]));
       const preload = pathToFileURL(path.join(root, ".github/scripts/policy-preload.mjs")).href;
-      const result = await launch({ root, temp, reads: gitDirs(root), preload, files, expected, admitted, list, env: process.env, platform: process.platform });
+      const result = await launch({ root, temp, reads: gitDirs(root), preload, files, expected, admitted, config, env: process.env, platform: process.platform });
       problems.push(...result.problems);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });

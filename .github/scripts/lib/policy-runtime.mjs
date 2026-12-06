@@ -15,6 +15,23 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 /// builtin not listed is refused, whatever node adds later.
 export const BUILTINS = new Set(["assert", "assert/strict", "crypto", "fs", "os", "path", "test", "url", "util"]);
 
+/// Every builtin a configuration of the runtime may list, by name after `node:`, each with its
+/// reason: the policy's (BUILTINS) and those the node steps of the secret jobs import. A closed set
+/// of what is admitted, so `child_process` (loaded by a configuration's spawners alone), `module`,
+/// `vm`, `worker_threads`, `inspector`, `wasi` and whatever node adds later are never in it.
+export const RUNTIME_BUILTINS = new Map([
+  ["assert", "the policy's tests assert"],
+  ["assert/strict", "the policy's tests assert"],
+  ["crypto", "digests: the policy's pins and the corpus checker's lock"],
+  ["fs", "files read, and written where the permission model grants it"],
+  ["net", "the benchmark's scripts reach the broker over its Unix socket"],
+  ["os", "the policy's tests make their temporary directories"],
+  ["path", "paths"],
+  ["test", "the policy's tests are node:test's"],
+  ["url", "file URLs"],
+  ["util", "the policy's tests compare values"],
+]);
+
 /// The members of `process` the preload removes before any module runs: the ways to reach a
 /// builtin past the hooks, and to load an addon or replace the process.
 export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve"];
@@ -52,12 +69,14 @@ export function codeLoadingOptions(execArgv) {
 
 /// Why a runtime run may not start, checked by the preload before it registers anything, from the
 /// state node reports: `has`, `process.permission.has`; `execArgv`; `nodeOptions`, NODE_OPTIONS or
-/// undefined; `self`, the preload's own URL; `cwd`, against which a relative `--import` resolves.
-/// The run's flags grant workers alone, for node's loader thread; `has` answers false for a scope
-/// it does not know, so its true answer for `worker` is what shows the scopes are real.
-export function startProblems({ has, execArgv, nodeOptions, self, cwd }) {
+/// undefined; `self`, the preload's own URL; `cwd`, against which a relative `--import` resolves;
+/// `child`, whether the configuration names a spawner. The run's flags grant workers, for node's
+/// loader thread, and a child process exactly where a spawner may start one; `has` answers false
+/// for a scope it does not know, so its true answer for `worker` is what shows the scopes are real.
+export function startProblems({ has, execArgv, nodeOptions, self, cwd, child = false }) {
   const problems = [];
-  for (const scope of ["child", "addon", "wasi", "inspector"]) if (has(scope) !== false) problems.push(`the run may use ${scope}, which the runtime never grants`);
+  for (const scope of ["addon", "wasi", "inspector"]) if (has(scope) !== false) problems.push(`the run may use ${scope}, which the runtime never grants`);
+  if (has("child") !== child) problems.push(child ? "the run may not start a process, which its spawners do" : "the run may start a process, and its configuration names no spawner");
   if (has("worker") !== true) problems.push("the run may not start node's loader thread, which the runtime's hooks run on");
   if (nodeOptions !== undefined) problems.push("NODE_OPTIONS is set, which can grant what the run's flags withhold");
   const loading = codeLoadingOptions(execArgv);
@@ -92,17 +111,58 @@ export function realPath(url) {
   }
 }
 
-/// Why a URL may not be loaded, or null when it may: a builtin of BUILTINS, or a `file:` URL whose
-/// real path is admitted. Every other scheme (`data:`, `http:`, `blob:`) is refused.
-export function refusal(url, realPathOf, admitted) {
+/// The keys a configuration of the runtime may hold: what the preload reads, and, in an entry of
+/// benchmark/harness/permission.json's `steps`, the step's script and reads, which its line holds.
+const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "script", "reads"]);
+
+/// What a run of the runtime may load, as the preload reads it from MENTE_RUNTIME (a JSON file) and
+/// MENTE_RUNTIME_ENTRY (a key of its `steps`, if given): `files`, paths relative to the repository
+/// root with no `..`, the only files it loads; `builtins`, the only builtins, each of
+/// RUNTIME_BUILTINS; `spawners`, the files among `files` that alone may load `node:child_process`.
+/// The policy's run is written by its launcher; each secret step's is its entry of
+/// benchmark/harness/permission.json, which the policy derives from the step's imports. Any other
+/// shape is refused, so that a missing or misspelt field never reads as a grant.
+export function runtimeConfig(json, entry) {
+  const config = entry === undefined ? json : Object.hasOwn(json?.steps ?? {}, entry) ? json.steps[entry] : undefined;
+  const name = entry === undefined ? "" : ` ${entry}`;
+  const strings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+  if (config === null || typeof config !== "object" || Array.isArray(config) || !strings(config.files) || !strings(config.builtins) || !strings(config.spawners)) {
+    throw new Error(`the runtime's configuration${name} is not { files, builtins, spawners }`);
+  }
+  const extra = Object.keys(config).filter((k) => !CONFIG_KEYS.has(k));
+  if (extra.length > 0) throw new Error(`the runtime's configuration${name} holds ${extra.join(", ")}, which it does not read`);
+  const unlisted = config.builtins.filter((b) => !RUNTIME_BUILTINS.has(b));
+  if (unlisted.length > 0) throw new Error(`the runtime's configuration${name} lists builtins RUNTIME_BUILTINS does not: ${unlisted.join(", ")}`);
+  const stray = config.files.filter((f) => f === "" || path.isAbsolute(f) || /^[A-Za-z]:/.test(f) || f.split(/[\\/]/).includes(".."));
+  if (stray.length > 0) throw new Error(`the runtime's configuration${name} names files outside the repository: ${stray.join(", ")}`);
+  const outside = config.spawners.filter((f) => !config.files.includes(f));
+  if (outside.length > 0) throw new Error(`the runtime's configuration${name} names spawners it does not load: ${outside.join(", ")}`);
+  return config;
+}
+
+/// The rules the hooks judge by, from a configuration and the real path of the repository root:
+/// each file by its path under that real path, its own links unresolved, so that a link a
+/// configuration names admits nothing, the hooks judging a URL by its real path. Arrays, so that
+/// they cross to node's loader thread.
+export function runtimeRules(config, realRoot) {
+  const paths = (files) => files.map((f) => path.join(realRoot, f));
+  return { admitted: paths(config.files), builtins: [...config.builtins], spawners: paths(config.spawners) };
+}
+
+/// Why a URL may not be loaded by the module at `parent` (a real path, or null where node gives
+/// none), or null when it may, under `rules` (runtimeRules, as Sets): a builtin of `rules.builtins`;
+/// `node:child_process` from a real path of `rules.spawners` alone; or a `file:` URL whose real path
+/// is of `rules.admitted`. Every other scheme (`data:`, `http:`, `blob:`) is refused.
+export function refusal(url, realPathOf, rules, parent = null) {
   if (url.startsWith("node:")) {
     const name = url.slice("node:".length);
-    return BUILTINS.has(name) ? null : `the builtin node:${name}, which the policy may not load`;
+    if (name === "child_process") return parent !== null && rules.spawners.has(parent) ? null : `node:child_process, loaded by ${parent ?? "no module"}, which is none of the run's spawners`;
+    return rules.builtins.has(name) ? null : `the builtin node:${name}, which the run may not load`;
   }
-  if (!url.startsWith("file:")) return `${url.split(":")[0]}: URLs, which the policy may not load`;
+  if (!url.startsWith("file:")) return `${url.split(":")[0]}: URLs, which the run may not load`;
   const real = realPathOf(url);
   if (real === null) return `${url}, which is no file`;
-  return admitted.has(real) ? null : `${real}, which is no gate file the code owner holds`;
+  return rules.admitted.has(real) ? null : `${real}, which is no file the run may load`;
 }
 
 /// Whether `file` lies in `dir` or is it.
@@ -133,10 +193,10 @@ export function runtimeExecArgv({ root, temp, reads, preload }) {
 }
 
 /// The environment each test process runs in, from `env`: default-deny, the names node needs and
-/// the runtime's two, the list of admitted files and the one directory it may write, and so no
+/// the runtime's two, the file of its configuration and the one directory it may write, and so no
 /// NODE_OPTIONS, which could grant what the flags withhold.
-export function runtimeEnv(env, list, temp, platform) {
-  const out = { PATH: env.PATH ?? "", MENTE_POLICY_ADMITTED: list, MENTE_POLICY_TEMP: temp };
+export function runtimeEnv(env, config, temp, platform) {
+  const out = { PATH: env.PATH ?? "", MENTE_RUNTIME: config, MENTE_POLICY_TEMP: temp };
   if (platform === "win32") for (const name of ["SystemRoot", "windir"]) if (env[name]) out[name] = env[name];
   return out;
 }

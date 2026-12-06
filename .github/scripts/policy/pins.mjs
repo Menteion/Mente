@@ -39,7 +39,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "1aa1622d93431f868b25217935cdc898d1be6cefca9d3c7ed9ad0935f95ff247"],
+  [".github/scripts/policy/modules.json", "d1679617bdd724d82a6443518bdc9d14dbeab2d4eef37a8995af673095417b90"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -65,14 +65,14 @@ export const PINNED_FILES = new Map([
   // The policy's collector, its runtime (the launcher, its preload, its hooks and their libraries), its run
   // tests and the fixtures they run instead of a text handed to bash (policy-runtime-judge): run by
   // the Documentation job, pinned like every script it runs.
-  [".github/scripts/policy-judge.mjs", "ce5440369701183f42e339f478f6179582139affa4931e8c6434304a572532f3"],
-  [".github/scripts/policy-preload.mjs", "675dbaf00902dfa30abcece3fc4f5becfd3fec8895e017948b0a824dccb43131"],
-  [".github/scripts/policy-hooks.mjs", "5bcf5d2f670a734217e29565c0cf1cdc4efc9963d8bb8f0bcc5370788a80ba12"],
-  [".github/scripts/lib/policy-runtime.mjs", "5cfae6eb70a5c8716f29c06665d13b97d19ffd9049bb5fbfd35d00f923870407"],
-  [".github/scripts/lib/policy-launch.mjs", "d1196817bf198072725dcc57d285570993c76582edc41fdf82cec8b5aa30f938"],
+  [".github/scripts/policy-judge.mjs", "d33b3d8299e87d9765f3c02676e243833e533f67791ea623a151d55ef521ba6f"],
+  [".github/scripts/policy-preload.mjs", "3cb1e2f70d4d5f366bf5d9e4d83397bf46ae71789b99de5039bb07457f30c948"],
+  [".github/scripts/policy-hooks.mjs", "7313fada4c112443366413c6978825ee42ce282cf620108b9e5cf2ba68cc36c9"],
+  [".github/scripts/lib/policy-runtime.mjs", "d062bcf7e61da4135c4b77021866e9dc249782bddc0de242c0372adfe6ee9164"],
+  [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "6976df4ef4bac49c540fd3beab2b1462c6330be09c948920e248e40db9b9e2a1"],
   [".github/scripts/policy-collect.mjs", "05c047314060a7790a122c57ecc618784cd4cb98ec440822bd696592c0eb048a"],
-  [".github/scripts/policy-run.test.mjs", "c8852cc042b88451a4a3a7c6f6e9170ae0506800eee767e2beda3b0113a6c007"],
+  [".github/scripts/policy-run.test.mjs", "3952750bef0302a95744e09ad7cd04a3f2387ef550a8442cd4de4972a8fba9db"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -120,7 +120,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/toolchains.json", "cd656ee22820f70bb218457f5941066bde4d3ae758355251830646bcaf4034e8"],
   ["benchmark/harness/sandbox.sh", "e07589a6e45ed458002d77165e37866ac9987098ae705f5a9405ca672317c218"],
   ["benchmark/harness/sandbox-check.ts", "982132df137c367d307fdc3a7d45761b45bd9a214860cf63262f5752d9114a54"],
-  ["benchmark/harness/build.ts", "b7cbef2b51fc6c7574dedc96435c2b26e74ced96c20ad0ed189ccb285ba5cf54"],
+  ["benchmark/harness/build.ts", "3612ade619f53db8a825ea40317cfbd6be5bb0f2fab5d2fb9500a5ba61804ba9"],
   ["benchmark/harness/languages.ts", "c20a2cc3728849d6262d207194cc64a28efed6be7421a71da191602e8d668200"],
   ["benchmark/harness/tasks.ts", "b9386ec2e03484721e3e05feb0b86c1ba35710c883f418473e188fe7045b2240"],
   ["benchmark/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
@@ -140,9 +140,9 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "5fe155416addc5eae5e51174842ae3bdf8e69ffdd1879ba691c482b60a03c971"],
-  ["prelim.yml#prelim", "ac6eadf49ad0da4d645891fc15d16450c3dbd0905926e5c9c92b548ed7557bc7"],
-  ["probe.yml#write", "0830c255940ceb132a7f00e0426efe6de5c4d1287edb351e8cffd93311c51b34"],
+  ["benchmark.yml#bench", "ba8678c6986ee3a5b5f2cbd25228e2541b587e7e64117daaa8295d6fb2aacfe1"],
+  ["prelim.yml#prelim", "1184966d599172ca1430e16afd5778ffc47c821c6a574f7093b8296ba51d1b8d"],
+  ["probe.yml#write", "a13d583370453911dab8d6753e4f658bf5ed43b6ebac971f240e079d28d45958"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag
   // on main first (the review of 7ba7a5c).
   ["pages-publish.yml#build", "576f730be30b3daf87b6eb04b0675d7defc124d744250f0578f5ec7a66445593"],
