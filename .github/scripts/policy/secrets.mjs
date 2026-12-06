@@ -1,6 +1,8 @@
 // The jobs that hold a secret, and their steps (README.md in this directory): the held-out set's
 // and the broker's, and the shell they run in.
 
+import { stepOptions } from "../lib/policy-runtime.mjs";
+
 /// Every job that holds a secret, each with the job of its workflow that builds mn for it (or none)
 /// and whether it runs agent code. Each names the environment `benchmark`, the one place the
 /// secrets are, whose deployment branches are main alone: a dispatch on another ref, or the run of
@@ -93,7 +95,8 @@ export const WRITES_EVERYWHERE = new Map([["sandbox-check", "its control run mar
 
 /// The writes of the step `entry` run with `args`: everywhere for WRITES_EVERYWHERE's alone; else
 /// exactly what its `--out` names, a path relative to the workspace taken under $GITHUB_WORKSPACE;
-/// nothing where it names none.
+/// nothing where it names none. A check: each line of an entry derives exactly the entry's declared
+/// `writes`, which stepOptions grants.
 export function writesOf(entry, args) {
   if (WRITES_EVERYWHERE.has(entry)) return ["*"];
   const m = /(?:^|\s)--out\s+("[^"]*"|[^\s"]+)/.exec(args);
@@ -102,18 +105,27 @@ export function writesOf(entry, args) {
   return [`${out.startsWith("$") || out.startsWith("/") ? out : `$GITHUB_WORKSPACE/${out}`}/*`];
 }
 
-/// The one line that starts the node step `entry` of permission.json's `steps` with `args`,
-/// in the job whose pinned pairs are `pinned`, passing the names of `passed`: under env -i
+/// A node option of stepOptions as a step's line writes it: a grant's value quoted, so that no shell
+/// expands `*`, and an anchor in it expanded by the line's shell.
+export const quoteOption = (option) => {
+  const m = /^(--allow-fs-(?:read|write))=(.*)$/s.exec(option);
+  return m ? `${m[1]}="${m[2]}"` : option;
+};
+/// The Node of permission.json's version that setup-node put in the runner's tool cache, by its
+/// path, as a step's line names it.
+export const nodePath = (permission) => `"$RUNNER_TOOL_CACHE/node/${permission.node}/x64/bin/node"`;
+
+/// The words of the one line that starts the node step `entry` of permission.json's `steps` with
+/// `args`, in the job whose pinned pairs are `pinned`, passing the names of `passed`: under env -i
 /// with the job's pinned lines in their order, then each passed name as the job has it, and the
 /// runtime's two, so that no NODE_OPTIONS or other variable of the job's environment reaches node;
-/// the Node of permission.json's version that setup-node put in the runner's tool cache, by its
-/// path; no code from strings; the permission model with workers for node's loader thread, which
-/// the runtime's hooks run on, its warning silenced by its code, reads of the entry's `reads`,
-/// writes of what writesOf derives, and a child process exactly where the entry names a spawner,
-/// its warning, which says no more than that the grant is made, silenced by its code;
-/// then the preload, which loads only the entry's files, its builtins, and node:child_process only
-/// from its spawners; then the script. Every value of a flag is quoted, so that no shell expands `*`.
-export function nodeLine(permission, { pinned, passed }, [entry, args]) {
+/// the Node of nodePath; the options stepOptions (lib/policy-runtime.mjs) builds from the entry, as
+/// quoteOption writes them, which the preload requires node's options to equal: no code from
+/// strings, the permission model with workers for node's loader thread, the entry's reads and
+/// writes, a child process exactly where it names a spawner, and the preload, which loads only the
+/// entry's files, its builtins, and node:child_process only from its spawners; then the script and
+/// its arguments.
+export function nodeWords(permission, { pinned, passed }, [entry, args]) {
   const s = permission.steps[entry];
   return [
     "/usr/bin/env -i",
@@ -121,20 +133,15 @@ export function nodeLine(permission, { pinned, passed }, [entry, args]) {
     ...passed.map((name) => `${name}="$${name}"`),
     `MENTE_RUNTIME=${RUNTIME_CONFIG}`,
     `MENTE_RUNTIME_ENTRY=${entry}`,
-    `"$RUNNER_TOOL_CACHE/node/${permission.node}/x64/bin/node"`,
-    "--disallow-code-generation-from-strings",
-    "--permission",
-    "--allow-worker",
-    "--disable-warning=PERM0006",
-    ...s.reads.map((r) => `--allow-fs-read="${r}"`),
-    ...writesOf(entry, args).map((w) => `--allow-fs-write="${w}"`),
-    ...(s.spawners.length > 0 ? ["--allow-child-process", "--disable-warning=PERM0002"] : []),
-    "--import",
-    `./${PRELOAD}`,
+    nodePath(permission),
+    ...stepOptions(s, (name) => `$${name}`).map(quoteOption),
     s.script,
     ...(args === "" ? [] : [args]),
-  ].join(" ");
+  ];
 }
+
+/// The one line nodeWords gives, its words joined by a space.
+export const nodeLine = (permission, env, line) => nodeWords(permission, env, line).join(" ");
 
 /// A plan of a line: the same step with the same arguments and `--plan` appended, so that it
 /// chooses its runs and stops before any call or build.
@@ -154,10 +161,10 @@ const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out probe-out --broker "
 /// ends with 97 itself). The held-out check's own messages could name held-out tasks, so its line
 /// sends them nowhere and only its verdict reaches the log.
 export const STATUS_REPORTS = new Map([
-  ["bench", 'if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi'],
-  ["prelim", 'if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi'],
-  ["probe", 'if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi'],
-  ["check", 'case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac'],
+  ["bench", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
+  ["prelim", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
+  ["probe", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
+  ["check", 'case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 96) echo "the runtime refused to start the held-out check" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac'],
 ]);
 
 /// Every node line of each secret job, as [entry of permission.json's `steps`, the script's

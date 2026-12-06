@@ -118,6 +118,14 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
   }
   // And an edit to one, as the review planted it, changes the digest the pin holds.
   const installer = "benchmark/harness/install-toolchains.sh";
+  // That no shell script a secret job runs before its secrets are in reach starts node, but
+  // start-broker.sh, whose one node line startBrokerProblems holds, is held by code-owner review
+  // (L2 of the review of 253): each such script is pinned by digest here and code-owned, so every
+  // change to one is reviewed, and it runs before any secret is in reach, the key entering only at
+  // the broker's step and the held-out token only at the held-out checkout's. A reading of shell
+  // text cannot list what a script starts (a function, a variable, eval, a shebang, npx); an
+  // allowlist of the commands they run would hold it, at the cost of rewriting the scripts to a
+  // form a checker can read whole, which these few reviewed files do not repay.
   assert.notEqual(digest(`${read(installer)}echo "BASH_ENV=$RUNNER_TEMP/x.sh" >> "$GITHUB_ENV"\n`), PINNED_FILES.get(installer), "an edit to install-toolchains.sh keeps its pin");
   // Every file a pinned job or file runs, through the closure from the jobs' scripts (`start`) and
   // the pins, that `pinned` does not hold.

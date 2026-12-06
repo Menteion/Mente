@@ -328,6 +328,10 @@ fn ended(mut child: Child) {
     }
 }
 
+/// How long [`Fed::stop`] gives a child to end of itself once its input is closed, before it is
+/// killed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
 /// A child fed its input in a loop, a worker, as `mn fuzz`'s is. Its input is written only
 /// through [`Fed::send`], which tells a child that has closed its input from a failure, and no
 /// handle to it is given out; its output and error are given once, at [`Fed::spawn`], for the
@@ -377,10 +381,18 @@ impl Fed {
         child.wait()
     }
 
-    /// Stops the child, and gives how it ended.
+    /// Stops the child, and gives how it ended: its input is closed, and it has [`STOP_GRACE`] to
+    /// end of itself, as an idle worker does at the end of its input; one still running then,
+    /// busy, is killed. So an idle child is never killed in its own exit, where an instrumented
+    /// build writes its coverage profile, which a kill there leaves half written (the Coverage
+    /// job's "file header is corrupt", 2026-12-06). A busy child, or one [`ended`] kills past its
+    /// limit, still can be; the Coverage job drops such a profile by name, within a budget.
     pub fn stop(self) -> io::Result<ExitStatus> {
         let Fed { mut child, stdin } = self;
         drop(stdin);
+        if let Ok(Some(status)) = within(&mut child, STOP_GRACE) {
+            return Ok(status);
+        }
         child.kill().ok();
         child.wait()
     }
@@ -545,6 +557,31 @@ mod tests {
         let (fed, _stdout, _stderr) =
             Fed::spawn(Command::new(&exe).arg("--no-such-option")).unwrap();
         assert!(!fed.finish().unwrap().success());
+    }
+
+    /// A child stopped at the end of its input ends of itself, as an idle worker does, and is not
+    /// killed in its exit, where an instrumented build writes its coverage profile; one still busy
+    /// after the grace is killed then, not before.
+    #[test]
+    fn test_a_stopped_child_ends_of_itself_or_is_killed_after_its_grace() {
+        let (mut fed, stdout, _stderr) = Fed::spawn(&mut echo()).unwrap();
+        let out = read_to_end_beside(stdout);
+        assert!(fed.send(b"fed\n").unwrap());
+        let status = fed.stop().unwrap();
+        assert!(status.success(), "the idle child was killed: {:?}", status);
+        assert_eq!(
+            String::from_utf8_lossy(&out.join().unwrap().unwrap()).trim(),
+            "fed"
+        );
+        let (fed, _stdout, _stderr) = Fed::spawn(&mut long()).unwrap();
+        let started = std::time::Instant::now();
+        assert!(!fed.stop().unwrap().success());
+        let took = started.elapsed();
+        assert!(
+            took >= STOP_GRACE && took < Duration::from_secs(20),
+            "{:?}",
+            took
+        );
     }
 
     /// A child that runs half a minute, printing as it goes on Windows.

@@ -1,5 +1,5 @@
 {
-  "about": "How the node processes of a job that holds a secret start (docs/design-review.md, untrusted-test-isolation and policy-runtime-judge): under exactly this version of Node, whose permission model these flags rely on, $GITHUB_WORKSPACE standing for the workspace. The broker, the one process that holds the API key, runs with exactly its flags; none of refused may appear among them: each would let the process start another, run a worker, an addon or WASI, write a file, or open an inspector. Each other node step of those jobs is an entry of steps: its script and what it may read, and, derived by the workflow policy from the script's imports and checked equal, the files it may load, the builtins they import, and the spawners among them, which alone may load node:child_process and which give the step --allow-child-process. The workflow policy (.github/scripts/policy/secrets.mjs) builds each step's one line from its entry: under env -i with its job's pinned environment (.github/tool-env) and the passed names its scripts read, writes of what its --out names alone, workers for node's loader thread, and .github/scripts/policy-preload.mjs, which reads its entry (MENTE_RUNTIME and MENTE_RUNTIME_ENTRY) and refuses every other load. The policy requires each secret job's broker step to start it so, each node line of those jobs to be the one it builds, and every job that runs the harness's tests to run them on this version of Node; the harness's job runs each entry's line on every change, and the harness's test runs planted escapes under the broker's flags.",
+  "about": "How the node processes of a job that holds a secret start (docs/design-review.md, untrusted-test-isolation and policy-runtime-judge): under exactly this version of Node, whose permission model these flags rely on, $GITHUB_WORKSPACE standing for the workspace. The broker, the one process that holds the API key, runs with exactly its flags; none of refused may appear among them: each would let the process start another, run a worker, an addon or WASI, write a file, or open an inspector. Each other node step of those jobs is an entry of steps: its script, what it may read, what it may write (writes, which the --out of each of its lines derives, checked equal), each place of a form a grant takes, and, derived by the workflow policy from the script's imports and checked equal, the files it may load, the builtins they import, and the spawners among them, which alone may load node:child_process and which give the step --allow-child-process. The workflow policy (.github/scripts/policy/secrets.mjs) builds each step's one line from its entry: under env -i with its job's pinned environment (.github/tool-env) and the passed names its scripts read or its grants start with, and the node options stepOptions (.github/scripts/lib/policy-runtime.mjs) builds from its entry, with workers for node's loader thread and .github/scripts/policy-preload.mjs, which reads its entry (MENTE_RUNTIME and MENTE_RUNTIME_ENTRY), requires node's options to equal those, and refuses every other load. The policy requires each secret job's broker step to start it so, each node line of those jobs to be the one it builds, and every job that runs the harness's tests to run them on this version of Node; the harness's job runs each entry's line on every change, and the harness's test runs planted escapes under the broker's flags.",
   "node": "24.22.1",
   "broker": {
     "script": "benchmark/harness/broker.ts",
@@ -25,6 +25,9 @@
       "reads": [
         "*"
       ],
+      "writes": [
+        "*"
+      ],
       "files": [
         "benchmark/harness/build.ts",
         "benchmark/harness/languages.ts",
@@ -47,6 +50,7 @@
       "reads": [
         "$GITHUB_WORKSPACE/*"
       ],
+      "writes": [],
       "files": [
         "benchmark/check.mjs",
         "benchmark/own.mjs",
@@ -70,6 +74,9 @@
         "$GITHUB_WORKSPACE/*",
         "$RUNNER_TEMP/*",
         "/etc/mente-sandbox.conf"
+      ],
+      "writes": [
+        "$RUNNER_TEMP/runs/bench/*"
       ],
       "files": [
         "benchmark/harness/api.ts",
@@ -101,6 +108,9 @@
         "$RUNNER_TEMP/*",
         "/etc/mente-sandbox.conf"
       ],
+      "writes": [
+        "$RUNNER_TEMP/runs/prelim/*"
+      ],
       "files": [
         "benchmark/harness/api.ts",
         "benchmark/harness/broker.ts",
@@ -126,6 +136,9 @@
       "script": "benchmark/harness/probe.ts",
       "reads": [
         "$GITHUB_WORKSPACE/*"
+      ],
+      "writes": [
+        "$GITHUB_WORKSPACE/probe-out/*"
       ],
       "files": [
         "benchmark/harness/api.ts",

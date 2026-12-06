@@ -16,7 +16,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
-import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, runtimeRules, startProblems } from "./lib/policy-runtime.mjs";
+import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -1739,9 +1739,16 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     fs.writeFileSync(path.join(root, "via-plain.mjs"), 'import { run } from "./plain-spawn.mjs";\nrun();\n');
     const stepFiles = [...copy.own, ...["spawner.ts", "plain-spawn.mjs", "via-spawner.mjs", "via-plain.mjs"].map((x) => path.join(root, x))].map((x) => path.relative(root, x).split(path.sep).join("/"));
     const stepConfig = (s) => fs.writeFileSync(path.join(root, "steps.json"), JSON.stringify({ steps: { s } }));
-    stepConfig({ script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"] });
-    const stepArgs = ["--permission", "--allow-worker", "--disable-warning=PERM0006", `--allow-fs-read=${root}${path.sep}*`, "--disallow-code-generation-from-strings"];
-    const step = (entry, child = true) => spawnSync(process.execPath, [...stepArgs, ...(child ? ["--allow-child-process"] : []), "--import", copy.preload, entry], { cwd: root, env: { ...bareEnv(), MENTE_RUNTIME: "steps.json", MENTE_RUNTIME_ENTRY: "s" }, encoding: "utf8" });
+    // The step's grants are absolute, so its options name no anchor; its line is exactly the
+    // options stepOptions builds, run from the root, where the preload's relative import resolves.
+    const good = { script: "via-spawner.mjs", reads: [`${root}${path.sep}*`], writes: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"] };
+    const noAnchor = (name) => {
+      throw new Error(`the test's step names no anchor, yet $${name} was asked`);
+    };
+    const goodOptions = stepOptions(good, noAnchor);
+    stepConfig(good);
+    const stepEnv = { ...bareEnv(), MENTE_RUNTIME: "steps.json", MENTE_RUNTIME_ENTRY: "s" };
+    const step = (entry, options = goodOptions, env = stepEnv) => spawnSync(process.execPath, [...options, entry], { cwd: root, env, encoding: "utf8" });
     for (const entry of ["via-spawner.mjs", "via-plain.mjs"]) {
       const b = spawnSync(process.execPath, [entry], { cwd: root, env: bareEnv(), encoding: "utf8" });
       assert.equal(b.status, 0, `${entry} fails bare:\n${b.stderr}`);
@@ -1750,20 +1757,67 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     assert.deepEqual([allowed.status, allowed.stdout], [1, "child"], `a spawner of the step's configuration could not start its child, or its early end did not fail the run:\n${allowed.stderr}`);
     const refused = step("via-plain.mjs");
     assert.ok(refused.status === REFUSED_STATUS && refused.stderr.includes("node:child_process, loaded by") && refused.stderr.includes("plain-spawn.mjs"), `a module outside the step's spawners loaded node:child_process:\n${refused.stderr}`);
-    const ungranted = step("via-spawner.mjs", false);
-    assert.ok(ungranted.status !== 0 && ungranted.stdout === "" && ungranted.stderr.includes("may not start a process"), `a step with spawners started with no grant of a child:\n${ungranted.stderr}`);
-    // A configuration of another shape grants nothing: the preload refuses to start.
+    // A configuration of another shape grants nothing: the preload refuses to start. So does a
+    // grant of no form a grant takes: a relative path, an anchor the preload does not know, or one
+    // that runs into a longer name.
     for (const bad of [
-      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: ["child_process"], spawners: [] },
-      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: ["worker_threads"], spawners: ["spawner.ts"] },
-      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [], spawners: ["elsewhere.mjs"] },
-      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"], exit: true },
-      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [] },
+      { ...good, builtins: ["child_process"], spawners: [] },
+      { ...good, builtins: ["worker_threads"] },
+      { ...good, spawners: ["elsewhere.mjs"] },
+      { ...good, exit: true },
+      { ...good, spawners: undefined },
+      { ...good, writes: undefined },
+      { ...good, reads: ["root/*"] },
+      { ...good, writes: ["$OTHER/runs/*"] },
+      { ...good, writes: ["$RUNNER_TEMPX/runs/*"] },
     ]) {
       stepConfig(bad);
       const r = step("via-spawner.mjs");
-      assert.ok(r.status !== 0 && r.stdout === "" && r.stderr.includes("the runtime's configuration"), `the preload started under ${JSON.stringify(bad)}:\n${r.stderr}`);
+      assert.ok(r.status === START_REFUSED_STATUS && r.stdout === "" && r.stderr.includes("the runtime may not start: the runtime's configuration"), `the preload started under ${JSON.stringify(bad)}:\n${r.stderr}`);
     }
+    // A grant under an anchor the step's environment does not hold refuses the start, never a
+    // grant of an empty value; with the anchor passed, the same line starts.
+    const anchored = { ...good, writes: ["$RUNNER_TEMP/runs/*"] };
+    stepConfig(anchored);
+    const anchoredOptions = stepOptions(anchored, () => temp);
+    const unanchored = step("via-spawner.mjs", anchoredOptions, Object.fromEntries(Object.entries(stepEnv).filter(([k]) => k !== "RUNNER_TEMP")));
+    assert.ok(unanchored.status === START_REFUSED_STATUS && unanchored.stdout === "" && unanchored.stderr.includes("name $RUNNER_TEMP, which its environment does not hold"), `a step started with an anchor its environment does not hold:\n${unanchored.stderr}`);
+    const passed = step("via-spawner.mjs", anchoredOptions, { ...stepEnv, RUNNER_TEMP: temp });
+    assert.deepEqual([passed.status, passed.stdout], [1, "child"], `a step whose anchor its environment holds did not start:\n${passed.stderr}`);
+    // A secret step's options equal its line's, which stepOptions builds (M1 of the review of 253;
+    // F1 of the final pass on 251 and 252): an option added anywhere, in any spelling, one dropped,
+    // one doubled, a wider grant, or the order changed is refused before the script runs, and the
+    // refusal names the first position where they differ, with the option found and the one its
+    // line gives. The control is the allowed start above.
+    stepConfig(good);
+    fs.writeFileSync(path.join(root, "loader.mjs"), "export {};\n");
+    fs.writeFileSync(path.join(root, "node.config.json"), "{}\n");
+    fs.writeFileSync(path.join(root, "step.env"), "A=1\n");
+    const at = goodOptions.indexOf("--import");
+    const insert = (option) => [...goodOptions.slice(0, at), option, ...goodOptions.slice(at)];
+    const loaderUrl = pathToFileURL(path.join(root, "loader.mjs")).href;
+    for (const [what, options, named] of [
+      ["--title", insert("--title=step"), "--title=step"],
+      ["an underscore spelling of a loader", insert(`--experimental_loader=${loaderUrl}`), `--experimental_loader=${loaderUrl}`],
+      ["a default config file, which node names as the file it read", insert("--experimental-default-config-file"), "--experimental-config-file=node.config.json"],
+      ["an env file", insert(`--env-file=${path.join(root, "step.env")}`), "--env-file="],
+      ["no code from strings dropped", goodOptions.filter((o) => o !== "--disallow-code-generation-from-strings"), "where its line gives --disallow-code-generation-from-strings"],
+      ["the permission model doubled", insert("--permission"), "--permission where its line gives --import"],
+      ["a write everywhere", insert("--allow-fs-write=/*"), "--allow-fs-write=/*"],
+      ["the order changed", [goodOptions[1], goodOptions[0], ...goodOptions.slice(2)], `at 0, ${goodOptions[1]} where its line gives ${goodOptions[0]}`],
+      ["the preload imported twice", [...goodOptions, "--import", copy.preload], `--import where its line gives nothing`],
+      ["no child where the step names a spawner", goodOptions.filter((o) => o !== "--allow-child-process"), "where its line gives --allow-child-process"],
+    ]) {
+      const r = step("via-spawner.mjs", options);
+      assert.ok(r.status === START_REFUSED_STATUS && r.stdout === "" && r.stderr.includes("the runtime may not start") && r.stderr.includes("the step's options are not its line's") && r.stderr.includes(named), `a step started with ${what}, or its refusal does not name ${named}:\n${r.stderr}`);
+    }
+    // The limit no check inside the process closes (L1 of the review of 253): a module required
+    // before the preload runs first and can rewrite execArgv to what the preload expects, so this
+    // start passes. What keeps it out is the step's exact line under env -i, which the policy holds
+    // equal to its derived line (nodeLineProblems), and the launcher's refusal of its own options.
+    fs.writeFileSync(path.join(root, "evil.cjs"), 'const i = process.execArgv.indexOf("-r");\nprocess.execArgv.splice(i, 2);\n');
+    const hidden = step("via-spawner.mjs", ["-r", "./evil.cjs", ...goodOptions]);
+    assert.deepEqual([hidden.status, hidden.stdout], [1, "child"], `a module required before the preload, which hides itself from execArgv, did not pass the check inside the process; if node now refuses it, write that the limit has closed:\n${hidden.stderr}`);
 
     // Both ways to end the process early are wrapped, and each ends the run with status 1 whatever
     // code it is given, before the statement after it; an unwrapped one would end it with 0.
@@ -1886,7 +1940,20 @@ check("the runtime's library resolves a junction, reads the options that load co
     for (const b of ["child_process", "module", "vm", "worker_threads", "inspector", "wasi", "v8"]) assert.ok(!RUNTIME_BUILTINS.has(b), b);
     const ok = { files: ["a.mjs", "b/c.ts"], builtins: ["fs"], spawners: ["a.mjs"] };
     assert.equal(runtimeConfig(ok), ok);
-    assert.equal(runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [] } } }, "s").files, ok.files);
+    assert.equal(runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [], writes: [] } } }, "s").files, ok.files);
+    // A step's grants take a closed form: everywhere, an absolute path, or an anchor the preload
+    // knows, alone or followed by a path, each name of an allowlist of characters, with at most one
+    // `*`, last. parseGrant is the one reader of that form; the policy judges places by its parts.
+    for (const grant of ["*", "/etc/mente-sandbox.conf", "C:\\work\\*", "C:/work/a.b_c-d/*", "/*", "$HOME", "$GITHUB_WORKSPACE/*", "$RUNNER_TEMP/runs/bench/*", "$HOME/.cargo"]) {
+      assert.equal(runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [grant], writes: [] } } }, "s").files, ok.files, grant);
+    }
+    assert.deepEqual(parseGrant("$RUNNER_TEMP/runs/bench/*"), { everywhere: false, anchor: "RUNNER_TEMP", root: null, names: ["runs", "bench"], wildcard: true });
+    assert.deepEqual(parseGrant("C:\\work\\x"), { everywhere: false, anchor: null, root: "C:", names: ["work", "x"], wildcard: false });
+    assert.deepEqual(parseGrant("*"), { everywhere: true, anchor: null, root: null, names: [], wildcard: true });
+    for (const grant of ["", "relative/*", "./x", "$OTHER/x", "$RUNNER_TEMPX/x", "$HOME$HOME", "/a/$HOME", "/a b", '/a"b', "~/x", 1, "/a/`id`", "/a/!x", "$RUNNER_TEMP/$(id)", "/a/'b'", "/a/b;c", "/a/b*", "/a/**", "/a/*/b", "/a/../b", "/a/./b", "/a//b", "/a/", "C:\\a/b", "C:", "/", "$HOME/", "$home/x", "\\\\server\\share\\*"]) {
+      assert.throws(() => runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [], writes: [grant] } } }, "s"), /the runtime's configuration s/, JSON.stringify(grant));
+    }
+    assert.throws(() => runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [] } } }, "s"), /does not name its reads and writes/);
     for (const bad of [{ ...ok, builtins: ["vm"] }, { ...ok, builtins: ["child_process"] }, { ...ok, spawners: ["d.mjs"] }, { ...ok, files: ["../a.mjs"] }, { ...ok, files: [path.join(base, "a.mjs")] }, { ...ok, exit: true }, { files: ok.files, builtins: ok.builtins }, null]) {
       assert.throws(() => runtimeConfig(bad), /the runtime's configuration/, JSON.stringify(bad));
     }

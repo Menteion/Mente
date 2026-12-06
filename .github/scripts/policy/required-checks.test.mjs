@@ -270,8 +270,60 @@ check("every required job runs the commands it exists for, in steps that cannot 
     "alias gate=true\ngate --x\n",
     "gate() { true; }\ngate --x\n",
     "function gate { :; }\ngate --x\n",
+    // The final pass on 253: a line bash ends that the policy joined hid what follows it. A comment
+    // that ends in a backslash, and a line that ends in an escaped one, end there for both.
+    "# a note \\\nexit 0\ngate --x\n",
+    "echo a \\\\\nexit 0\ngate --x\n",
   ]) {
     assert.ok(verdict(script), `the line rule lets through: ${script}`);
+  }
+  // And a script of a form the two readings disagree on, before a gate command, is refused outright:
+  // a fold glued to its word, which bash joins with no break, behind a `#` that may begin a comment,
+  // or after an escaped blank; a here-document whose delimiter line ends in a backslash, which
+  // bash ends otherwise than it looks and then runs the next line; a line ending inside a quote; and
+  // a fold at the script's end.
+  for (const script of [
+    "echo a\\\nexit 0\ngate --x\n",
+    "echo a # b \\\nexit 0\ngate --x\n",
+    "echo a\\\\\\\nexit 0\ngate --x\n",
+    "echo a\\ \\\nexit 0\ngate --x\n",
+    "cat <<EOF\nEOF \\\nexit 0\ngate --x\n",
+    'echo "a \\\nexit 0"\ngate --x\n',
+    "echo 'a\nexit 0'\ngate --x\n",
+    "echo a\ngate --x \\",
+  ]) {
+    assert.throws(() => verdict(script), /no form the policy reads as bash does/, script);
+  }
+  // The reader itself: a fold after a plain blank joins by one space, the next line's indentation
+  // dropped, quotes closed before it read as they stand; a line ending in an escaped backslash and a
+  // whole-line comment, an apostrophe in it included, end their line; a fold after a fold joins too.
+  assert.deepEqual(logicalLines("a \\\n  b \\\n\tc\nd"), ["a b c", "d"]);
+  assert.deepEqual(logicalLines("a\t\\\nb"), ["a b"]);
+  assert.deepEqual(logicalLines('a "b c" \'d\' \\\ne'), ['a "b c" \'d\' e']);
+  assert.deepEqual(logicalLines("a \\\\\nb"), ["a \\\\", "b"]);
+  assert.deepEqual(logicalLines("  # a \\\nb"), ["  # a \\", "b"]);
+  assert.deepEqual(logicalLines("# it's \\\nb"), ["# it's \\", "b"]);
+  assert.deepEqual(logicalLines('echo "a\\"b" x # it\'s\nc'), ['echo "a\\"b" x # it\'s', "c"]);
+  assert.deepEqual(logicalLines("a \\\n"), ["a "]);
+  assert.deepEqual(logicalLines("a \\\r\nb"), ["a \\\r", "b"]);
+  assert.deepEqual(logicalLines(""), [""]);
+  for (const script of [
+    "a\\\nb",
+    "a \\\\\\\nb",
+    'a "#" \\\nb',
+    "a \\\n# b \\\nc",
+    "a \\",
+    "a\\ \\\nb",
+    "a \\\\\\ \\\nb",
+    'a "b \\\nc"',
+    "a 'b \\\nc'",
+    "a 'b\nc'",
+    'a "b\nc"',
+    "cat <<EOF\nx\nEOF",
+    "cat <<-'EOF'\nx\nEOF",
+    "a <<< b",
+  ]) {
+    assert.throws(() => logicalLines(script), /no form the policy reads as bash does/, script);
   }
   for (const script of ["if [ -z \"$x\" ]; then echo none; exit 1; fi\ngate --x\n", ". .github/scripts/limits.sh\ngate --x\n", "count() { :; }\ngate --x\n", "echo exit\ngate --x\n"]) {
     assert.ok(!verdict(script), `the line rule refuses: ${script}`);

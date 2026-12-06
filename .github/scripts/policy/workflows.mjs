@@ -184,8 +184,78 @@ export const isPlain = (v) => v !== null && typeof v === "object" && !Array.isAr
 /// on a pull request's head with the work it chose.
 export const REQUIRED_EVENTS = new Set(["pull_request", "merge_group", "push"]);
 
-/// The logical lines of a script: each continued line joined to the next by one space.
-export const logicalLines = (script) => String(script).replace(/[ \t]*\\\r?\n[ \t]*/g, " ").split("\n");
+/// What each character of a shell line is, as bash reads it outside a here-document: `p`, plain;
+/// `e`, escaped by a plain backslash before it; `q`, inside quotes, its opening quote plain; `c`,
+/// of a comment, from a `#` that starts a word to the line's end. And whether the line ends inside a
+/// quote. A reading of the forms logicalLines judges, not a parser of the shell: `$'...'`, backticks
+/// and `$(...)` are read as plain text, which leaves their quotes counted as quotes.
+function shellKinds(line) {
+  const kind = new Array(line.length);
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote === "'") {
+      kind[i] = "q";
+      if (c === "'") quote = null;
+    } else if (quote === '"') {
+      kind[i] = "q";
+      if (c === "\\" && i + 1 < line.length) kind[++i] = "q";
+      else if (c === '"') quote = null;
+    } else if (c === "\\") {
+      kind[i] = "p";
+      if (i + 1 < line.length) kind[++i] = "e";
+    } else if (c === "#" && (i === 0 || /[ \t;&|()]/.test(line[i - 1]))) {
+      kind.fill("c", i);
+      break;
+    } else {
+      kind[i] = "p";
+      if (c === "'" || c === '"') quote = c;
+    }
+  }
+  return { kind, open: quote !== null };
+}
+
+/// The logical lines of a script, each read as bash reads it, by default-deny on a fold's form
+/// (the final pass on 253: every backslash-newline was read as a space, where bash deletes it, so
+/// `--held-out\` folded onto its value with no blank between was one word to bash and two to the
+/// policy). A physical line is joined to the next by one space only where it ends in a fold of the
+/// one form both readings agree on: a plain backslash (shellKinds), so that it is neither escaped
+/// nor quoted, after a plain space or tab, so that bash's deletion falls between two words, on a
+/// line with no `#`, so that it is no comment. The next line's indentation is dropped, which bash
+/// reads as the same word break. Two forms are kept apart, as bash keeps them: a line ending in an
+/// escaped backslash, which ends there, and a whole-line comment, which a backslash does not
+/// continue. Refused, so that no check reads the script at all: every other line ending in a
+/// backslash (glued to its word, its blank escaped, or behind a `#` bash may read either way); a
+/// fold at the script's end, whose backslash bash keeps as a word; a line ending inside a quote,
+/// whose next line bash reads into one word; and any `<<`, since a here-document's lines are no
+/// commands and a delimiter line ending in a backslash ends it otherwise than it looks.
+export function logicalLines(script) {
+  const lines = String(script).split("\n");
+  const refuse = (why, line) => {
+    throw new Error(`a script of no form the policy reads as bash does: ${why}: ${JSON.stringify(line)}`);
+  };
+  for (const line of lines) if (line.includes("<<")) refuse("a here-document or a here-string", line);
+  const out = [];
+  let joined = null;
+  for (const line of lines) {
+    const piece = joined === null ? line : line.replace(/^[ \t]+/, "");
+    const text = joined === null ? piece : `${joined} ${piece}`;
+    const { kind, open } = shellKinds(line);
+    if (open) refuse("a line ends inside a quote", line);
+    const last = line.length - 1;
+    if (!line.endsWith("\\") || kind[last] === "e" || (joined === null && /^[ \t]*#/.test(line))) {
+      out.push(text);
+      joined = null;
+      continue;
+    }
+    if (kind[last] !== "p" || line.includes("#") || kind[last - 1] !== "p" || !/[ \t]/.test(line[last - 1])) {
+      refuse("a line ends in a backslash that is no fold after a plain blank, on a line with no #", line);
+    }
+    joined = text.slice(0, -1).replace(/[ \t]+$/, "");
+  }
+  if (joined !== null) refuse("the script ends in a fold, whose backslash bash keeps as a word", lines.at(-1));
+  return out;
+}
 
 /// The texts a job's scripts read: every run: script, every env value (the workflow's, the job's,
 /// each step's), and the package.json script behind every `npm run`, recursively.
