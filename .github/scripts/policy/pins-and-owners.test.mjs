@@ -9,7 +9,7 @@ import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { globToRegExp } from "../lib/watch.mjs";
 import { JS_MODULE } from "./js.mjs";
-import { GATE_EXEMPT, GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, exemptTakes, isPolicy, isScriptFile, jobDigest, owns, vendoredFiles, vendoredHeld } from "./pins.mjs";
+import { GATE_EXEMPT, GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, exemptTakes, isPolicy, isScriptFile, jobDigest, owns, vendoredFiles, vendoredHeld } from "./pins.mjs";
 import { FACTS, ROOT, digest, filesUnder, gitHead, read, readFacts, tracked, workspace } from "./repo.mjs";
 import { admittedFiles } from "../lib/policy-runtime.mjs";
 import { BROKER_STEP, SECRET_JOBS, isStep, secretStepsEnd } from "./secrets.mjs";
@@ -268,6 +268,16 @@ check("every module the workflow policy's tests load, directly or through anothe
   const files = [...tracked()];
   assert.deepEqual(policyDirProblems(POLICY_LIST, files, read), []);
   assert.deepEqual(entries.filter((f) => f.startsWith(POLICY_DIR)), [...POLICY_LIST.modules].sort(), `npm run test:ci runs ${entries.join(", ")}`);
+  // The list holds this directory alone, as modules.json's about says: its files are exactly the
+  // modules there, while the libraries under lib/ and the vendored acorn, which those modules load,
+  // are gate files the runtime admits, held by their pins and VENDORED, and in no list of the
+  // policy's (the design of step 3, its S3-3).
+  assert.deepEqual([...POLICY_FILES].sort(), files.filter((f) => f.startsWith(POLICY_DIR) && JS_MODULE.test(f)).sort(), "the policy's list holds other than the modules of its directory");
+  const loaded = new Set(POLICY_LIST.modules.flatMap((m) => [...repoPaths([`node ${m}`])]));
+  const acorn = ".github/scripts/vendor/acorn.mjs";
+  assert.ok(loaded.has(acorn) && loaded.has(".github/scripts/lib/yaml.mjs"), "the policy's modules load no vendored acorn, or no library");
+  assert.ok(!isPolicy(acorn) && admitted.includes(acorn), "the vendored acorn is a file of the policy's list, or one the runtime does not admit");
+  assert.ok(/listed here; the libraries under \.\.\/lib\/ and the vendored acorn/.test(POLICY_LIST.about), "modules.json's about does not say what the list leaves out");
   // Planted, as the review of f217d1e found them: each must be refused.
   const moduleA = POLICY_LIST.modules[0];
   const renamed = (to) => files.map((f) => (f === moduleA ? to : f));

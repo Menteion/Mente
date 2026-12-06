@@ -1,11 +1,12 @@
 # Records, or checks, what the later steps of a testing job run and read: every file and link of
-# cargo's bin directory and of every rustup toolchain's bin and lib directories, the cargo
-# configuration in CARGO_HOME, and the repository's .github, .config and rust-toolchain.toml, each
-# by its SHA-256. A testing job records them once the tools are installed, before any code of the
-# change runs, and checks them at the end of every step that ran such code, where the step's own
-# $GITHUB_PATH and $GITHUB_ENV, through which it would reach the next step, must also be empty.
-# Every command it runs it names by its absolute path: directories before /usr/bin on the path
-# (~/.local/bin, ~/.cargo/bin) are where a stub would go.
+# cargo's bin directory, every entry of every rustup toolchain, rustup's settings, the cargo
+# configuration in CARGO_HOME, the repository's .github and .config, and every file that would choose
+# a toolchain, each by its SHA-256, a link by its target and a directory by its path. A testing job
+# records them once the tools are installed, before any code of the change runs, and checks them at
+# the end of every step that ran such code, where the step's own $GITHUB_PATH and $GITHUB_ENV,
+# through which it would reach the next step, must also be empty. Every command it runs it names by
+# its absolute path: directories before /usr/bin on the path (~/.local/bin, ~/.cargo/bin) are where a
+# stub would go.
 #
 #   /usr/bin/bash .github/scripts/tools.sh record
 #   /usr/bin/bash .github/scripts/tools.sh verify
@@ -23,21 +24,55 @@
 set -euo pipefail
 posix() { if [ -x /usr/bin/cygpath ]; then /usr/bin/cygpath -u "$1"; else printf '%s\n' "$1"; fi; }
 cargo_home=$(posix "${CARGO_HOME:-$HOME/.cargo}")
-toolchains=$(posix "${RUSTUP_HOME:-$HOME/.rustup}")/toolchains
+rustup_home=$(posix "${RUSTUP_HOME:-$HOME/.rustup}")
+toolchains=$rustup_home/toolchains
 record=$(posix "$RUNNER_TEMP")/tools.sha256
-# The paths it reads, of the type the arguments name.
+# The paths it reads, of the type the arguments name. Every entry of every toolchain but those under
+# a share/ directory, which holds documentation and manual pages, read by neither rustup nor cargo to
+# choose or run a toolchain; so a toolchain added, or one a link names, is a change. Every
+# rust-toolchain file under the workspace, target/ included, which rustup reads from a step that
+# starts in its directory.
 paths() {
   /usr/bin/find "$cargo_home/bin" "$@"
   /usr/bin/find "$cargo_home" -maxdepth 1 -name 'config*' "$@"
-  if [ -d "$toolchains" ]; then /usr/bin/find "$toolchains" \( -path '*/bin/*' -o -path '*/lib/*' \) "$@"; fi
-  /usr/bin/find .github .config rust-toolchain.toml "$@"
+  if [ -d "$toolchains" ]; then /usr/bin/find "$toolchains" -mindepth 1 -not -path '*/share/*' "$@"; fi
+  /usr/bin/find .github .config "$@"
+  /usr/bin/find . -path ./.git -prune -o \( -name rust-toolchain -o -name rust-toolchain.toml \) "$@"
 }
-# Every link by its target and every file by its digest, in one order on every runner.
+# The files that would choose a toolchain at fixed paths, each there or not: rustup's settings, which
+# hold its default and its directory overrides, and a rust-toolchain file in each directory above the
+# workspace, which rustup reads from any step that starts inside it.
+fixed() {
+  printf '%s\n' "$rustup_home/settings.toml"
+  dir=$(/usr/bin/dirname "$(posix "$PWD")")
+  while :; do
+    # The root's own, as /rust-toolchain: // starts a network path on Windows.
+    printf '%s\n' "${dir%/}/rust-toolchain" "${dir%/}/rust-toolchain.toml"
+    if [ "$dir" = / ] || [ "$dir" = . ]; then break; fi
+    dir=$(/usr/bin/dirname "$dir")
+  done
+}
+# Every directory by its path, every link by its target, every file by its digest, and each fixed
+# path as one of those or as absent, in one order on every runner.
 listing() {
+  paths -type d -print0 | LC_ALL=C /usr/bin/sort -z | while IFS= read -r -d '' d; do
+    printf 'directory %s\n' "$d"
+  done
   paths -type l -print0 | LC_ALL=C /usr/bin/sort -z | while IFS= read -r -d '' link; do
     printf 'link %s -> %s\n' "$link" "$(/usr/bin/readlink "$link")"
   done
   paths -type f -print0 | LC_ALL=C /usr/bin/sort -z | /usr/bin/xargs -0 -r /usr/bin/sha256sum
+  fixed | while IFS= read -r f; do
+    if [ -L "$f" ]; then
+      printf 'link %s -> %s\n' "$f" "$(/usr/bin/readlink "$f")"
+    elif [ -f "$f" ]; then
+      /usr/bin/sha256sum "$f"
+    elif [ -e "$f" ]; then
+      printf 'neither a file nor a link %s\n' "$f"
+    else
+      printf 'absent %s\n' "$f"
+    fi
+  done
 }
 case "${1:-}" in
   record)

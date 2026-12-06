@@ -31,7 +31,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 27;
+const FLOOR = 28;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -182,29 +182,48 @@ check("limits.sh refuses an alias, a runner or a compiler from outside the repos
   }
 });
 
-check("tools.sh finds a tool replaced or added, and a step that sets the next one's path", () => {
+check("tools.sh finds a tool replaced or added, a toolchain or a setting that would choose one, and a step that sets the next one's path", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tools-"));
   try {
     const at = (...p) => path.join(dir, ...p);
-    for (const d of [["home", "bin"], ["rustup", "toolchains", "t", "bin"], ["temp"]]) fs.mkdirSync(at(...d), { recursive: true });
+    for (const d of [["home", "bin"], ["rustup", "toolchains", "t", "bin"], ["rustup", "toolchains", "t", "share", "doc"], ["temp"], ["elsewhere", "bin"], ["ws", ".github"], ["ws", ".config"], ["ws", "target", "debug"]]) fs.mkdirSync(at(...d), { recursive: true });
     fs.writeFileSync(at("home", "bin", "cargo-nextest"), "nextest");
     fs.writeFileSync(at("rustup", "toolchains", "t", "bin", "cargo"), "cargo");
+    fs.writeFileSync(at("elsewhere", "bin", "cargo"), "#!/bin/sh\nexit 0\n");
+    fs.writeFileSync(at("ws", ".github", "a.yml"), "a\n");
+    fs.writeFileSync(at("ws", ".config", "b.toml"), "b\n");
+    fs.writeFileSync(at("ws", "rust-toolchain.toml"), "[toolchain]\nchannel = \"t\"\n");
     fs.writeFileSync(at("path"), "");
     const slash = (p) => p.replace(/\\/g, "/");
     const run = (mode) => {
       const env = { ...process.env, CARGO_HOME: slash(at("home")), RUSTUP_HOME: slash(at("rustup")), RUNNER_TEMP: slash(at("temp")), GITHUB_PATH: slash(at("path")), GITHUB_ENV: "" };
-      const r = spawnSync(bashPath(), [".github/scripts/tools.sh", mode], { cwd: ROOT, encoding: "utf8", env, timeout: 30000 });
+      const r = spawnSync(bashPath(), [path.join(ROOT, ".github/scripts/tools.sh"), mode], { cwd: at("ws"), encoding: "utf8", env, timeout: 30000 });
       return { status: r.status, out: `${r.stdout}${r.stderr}` };
     };
+    const changed = /a tool, a setting or a script changed since it was recorded/;
     assert.equal(run("verify").status, 1, "tools.sh verifies without a record");
     assert.equal(run("record").status, 0, "tools.sh does not record");
     assert.equal(run("verify").status, 0, `tools.sh refuses unchanged tools: ${run("verify").out}`);
-    fs.writeFileSync(at("home", "bin", "cargo-nextest"), "#!/bin/sh\nexit 1\n");
-    assert.match(run("verify").out, /a tool, a setting or a script changed since it was recorded/, "tools.sh lets a stub in place of nextest through");
-    fs.writeFileSync(at("home", "bin", "cargo-nextest"), "nextest");
-    fs.writeFileSync(at("rustup", "toolchains", "t", "bin", "rustc"), "rustc");
-    assert.match(run("verify").out, /a tool, a setting or a script changed since it was recorded/, "tools.sh lets a tool added to a toolchain through");
-    fs.rmSync(at("rustup", "toolchains", "t", "bin", "rustc"));
+    // Each change planted, then taken back, the check passing again after each: a stub in place of
+    // nextest, a tool added to a toolchain, a toolchain linked in, rustup's settings written, a
+    // rust-toolchain file in a directory of the workspace and one above it.
+    const plants = [
+      ["a stub in place of nextest", () => fs.writeFileSync(at("home", "bin", "cargo-nextest"), "#!/bin/sh\nexit 1\n"), () => fs.writeFileSync(at("home", "bin", "cargo-nextest"), "nextest")],
+      ["a tool added to a toolchain", () => fs.writeFileSync(at("rustup", "toolchains", "t", "bin", "rustc"), "rustc"), () => fs.rmSync(at("rustup", "toolchains", "t", "bin", "rustc"))],
+      ["a toolchain linked in", () => fs.symlinkSync(at("elsewhere"), at("rustup", "toolchains", "evil"), "junction"), () => fs.rmSync(at("rustup", "toolchains", "evil"))],
+      ["rustup's settings written, with an override", () => fs.writeFileSync(at("rustup", "settings.toml"), '[overrides]\n"/w" = "evil"\n'), () => fs.rmSync(at("rustup", "settings.toml"))],
+      ["a rust-toolchain.toml in a directory of the workspace", () => fs.writeFileSync(at("ws", "target", "debug", "rust-toolchain.toml"), '[toolchain]\nchannel = "evil"\n'), () => fs.rmSync(at("ws", "target", "debug", "rust-toolchain.toml"))],
+      ["a rust-toolchain file above the workspace", () => fs.writeFileSync(at("rust-toolchain"), "evil\n"), () => fs.rmSync(at("rust-toolchain"))],
+    ];
+    for (const [what, plant, unplant] of plants) {
+      plant();
+      assert.match(run("verify").out, changed, `tools.sh lets ${what} through`);
+      unplant();
+      assert.equal(run("verify").status, 0, `tools.sh does not pass again once ${what} is taken back`);
+    }
+    // What it leaves: a toolchain's documentation, which neither rustup nor cargo reads.
+    fs.writeFileSync(at("rustup", "toolchains", "t", "share", "doc", "index.html"), "x");
+    assert.equal(run("verify").status, 0, "tools.sh reads a toolchain's share directory");
     fs.writeFileSync(at("path"), "/tmp/stubs\n");
     assert.match(run("verify").out, /set the path or the environment of the steps after it/, "tools.sh lets a step set the path of the next one");
     fs.writeFileSync(at("path"), "");
@@ -954,6 +973,51 @@ check("the collector reads the repository it is in, and runs no program git's co
     assert.ok(!fs.existsSync(marker), "the collector's git runs the fsmonitor of the repository's configuration");
     const facts = JSON.parse(fs.readFileSync(path.join(repo, "target", "policy-facts.json"), "utf8"));
     assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/git-isolation.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n", stripped: {} });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("the collector in a partial clone fetches no missing object, through the program the clone's configuration names to fetch", () => {
+  // A blob a partial clone left out is fetched by git when a command needs it, through the program
+  // remote.origin.uploadpack names, which a pull request's checkout could set: the collector's git
+  // forbids every protocol and every lazy fetch (lib/git-isolation.mjs), so it fails rather than run
+  // that program; plain git, the control, runs it (route 18 of the gate classes' design, as its
+  // third review reproduced it).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mente-partial-"));
+  try {
+    const src = path.join(dir, "src");
+    fs.mkdirSync(path.join(src, ".github", "scripts", "lib"), { recursive: true });
+    fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(src, ".github", "scripts", "policy-collect.mjs"));
+    fs.copyFileSync(path.join(HERE, "lib", "git-isolation.mjs"), path.join(src, ".github", "scripts", "lib", "git-isolation.mjs"));
+    fs.writeFileSync(path.join(src, "ROADMAP.md"), "# Old\n");
+    const ssh = testGit(src);
+    ssh("init", "-q", "-b", "main");
+    ssh("add", "-A");
+    ssh("commit", "-q", "-m", "Base");
+    const base = ssh("rev-parse", "HEAD");
+    fs.writeFileSync(path.join(src, "ROADMAP.md"), "# Roadmap\n");
+    ssh("commit", "-q", "-am", "Head");
+    ssh("config", "uploadpack.allowFilter", "true");
+    const clone = path.join(dir, "clone");
+    execFileSync("git", ["clone", "-q", "--filter=blob:none", pathToFileURL(src).href, clone], { encoding: "utf8", env: GIT_TEST_ENV });
+    const csh = testGit(clone);
+    const marker = path.join(dir, "upload-pack-ran");
+    const script = path.join(dir, "upload-pack.sh");
+    fs.writeFileSync(script, `#!/bin/sh\necho ran >> '${posixPath(marker)}'\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+    csh("config", "remote.origin.uploadpack", posixPath(script));
+    // The base's ROADMAP.md is the blob the clone left out.
+    assert.match(execFileSync("git", ["rev-list", "--objects", "--missing=print", "--all"], { cwd: clone, encoding: "utf8", env: { ...GIT_TEST_ENV, GIT_NO_LAZY_FETCH: "1" } }), /^\?[0-9a-f]+$/m, "the clone holds every blob");
+    const event = path.join(dir, "event.json");
+    fs.writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base } } }));
+    const env = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !k.startsWith("GITHUB_")));
+    const r = spawnSync(process.execPath, [path.join(clone, ".github", "scripts", "policy-collect.mjs")], { cwd: clone, encoding: "utf8", env: { ...env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event } });
+    assert.notEqual(r.status, 0, "the collector read a blob the partial clone left out");
+    assert.match(r.stderr, /cat-file blob [0-9a-f]{40}:ROADMAP\.md/, "the collector failed elsewhere than at the blob left out");
+    assert.ok(!fs.existsSync(marker), "the collector's git ran the program remote.origin.uploadpack names");
+    // The control: plain git fetches the blob, through that program.
+    assert.equal(csh("cat-file", "blob", `${base}:ROADMAP.md`), "# Old");
+    assert.ok(fs.existsSync(marker), "plain git fetched the missing blob without the program remote.origin.uploadpack names");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
