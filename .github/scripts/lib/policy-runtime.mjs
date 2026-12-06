@@ -1,9 +1,13 @@
 // The workflow policy's runtime (policy-runtime-judge in docs/design-review.md, page A of the gate
 // classes): what the policy's tests may load and do, as data and pure functions, shared by the
-// launcher (policy-judge.mjs), the preload it starts them with (policy-preload.mjs) and the tests
-// that plant each route the runtime refuses (policy-run.test.mjs). No side effect runs on import.
+// launcher (policy-judge.mjs, through policy-launch.mjs), the preload it starts each test file with
+// (policy-preload.mjs), the hooks the preload registers on node's loader thread (policy-hooks.mjs)
+// and the tests that plant each route the runtime refuses (policy-run.test.mjs). No side effect runs
+// on import.
 
+import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /// The builtins a module of the policy may load, by name after `node:`: what the policy and its
 /// libraries import, and nothing that starts a process or a thread, loads code another way
@@ -11,12 +15,86 @@ import path from "node:path";
 /// builtin not listed is refused, whatever node adds later.
 export const BUILTINS = new Set(["assert", "assert/strict", "crypto", "fs", "os", "path", "test", "url", "util"]);
 
+/// Every builtin a configuration of the runtime may list, by name after `node:`, each with its
+/// reason: the policy's (BUILTINS) and those the node steps of the secret jobs import. A closed set
+/// of what is admitted, so `child_process` (loaded by a configuration's spawners alone), `module`,
+/// `vm`, `worker_threads`, `inspector`, `wasi` and whatever node adds later are never in it.
+export const RUNTIME_BUILTINS = new Map([
+  ["assert", "the policy's tests assert"],
+  ["assert/strict", "the policy's tests assert"],
+  ["crypto", "digests: the policy's pins and the corpus checker's lock"],
+  ["fs", "files read, and written where the permission model grants it"],
+  ["net", "the benchmark's scripts reach the broker over its Unix socket"],
+  ["os", "the policy's tests make their temporary directories"],
+  ["path", "paths"],
+  ["test", "the policy's tests are node:test's"],
+  ["url", "file URLs"],
+  ["util", "the policy's tests compare values"],
+]);
+
 /// The members of `process` the preload removes before any module runs: the ways to reach a
 /// builtin past the hooks, and to load an addon or replace the process.
 export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve"];
-/// The members it removes too where a run may not end early: the policy's, where every test file
-/// runs in one process and an early end would leave files unread with the run green.
+
+/// The members that end the process, which the preload replaces with wrappers that always end it
+/// with status 1: an early end is a failure, never a run that ended green with its checks unrun.
+/// node's `exit` calls `reallyExit` when it is called, so both are wrapped over their originals,
+/// never removed.
 export const EXITS = ["exit", "reallyExit"];
+
+/// The status a run ends with when the hooks refused a load, even where the script caught the
+/// refusal: a report of the failure's kind for a code-owned step, which a script can undo by
+/// removing the preload's listener, so never a boundary. The refusal itself throws.
+export const REFUSED_STATUS = 97;
+
+/// The options of node 24.22.1 that load code before the main module, in each spelling node takes
+/// (`--x v`, `--x=v`): the preload requires them to be exactly one `--import` of itself, so that no
+/// module runs before the hooks are registered. node is pinned; a node upgrade's pull request
+/// rereads this list.
+const CODE_LOADING = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader"]);
+
+/// Each code-loading option of `execArgv`, as [option, value].
+export function codeLoadingOptions(execArgv) {
+  const out = [];
+  for (let i = 0; i < execArgv.length; i++) {
+    const arg = execArgv[i];
+    const eq = arg.indexOf("=");
+    const name = eq < 0 ? arg : arg.slice(0, eq);
+    if (!CODE_LOADING.has(name)) continue;
+    if (eq >= 0) out.push([name, arg.slice(eq + 1)]);
+    else out.push([name, execArgv[++i] ?? ""]);
+  }
+  return out;
+}
+
+/// Why a runtime run may not start, checked by the preload before it registers anything, from the
+/// state node reports: `has`, `process.permission.has`; `execArgv`; `nodeOptions`, NODE_OPTIONS or
+/// undefined; `self`, the preload's own URL; `cwd`, against which a relative `--import` resolves;
+/// `child`, whether the configuration names a spawner. The run's flags grant workers, for node's
+/// loader thread, and a child process exactly where a spawner may start one; `has` answers false
+/// for a scope it does not know, so its true answer for `worker` is what shows the scopes are real.
+export function startProblems({ has, execArgv, nodeOptions, self, cwd, child = false }) {
+  const problems = [];
+  for (const scope of ["addon", "wasi", "inspector"]) if (has(scope) !== false) problems.push(`the run may use ${scope}, which the runtime never grants`);
+  if (has("child") !== child) problems.push(child ? "the run may not start a process, which its spawners do" : "the run may start a process, and its configuration names no spawner");
+  if (has("worker") !== true) problems.push("the run may not start node's loader thread, which the runtime's hooks run on");
+  if (nodeOptions !== undefined) problems.push("NODE_OPTIONS is set, which can grant what the run's flags withhold");
+  const loading = codeLoadingOptions(execArgv);
+  const own = (value) => (value.startsWith("file:") ? value : pathToFileURL(path.resolve(cwd, value)).href) === self;
+  if (!(loading.length === 1 && loading[0][0] === "--import" && own(loading[0][1]))) {
+    problems.push(`the run loads code before or beside the preload: ${loading.map(([o, v]) => `${o} ${v}`).join(", ") || "none"}`);
+  }
+  return problems;
+}
+
+/// Why the launcher may not start the run: `run()` copies the launcher's own options, NODE_OPTIONS
+/// included, into every test process, ahead of the runtime's, so the launcher has none.
+export function launcherProblems(execArgv, env) {
+  const problems = [];
+  if (execArgv.length > 0) problems.push(`the launcher was started with options, which node would pass to every test process: ${execArgv.join(" ")}`);
+  if (env.NODE_OPTIONS !== undefined) problems.push("the launcher was started with NODE_OPTIONS, which node would pass to every test process");
+  return problems;
+}
 
 /// The tracked files the policy may load: those a pattern of GATE_FILES gives the code owner, as
 /// paths relative to the repository root.
@@ -24,51 +102,86 @@ export function admittedFiles(tracked, gateFiles, owns) {
   return [...tracked].filter((f) => gateFiles.some((p) => owns(p, f))).sort();
 }
 
+/// The real path of a `file:` URL, links and junctions resolved, or null where it names no file.
+export function realPath(url) {
+  try {
+    return fs.realpathSync.native(fileURLToPath(url));
+  } catch {
+    return null;
+  }
+}
+
+/// The keys a configuration of the runtime may hold: what the preload reads, and, in an entry of
+/// benchmark/harness/permission.json's `steps`, the step's script and reads, which its line holds.
+const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "script", "reads"]);
+
 /// What a run of the runtime may load, as the preload reads it from MENTE_RUNTIME (a JSON file) and
-/// MENTE_RUNTIME_ENTRY (a key of its `steps`, if given): `files`, relative to the repository root,
-/// the only files it loads; `builtins`, the only builtins, by name after `node:`; `spawners`, the
-/// only files that may load `node:child_process`; and `exit`, whether the run may end early. The
-/// policy's run is written by its launcher; each secret step's is its entry of
+/// MENTE_RUNTIME_ENTRY (a key of its `steps`, if given): `files`, paths relative to the repository
+/// root with no `..`, the only files it loads; `builtins`, the only builtins, each of
+/// RUNTIME_BUILTINS; `spawners`, the files among `files` that alone may load `node:child_process`.
+/// The policy's run is written by its launcher; each secret step's is its entry of
 /// benchmark/harness/permission.json, which the policy derives from the step's imports. Any other
-/// shape is refused, so that a missing field never reads as a grant.
+/// shape is refused, so that a missing or misspelt field never reads as a grant.
 export function runtimeConfig(json, entry) {
   const config = entry === undefined ? json : Object.hasOwn(json?.steps ?? {}, entry) ? json.steps[entry] : undefined;
+  const name = entry === undefined ? "" : ` ${entry}`;
   const strings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
-  if (config === null || typeof config !== "object" || !strings(config.files) || !strings(config.builtins) || !strings(config.spawners) || typeof config.exit !== "boolean") {
-    throw new Error(`the runtime's configuration${entry === undefined ? "" : ` ${entry}`} is not { files, builtins, spawners, exit }`);
+  if (config === null || typeof config !== "object" || Array.isArray(config) || !strings(config.files) || !strings(config.builtins) || !strings(config.spawners)) {
+    throw new Error(`the runtime's configuration${name} is not { files, builtins, spawners }`);
   }
-  if (config.builtins.includes("child_process")) throw new Error("the runtime's configuration lists child_process among its builtins: only its spawners load it");
+  const extra = Object.keys(config).filter((k) => !CONFIG_KEYS.has(k));
+  if (extra.length > 0) throw new Error(`the runtime's configuration${name} holds ${extra.join(", ")}, which it does not read`);
+  const unlisted = config.builtins.filter((b) => !RUNTIME_BUILTINS.has(b));
+  if (unlisted.length > 0) throw new Error(`the runtime's configuration${name} lists builtins RUNTIME_BUILTINS does not: ${unlisted.join(", ")}`);
+  const stray = config.files.filter((f) => f === "" || path.isAbsolute(f) || /^[A-Za-z]:/.test(f) || f.split(/[\\/]/).includes(".."));
+  if (stray.length > 0) throw new Error(`the runtime's configuration${name} names files outside the repository: ${stray.join(", ")}`);
   const outside = config.spawners.filter((f) => !config.files.includes(f));
-  if (outside.length > 0) throw new Error(`the runtime's configuration names spawners it does not load: ${outside.join(", ")}`);
+  if (outside.length > 0) throw new Error(`the runtime's configuration${name} names spawners it does not load: ${outside.join(", ")}`);
   return config;
 }
 
-/// Why a URL may not be loaded by the module at `parent` (a real path, or null for the entry), or
-/// null when it may: a builtin of `rules.builtins`; `node:child_process` from a real path of
-/// `rules.spawners` alone; or a `file:` URL whose real path is of `rules.admitted`. Every other
-/// scheme (`data:`, `http:`, `blob:`) is refused.
-export function refusal(url, realPath, rules, parent = null) {
+/// The rules the hooks judge by, from a configuration and the real path of the repository root:
+/// each file by its path under that real path, its own links unresolved, so that a link a
+/// configuration names admits nothing, the hooks judging a URL by its real path. Arrays, so that
+/// they cross to node's loader thread.
+export function runtimeRules(config, realRoot) {
+  const paths = (files) => files.map((f) => path.join(realRoot, f));
+  return { admitted: paths(config.files), builtins: [...config.builtins], spawners: paths(config.spawners) };
+}
+
+/// Why a URL may not be loaded by the module at `parent` (a real path, or null where node gives
+/// none), or null when it may, under `rules` (runtimeRules, as Sets): a builtin of `rules.builtins`;
+/// `node:child_process` from a real path of `rules.spawners` alone; or a `file:` URL whose real path
+/// is of `rules.admitted`. Every other scheme (`data:`, `http:`, `blob:`) is refused.
+export function refusal(url, realPathOf, rules, parent = null) {
   if (url.startsWith("node:")) {
     const name = url.slice("node:".length);
     if (name === "child_process") return parent !== null && rules.spawners.has(parent) ? null : `node:child_process, loaded by ${parent ?? "no module"}, which is none of the run's spawners`;
     return rules.builtins.has(name) ? null : `the builtin node:${name}, which the run may not load`;
   }
   if (!url.startsWith("file:")) return `${url.split(":")[0]}: URLs, which the run may not load`;
-  const real = realPath(url);
+  const real = realPathOf(url);
   if (real === null) return `${url}, which is no file`;
   return rules.admitted.has(real) ? null : `${real}, which is no file the run may load`;
 }
 
-/// The arguments node runs the policy's tests with: the permission model with no grant to start a
-/// process, a worker, an addon, WASI or an inspector; reads of the repository and of `reads`;
-/// writes of `temp` alone; no code generated from strings; the preload first; every test file in
-/// this one process, since the runner would otherwise start one per file; the readable report on
-/// standard error and a TAP report on standard output, which the launcher reads (a file reporter
-/// needs fsync, which the permission model refuses).
-export function runtimeArgs({ root, temp, reads, preload, files }) {
+/// Whether `file` lies in `dir` or is it.
+export function inside(dir, file) {
+  const rel = path.relative(dir, file);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/// The node options each test process runs with: the permission model with no grant to start a
+/// process, an addon, WASI or an inspector, and workers for node's loader thread alone, which the
+/// hooks run on (no module of the policy may load node:worker_threads); its warning for that grant
+/// silenced by its code alone; reads of the repository and of `reads`; writes of `temp` alone; no
+/// code generated from strings; and the preload first.
+export function runtimeExecArgv({ root, temp, reads, preload }) {
   const all = (dir) => `${dir}${path.sep}*`;
   return [
     "--permission",
+    "--allow-worker",
+    "--disable-warning=PERM0006",
     `--allow-fs-read=${all(root)}`,
     ...reads.map((d) => `--allow-fs-read=${all(d)}`),
     `--allow-fs-read=${all(temp)}`,
@@ -76,18 +189,11 @@ export function runtimeArgs({ root, temp, reads, preload, files }) {
     "--disallow-code-generation-from-strings",
     "--import",
     preload,
-    "--test",
-    "--test-isolation=none",
-    "--test-reporter=spec",
-    "--test-reporter-destination=stderr",
-    "--test-reporter=tap",
-    "--test-reporter-destination=stdout",
-    ...files,
   ];
 }
 
-/// The environment node runs the policy's tests in, from `env`: default-deny, the names node needs
-/// and the runtime's two, its configuration and the one directory it may write, and so no
+/// The environment each test process runs in, from `env`: default-deny, the names node needs and
+/// the runtime's two, the file of its configuration and the one directory it may write, and so no
 /// NODE_OPTIONS, which could grant what the flags withhold.
 export function runtimeEnv(env, config, temp, platform) {
   const out = { PATH: env.PATH ?? "", MENTE_RUNTIME: config, MENTE_POLICY_TEMP: temp };
@@ -95,22 +201,48 @@ export function runtimeEnv(env, config, temp, platform) {
   return out;
 }
 
-/// What a TAP report of the run lacks to show every test passed: its closing counts, with no
-/// failure, cancellation, skip or todo, and at least `least` tests, the checks the policy's list
-/// pins. A run ended by a kill or an exception leaves no counts, and fails here.
-export function reportProblems(tap, least) {
-  const count = (name) => {
-    const m = new RegExp(`^# ${name} (\\d+)$`, "m").exec(tap);
-    return m ? Number(m[1]) : null;
-  };
+/// What the runner's events (`events`, as node:test's run() gives them, in order) lack to show that
+/// every test of every file ran and passed, against `expected`, a Map from each file's absolute path
+/// to its exact number of tests: no failure and no output on standard output anywhere; one summary
+/// per expected file and none for another, its count equal to the expected one and to the passes
+/// counted for it, with nothing failed, cancelled, skipped or todo; and one root summary, the last
+/// event, whose counts are the sums.
+export function eventProblems(events, expected) {
   const problems = [];
-  const tests = count("tests");
-  const pass = count("pass");
-  if (tests === null || pass === null) return ["the report has no closing counts: the run did not end by itself"];
-  for (const name of ["fail", "cancelled", "skipped", "todo"]) {
-    if (count(name) !== 0) problems.push(`the report counts ${count(name) ?? "no"} ${name}`);
+  const passes = new Map();
+  const summaries = new Map();
+  const roots = [];
+  for (const e of events) {
+    const data = e.data ?? {};
+    if (e.type === "test:stdout") problems.push(`${data.file ?? "a test file"} wrote to standard output: ${JSON.stringify(String(data.message ?? "")).slice(0, 200)}`);
+    else if (e.type === "test:fail") problems.push(`${data.name} failed in ${data.file ?? "the run"}: ${data.details?.error?.message ?? "no message"}`);
+    else if (e.type === "test:pass") passes.set(data.file, (passes.get(data.file) ?? 0) + 1);
+    else if (e.type === "test:summary") {
+      if (data.file === undefined) roots.push(e);
+      else summaries.set(data.file, [...(summaries.get(data.file) ?? []), data]);
+    }
   }
-  if (pass !== tests) problems.push(`${pass} of ${tests} tests passed`);
-  if (tests < least) problems.push(`${tests} tests ran, fewer than the ${least} checks the policy's list pins`);
+  const clean = (counts) => ["failed", "cancelled", "skipped", "todo"].every((k) => counts?.[k] === 0);
+  let total = 0;
+  for (const [file, want] of expected) {
+    total += want;
+    const got = summaries.get(file) ?? [];
+    if (got.length !== 1) {
+      problems.push(`${file} has ${got.length} summaries, not one: it did not run to its end`);
+      continue;
+    }
+    const { counts, success } = got[0];
+    if (counts?.tests !== want) problems.push(`${file} ran ${counts?.tests} tests, not the ${want} the policy's list pins for it`);
+    if ((passes.get(file) ?? 0) !== want) problems.push(`${file} passed ${passes.get(file) ?? 0} tests, not the ${want} the policy's list pins for it`);
+    if (success !== true || !clean(counts)) problems.push(`${file}'s summary is not clean: ${JSON.stringify(counts)}`);
+  }
+  for (const file of summaries.keys()) if (!expected.has(file)) problems.push(`${file} ran, but the policy's list pins no count for it`);
+  for (const file of passes.keys()) if (!expected.has(file)) problems.push(`tests of ${file ?? "no file"} passed, but the policy's list pins no count for it`);
+  if (roots.length !== 1) problems.push(`the run has ${roots.length} root summaries, not one`);
+  else {
+    if (events.at(-1) !== roots[0]) problems.push("the root summary is not the run's last event");
+    const { counts, success } = roots[0].data;
+    if (counts?.tests !== total || counts?.passed !== total || success !== true || !clean(counts)) problems.push(`the run's root summary is ${JSON.stringify(counts)}, not ${total} tests all passed`);
+  }
   return problems;
 }

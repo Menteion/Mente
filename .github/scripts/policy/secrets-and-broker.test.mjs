@@ -9,7 +9,7 @@ import { JS_MODULE, holds, jsImports, jsTokens } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, read, tracked } from "./repo.mjs";
 import { runtimeConfig } from "../lib/policy-runtime.mjs";
-import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, PRELOAD, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, isStep, nodeLine, secretStepsEnd } from "./secrets.mjs";
+import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, isStep, jobEnvFile, nodeLine, parseJobEnv, parsePassed, planOf, secretStepsEnd, writesOf } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -544,51 +544,62 @@ check("a node line without the flag that refuses code from strings is read as on
   assert.doesNotMatch("node --disallow-code-generation-from-strings benchmark/harness/bench.ts --budget 1", NODE_WITHOUT_GUARD);
 });
 
-/// The keys of an entry of permission.json's `steps`: what the step declares (its script, the
-/// names of its environment, what it reads and writes) and what the policy derives from the
-/// script's imports (the files it loads, their builtins, the spawners among them, and whether one
-/// of them ends the run early).
-const STEP_KEYS = ["builtins", "env", "exit", "files", "reads", "script", "spawners", "writes"];
-/// The places a step may be granted, each as its line writes it: everything (reads by any step that
-/// looks for what an escape left anywhere; writes by WRITES_EVERYWHERE's alone), a directory of the
-/// workspace, of the runner's temp or of its home, and the sandbox's configuration. No quote, space or `$` but
-/// the variable's own, so that no grant reads as two flags in the shell.
+/// The keys of an entry of permission.json's `steps`: what the step declares (its script and what
+/// it reads) and what the policy derives from the script's imports (the files it loads, their
+/// builtins and the spawners among them). Its environment and its writes are no keys: the job's
+/// pinned file and the passed names its scripts read give the one, its `--out` the other.
+const STEP_KEYS = ["builtins", "files", "reads", "script", "spawners"];
+/// The places a step may read, each as its line writes it: everything (READS_EVERYWHERE's alone), a
+/// directory of the workspace, of the runner's temp or of its home, and the sandbox's configuration.
+/// No quote, space or `$` but the variable's own, so that no grant reads as two flags in the shell.
 const GRANT = /^(\*|\$(GITHUB_WORKSPACE|RUNNER_TEMP|HOME)(\/[A-Za-z0-9._-]+)*\/\*|\/etc\/mente-sandbox\.conf)$/;
-/// The one step that may write everywhere, with its reason: the sandbox check's control run,
-/// unconfined on purpose, leaves a marker in every directory up to two levels below each mount the
-/// runner's user can write, and the check removes each it finds; it runs before the held-out set
-/// or the key is in reach, which the secret jobs' check holds.
-const WRITES_EVERYWHERE = new Map([["sandbox-check", "its control run marks every directory the runner's user can write, and it removes each mark"]]);
-/// A name a step's environment may carry, as env -i is given it.
-const STEP_ENV = /^[A-Z][A-Z0-9_]*$/;
-/// The files every node step reads before its script: the preload, its library, its
-/// configuration, and the package's manifest, whose `"type": "module"` makes ES modules of `.ts`.
-const RUNTIME_READS = [PRELOAD, ".github/scripts/lib/policy-runtime.mjs", RUNTIME_CONFIG, "package.json"];
+/// The places a step may write, as writesOf derives them from its `--out`: everywhere
+/// (WRITES_EVERYWHERE's alone), or a directory below the runner's temp or below the workspace,
+/// never the workspace whole or HOME, which holds it.
+const WRITE_GRANT = /^(\*|\$(RUNNER_TEMP|GITHUB_WORKSPACE)(\/[A-Za-z0-9._-]+)+\/\*)$/;
+/// The files every node step reads before its script: the preload, its hooks and their library,
+/// its configuration, and the package's manifest, whose `"type": "module"` makes ES modules of `.ts`.
+const RUNTIME_READS = [PRELOAD, ".github/scripts/policy-hooks.mjs", ".github/scripts/lib/policy-runtime.mjs", RUNTIME_CONFIG, "package.json"];
+/// The names of its environment a module reads: each `process.env.NAME`, but those it assigns or
+/// deletes. A name read another way is never passed, so a step without it runs as without the name.
+export const envReads = (text) => [...text.matchAll(/(?<!delete\s+)\bprocess\.env\.([A-Z_][A-Z0-9_]*)\b(?!\s*=(?!=))/g)].map((m) => m[1]);
+/// The passed names, from PASSED_FILE, none of them a secret's.
+const PASSED = parsePassed(read(PASSED_FILE));
 
 /// A secret node step's closure, from its script: every tracked file it loads (its imports,
 /// followed, and COMPUTED_LOADS's), what those loads take from the held-out set, the builtins they
-/// import, the modules of SPAWNERS among them, and whether one of them ends the run early.
+/// import, the modules of SPAWNERS among them, and the names of the environment they read.
 export function closureOf(script) {
   const files = new Set();
   const builtins = new Set();
   const held = new Set();
-  const todo = [script];
-  while (todo.length > 0) {
-    const f = todo.pop();
+  const env = new Set();
+  const pending = [script];
+  while (pending.length > 0) {
+    const f = pending.pop();
     if (files.has(f) || !tracked().has(f)) continue;
     files.add(f);
-    const r = readSecretModule(f, read(f));
-    todo.push(...r.imports, ...(COMPUTED_LOADS.get(f)?.loads ?? []));
+    const text = read(f);
+    const r = readSecretModule(f, text);
+    pending.push(...r.imports, ...(COMPUTED_LOADS.get(f)?.loads ?? []));
     for (const b of r.builtins) builtins.add(b);
     for (const h of COMPUTED_LOADS.get(f)?.held ?? []) held.add(h);
+    for (const n of envReads(text)) env.add(n);
   }
   return {
     files: [...files, ...held].sort(),
     builtins: [...builtins].sort(),
     spawners: [...files].filter((f) => SPAWNERS.has(f)).sort(),
-    exit: [...files].some((f) => /\bprocess\.exit\b/.test(read(f))),
+    env: [...env].sort(),
   };
 }
+
+/// The environment of the step `entry` in the job `job`: the job's pinned pairs, and the names
+/// PASSED_FILE holds that its scripts read.
+export const stepEnv = (job, entry, passed = PASSED, pinnedText = read(jobEnvFile(job))) => ({
+  pinned: parseJobEnv(pinnedText),
+  passed: closureOf(PERMISSION.steps[entry].script).env.filter((n) => passed.has(n)),
+});
 
 /// Whether a grant of reads covers a file of the repository.
 const covers = (grant, file) => {
@@ -601,9 +612,8 @@ const covers = (grant, file) => {
 
 /// What is wrong with the entry `entry` of permission.json's `steps`: its keys; its configuration,
 /// as the preload reads it; its derived fields, each equal to what its script's imports give, so
-/// that no grant of a load is written by hand; and its declared grants and names, each of the
-/// places and forms a step may be given, reads that cover every file it loads, and no name of an
-/// environment that looks like a secret's, changes what node runs, or is the runtime's own.
+/// that no grant of a load is written by hand; and its reads, each of the places a step may be
+/// given, everywhere for READS_EVERYWHERE's alone, covering every file it loads.
 export function permissionStepProblems(permission, entry) {
   const s = permission.steps?.[entry];
   const keys = Object.keys(s ?? {}).sort();
@@ -616,20 +626,42 @@ export function permissionStepProblems(permission, entry) {
   }
   if (typeof s.script !== "string" || !tracked().has(s.script)) return [...found, `permission.json's step ${entry} runs ${s.script}, which is no file of the repository`];
   const derived = closureOf(s.script);
-  for (const k of ["files", "builtins", "spawners", "exit"]) {
+  for (const k of ["files", "builtins", "spawners"]) {
     if (JSON.stringify(s[k]) !== JSON.stringify(derived[k])) found.push(`permission.json's step ${entry}: its ${k} is not what ${s.script}'s imports derive, ${JSON.stringify(derived[k])}`);
   }
-  const list = (v) => Array.isArray(v) && v.every((x) => typeof x === "string") && new Set(v).size === v.length;
-  for (const k of ["reads", "writes", "env"]) if (!list(s[k])) found.push(`permission.json's step ${entry}: its ${k} is no list of distinct strings`);
+  if (!(Array.isArray(s.reads) && s.reads.every((x) => typeof x === "string") && new Set(s.reads).size === s.reads.length)) found.push(`permission.json's step ${entry}: its reads is no list of distinct strings`);
   if (found.length > 0) return found;
-  for (const g of [...s.reads, ...s.writes]) if (!GRANT.test(g)) found.push(`permission.json's step ${entry} grants ${g}, which is none of the places a step may be granted`);
-  if (s.writes.includes("*") && !WRITES_EVERYWHERE.has(entry)) found.push(`permission.json's step ${entry} may write everywhere`);
-  if (s.writes.includes("*") && s.writes.length > 1) found.push(`permission.json's step ${entry} names other writes beside everywhere`);
+  for (const g of s.reads) if (!GRANT.test(g)) found.push(`permission.json's step ${entry} grants ${g}, which is none of the places a step may be granted`);
+  if (s.reads.includes("*") && !READS_EVERYWHERE.has(entry)) found.push(`permission.json's step ${entry} may read everywhere, and READS_EVERYWHERE does not name it`);
+  if (s.reads.includes("*") && s.reads.length > 1) found.push(`permission.json's step ${entry} names other reads beside everywhere`);
   for (const f of [...RUNTIME_READS, ...derived.files.filter((x) => tracked().has(x))]) {
     if (!s.reads.some((g) => covers(g, f))) found.push(`permission.json's step ${entry} reads no ${f}, which it loads`);
   }
-  for (const n of s.env) {
-    if (!STEP_ENV.test(n) || SECRET_NAME.test(n) || n.startsWith("NODE_") || n.startsWith("MENTE_RUNTIME")) found.push(`permission.json's step ${entry} passes ${n}, a name that looks like a secret's, changes what node runs, or is the runtime's own`);
+  return found;
+}
+
+/// What is wrong with the environment and the writes of the line `line` in the job `job`: each name
+/// its scripts read is pinned by the job's file, passed by PASSED_FILE, or a secret's, which the
+/// scripts read only to refuse to run beside one; and each write is of WRITE_GRANT's places, with no
+/// file it loads beneath it, since the hooks read a file by the path they judged, and only
+/// WRITES_EVERYWHERE's step, which runs before any other node step of its job and loads only by
+/// static imports, writes everywhere.
+export function lineEnvProblems(permission, job, [entry, args], passed = PASSED, pinnedText = read(jobEnvFile(job))) {
+  const found = [];
+  let pinned;
+  try {
+    pinned = parseJobEnv(pinnedText);
+  } catch (e) {
+    return [`${jobEnvFile(job)}: ${e.message}`];
+  }
+  for (const n of closureOf(permission.steps[entry].script).env) {
+    if (!pinned.some(([p]) => p === n) && !passed.has(n) && !SECRET_NAME.test(n)) found.push(`${job}'s step ${entry} reads ${n}, which neither ${PASSED_FILE} nor ${jobEnvFile(job)} holds`);
+  }
+  for (const w of writesOf(entry, args)) {
+    if (!WRITE_GRANT.test(w)) found.push(`${job}'s step ${entry} writes ${w}, which is none of the places a step may write`);
+    if (w === "*" && !WRITES_EVERYWHERE.has(entry)) found.push(`${job}'s step ${entry} writes everywhere`);
+    const m = /^\$GITHUB_WORKSPACE\/(.+)\/\*$/.exec(w);
+    for (const f of m ? permission.steps[entry].files : []) if (f.startsWith(`${m[1]}/`)) found.push(`${job}'s step ${entry} writes ${w}, beneath which it loads ${f}`);
   }
   return found;
 }
@@ -637,42 +669,71 @@ export function permissionStepProblems(permission, entry) {
 /// A logical line that starts node: the word, bare or as the last part of a path, as a command.
 const STARTS_NODE = /(^|[\s;&|(/])node(["\s]|$)/;
 
+/// The one suffix a node line may carry, a gate command's, before an `exit "$status"` later in its step.
+const KEEP_STATUS = " || status=$?";
+
 /// What is wrong with the node lines of the job `key`: each of its lines that starts node (`all`, a
 /// job of SECRET_NODE_LINES) or names the script of an entry of permission.json's steps (one of
-/// HARNESS_NODE_LINES) is a line `want` derives, whole, and each of those stands once.
-export function nodeLineProblems(permission, key, job, want, all) {
-  const lines = steps(job)
+/// HARNESS_NODE_LINES) is a line `want` derives, whole, each in the environment of the job it names,
+/// or that line with KEEP_STATUS, and each of those stands once. In a secret job a line whose entry
+/// STATUS_REPORTS names keeps its status, and its step reports it by that line and ends with it.
+export function nodeLineProblems(permission, key, job, want, all, envOf = stepEnv) {
+  const held = steps(job)
     .filter((s) => typeof s.run === "string")
-    .flatMap((s) => logicalLines(s.run).map((l) => l.trim()));
+    .flatMap((s) => logicalLines(s.run).map((l) => [l.trim(), s.run]));
   const scripts = Object.values(permission.steps).map((s) => s.script);
-  const starting = lines.filter((l) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f))));
-  const expected = want.map((w) => nodeLine(permission, w));
+  const starting = held.filter(([l]) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f))));
+  const expected = want.map(([envJob, line]) => [nodeLine(permission, envOf(envJob, line[0]), line), line[0]]);
+  const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
   const found = [];
-  for (const l of starting) if (!expected.includes(l)) found.push(`${key} starts node by a line no entry of permission.json's steps derives: ${l}`);
-  for (const l of expected) {
-    const n = starting.filter((x) => x === l).length;
-    if (n !== 1) found.push(`${key} runs ${n} times, not once, the line ${l}`);
+  for (const [l] of starting) if (!expected.some(([e]) => e === base(l))) found.push(`${key} starts node by a line no entry of permission.json's steps derives: ${l}`);
+  for (const [e, entry] of expected) {
+    const at = starting.filter(([l]) => base(l) === e);
+    if (at.length !== 1) {
+      found.push(`${key} runs ${at.length} times, not once, the line ${e}`);
+      continue;
+    }
+    const [[l, run]] = at;
+    const report = STATUS_REPORTS.get(entry);
+    if (all && report !== undefined && !(l.endsWith(KEEP_STATUS) && logicalLines(run).some((x) => x.trim() === report) && logicalLines(run).some((x) => x.trim() === 'exit "$status"'))) {
+      found.push(`${key}'s line of ${entry} does not keep its status, report it by STATUS_REPORTS' line and end with it`);
+    }
   }
   return found;
 }
 
 check("each node step of a job that holds a secret runs, by its exact line, under the runtime its script's imports derive, and the harness runs each line on every change", () => {
-  const entries = new Set([...SECRET_NODE_LINES.values(), ...HARNESS_NODE_LINES.values()].flat().map(([e]) => e));
-  assert.deepEqual(Object.keys(PERMISSION.steps).sort(), [...entries].sort(), "permission.json's steps are not the entries the node lines name");
+  const secretWant = new Map([...SECRET_NODE_LINES].map(([key, lines]) => [key, lines.map((l) => [key, l])]));
+  const all = [...secretWant.values(), ...HARNESS_NODE_LINES.values()].flat();
+  assert.deepEqual(Object.keys(PERMISSION.steps).sort(), [...new Set(all.map(([, [e]]) => e))].sort(), "permission.json's steps are not the entries the node lines name");
   for (const entry of Object.keys(PERMISSION.steps)) assert.deepEqual(permissionStepProblems(PERMISSION, entry), []);
+  for (const [job, line] of all) assert.deepEqual(lineEnvProblems(PERMISSION, job, line), []);
+  for (const [n, reason] of PASSED) assert.ok(!SECRET_NAME.test(n) && !n.startsWith("NODE_") && !n.startsWith("MENTE_RUNTIME") && reason !== "", `${PASSED_FILE} passes ${n}`);
   assert.deepEqual([...SECRET_NODE_LINES.keys()].sort(), [...SECRET_JOBS.keys()].sort(), "SECRET_NODE_LINES does not name every job of SECRET_JOBS");
+  // Each pinned file stands for a secret job, and each secret job has one.
+  const envFiles = [...tracked()].filter((f) => f.startsWith(`${JOB_ENV_DIR}/`) && f !== PASSED_FILE).sort();
+  assert.deepEqual(envFiles, [...SECRET_JOBS.keys()].map(jobEnvFile).sort(), `the files of ${JOB_ENV_DIR} are not one per secret job`);
+  // The harness runs, beside the sandbox check and the corpus checker, exactly a plan of each line
+  // that calls the API, and the benchmark's and the preliminary run's own lines against the stub.
+  const harness = HARNESS_NODE_LINES.get("harness.yml#fixtures");
+  for (const [job, lines] of SECRET_NODE_LINES) {
+    for (const line of lines.filter(([e]) => e !== "sandbox-check" && e !== "check")) {
+      assert.ok(harness.some(([j, l]) => j === job && JSON.stringify(l) === JSON.stringify(planOf(line))), `the harness runs no plan of ${job}'s ${line[0]}`);
+    }
+  }
   const jobs = new Map(allJobs().map(({ file, id, job }) => [`${file}#${id}`, job]));
-  for (const [lines, all] of [
-    [SECRET_NODE_LINES, true],
+  for (const [lines, every] of [
+    [secretWant, true],
     [HARNESS_NODE_LINES, false],
   ]) {
     for (const [key, want] of lines) {
       assert.ok(jobs.has(key), `no job ${key}`);
-      assert.deepEqual(nodeLineProblems(PERMISSION, key, jobs.get(key), want, all), []);
+      assert.deepEqual(nodeLineProblems(PERMISSION, key, jobs.get(key), want, every), []);
     }
   }
-  // Planted: a node by PATH, no preload, NODE_OPTIONS through env -i, a grant widened, another
-  // node line, and the run twice.
+  // Planted: a node by PATH, no preload, NODE_OPTIONS or a name the lists do not hold through env
+  // -i, a grant widened, no workers for the hooks' thread, another node line, the run twice, and a
+  // plan recognised by its last word.
   const key = "benchmark.yml#bench";
   const bench = jobs.get(key);
   const swap = (from, to) => ({ ...bench, steps: steps(bench).map((s) => (typeof s.run === "string" ? { ...s, run: s.run.split(from).join(to) } : s)) });
@@ -680,16 +741,42 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   for (const [what, job] of [
     ["node found through PATH", swap(`"$RUNNER_TOOL_CACHE/node/${PERMISSION.node}/x64/bin/node"`, "node")],
     ["no preload", swap(` --import ./${PRELOAD}`, "")],
+    ["no workers for the hooks' thread", swap(" --allow-worker", "")],
     ["NODE_OPTIONS through env -i", swap("/usr/bin/env -i ", '/usr/bin/env -i NODE_OPTIONS="$NODE_OPTIONS" ')],
-    ["a grant widened", swap('--allow-fs-write="$RUNNER_TEMP/runs/*"', '--allow-fs-write="$RUNNER_TEMP/*"')],
+    ...["LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "OPENSSL_CONF", "RUSTC_WRAPPER"].map((n) => [`${n} through env -i`, swap("/usr/bin/env -i ", `/usr/bin/env -i ${n}="$${n}" `)]),
+    ["a grant widened", swap('--allow-fs-write="$RUNNER_TEMP/runs/bench/*"', '--allow-fs-write="$RUNNER_TEMP/runs/*"')],
     ["another node line", { ...bench, steps: [...steps(bench), { run: "node -e 1" }] }],
     ["the run twice", { ...bench, steps: [...steps(bench), run] }],
+    ["its status not kept", swap(" || status=$?", "")],
+    ["its status not reported", swap(STATUS_REPORTS.get("bench"), "true")],
   ]) {
-    assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, SECRET_NODE_LINES.get(key), true), [], what);
+    assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true), [], what);
   }
-  // And permission.json: each derived field changed, a grant outside its places or quoted into
-  // two flags, writes everywhere, reads that miss what the step loads, and names that look like a
-  // secret's, change what node runs, or are the runtime's own.
+  // A name the lists do not hold, pinned in a job's file or read by a script, is refused; so is a
+  // value a shell would split or expand.
+  const pinnedText = read(jobEnvFile(key));
+  for (const n of ["LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "OPENSSL_CONF", "RUSTC_WRAPPER", "NODE_OPTIONS"]) {
+    assert.notDeepEqual(lineEnvProblems(PERMISSION, key, SECRET_NODE_LINES.get(key)[2], PASSED, `${pinnedText}${n}=x\n`), [], `${n} pinned`);
+  }
+  assert.notDeepEqual(lineEnvProblems(PERMISSION, key, SECRET_NODE_LINES.get(key)[2], PASSED, pinnedText.replace("HOME=/home/runner", 'HOME="$HOME"')), [], "a value the shell expands");
+  assert.notDeepEqual(lineEnvProblems(PERMISSION, key, SECRET_NODE_LINES.get(key)[2], new Map([...PASSED].filter(([n]) => n !== "GITHUB_SHA"))), [], "a name read that neither list holds");
+  assert.deepEqual(envReads('process.env.A; process.env.B = 1; delete process.env.C; process.env.D == 1; process.env.E ?? ""'), ["A", "D", "E"]);
+  // And the writes, from `--out`: the probe's under HOME, the workspace whole, a directory that
+  // holds what the step loads, and the sandbox check's everywhere for no other step.
+  const probe = SECRET_NODE_LINES.get("probe.yml#write")[0];
+  assert.deepEqual(writesOf("probe", probe[1]), ["$GITHUB_WORKSPACE/probe-out/*"]);
+  assert.deepEqual(writesOf("check", "--held-out held-out-set"), []);
+  for (const [what, args] of [
+    ["the probe writing HOME", probe[1].replace("--out probe-out", '--out "$HOME"')],
+    ["the probe writing the workspace", probe[1].replace("--out probe-out", '--out "$GITHUB_WORKSPACE"')],
+    ["the probe writing where it loads", probe[1].replace("--out probe-out", "--out benchmark")],
+  ]) {
+    assert.notDeepEqual(lineEnvProblems(PERMISSION, "probe.yml#write", ["probe", args]), [], what);
+  }
+  assert.deepEqual(planOf(["bench", "--a"]), ["bench", "--a --plan"]);
+  // And permission.json: each derived field changed, a grant outside its places or quoted into two
+  // flags, reads everywhere, reads that miss what the step loads, and the keys the runtime no
+  // longer reads.
   const s = PERMISSION.steps.bench;
   const plant = (change) => ({ ...PERMISSION, steps: { ...PERMISSION.steps, bench: { ...s, ...change } } });
   for (const [what, p] of [
@@ -697,22 +784,20 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["a builtin added", plant({ builtins: [...s.builtins, "vm"].sort() })],
     ["child_process among the builtins", plant({ builtins: [...s.builtins, "child_process"].sort() })],
     ["a spawner dropped", plant({ spawners: [] })],
-    ["no early end for a script that ends early", plant({ exit: false })],
     ["reads of another place", plant({ reads: [...s.reads, "/home/runner/*"] })],
     ["a grant quoted into two flags", plant({ reads: ['$GITHUB_WORKSPACE/*" --allow-child-process "'] })],
-    ["writes everywhere", plant({ writes: ["*"] })],
+    ["reads everywhere", plant({ reads: ["*"] })],
     ["reads that miss the preload", plant({ reads: s.reads.map((g) => (g === "$GITHUB_WORKSPACE/*" ? "$GITHUB_WORKSPACE/benchmark/*" : g)) })],
-    ["NODE_OPTIONS in its environment", plant({ env: [...s.env, "NODE_OPTIONS"] })],
-    ["a secret's name in its environment", plant({ env: [...s.env, "ANTHROPIC_API_KEY"] })],
-    ["the runtime's own name in its environment", plant({ env: [...s.env, "MENTE_RUNTIME_ENTRY"] })],
-    ["a key more", plant({ args: [] })],
+    ["an environment's names", plant({ env: ["PATH"] })],
+    ["writes", plant({ writes: ["$RUNNER_TEMP/runs/*"] })],
+    ["an early end", plant({ exit: true })],
   ]) {
     assert.notDeepEqual(permissionStepProblems(p, "bench"), [], what);
   }
-  // The one step that writes everywhere names nothing beside it.
+  // The one step that reads everywhere names nothing beside it.
   const sc = PERMISSION.steps["sandbox-check"];
-  assert.deepEqual(sc.writes, ["*"]);
-  assert.notDeepEqual(permissionStepProblems({ ...PERMISSION, steps: { ...PERMISSION.steps, "sandbox-check": { ...sc, writes: ["*", "$RUNNER_TEMP/*"] } } }, "sandbox-check"), [], "other writes beside everywhere");
+  assert.deepEqual(sc.reads, ["*"]);
+  assert.notDeepEqual(permissionStepProblems({ ...PERMISSION, steps: { ...PERMISSION.steps, "sandbox-check": { ...sc, reads: ["*", "$RUNNER_TEMP/*"] } } }, "sandbox-check"), [], "other reads beside everywhere");
 });
 
 /// The other jobs that name an environment, each with its name: the Pages deployment, whose

@@ -1,0 +1,2 @@
+GITHUB_SHA: the commit a run's record names
+RUNNER_TEMP: the runner's temporary directory, where the sandbox check looks for and removes its marks

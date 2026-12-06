@@ -1,59 +1,61 @@
 // The runtime's preload (policy-runtime-judge in docs/design-review.md): node runs it with
-// `--import` before any other module, under the permission model, for the workflow policy's tests
-// (.github/scripts/policy-judge.mjs) and for each node step of a job that holds a secret
-// (benchmark/harness/permission.json). It removes the members of `process` that reach past the
-// hooks, and those that end the run early where it may not, and registers hooks that load only the
-// builtins its configuration lists, `node:child_process` only from its spawners, and only the files
-// it lists, by the real path of the URL node resolved, so that a link, `%2e%2e` or a `data:` URL
-// loads nothing else. node:module is never a builtin a configuration may list, so no module after
-// this one can register a hook before these.
+// `--import` before any other module, under the permission model, in each test process of the
+// workflow policy the launcher starts (policy-judge.mjs, lib/policy-launch.mjs) and in each node
+// step of a job that holds a secret (benchmark/harness/permission.json, whose line the policy
+// derives). It reads its configuration (MENTE_RUNTIME, and MENTE_RUNTIME_ENTRY for a step); then
+// it checks the state node reports: no grant but workers and, exactly where the configuration
+// names a spawner, a child process, no NODE_OPTIONS, and no code loaded before or beside it. Then
+// it removes the members of `process` that reach past the hooks, wraps those that end the process
+// so that an early end always fails, and registers the hooks (policy-hooks.mjs) on node's loader
+// thread, where nothing the run patches reaches them. node:module and node:worker_threads are never
+// builtins a configuration may list (RUNTIME_BUILTINS), so no module after this one can register a
+// hook or start a thread.
 
 import fs from "node:fs";
-import { registerHooks } from "node:module";
+import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXITS, REMOVED, refusal, runtimeConfig } from "./lib/policy-runtime.mjs";
+import { EXITS, REFUSED_STATUS, REMOVED, runtimeConfig, runtimeRules, startProblems } from "./lib/policy-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const file = process.env.MENTE_RUNTIME;
 if (!file) throw new Error("policy-preload.mjs: MENTE_RUNTIME names no configuration");
 const config = runtimeConfig(JSON.parse(fs.readFileSync(path.resolve(ROOT, file), "utf8")), process.env.MENTE_RUNTIME_ENTRY || undefined);
 
-const realPath = (url) => {
-  try {
-    return fs.realpathSync.native(url.startsWith("file:") ? fileURLToPath(url) : url);
-  } catch {
-    return null;
-  }
-};
-// Each file by its path under the root's real path, its own links unresolved: a URL is judged by its
-// real path, so a link the configuration names admits nothing, not the file it leads to.
-const REAL_ROOT = fs.realpathSync.native(ROOT);
-const paths = (files) => new Set(files.map((f) => path.join(REAL_ROOT, f)));
-const rules = { admitted: paths(config.files), builtins: new Set(config.builtins), spawners: paths(config.spawners) };
+const problems = startProblems({
+  has: (scope) => process.permission?.has(scope),
+  execArgv: process.execArgv,
+  nodeOptions: process.env.NODE_OPTIONS,
+  self: import.meta.url,
+  cwd: process.cwd(),
+  child: config.spawners.length > 0,
+});
+if (problems.length > 0) throw new Error(`the runtime may not start: ${problems.join("; ")}`);
 
-for (const name of config.exit ? REMOVED : [...REMOVED, ...EXITS]) {
+const rules = runtimeRules(config, fs.realpathSync.native(ROOT));
+
+for (const name of REMOVED) {
   Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });
 }
 
-const check = (url, parentURL) => {
-  const why = refusal(url, realPath, rules, parentURL?.startsWith("file:") ? realPath(parentURL) : null);
-  if (why !== null) throw new Error(`the runtime refuses ${why}`);
-};
+// The flag the hooks set when they refuse a load, read when the run ends, through a function taken
+// now. The status it gives is a report (REFUSED_STATUS), not a boundary.
+const flag = new Int32Array(new SharedArrayBuffer(4));
+const atomicsLoad = Atomics.load;
+const refused = () => atomicsLoad(flag, 0) === 1;
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const resolved = nextResolve(specifier, context);
-    check(resolved.url, context.parentURL);
-    return resolved;
-  },
-  load(url, context, nextLoad) {
-    // A builtin was judged with its importer when it resolved; a file is judged again here.
-    if (!url.startsWith("node:")) check(url, null);
-    const loaded = nextLoad(url, context);
-    // An ES module alone, in JavaScript or in TypeScript node strips: CommonJS reaches `require`
-    // and `module`, and WebAssembly is no module of a run's.
-    if (url.startsWith("file:") && loaded.format !== "module" && loaded.format !== "module-typescript") throw new Error(`the runtime refuses ${url}, a module of format ${loaded.format}`);
-    return loaded;
-  },
+// Each over its original, taken now: node's exit calls reallyExit when it is called. Whatever the
+// status asked for, the process ends with 1, or REFUSED_STATUS after a refusal.
+const originals = Object.fromEntries(EXITS.map((name) => [name, process[name]]));
+const call = Function.prototype.call.bind(Function.prototype.call);
+for (const name of EXITS) {
+  const value = () => call(originals[name], process, refused() ? REFUSED_STATUS : 1);
+  Object.defineProperty(process, name, { value, writable: false, configurable: false, enumerable: false });
+}
+
+// The first listener of the exit event: a run whose load was refused ends with REFUSED_STATUS.
+process.on("exit", () => {
+  if (refused()) process.exitCode = REFUSED_STATUS;
 });
+
+register("./policy-hooks.mjs", { parentURL: import.meta.url, data: { ...rules, flag: flag.buffer } });

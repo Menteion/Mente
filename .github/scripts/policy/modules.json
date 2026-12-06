@@ -1,5 +1,5 @@
 {
-  "about": "The workflow policy's own files, listed once: the test modules node runs, the libraries they share, and the checks they hold in all. The policy and the gates test hold the directory to exactly these, the pins exempt exactly these, and the policy pins this list (the review of f217d1e: a directory prefix exempted any script under it from its pin, and a module renamed out of the glob left every count passing).",
+  "about": "The workflow policy's own files, listed once: the test modules node runs, the libraries they share, and the exact number of tests each file the policy's launcher runs holds, the YAML reader's tests included. The policy and the gates test hold the directory to exactly these, the pins exempt exactly these, the policy pins this list, and the launcher (policy-judge.mjs) fails a run in which any file ran other than its count (the review of f217d1e: a directory prefix exempted any script under it from its pin, and a module renamed out of the glob left every count passing; the review of 251: a floor let a file that stopped early pass).",
   "modules": [
     ".github/scripts/policy/actions-and-permissions.test.mjs",
     ".github/scripts/policy/build-and-toolchain.test.mjs",
@@ -24,5 +24,20 @@
     ".github/scripts/policy/toolchain.mjs",
     ".github/scripts/policy/workflows.mjs"
   ],
-  "checks": 86
+  "checks": {
+    ".github/scripts/policy/actions-and-permissions.test.mjs": 14,
+    ".github/scripts/policy/build-and-toolchain.test.mjs": 10,
+    ".github/scripts/policy/commits.test.mjs": 5,
+    ".github/scripts/policy/instruments.test.mjs": 9,
+    ".github/scripts/policy/local-tools.test.mjs": 6,
+    ".github/scripts/policy/mutation.test.mjs": 7,
+    ".github/scripts/policy/nightly-alarm.test.mjs": 3,
+    ".github/scripts/policy/pins-and-owners.test.mjs": 4,
+    ".github/scripts/policy/required-checks.test.mjs": 10,
+    ".github/scripts/policy/sandbox.test.mjs": 5,
+    ".github/scripts/policy/secrets-and-broker.test.mjs": 7,
+    ".github/scripts/policy/site.test.mjs": 1,
+    ".github/scripts/policy/test-runs.test.mjs": 5,
+    ".github/scripts/yaml.test.mjs": 9
+  }
 }

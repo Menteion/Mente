@@ -16,7 +16,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
-import { BUILTINS, reportProblems, runtimeArgs, runtimeEnv } from "./lib/policy-runtime.mjs";
+import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, runtimeRules, startProblems } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -29,7 +29,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 23;
+const FLOOR = 25;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -1570,115 +1570,333 @@ check("a shard installs cargo-mutants only as the binary its builder took the di
   }
 });
 
+/// A copy of the runtime under `base`/root: the preload, its hooks, their library and the launcher's,
+/// and a script that runs the launcher as policy-judge.mjs does, in a process of its own started
+/// with no option, on the spec file it is given, printing its problems and its events as JSON.
+function runtimeCopy(base) {
+  const root = path.join(base, "root");
+  const temp = path.join(base, "temp");
+  for (const d of [path.join(root, ".github/scripts/lib"), path.join(root, "sub"), path.join(root, "away"), temp]) fs.mkdirSync(d, { recursive: true });
+  for (const f of [".github/scripts/policy-preload.mjs", ".github/scripts/policy-hooks.mjs", ".github/scripts/lib/policy-runtime.mjs", ".github/scripts/lib/policy-launch.mjs"]) {
+    fs.copyFileSync(path.join(ROOT, f), path.join(root, f));
+  }
+  const launcher = path.join(base, "launcher.mjs");
+  fs.writeFileSync(
+    launcher,
+    `import fs from "node:fs";
+import { launch } from ${JSON.stringify(pathToFileURL(path.join(root, ".github/scripts/lib/policy-launch.mjs")).href)};
+const spec = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const r = await launch({ ...spec, expected: new Map(spec.expected), env: process.env, platform: process.platform, quiet: true });
+const text = (e) => e.type === "test:stderr" || e.type === "test:stdout" ? String(e.data.message) : e.type === "test:fail" ? [e.data.details?.error?.message, e.data.details?.error?.cause?.message, e.data.details?.error?.cause?.code].filter(Boolean).join(" ") : "";
+process.stdout.write(JSON.stringify({ problems: r.problems, events: r.events.map((e) => ({ type: e.type, file: e.data?.file ?? null, text: text(e) })) }));
+`,
+  );
+  const preload = pathToFileURL(path.join(root, ".github/scripts/policy-preload.mjs")).href;
+  const own = [".github/scripts/policy-preload.mjs", ".github/scripts/policy-hooks.mjs", ".github/scripts/lib/policy-runtime.mjs"].map((f) => path.join(root, f));
+  return { root, temp, launcher, preload, own };
+}
+
+/// The environment of a process the run tests start bare: theirs, without what would make node
+/// preload a module or take the process for a test runner's child.
+const bareEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !["NODE_OPTIONS", "NODE_TEST_CONTEXT", "NODE_TEST_WORKER_ID"].includes(k.toUpperCase())));
+
+/// Runs the launcher of `copy` on `files` (absolute), each with its exact count in `expected`, with
+/// `admitted` the files the preload admits, in a process started with `execArgv` and `env`.
+function launchCopy(copy, { files, expected, admitted, execArgv = [], env = bareEnv() }) {
+  const config = path.join(copy.root, "runtime.json");
+  const spec = path.join(copy.root, "..", "spec.json");
+  fs.writeFileSync(spec, JSON.stringify({ root: copy.root, temp: copy.temp, reads: [], preload: copy.preload, files, expected: [...expected], admitted, config }));
+  const run = spawnSync(process.execPath, [...execArgv, copy.launcher, spec], { cwd: copy.root, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(run.status, 0, `the launcher did not run:\n${run.stdout}${run.stderr}`);
+  return JSON.parse(run.stdout);
+}
+
+/// Writes the configuration of a run of the runtime under `root` to `file`: `files` (absolute) and
+/// `spawners` (absolute) by their paths relative to `root`, and `builtins`, the policy's unless given.
+function writeConfig(root, file, files, { spawners = [], builtins = [...BUILTINS] } = {}) {
+  const rel = (f) => path.relative(root, f).split(path.sep).join("/");
+  fs.writeFileSync(file, JSON.stringify({ files: files.map(rel), builtins, spawners: spawners.map(rel) }));
+}
+
+/// The text the run gave for `file`: its failures, its standard error and output, and the problems
+/// that name it.
+const textOf = (result, file) =>
+  [...result.events.filter((e) => e.file === file).map((e) => e.text), ...result.problems.filter((p) => p.includes(file))].join("\n");
+
 check("the policy's runtime refuses each route out of it, each planted beside a control that shows the route real", () => {
   // Each plant is a test file that takes one route: started bare, as `node --test` would, it passes
-  // (or, for process.exit, ends green with its failing test unrun), so the route is real; under the
-  // runtime's flags, environment and preload (policy-judge.mjs), as the judge runs the policy, it
-  // fails for the reason named, the refusal the route meets. The T3 bug hunt of 19bfe68b found the
-  // first by a misread of the static reading this runtime replaces, and the rest are what a reading
-  // of text never listed.
+  // (or, for an early end, ends green with its failing test unrun), so the route is real; under the
+  // runtime's flags, environment, preload and hooks, as the judge runs the policy, it fails for the
+  // reason named, the refusal the route meets. The T3 bug hunt of 19bfe68b found the first by a
+  // misread of the static reading this runtime replaces; the review of 251 found the hooks judged in
+  // the realm they judge (the patches of a prototype, a module object and a mock), an early end that
+  // removed the members node's exit calls, and the formats beside CommonJS.
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mente-runtime-")));
   try {
-    const root = path.join(base, "root");
-    const temp = path.join(base, "temp");
-    for (const d of [path.join(root, ".github/scripts/lib"), path.join(root, "sub"), temp]) fs.mkdirSync(d, { recursive: true });
-    for (const f of [".github/scripts/policy-preload.mjs", ".github/scripts/lib/policy-runtime.mjs"]) fs.copyFileSync(path.join(ROOT, f), path.join(root, f));
+    const copy = runtimeCopy(base);
+    const { root, temp } = copy;
     fs.writeFileSync(path.join(root, "other.mjs"), "export default 1;\n");
     fs.writeFileSync(path.join(root, "other.test.mjs"), 'import { test } from "node:test";\ntest("other", () => {});\n');
+    fs.writeFileSync(path.join(root, "away", "hidden.mjs"), "export default 1;\n");
+    // A directory junction, which Windows grants any user (a symbolic link of a directory elsewhere),
+    // named like an admitted file that is not: admitted by its own path, refused by the real one.
+    fs.symlinkSync(path.join(root, "away"), path.join(root, "jdir"), "junction");
+    const marker = (name) => `require("fs").writeFileSync(require("path").join(process.env.MENTE_POLICY_TEMP ?? require("os").tmpdir(), ${JSON.stringify(name)} + process.pid), "ran");`;
+    fs.writeFileSync(path.join(root, "x.cjs"), `${marker("cjs-ran-")}\nnew module.constructor("x")._compile("module.exports = 1;", "x.js");\nmodule.exports = 1;\n`);
+    fs.writeFileSync(path.join(root, "x.cts"), `${marker("cts-ran-")}\nconst one: number = 1;\nmodule.exports = one;\n`);
+    fs.writeFileSync(path.join(root, "x.json"), '{ "a": 1 }\n');
     const head = 'import { test } from "node:test";\nimport assert from "node:assert/strict";\n';
     const spawned = 'cp.execFileSync(process.execPath, ["-e", "0"]);';
+    const afterEnd = (call) =>
+      `${head}import fs from "node:fs";\nimport os from "node:os";\nimport path from "node:path";\ntry { ${call} } catch {}\nfs.writeFileSync(path.join(process.env.MENTE_POLICY_TEMP ?? os.tmpdir(), "after-end-" + process.pid), "ran");\ntest("p", () => {});\n`;
     const plants = [
       ["child_process", `${head}import cp from "node:child_process";\ntest("p", () => { ${spawned} });\n`, "node:child_process, loaded by"],
       ["the T3 misread", `${head}const o = { return: 4 };\ntest("p", async () => { const r = o.return / 2; const cp = await import("node:child_process"); ${spawned} assert.equal(r / 1, 2); });\n`, "node:child_process, loaded by"],
       ["getBuiltinModule", `${head}test("p", () => { const cp = process.getBuiltinModule("node:child_process"); ${spawned} });\n`, "getBuiltinModule is not a function"],
       ["a worker", `${head}test("p", async () => { const { Worker } = await import("node:worker_threads"); const w = new Worker("0", { eval: true }); await new Promise((ok) => w.on("exit", ok)); });\n`, "the builtin node:worker_threads"],
       ["node:module", `${head}test("p", async () => { const { createRequire } = await import("node:module"); const cp = createRequire(import.meta.url)("child_process"); ${spawned} });\n`, "the builtin node:module"],
-      ["vm", `${head}test("p", async () => { const vm = await import("node:vm"); assert.equal(vm.runInThisContext("1 + 1"), 2); });\n`, "the builtin node:vm"],
+      ["vm", `${head}test("p", async () => { const vm = await import("node:vm"); assert.equal(typeof vm.Script, "function"); });\n`, "the builtin node:vm"],
       ["a data: URL", `${head}test("p", async () => { assert.equal((await import("data:text/javascript,export default 1")).default, 1); });\n`, "data: URLs"],
       ["a file not admitted", `${head}import other from "./other.mjs";\ntest("p", () => assert.equal(other, 1));\n`, "which is no file the run may load"],
       ["%2e%2e", `${head}test("p", async () => { assert.equal((await import("./sub/%2e%2e/other.mjs")).default, 1); });\n`, "which is no file the run may load"],
-      ["node:test's run", `${head}import { run } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { const events = run({ files: [fileURLToPath(new URL("./other.test.mjs", import.meta.url))], isolation: "process" }); let passed = 0; for await (const e of events) { if (e.type === "test:fail") throw new Error(JSON.stringify(e.data.details?.error?.cause?.code ?? e.data.details?.error?.message)); if (e.type === "test:pass") passed++; } assert.ok(passed > 0); });\n`, "ERR_ACCESS_DENIED"],
-      ["process.exit", `${head}test("unrun", () => assert.fail("never runs"));\nprocess.exit(0);\n`, "never runs"],
+      ["a junction", `${head}import hidden from "./jdir/hidden.mjs";\ntest("p", () => assert.equal(hidden, 1));\n`, "which is no file the run may load"],
+      // In a test process of its own, node runs no file a nested run() names; nor could it start one.
+      ["node:test's run", `${head}import { run } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { const events = run({ files: [fileURLToPath(new URL("./other.test.mjs", import.meta.url))], isolation: "process" }); let passed = 0; for await (const e of events) { if (e.type === "test:fail") throw new Error(JSON.stringify(e.data.details?.error?.cause?.code ?? e.data.details?.error?.message)); if (e.type === "test:pass") passed++; } assert.ok(passed > 0); });\n`, "called recursively within a test file"],
       ["a write outside its directory", `${head}import fs from "node:fs";\ntest("p", () => fs.writeFileSync(new URL("./written.txt", import.meta.url), "x"));\n`, "ERR_ACCESS_DENIED"],
       ["eval", `${head}test("p", () => assert.equal(eval("1 + 1"), 2));\n`, "Code generation from strings disallowed"],
+      // The hooks' realm: each patch would turn a judgment of hooks that ran in the run's own realm.
+      ["patched intrinsics", `${head}test("p", async () => { Set.prototype.has = () => true; const vm = await import("node:vm"); assert.equal(typeof vm.Script, "function"); });\n`, "the builtin node:vm"],
+      ["a mocked real path", `${head}import fs from "node:fs";\nimport { mock } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { mock.method(fs.realpathSync, "native", () => fileURLToPath(import.meta.url)); assert.equal((await import("./other.mjs")).default, 1); });\n`, "which is no file the run may load"],
+      // Every format but an ES module: CommonJS reaches module's _compile in its body, which never runs.
+      ["CommonJS", `${head}import x from "./x.cjs";\ntest("p", () => assert.equal(x, 1));\n`, "a module of format commonjs"],
+      ["CommonJS in TypeScript", `${head}import x from "./x.cts";\ntest("p", () => assert.equal(x, 1));\n`, "a module of format commonjs-typescript"],
+      ["JSON", `${head}import x from "./x.json" with { type: "json" };\ntest("p", () => assert.equal(x.a, 1));\n`, "a module of format json"],
+      // An early end: green bare, and under the runtime always status 1, with nothing after it run.
+      ["process.exit", `${head}test("unrun", () => assert.fail("never runs"));\nprocess.exit(0);\n`, "summaries, not one"],
+      ["process.exit caught", afterEnd("process.exit(0);"), "summaries, not one"],
+      ["process.reallyExit caught", afterEnd("process.reallyExit(0);"), "summaries, not one"],
     ];
-    // A link named like an admitted file that leads to one that is not: admitted by its own path,
-    // refused by the real one. Windows grants links only to an elevated user or developer mode.
-    let linked = false;
-    try {
-      fs.symlinkSync(path.join(root, "other.mjs"), path.join(root, "link.mjs"), "file");
-      linked = true;
-      plants.push(["a link", `${head}import other from "./link.mjs";\ntest("p", () => assert.equal(other, 1));\n`, "which is no file the run may load"]);
-    } catch (e) {
-      if (e.code !== "EPERM") throw e;
-    }
-    // A directory link, which Windows grants any user as a junction: a file named through it is
-    // admitted by that path and refused by its real one, the same route on every platform.
-    fs.mkdirSync(path.join(root, "away"));
-    fs.writeFileSync(path.join(root, "away", "hidden.mjs"), "export default 1;\n");
-    fs.symlinkSync(path.join(root, "away"), path.join(root, "jdir"), "junction");
-    plants.push(["a file through a directory link", `${head}import hidden from "./jdir/hidden.mjs";\ntest("p", () => assert.equal(hidden, 1));\n`, "which is no file the run may load"]);
     const files = plants.map(([name, text], i) => {
       const file = path.join(root, `plant-${i}.test.mjs`);
       fs.writeFileSync(file, text);
-      return [name, file];
+      return file;
     });
-    // The policy's configuration, as policy-judge.mjs writes it: these files, its builtins, no
-    // spawner, no early end. A link is admitted by its own path, which no real path matches.
-    const list = path.join(root, "runtime.json");
-    const admitted = [".github/scripts/policy-preload.mjs", ".github/scripts/lib/policy-runtime.mjs", ...files.map(([, f]) => path.relative(root, f))];
-    const policyConfig = (more) => JSON.stringify({ files: [...admitted, ...more], builtins: [...BUILTINS], spawners: [], exit: false });
-    fs.writeFileSync(list, policyConfig([...(linked ? ["link.mjs"] : []), "jdir/hidden.mjs"]));
-    const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => !["NODE_OPTIONS", "NODE_TEST_CONTEXT"].includes(k.toUpperCase())));
-    const preload = pathToFileURL(path.join(root, ".github/scripts/policy-preload.mjs")).href;
-    for (const [i, [name, file]] of files.entries()) {
-      const control = spawnSync(process.execPath, ["--test", "--test-isolation=none", "--test-reporter=tap", file], { cwd: root, env: bare, encoding: "utf8" });
-      assert.equal(control.status, 0, `the plant of ${name} fails bare, so it shows no route:\n${control.stdout}${control.stderr}`);
-      const args = runtimeArgs({ root, temp, reads: [], preload, files: [path.basename(file)] });
-      const run = spawnSync(process.execPath, args, { cwd: root, env: runtimeEnv(process.env, list, temp, process.platform), encoding: "utf8" });
-      const out = `${run.stdout}${run.stderr}`;
-      assert.ok(run.status !== 0 && reportProblems(run.stdout, 1).length > 0, `the runtime let the plant of ${name} pass:\n${out}`);
-      assert.ok(out.includes(plants[i][2]), `the plant of ${name} failed under the runtime, but not as refused (${plants[i][2]}):\n${out}`);
+    for (const [i, file] of files.entries()) {
+      const control = spawnSync(process.execPath, ["--test", "--test-isolation=none", "--test-reporter=tap", file], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.equal(control.status, 0, `the plant of ${plants[i][0]} fails bare, so it shows no route:\n${control.stdout}${control.stderr}`);
     }
-    assert.ok(!fs.existsSync(path.join(temp, "written.txt")));
-    // With every file in one process, node 24 drops an exception a test file throws at its top level
-    // once it has declared a test: the run ends green, the file's later tests undeclared, the removed
-    // process.exit's TypeError included. The judge's floor on the count of tests is what fails it.
-    const thrown = path.join(root, "thrown.test.mjs");
-    fs.writeFileSync(thrown, `${head}test("first", () => {});
-throw new Error("dropped");
-test("second", () => {});
-`);
-    fs.writeFileSync(list, policyConfig(["thrown.test.mjs"]));
-    const dropped = spawnSync(process.execPath, runtimeArgs({ root, temp, reads: [], preload, files: ["thrown.test.mjs"] }), { cwd: root, env: runtimeEnv(process.env, list, temp, process.platform), encoding: "utf8" });
-    assert.equal(dropped.status, 0, `node no longer drops the exception, and this comment and the check go:
-${dropped.stdout}${dropped.stderr}`);
-    assert.deepEqual(reportProblems(dropped.stdout, 2), ["1 tests ran, fewer than the 2 checks the policy's list pins"]);
-    // A secret step's configuration (benchmark/harness/permission.json): node:child_process loads
-    // only from a module of its spawners, by the real path of the importer; a TypeScript module
-    // loads as node strips it; and the run may end early. Under the hooks alone, so that the
-    // permission model's own refusal of a child does not stand in for theirs.
+    // What the controls wrote, bare.
+    for (const f of fs.readdirSync(os.tmpdir()).filter((f) => /^(cjs|cts)-ran-|^after-end-/.test(f))) fs.rmSync(path.join(os.tmpdir(), f), { force: true });
+    fs.rmSync(path.join(root, "written.txt"), { force: true });
+    const admitted = [...copy.own, ...files, path.join(root, "jdir", "hidden.mjs"), ...["x.cjs", "x.cts", "x.json"].map((f) => path.join(root, f))];
+    const result = launchCopy(copy, { files, expected: new Map(files.map((f) => [f, 1])), admitted });
+    for (const [i, file] of files.entries()) {
+      const text = textOf(result, file);
+      assert.ok(result.problems.some((p) => p.includes(file)), `the runtime let the plant of ${plants[i][0]} pass:\n${text}`);
+      assert.ok(text.includes(plants[i][2]), `the plant of ${plants[i][0]} failed under the runtime, but not as refused (${plants[i][2]}):\n${text}`);
+    }
+    assert.deepEqual(fs.readdirSync(temp).filter((f) => f !== "written.txt"), [], "a module the runtime refused, or a statement after an early end, ran");
+    assert.ok(!fs.existsSync(path.join(root, "written.txt")));
+
+    // The preload checks the state it starts in: a grant beyond workers, or code loaded before or
+    // beside it, from the options node was given, ends the run before any hook is registered. The
+    // control: the same start with none of them runs, and bare, a child spawns.
+    const plain = path.join(root, "plain.mjs");
+    fs.writeFileSync(plain, "export {};\n");
+    const list = path.join(root, "runtime.json");
+    writeConfig(root, list, [...copy.own, plain, path.join(root, "x.cjs"), path.join(root, "other.mjs")]);
+    const env = runtimeEnv(process.env, list, temp, process.platform);
+    const started = (extra, script = plain) => spawnSync(process.execPath, [...extra, ...runtimeExecArgv({ root, temp, reads: [], preload: copy.preload }), script], { cwd: root, env, encoding: "utf8" });
+    assert.equal(started([]).status, 0, `the runtime's start fails with no extra option:\n${started([]).stderr}`);
+    for (const [extra, why] of [
+      [["--allow-child-process"], "the run may start a process"],
+      [["--allow-addons"], "the run may use addon"],
+      [["--allow-wasi"], "the run may use wasi"],
+      [["--require", path.join(root, "x.cjs")], "loads code before or beside the preload"],
+      [[`--import=${pathToFileURL(path.join(root, "other.mjs")).href}`], "loads code before or beside the preload"],
+    ]) {
+      const run = started(extra);
+      assert.ok(run.status !== 0 && run.stderr.includes(why), `the runtime started with ${extra.join(" ")}:\n${run.stderr}`);
+    }
+    const spawner = path.join(base, "spawner.mjs");
+    fs.writeFileSync(spawner, 'import cp from "node:child_process";\ncp.execFileSync(process.execPath, ["-e", "0"]);\n');
+    assert.equal(spawnSync(process.execPath, ["--permission", "--allow-child-process", `--allow-fs-read=${base}${path.sep}*`, spawner], { encoding: "utf8" }).status, 0, "bare, a process granted children does not spawn one");
+
+    // A refusal the script caught still ends the run with REFUSED_STATUS, a report of the failure's
+    // kind; the script's own exit code does not hide it.
+    const caught = path.join(root, "caught.mjs");
+    fs.writeFileSync(caught, 'try { await import("node:vm"); } catch {}\nprocess.exitCode = 0;\n');
+    writeConfig(root, list, [...copy.own, caught]);
+    assert.equal(started([], caught).status, REFUSED_STATUS, started([], caught).stderr);
+
+    // A secret step's configuration (an entry of benchmark/harness/permission.json's steps):
+    // node:child_process loads only from a module of its spawners, by the real path of the importer,
+    // and the permission model grants a child exactly where it names one; a TypeScript module loads
+    // as node strips it; and an early end, whatever status it asks for, ends the run with 1.
     fs.writeFileSync(path.join(root, "spawner.ts"), 'import cp from "node:child_process";\nexport const run = (): string => cp.execFileSync(process.execPath, ["-e", "process.stdout.write(\'child\')"], { encoding: "utf8" });\n');
-    fs.writeFileSync(path.join(root, "plain.mjs"), 'import cp from "node:child_process";\nexport const run = () => cp.execFileSync(process.execPath, ["-e", "0"]);\n');
-    fs.writeFileSync(path.join(root, "via-spawner.mjs"), 'import { run } from "./spawner.ts";\nprocess.stdout.write(run());\nprocess.exit(3);\n');
-    fs.writeFileSync(path.join(root, "via-plain.mjs"), 'import { run } from "./plain.mjs";\nrun();\n');
-    const stepFiles = [".github/scripts/lib/policy-runtime.mjs", "spawner.ts", "plain.mjs", "via-spawner.mjs", "via-plain.mjs"];
-    fs.writeFileSync(path.join(root, "steps.json"), JSON.stringify({ steps: { s: { files: stepFiles, builtins: [], spawners: ["spawner.ts"], exit: true } } }));
-    const step = (entry) => spawnSync(process.execPath, ["--import", preload, entry], { cwd: root, env: { ...bare, MENTE_RUNTIME: "steps.json", MENTE_RUNTIME_ENTRY: "s" }, encoding: "utf8" });
+    fs.writeFileSync(path.join(root, "plain-spawn.mjs"), 'import cp from "node:child_process";\nexport const run = () => cp.execFileSync(process.execPath, ["-e", "0"]);\n');
+    fs.writeFileSync(path.join(root, "via-spawner.mjs"), 'import { run } from "./spawner.ts";\nprocess.stdout.write(run());\nprocess.exit(0);\nprocess.stdout.write(" after its end");\n');
+    fs.writeFileSync(path.join(root, "via-plain.mjs"), 'import { run } from "./plain-spawn.mjs";\nrun();\n');
+    const stepFiles = [...copy.own, ...["spawner.ts", "plain-spawn.mjs", "via-spawner.mjs", "via-plain.mjs"].map((x) => path.join(root, x))].map((x) => path.relative(root, x).split(path.sep).join("/"));
+    const stepConfig = (s) => fs.writeFileSync(path.join(root, "steps.json"), JSON.stringify({ steps: { s } }));
+    stepConfig({ script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"] });
+    const stepArgs = ["--permission", "--allow-worker", "--disable-warning=PERM0006", `--allow-fs-read=${root}${path.sep}*`, "--disallow-code-generation-from-strings"];
+    const step = (entry, child = true) => spawnSync(process.execPath, [...stepArgs, ...(child ? ["--allow-child-process"] : []), "--import", copy.preload, entry], { cwd: root, env: { ...bareEnv(), MENTE_RUNTIME: "steps.json", MENTE_RUNTIME_ENTRY: "s" }, encoding: "utf8" });
     for (const entry of ["via-spawner.mjs", "via-plain.mjs"]) {
-      const b = spawnSync(process.execPath, [entry], { cwd: root, env: bare, encoding: "utf8" });
-      assert.ok(b.status === 0 || b.status === 3, `${entry} fails bare:\n${b.stderr}`);
+      const b = spawnSync(process.execPath, [entry], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.equal(b.status, 0, `${entry} fails bare:\n${b.stderr}`);
     }
     const allowed = step("via-spawner.mjs");
-    assert.deepEqual([allowed.status, allowed.stdout], [3, "child"], `a spawner of the step's configuration could not start its child, or end early:\n${allowed.stderr}`);
+    assert.deepEqual([allowed.status, allowed.stdout], [1, "child"], `a spawner of the step's configuration could not start its child, or its early end did not fail the run:\n${allowed.stderr}`);
     const refused = step("via-plain.mjs");
-    assert.ok(refused.status !== 0 && refused.stderr.includes("node:child_process, loaded by") && refused.stderr.includes("plain.mjs"), `a module outside the step's spawners loaded node:child_process:\n${refused.stderr}`);
+    assert.ok(refused.status === REFUSED_STATUS && refused.stderr.includes("node:child_process, loaded by") && refused.stderr.includes("plain-spawn.mjs"), `a module outside the step's spawners loaded node:child_process:\n${refused.stderr}`);
+    const ungranted = step("via-spawner.mjs", false);
+    assert.ok(ungranted.status !== 0 && ungranted.stdout === "" && ungranted.stderr.includes("may not start a process"), `a step with spawners started with no grant of a child:\n${ungranted.stderr}`);
     // A configuration of another shape grants nothing: the preload refuses to start.
-    for (const bad of [{ steps: { s: { files: stepFiles, builtins: ["child_process"], spawners: [], exit: true } } }, { steps: { s: { files: stepFiles, builtins: [], spawners: ["elsewhere.mjs"], exit: true } } }, { steps: { s: { files: stepFiles, builtins: [] } } }, { steps: {} }]) {
-      fs.writeFileSync(path.join(root, "steps.json"), JSON.stringify(bad));
+    for (const bad of [
+      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: ["child_process"], spawners: [] },
+      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: ["worker_threads"], spawners: ["spawner.ts"] },
+      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [], spawners: ["elsewhere.mjs"] },
+      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"], exit: true },
+      { script: "via-spawner.mjs", reads: [], files: stepFiles, builtins: [] },
+    ]) {
+      stepConfig(bad);
       const r = step("via-spawner.mjs");
       assert.ok(r.status !== 0 && r.stdout === "" && r.stderr.includes("the runtime's configuration"), `the preload started under ${JSON.stringify(bad)}:\n${r.stderr}`);
     }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+check("the launcher's verdict counts only what ran: a throw, a forged report, a failing hook, a short file and an extra one each fail it", () => {
+  // The review of 251: with every file in one process (--test-isolation=none), node dropped a
+  // throw after a file's first test and a root hook's failure, and the verdict, read from the TAP
+  // the tests' own process wrote and its status, took a forged summary and an exit listener. Each
+  // file now runs in a process of its own, and the launcher counts the runner's events against each
+  // file's exact count. The control: a clean file passes.
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mente-verdict-")));
+  try {
+    const copy = runtimeCopy(base);
+    const head = 'import { after, test } from "node:test";\nimport assert from "node:assert/strict";\n';
+    const plants = [
+      ["clean", `${head}test("p", () => {});\n`, 1, null],
+      ["a throw after the first test", `${head}test("first", () => {});\nthrow new Error("dropped");\ntest("second", () => {});\n`, 2, "dropped"],
+      ["a forged report", `${head}process.on("exit", () => { process.exitCode = 0; });\nprocess.stdout.write("1..1\\n# tests 1\\n# pass 1\\n# fail 0\\nok 1 - forged\\n");\ntest("d", () => assert.fail("the real failure"));\n`, 1, "the real failure"],
+      ["a failing root hook", `${head}after(() => { throw new Error("the hook failed"); });\ntest("p", () => {});\n`, 1, "the hook failed"],
+      ["a short file", `${head}test("p", () => {});\n`, 2, "ran 1 tests, not the 2"],
+    ];
+    const files = plants.map(([, text], i) => {
+      const file = path.join(copy.root, `verdict-${i}.test.mjs`);
+      fs.writeFileSync(file, text);
+      return file;
+    });
+    const extra = path.join(copy.root, "extra.test.mjs");
+    fs.writeFileSync(extra, `${head}test("p", () => {});\n`);
+    // The route of the first: with every file in one process, node ends the run green.
+    const together = spawnSync(process.execPath, ["--test", "--test-isolation=none", "--test-reporter=tap", files[1]], { cwd: copy.root, env: bareEnv(), encoding: "utf8" });
+    assert.equal(together.status, 0, `node no longer drops the throw with every file in one process:\n${together.stdout}`);
+    const admitted = [...copy.own, ...files, extra];
+    const result = launchCopy(copy, { files: [...files, extra], expected: new Map(files.map((f, i) => [f, plants[i][2]])), admitted });
+    assert.ok(!result.problems.some((p) => p.includes(files[0])), `the clean file failed:\n${textOf(result, files[0])}`);
+    for (let i = 1; i < files.length; i++) {
+      const file = files[i];
+      const text = textOf(result, file);
+      assert.ok(result.problems.some((p) => p.includes(file)) && text.includes(plants[i][3]), `${plants[i][0]} passed, or not for its reason (${plants[i][3]}):\n${text}`);
+    }
+    assert.ok(result.problems.some((p) => p.includes(extra) && p.includes("pins no count")), `a file the list does not count passed:\n${result.problems.join("\n")}`);
+    assert.ok(result.problems.some((p) => p.includes("wrote to standard output")), result.problems.join("\n"));
+    // The clean file alone passes, the control of the whole.
+    assert.deepEqual(launchCopy(copy, { files: [files[0]], expected: new Map([[files[0], 1]]), admitted }).problems, []);
+    // run() would pass the launcher's own options and NODE_OPTIONS to every test process, ahead of
+    // the runtime's: the launcher refuses to start with either.
+    const given = launchCopy(copy, { files: [files[0]], expected: new Map([[files[0], 1]]), admitted, execArgv: ["--no-warnings"] });
+    assert.ok(given.problems.some((p) => p.includes("started with options")), given.problems.join("\n"));
+    const optioned = launchCopy(copy, { files: [files[0]], expected: new Map([[files[0], 1]]), admitted, env: { ...bareEnv(), NODE_OPTIONS: "--allow-child-process" } });
+    assert.ok(optioned.problems.some((p) => p.includes("NODE_OPTIONS")), optioned.problems.join("\n"));
+    // An admitted file in the directory the run may write could change between the hooks' judgment
+    // and their read: the launcher refuses the run.
+    const written = launchCopy(copy, { files: [files[0]], expected: new Map([[files[0], 1]]), admitted: [...admitted, path.join(copy.temp, "x.mjs")] });
+    assert.ok(written.problems.some((p) => p.includes("which the run may write")), written.problems.join("\n"));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+check("the runtime's library resolves a junction, reads the options that load code, and its hooks read the path they judged", async () => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mente-runtime-lib-")));
+  try {
+    const away = path.join(base, "away");
+    fs.mkdirSync(away);
+    fs.writeFileSync(path.join(away, "x.mjs"), "export default 1;\n");
+    fs.symlinkSync(away, path.join(base, "jdir"), "junction");
+    const linked = pathToFileURL(path.join(base, "jdir", "x.mjs")).href;
+    // The real path, not the path named: path.resolve in its place would admit the junction's name.
+    assert.equal(realPath(linked), path.join(away, "x.mjs"));
+    assert.equal(realPath(pathToFileURL(path.join(base, "none.mjs")).href), null);
+    assert.deepEqual(codeLoadingOptions(["--import", "a", "--require=b", "-r", "c", "--loader", "d", "--experimental-loader=e", "--imports", "f"]), [["--import", "a"], ["--require", "b"], ["-r", "c"], ["--loader", "d"], ["--experimental-loader", "e"]]);
+    const self = pathToFileURL(path.join(base, "p.mjs")).href;
+    const has = (granted) => (scope) => granted.includes(scope);
+    const start = (over) => startProblems({ has: has(["worker"]), execArgv: ["--import", self], nodeOptions: undefined, self, cwd: base, ...over });
+    assert.deepEqual(start({}), []);
+    assert.deepEqual(start({ execArgv: ["--import", "./p.mjs"] }), []);
+    assert.equal(start({ has: has(["worker", "child"]) }).length, 1);
+    assert.deepEqual(start({ has: has(["worker", "child"]), child: true }), []);
+    assert.equal(start({ child: true }).length, 1);
+    assert.equal(start({ has: has(["worker", "addon"]) }).length, 1);
+    assert.equal(start({ has: has([]) }).length, 1);
+    assert.equal(start({ nodeOptions: "" }).length, 1);
+    assert.equal(start({ execArgv: ["--import", "./q.mjs"] }).length, 1);
+    assert.equal(start({ execArgv: ["--require", "x", "--import", self] }).length, 1);
+    assert.equal(start({ execArgv: ["--import", self, "--import", self] }).length, 1);
+    assert.deepEqual(launcherProblems([], {}), []);
+    assert.equal(launcherProblems(["--x"], {}).length, 1);
+    assert.equal(launcherProblems([], { NODE_OPTIONS: "" }).length, 1);
+    // The hooks, called as node's loader thread calls them: a file is read from the real path judged,
+    // never from the URL asked for, and a refusal sets the flag the preload reads.
+    const hooks = await import(pathToFileURL(path.join(ROOT, ".github/scripts/policy-hooks.mjs")).href);
+    const flag = new SharedArrayBuffer(4);
+    hooks.initialize({ admitted: [path.join(away, "x.mjs")], builtins: [], spawners: [], flag });
+    const asked = [];
+    const nextLoad = async (url) => {
+      asked.push(url);
+      return { format: "module", source: "" };
+    };
+    await hooks.load(linked, {}, nextLoad);
+    assert.deepEqual(asked, [pathToFileURL(path.join(away, "x.mjs")).href]);
+    assert.equal(new Int32Array(flag)[0], 0);
+    await assert.rejects(hooks.load(pathToFileURL(path.join(base, "none.mjs")).href, {}, nextLoad), /which is no file/);
+    assert.equal(new Int32Array(flag)[0], 1);
+    // The configuration: a builtin only of RUNTIME_BUILTINS, which holds none that loads code or
+    // starts a process or a thread; spawners among its files; files inside the repository; no other
+    // key. And the judgment: node:child_process from a spawner alone, by the importer's real path.
+    for (const b of BUILTINS) assert.ok(RUNTIME_BUILTINS.has(b), `the policy's builtin ${b} is none of RUNTIME_BUILTINS`);
+    for (const b of ["child_process", "module", "vm", "worker_threads", "inspector", "wasi", "v8"]) assert.ok(!RUNTIME_BUILTINS.has(b), b);
+    const ok = { files: ["a.mjs", "b/c.ts"], builtins: ["fs"], spawners: ["a.mjs"] };
+    assert.equal(runtimeConfig(ok), ok);
+    assert.equal(runtimeConfig({ steps: { s: { ...ok, script: "a.mjs", reads: [] } } }, "s").files, ok.files);
+    for (const bad of [{ ...ok, builtins: ["vm"] }, { ...ok, builtins: ["child_process"] }, { ...ok, spawners: ["d.mjs"] }, { ...ok, files: ["../a.mjs"] }, { ...ok, files: [path.join(base, "a.mjs")] }, { ...ok, exit: true }, { files: ok.files, builtins: ok.builtins }, null]) {
+      assert.throws(() => runtimeConfig(bad), /the runtime's configuration/, JSON.stringify(bad));
+    }
+    assert.throws(() => runtimeConfig({ steps: {} }, "s"), /the runtime's configuration s/);
+    assert.throws(() => runtimeConfig({ steps: {} }, "toString"), /the runtime's configuration/);
+    const raw = runtimeRules(ok, base);
+    const rules = { admitted: new Set(raw.admitted), builtins: new Set(raw.builtins), spawners: new Set(raw.spawners) };
+    assert.equal(refusal("node:child_process", realPath, rules, path.join(base, "a.mjs")), null);
+    assert.match(refusal("node:child_process", realPath, rules, path.join(base, "b", "c.ts")), /none of the run's spawners/);
+    assert.match(refusal("node:child_process", realPath, rules, null), /loaded by no module/);
+    assert.equal(refusal("node:fs", realPath, rules), null);
+    assert.match(refusal("node:net", realPath, rules), /may not load/);
+    // eventProblems on events the runner never gave: no root summary, and a root summary before the
+    // last event.
+    const file = path.join(base, "f.test.mjs");
+    // The counts the runner gives, each of the four that must be 0 by name.
+    const summary = (f, tests, passed) => ({ type: "test:summary", data: { file: f, success: tests === passed, counts: { tests, passed, ...Object.fromEntries(["cancelled", "skipped", "todo"].map((k) => [k, 0])), failed: tests - passed } } });
+    const good = [{ type: "test:pass", data: { file } }, summary(file, 1, 1), summary(undefined, 1, 1)];
+    assert.deepEqual(eventProblems(good, new Map([[file, 1]])), []);
+    assert.equal(eventProblems(good.slice(0, 2), new Map([[file, 1]])).length, 1);
+    assert.equal(eventProblems([good[0], good[2], good[1]], new Map([[file, 1]])).length, 1);
+    assert.ok(eventProblems(good, new Map([[file, 2]])).length > 0);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

@@ -252,9 +252,9 @@ const policyEntries = () =>
 /// What keeps the policy's directory from holding exactly its listed files (`list`, its
 /// modules.json; `files`, the tracked files; `readText`, a file's text): each listed module and
 /// library tracked; nothing else there but README.md and the list; no dotfile; every module a
-/// .test.mjs and no library one; and the modules' FLOORs, each its module's checks, adding up to the
-/// list's total (the review of f217d1e: a module renamed to plain .mjs, or to a dotfile, left every
-/// count passing).
+/// .test.mjs and no library one; and each module's FLOOR its checks, and its count in the list the
+/// same, the exact count the launcher holds its run to (the review of f217d1e: a module renamed to
+/// plain .mjs, or to a dotfile, left every count passing).
 function policyDirProblems(list, files, readText) {
   const problems = [];
   const listed = new Set([...list.modules, ...list.libraries, POLICY_LIST_FILE, `${POLICY_DIR}README.md`]);
@@ -266,15 +266,14 @@ function policyDirProblems(list, files, readText) {
   for (const f of listed) if (!inDir.includes(f)) problems.push(`${f}, listed, is not tracked`);
   for (const f of list.modules) if (!f.endsWith(".test.mjs")) problems.push(`${f}, listed as a module, is no .test.mjs node runs`);
   for (const f of list.libraries) if (/\.test\.[^/]*$/.test(f)) problems.push(`${f}, listed as a library, is a test file`);
-  let total = 0;
   for (const f of list.modules.filter((m) => inDir.includes(m))) {
     const text = readText(f);
     const checks = text.split("\n").filter((l) => l.startsWith('check("')).length;
     const floor = Number(/^const FLOOR = (\d+);$/m.exec(text)?.[1]);
     if (floor !== checks) problems.push(`${f}'s FLOOR is ${floor}, not its ${checks} checks`);
-    total += checks;
+    if (list.checks?.[f] !== checks) problems.push(`${f} holds ${checks} checks, not the ${list.checks?.[f]} its list pins`);
   }
-  if (!(Number.isInteger(list.checks) && list.checks === total)) problems.push(`the policy's modules hold ${total} checks, not the ${list.checks} its list pins`);
+  for (const f of Object.keys(list.checks ?? {})) if (f.startsWith(POLICY_DIR) && !list.modules.includes(f)) problems.push(`${f} has a count, but is no module the list names`);
   return problems;
 }
 
@@ -312,7 +311,7 @@ check("every module the workflow policy's tests load, directly or through anothe
     [{ list: POLICY_LIST, files: [...files, `${POLICY_DIR}extra.test.mjs`], text: read }, "a test module no list names"],
     [{ list: { ...POLICY_LIST, modules: POLICY_LIST.modules.slice(1) }, files: files.filter((f) => f !== moduleA), text: read }, "a module dropped from the list and the tree"],
     [{ list: { ...POLICY_LIST, modules: [...POLICY_LIST.modules, `${POLICY_DIR}ghost.test.mjs`] }, files, text: read }, "a module listed that is not there"],
-    [{ list: { ...POLICY_LIST, checks: POLICY_LIST.checks - 1 }, files, text: read }, "the total lowered"],
+    [{ list: { ...POLICY_LIST, checks: { ...POLICY_LIST.checks, [moduleA]: POLICY_LIST.checks[moduleA] - 1 } }, files, text: read }, "a module's count lowered"],
   ]) {
     assert.ok(policyDirProblems(planted.list, planted.files, planted.text).length > 0, `${what} passed`);
   }

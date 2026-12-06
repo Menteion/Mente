@@ -329,10 +329,14 @@ check("every required job on Linux runs the change's code in the sandbox, or say
   assert.equal(runnersOf({ "runs-on": "${{ matrix.os }}", strategy: { matrix: "${{ fromJSON('[]') }}" } }), null);
 });
 
-/// A plan (`--plan`, last on its line) chooses the runs and stops before any call or build, so
-/// it measures nothing: the harness plans the benchmark under its secret step's line on every
-/// change.
-const measures = (s) => typeof s.run === "string" && logicalLines(s.run).some((l) => /benchmark\/harness\/bench\.ts/.test(l) && !/\s--plan$/.test(l.trim()));
+/// A plan (`--plan`, a word of its line: planOf in secrets.mjs) chooses the runs and stops before
+/// any call or build, so it measures nothing: the harness plans the benchmark under its secret
+/// step's line on every change. Every other line of bench.ts measures, the harness's run against
+/// the stub broker included.
+const measures = (s) => typeof s.run === "string" && logicalLines(s.run).some((l) => /benchmark\/harness\/bench\.ts/.test(l) && !l.trim().split(/\s+/).includes("--plan"));
+/// The one condition the sandbox check and a measured run may carry: the watch's, which skips both
+/// together, and never one that runs a step after an earlier one failed.
+const WATCHED = "steps.watch.outputs.run != 'false'";
 
 check("every measured benchmark run proves its sandbox first", () => {
   let measured = 0;
@@ -343,12 +347,16 @@ check("every measured benchmark run proves its sandbox first", () => {
     measured++;
     const check = all.findIndex((s) => /benchmark\/harness\/sandbox-check\.ts/.test(String(s.run ?? "")));
     assert.ok(check >= 0 && check < run, `${file}, job ${id}: the benchmark runs agent code before sandbox-check.ts proves the sandbox`);
-    for (const key of ["if", "continue-on-error"]) {
-      assert.ok(!(key in all[check]), `${file}, job ${id}: the sandbox check carries ${key}:, so a run could measure without it`);
+    assert.ok(!("continue-on-error" in all[check]), `${file}, job ${id}: the sandbox check carries continue-on-error:, so a run could measure without it`);
+    for (const [what, s] of [
+      ["the sandbox check", all[check]],
+      ["a measured run", all[run]],
+    ]) {
+      assert.ok(!("if" in s) || s.if === WATCHED, `${file}, job ${id}: ${what} carries if: ${s.if}, so a run could measure without the sandbox proven`);
     }
   }
   assert.ok(measured > 0, "no workflow runs benchmark/harness/bench.ts");
-  assert.ok(!measures({ run: "node benchmark/harness/bench.ts --runs 1 --plan" }) && measures({ run: "node benchmark/harness/bench.ts --plan --runs 1" }) && measures({ run: "node benchmark/harness/bench.ts --plan-x" }), "a plan read as a measured run, or a run as a plan");
+  assert.ok(!measures({ run: "node benchmark/harness/bench.ts --runs 1 --plan" }) && !measures({ run: "node benchmark/harness/bench.ts --runs 1 --plan || { exit 1; }" }) && measures({ run: "node benchmark/harness/bench.ts --plan-x" }) && measures({ run: "node benchmark/harness/bench.ts --runs 1" }), "a plan read as a measured run, or a run as a plan");
 });
 
 /// The sandbox every job that confines agent code names, and nothing else may change.
