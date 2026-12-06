@@ -3,19 +3,17 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { globToRegExp } from "../lib/watch.mjs";
 import { JS_MODULE } from "./js.mjs";
-import { GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, isPolicy, jobDigest, owns, vendoredFiles } from "./pins.mjs";
+import { GATE_EXEMPT, GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, exemptTakes, isPolicy, isScriptFile, jobDigest, owns, vendoredFiles, vendoredHeld } from "./pins.mjs";
 import { FACTS, ROOT, digest, filesUnder, gitHead, read, readFacts, tracked, workspace } from "./repo.mjs";
-import { LEFT_OUTSIDE } from "./sandbox.mjs";
 import { admittedFiles } from "../lib/policy-runtime.mjs";
 import { BROKER_STEP, SECRET_JOBS, isStep, secretStepsEnd } from "./secrets.mjs";
-import { PERMISSION, TOOLCHAIN_STEP } from "./toolchain.mjs";
+import { PERMISSION } from "./toolchain.mjs";
 import { repoPaths, scriptTexts, steps, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -35,36 +33,8 @@ after(() => {
 });
 /// A file that runs as a script: a module by its name, or a shell or PowerShell script.
 const isScript = (f) => JS_MODULE.test(f) || /\.(sh|ps1)$/.test(f);
-/// A script a pinned job runs that PINNED_FILES must hold: every one under .github/scripts, whatever
-/// its name, but the policy's own files, exactly those its list names (the review of f217d1e: a
-/// directory prefix exempted every script under it, and a name with a dot in it, such as a
-/// dotfile's, passed the pattern of names this read).
-const toPin = (f) => f.startsWith(".github/scripts/") && isScript(f) && !isPolicy(f);
 /// The directory of the policy's files.
 const POLICY_DIR = ".github/scripts/policy/";
-
-/// The shell and PowerShell scripts under .github/scripts a text names by path.
-const namedScripts = (text) => [...String(text).matchAll(/\.github\/scripts\/[\w./-]+\.(?:sh|ps1)\b/g)].map((m) => m[0]);
-/// The files a module `file` names as `path.join(NAME, "<literal>", ...)`, where it defines NAME as
-/// its own directory, `path.dirname(fileURLToPath(import.meta.url))`, or as a directory resolved from
-/// it, `path.resolve(<its directory>, "<literal>")`; a run test spawns a script so (the review of
-/// 5264a01: policy-run.test.mjs spawned commits-body.mjs, unpinned, by `path.join(HERE, ...)`).
-export function joinedFiles(file, text) {
-  const own = String.raw`path\.dirname\(fileURLToPath\(import\.meta\.url\)\)`;
-  const dirs = new Map();
-  for (const m of String(text).matchAll(new RegExp(String.raw`\bconst (\w+) = ${own};`, "g"))) dirs.set(m[1], path.posix.dirname(file));
-  for (const m of String(text).matchAll(new RegExp(String.raw`\bconst (\w+) = path\.resolve\((\w+|${own}), "([^"]+)"\);`, "g"))) {
-    const from = m[2].startsWith("path.") ? path.posix.dirname(file) : dirs.get(m[2]);
-    if (from !== undefined) dirs.set(m[1], path.posix.normalize(path.posix.join(from, m[3])));
-  }
-  const out = [];
-  for (const m of String(text).matchAll(/\bpath\.join\((\w+)((?:\s*,\s*"[^"]*")+)\s*\)/g)) {
-    if (!dirs.has(m[1])) continue;
-    const parts = [...m[2].matchAll(/"([^"]*)"/g)].map((p) => p[1]);
-    out.push(path.posix.normalize(path.posix.join(dirs.get(m[1]), ...parts)));
-  }
-  return out;
-}
 
 check("the scripts and jobs that run the tests are the ones the policy pins", () => {
   const changed = [];
@@ -80,26 +50,63 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
     if (now !== held) changed.push(`${key}: ${now}`);
   }
   assert.deepEqual(changed, [], "gates the policy pins changed; their digests now are the ones listed, which PINNED_FILES and PINNED_JOBS in .github/scripts/policy/pins.mjs take in the same pull request");
-  // Every script a pinned job runs is pinned, and so is every script a pinned script runs in turn,
-  // and every module a pinned module imports; the policy alone is held by its owner. A pinned job
-  // that runs the change's code outside the sandbox (LEFT_OUTSIDE) is read up to its check that
-  // nothing of the change can run where cargo builds: what it runs after that is the change's own.
-  const pending = [];
-  for (const key of PINNED_JOBS.keys()) {
-    const [file, id] = key.split("#");
-    const w = workflows().find((x) => x.file === file);
-    const job = w.doc.jobs[id];
-    const read = LEFT_OUTSIDE.has(key) ? { ...job, steps: steps(job).slice(0, steps(job).findIndex((s) => s.run === TOOLCHAIN_STEP) + 1) } : job;
-    assert.ok(steps(read).length > 0, `${key} is read nowhere`);
-    for (const f of repoPaths(scriptTexts(w.doc, read))) if (toPin(f)) pending.push([key, f]);
+  // Every tracked file GATE_FILES owns is exactly one of: pinned, a file of the policy (held by its
+  // list and its owner), a vendored file (held by its bytes), or a file of one class GATE_EXEMPT
+  // names with its reason; and a script is never exempt. So a gate script is pinned wherever it lies
+  // and however a job reaches it, with no reading of what runs what (the design review of step 3,
+  // its finding 4: the closure that followed imports, named scripts and joined paths missed what it
+  // could not read).
+  const bytesOf = (f) => fs.readFileSync(path.join(ROOT, f));
+  const classProblems = (files, readBytes, pinned = PINNED_FILES) =>
+    files.flatMap((f) => {
+      const bytes = readBytes(f);
+      const exempt = GATE_EXEMPT.filter((e) => exemptTakes(e, f));
+      const classes = [pinned.has(f) && "pinned", isPolicy(f) && "a file of the policy", vendoredFiles().has(f) && "vendored", ...exempt.map((e) => `exempt, ${e.why}`)].filter(Boolean);
+      const problems = [];
+      if (classes.length === 0) problems.push(`${f} is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin`);
+      if (classes.length > 1) problems.push(`${f} is in ${classes.length} classes: ${classes.join("; ")}`);
+      if (exempt.length > 0 && isScriptFile(f, bytes)) problems.push(`${f} is a script, which no class of GATE_EXEMPT takes`);
+      if (vendoredFiles().has(f) && !vendoredHeld(f, bytes)) problems.push(`${f} is not the bytes VENDORED names`);
+      return problems;
+    });
+  const gateFiles = [...tracked()].filter((f) => GATE_FILES.some((p) => owns(p, f))).sort();
+  assert.deepEqual(classProblems(gateFiles, bytesOf), []);
+  // Each pin is a tracked gate file, and each class of GATE_EXEMPT takes one, and names the
+  // extensions it takes where a pattern names a directory or holds a `*`.
+  assert.deepEqual([...PINNED_FILES.keys()].filter((f) => !gateFiles.includes(f)), [], "a pin that is no tracked gate file");
+  for (const e of GATE_EXEMPT) {
+    assert.ok(gateFiles.some((f) => exemptTakes(e, f)), `GATE_EXEMPT's class "${e.why}" takes no gate file`);
+    assert.ok(e.extensions !== undefined || e.patterns.every((p) => !p.endsWith("/") && !p.includes("*")), `GATE_EXEMPT's class "${e.why}" names a directory, or a pattern with a *, and no extensions`);
+    assert.ok(typeof e.why === "string" && e.why.length > 0, "a class of GATE_EXEMPT with no reason");
   }
-  // The policy's own files, exactly those its list names, are exempt; any other script under its
-  // directory that a pinned job runs is pinned like every other (the review of f217d1e: `bash
-  // .github/scripts/policy/helper.sh` in a pinned job passed unpinned).
-  for (const f of POLICY_FILES) assert.ok(isPolicy(f) && !toPin(f), `${f}, a file of the policy, taken for a script to pin`);
-  for (const f of [`${POLICY_DIR}helper.sh`, `${POLICY_DIR}x.mjs`, `${POLICY_DIR}.secrets-and-broker.test.mjs`, `${POLICY_DIR}sub/a.ps1`, `${POLICY_DIR}repo.mjs.sh`]) {
-    assert.ok(toPin(f) && !isPolicy(f), `${f}, run by a pinned job, escapes its pin`);
-  }
+  // Planted, each beside the control that it is a gate file: a new script unpinned, under the
+  // scripts, the policy's directory, the harness or tools; one with no extension that starts with
+  // #!; a script of a name an exempt class takes; a new kind of file under an exempt directory; a
+  // file both pinned and exempt; and the vendored acorn, one byte added.
+  const planted = new Map([
+    [".github/scripts/new.mjs", "x\n"],
+    [".github/scripts/policy/helper.sh", "x\n"],
+    ["benchmark/harness/new.ts", "x\n"],
+    ["tools/git-hooks/post-merge", "#!/bin/sh\nx\n"],
+    [".github/scripts/fixtures/run.log", "#!/bin/sh\nx\n"],
+    ["benchmark/harness/fixtures/x.py", "x\n"],
+  ]);
+  for (const f of planted.keys()) assert.ok(GATE_FILES.some((p) => owns(p, f)), `${f} is no gate file`);
+  assert.deepEqual(
+    classProblems([...planted.keys()], (f) => Buffer.from(planted.get(f))),
+    [
+      ".github/scripts/new.mjs is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
+      ".github/scripts/policy/helper.sh is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
+      "benchmark/harness/new.ts is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
+      "tools/git-hooks/post-merge is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
+      ".github/scripts/fixtures/run.log is a script, which no class of GATE_EXEMPT takes",
+      "benchmark/harness/fixtures/x.py is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
+    ],
+  );
+  assert.equal(classProblems(["Cargo.toml"], bytesOf, new Map([...PINNED_FILES, ["Cargo.toml", "x"]])).length, 1, "a file both pinned and exempt passed");
+  const acorn = ".github/scripts/vendor/acorn.mjs";
+  assert.deepEqual(classProblems([acorn], (f) => Buffer.concat([bytesOf(f), Buffer.from("\n")])), [`${acorn} is not the bytes VENDORED names`]);
+  assert.deepEqual(classProblems([acorn], bytesOf), []);
   // In a secret job, every file its steps run up to the end of its secret steps, whatever its
   // directory, and every module those import: no earlier step can change the environment the
   // secret steps start in, through $GITHUB_ENV, $GITHUB_PATH or a program it leaves on the runner,
@@ -128,69 +135,12 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
   // allowlist of the commands they run would hold it, at the cost of rewriting the scripts to a
   // form a checker can read whole, which these few reviewed files do not repay.
   assert.notEqual(digest(`${read(installer)}echo "BASH_ENV=$RUNNER_TEMP/x.sh" >> "$GITHUB_ENV"\n`), PINNED_FILES.get(installer), "an edit to install-toolchains.sh keeps its pin");
-  // A vendored file is held by the SHA-256 of its exact bytes, which VENDORED names in a pinned
-  // file (lib/vendored.mjs), and only while its bytes are those.
-  const vendoredHeld = (f, bytes) => vendoredFiles().get(f)?.sha256 === crypto.createHash("sha256").update(bytes).digest("hex");
-  const acorn = ".github/scripts/vendor/acorn.mjs";
-  const acornBytes = fs.readFileSync(path.join(ROOT, acorn));
-  assert.ok(vendoredHeld(acorn, acornBytes), "the vendored acorn is not the bytes VENDORED names");
-  assert.ok(!vendoredHeld(acorn, Buffer.concat([acornBytes, Buffer.from("\n")])), "the vendored acorn, one byte added, is held");
-  // Every file a pinned job or file runs, through the closure from the jobs' scripts (`start`) and
-  // the pins, that `pinned` does not hold: a policy module is held by the policy's own list and its
-  // owner (POLICY_FILES), a vendored file by its bytes, and what either imports is followed still.
-  const unpinned = (pinned, start, readText = read) => {
-    const todo = [...start, ...[...pinned.keys()].map((f) => ["PINNED_FILES", f])];
-    const seen = new Set();
-    const found = [];
-    while (todo.length > 0) {
-      const [from, f] = todo.pop();
-      if (seen.has(f)) continue;
-      seen.add(f);
-      if (!pinned.has(f) && !isPolicy(f) && !vendoredHeld(f, fs.readFileSync(path.join(ROOT, f)))) found.push(`${from} runs ${f}, which PINNED_FILES does not hold`);
-      for (const g of namedScripts(readText(f))) todo.push([f, g]);
-      // A pinned module's imports are pinned too, and the scripts it names by its own directory.
-      if (JS_MODULE.test(f)) {
-        for (const g of repoPaths([`node ${f}`])) if (g !== f) todo.push([f, g]);
-        for (const g of joinedFiles(f, readText(f))) if (toPin(g) && g !== f) todo.push([f, g]);
-      }
-    }
-    return found;
-  };
-  assert.deepEqual(unpinned(PINNED_FILES, pending), []);
-  // Planted: the body CLI the run tests spawn by `path.join(HERE, ...)`, left out of the pins.
-  const withoutCli = new Map(PINNED_FILES);
-  withoutCli.delete(".github/scripts/commits-body.mjs");
-  assert.deepEqual(unpinned(withoutCli, pending), [".github/scripts/policy-run.test.mjs runs .github/scripts/commits-body.mjs, which PINNED_FILES does not hold"], "a script a run test spawns by path.join(HERE, ...) passed unpinned");
-  // What the reading follows, and what it leaves: a name it defines from the module's own directory,
-  // one resolved from that, either form of it, and every literal part; not a name it does not define.
-  const planted = [
-    'const HERE = path.dirname(fileURLToPath(import.meta.url));',
-    'const ROOT = path.resolve(HERE, "../..");',
-    'const UP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");',
-    'spawn(process.execPath, [path.join(HERE, "a.mjs")]);',
-    'spawnSync(bash, [path.join(ROOT, ".github/scripts/b.sh")]);',
-    'spawnSync(bash, [path.join(ROOT, "tools", "c.mjs")]);',
-    'spawnSync(bash, [path.join(UP, "d.mjs")]);',
-    'path.join(dir, "e.mjs");',
-    'path.join(HERE, name);',
-  ].join("\n");
-  assert.deepEqual(joinedFiles(".github/scripts/x.test.mjs", planted), [".github/scripts/a.mjs", ".github/scripts/b.sh", "tools/c.mjs", ".github/d.mjs"]);
-  // A script the policy cannot name, its path made of a variable, could be any script.
-  const variablePath = /\.github\/scripts\/[^\s"'`]*\$/;
-  for (const f of PINNED_FILES.keys()) assert.doesNotMatch(read(f), variablePath, `${f} names a script under .github/scripts by a variable`);
-  for (const key of PINNED_JOBS.keys()) {
-    const [file, id] = key.split("#");
-    const w = workflows().find((x) => x.file === file);
-    for (const t of scriptTexts(w.doc, w.doc.jobs[id])) assert.doesNotMatch(t, variablePath, `${key} names a script under .github/scripts by a variable`);
-  }
-  assert.match('s=.github/scripts/$name.sh; bash "$s"', variablePath);
   // What the pin of a job reads and leaves out.
   const job = { steps: [{ uses: `actions/checkout@${"a".repeat(40)}` }, { run: "x" }] };
   assert.equal(jobDigest({}, job), jobDigest({}, { steps: [{ uses: `actions/checkout@${"b".repeat(40)}` }, { run: "x" }] }), "a moved action pin changes the digest");
   assert.notEqual(jobDigest({}, job), jobDigest({}, { steps: [{ uses: `evil/checkout@${"a".repeat(40)}` }, { run: "x" }] }));
   assert.notEqual(jobDigest({}, job), jobDigest({ env: { A: "1" } }, job));
   assert.equal(digest("a\r\nb\n"), digest("a\nb\n"));
-  assert.deepEqual(namedScripts("bash .github/scripts/a.sh; pwsh -File .github/scripts/b.ps1 # .github/scripts/c.mjs"), [".github/scripts/a.sh", ".github/scripts/b.ps1"]);
 });
 /// The files a secret job runs up to the end of its secret steps, the held-out step and the
 /// broker's, with every module those import: the scripts and modules, not the data they read.

@@ -9,7 +9,7 @@ import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { pins as actionPins, problems as actionPinProblems, taggedCommit } from "../lib/action-pins.mjs";
 import { codePointsOf } from "../lib/vendored.mjs";
-import { VENDORED, textProblem } from "./pins.mjs";
+import { GATE_FILES, VENDORED, isScriptFile, owns, textProblem } from "./pins.mjs";
 import { ROOT, read, tracked } from "./repo.mjs";
 import { RUNNERS, runnersOf } from "./sandbox.mjs";
 import { BROKER_STEP, HELD_OUT_STEP, SECRET_SHELL, isStep } from "./secrets.mjs";
@@ -32,18 +32,26 @@ after(() => {
 });
 // ------------------------------------------------------------------- safety of every workflow
 
-check("every file under .github/ holds only printable ASCII, tab and LF", () => {
+check("every file under .github/, and every gate script, holds only printable ASCII, tab and LF", () => {
   // The first check, before any rule reads a workflow: GitHub's YAML reader breaks a line at NEL
   // (U+0085) and the line separators, where JavaScript's `.` and the readers here did not, so a
   // comment here was a step there, with no pin moved (the fourth review of PR 137). Every gate file
   // is ASCII today but the vendored files, each held to the code points VENDORED lists while its
-  // bytes are VENDORED's (textProblem); anything else is refused, not read.
+  // bytes are VENDORED's (textProblem); anything else is refused, not read. Every gate script
+  // too, wherever it lies (the harness, perf/, tools/): a bidirectional mark or a look-alike letter
+  // shows a reviewer other code than the one that runs, which no runtime check can see (the design
+  // review of step 3, its finding 3).
+  const gateScript = (f) => GATE_FILES.some((p) => owns(p, f)) && isScriptFile(f, fs.readFileSync(path.join(ROOT, f)));
   const odd = [];
-  for (const f of [...tracked()].filter((x) => x.startsWith(".github/"))) {
+  for (const f of [...tracked()].filter((x) => x.startsWith(".github/") || gateScript(x))) {
     const problem = textProblem(f, fs.readFileSync(path.join(ROOT, f)));
     if (problem) odd.push(`${f}: ${problem}`);
   }
-  assert.deepEqual(odd, [], "files under .github/ hold bytes outside printable ASCII, tab and LF");
+  assert.deepEqual(odd, [], "files under .github/, or gate scripts, hold bytes outside printable ASCII, tab and LF");
+  // Planted: a Cyrillic look-alike in a harness module, beside the control that it is a gate
+  // script the rule reads.
+  assert.ok(gateScript("benchmark/harness/bench.ts") && gateScript("tools/git-hooks/pre-push") && gateScript("perf/lib.mjs"), "a gate script the rule leaves unread");
+  assert.match(textProblem("benchmark/harness/bench.ts", Buffer.from("const \u0430 = 1;\n")), /^byte 0xd0/);
   // The exclusion is exactly that: the vendored file edited by one byte, a code point VENDORED does
   // not list, one it lists missing, a control or separator, and a byte order mark are each refused.
   const acorn = ".github/scripts/vendor/acorn.mjs";

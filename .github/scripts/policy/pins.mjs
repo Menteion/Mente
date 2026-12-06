@@ -3,6 +3,7 @@
 
 import { digest, read } from "./repo.mjs";
 import { triggers } from "./workflows.mjs";
+import { JS_MODULE } from "./js.mjs";
 import crypto from "node:crypto";
 import { GATE_FILES, owns } from "../lib/gate-files.mjs";
 import { VENDORED, codePointsOf, hex, vendoredFiles } from "../lib/vendored.mjs";
@@ -93,7 +94,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/policy-hooks.mjs", "7313fada4c112443366413c6978825ee42ce282cf620108b9e5cf2ba68cc36c9"],
   [".github/scripts/lib/policy-runtime.mjs", "b52a5a97d209f22973b8992e78dcfd92cdf035e19ace0996146f71b058b99749"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
-  [".github/scripts/lib/gate-files.mjs", "6976df4ef4bac49c540fd3beab2b1462c6330be09c948920e248e40db9b9e2a1"],
+  [".github/scripts/lib/gate-files.mjs", "cd1b8c5d7b437e3cbf194abc4b99f5c144dc0e3ff17ce66342d54450e396ad26"],
   [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
   [".github/scripts/policy-run.test.mjs", "0b52b37ec899d98cbdd1ed69ae47fa5d40a30d4a14bdfbf65f7bf91466141d65"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
@@ -147,6 +148,63 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/languages.ts", "c20a2cc3728849d6262d207194cc64a28efed6be7421a71da191602e8d668200"],
   ["benchmark/harness/tasks.ts", "b9386ec2e03484721e3e05feb0b86c1ba35710c883f418473e188fe7045b2240"],
   ["benchmark/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
+  // Every other gate script, wherever it lies, and the data that decides what a gate runs: the
+  // runtime's grants and the broker's limits, the variables a secret step passes, the quick
+  // checks' map and the gates' set (the design review of step 3, its finding 4).
+  [".github/scripts/coverage-drops.mjs", "44a5ee5fca04a04f891536a5959352e067bd9354e01b41dcb1b8b8c9e135d19f"],
+  [".github/scripts/graph-whole.mjs", "beac67dd171cf959e5bff97d2a6e7a3c8f5d00d12defabc0882280817a79a4ec"],
+  [".github/scripts/vendor/acorn-upgrade.mjs", "160e76562ff9469321f876b369575b997d57f73b5aaa093f15df78945eef6c06"],
+  [".github/tool-env/benchmark.bench.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
+  [".github/tool-env/passed.txt", "8f3ad0d8f5555ac1ca269afd149ee0ebd055302cc3cc8c8ca6795e905f3891d0"],
+  [".github/tool-env/prelim.prelim.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
+  [".github/tool-env/probe.write.Linux-X64.env", "16b35f668280ef5091682d1fe1aecea689232f6953649031dfb85ee6a6364676"],
+  ["benchmark/check.test.mjs", "6140899b1fbf932b99c2471e013116a7a35a01e4a5c777d0289568013e5dd00a"],
+  ["benchmark/reference.mjs", "7be4412421d8e0377e7aabe4b816e947c3679b93c27b529d55cd79c806d02be8"],
+  ["benchmark/harness/api.ts", "c987287e25161afda911dec1c8e2389203b0880b505bcd264fc89f196835e7c1"],
+  ["benchmark/harness/bench.ts", "4edfdab6aa90e5e056742f5a67ee3e595cfb736aec14732ef4ab208fed836f2e"],
+  ["benchmark/harness/brokered.ts", "89672555bfc8dd7410f24b7b9bafd4b0b91f30152b8b997c841d591e3e8a4061"],
+  ["benchmark/harness/fixtures.ts", "13a4ad515c31aea37534f3271d9d10555de27d95e2ce89158175d8d50e1ced70"],
+  ["benchmark/harness/harness.test.ts", "336fd1f97db6fd85028a9df09f023536b731e3139affc1bc0c2ee678b5688229"],
+  ["benchmark/harness/prelim.ts", "d7ce559d451c09275da78fb4863798ac186619128a297e122b87d0ddb9c008d6"],
+  ["benchmark/harness/probe.ts", "5966a82fe1461badbb36a77665c47e745f20765e844375d80abffa3079f1e401"],
+  ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
+  ["benchmark/harness/report.ts", "3ebc042cd3bb699fadd8a77f153c2df32f07540b2fd138ed63c24a3f99b3c8fa"],
+  ["benchmark/harness/stub-broker.ts", "3c151be23dc1caa0e37419e64838f679ee7a51a2df9b7f34e820337f906bb126"],
+  ["benchmark/harness/broker-limits.json", "81b6991c2d7fe501d1277ed1f039d4a7f2851c5e568af49c7cc7e7f3283c02a4"],
+  ["benchmark/harness/permission.json", "867f13fc0fd6414bcc5e1ad673e9d3cedcf831c04db7ab3b3176bb3ba0fdb0e0"],
+  ["benchmark/harness/fixtures/held-out-set/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
+  ["benchmark/harness/fixtures/held-out-set/reference.mjs", "e6a8f315189e7f685f4b55fe97a8801546526c5d97f0207e06754ce305dcd6e7"],
+  ["perf/lib.mjs", "50a7655bdb33ad75edfae449f25b56da1542ea1ab5de329ec0be58b0aceb268a"],
+  ["perf/run.mjs", "3891cc92e4a573a92b5ae928d9ed395150c8b4552d6060a1e1aefb935db18bac"],
+  ["tools/capped.mjs", "9c466385aaafb658781eb50b8d311160f7195da090f2f2f2203bdee33be58b63"],
+  ["tools/capped.ps1", "7662a72e779dc359e6b579f29c7391f9ab764c38456971ea324a5df77301fea4"],
+  ["tools/cargo.mjs", "66bb1c65b4749d3726287ab654f903124b15263eac0c9f3c565ebe2123634fb1"],
+  ["tools/evidence-reporter.mjs", "e7b97489152d501493c56a794ae70e3260f2cbc5c6788acfa0b8ba1f251f49a1"],
+  ["tools/evidence-reporter.test.mjs", "50c29b433d4a1dfb17314a73b8de704b0a66a2d48ec92bd530f36e116a05f612"],
+  ["tools/gate-entries/bootstrap.mjs", "468bde1ea3a04a6937856dc747ca95021ac520927cc35096aa6e3aac78f8dcb4"],
+  ["tools/gate-entries/capped.mjs", "6ddfbced557d5a03e065de5367da4d86711ed5af1225d2b99fe636a087cde1ba"],
+  ["tools/gate-entries/hook.mjs", "71e0ebb3797874c5dd609e9391a1f48385ff2db55c889dd1ecac87b54ec3b77d"],
+  ["tools/gate-entries/hooks/pre-push", "43cd1546e8c12fc688ed4925598c5591de8ca38487a6130d096b74e441d345dd"],
+  ["tools/gate-entries/refresh.mjs", "648cb3a81933bb5f5ae37fa78eb94d47eb3b2785240941885192a086197173fe"],
+  ["tools/gate-entries/verify.mjs", "5861ee909b9787867eae383f026e3df410de34192a6e0aa1dbe3bf2ea38aecef"],
+  ["tools/gate-processes.mjs", "cdf6f48216e8e0fa0a7182c58ea6e3b2244d8b87434a216a54dc56e7d714383a"],
+  ["tools/gate-set.json", "47d5e8acad1324bd964489dc1ebd5667d5d2e81132149fc7169baf541e7eb7fb"],
+  ["tools/gates.mjs", "f7c42d6ac70bb753a35c926eeb77b6bb699e440de5936ae5813c1513f923ed2e"],
+  ["tools/git-hooks/pre-push", "a84f016f3a77fead44b3d83e4fe4b03575680b78f781b97767ddaf63ba91ca01"],
+  ["tools/git-hooks/pre-push.mjs", "65a0c6007d55d9040f470a8997f56cd2a5bc2cbb5ce5a8b11097ddf449304e18"],
+  ["tools/local-limits.mjs", "24164ab7d6fbea0f937cfbec8309b89e1922199cc5dacf54342fdf43210695fc"],
+  ["tools/local-limits.test.mjs", "f47bce7a297a27392b9b695c4c2b946e42a840e3b216aae620dc24cc1b73dc2f"],
+  ["tools/mn.mjs", "d054d0ab86a6279407af578d21823ecb47796c954db64277a9e3af6909a5daf0"],
+  ["tools/pr-body-guard.mjs", "49b20166be6a66d8537a4d2d47fd3a85745be1e48f2d9fe5d9c1e6dad429dcb8"],
+  ["tools/push-guard.mjs", "115a8dedce4d44ab32f57873d09eed47a81d609eac912905645a1c395eeb0e3d"],
+  ["tools/push.mjs", "55f9234761cec30ba21aa257ea851d6d9099a880fc992d8932275379d6f4639d"],
+  ["tools/push.test.mjs", "50b1ecb9f4211bc59a11aeae818af61d5cec66e07952648335ae1e771a36179d"],
+  ["tools/quick-checks.json", "09292ef13ee3c8ce297cc1532b9730d2f3002d17d4baa7cee92faa0506feae6c"],
+  ["tools/quick.mjs", "941d10df4e3049ff38bfe8a18b834dd3870c0438385f55c4cfc7097afd04c0e4"],
+  ["tools/quick.test.mjs", "61e4f0865a45ca9fec9713afcec59e9d5d7576d844191e4950dd14626049d6f1"],
+  ["tools/raw-build-guard.mjs", "12b22ea35a354cb8562ca47a8037f97e707debc52e3eb49729dcb9da251684a6"],
+  ["tools/raw-build.mjs", "c32bd2af87dbd6610172665c03021df9c2ee88218a1a6de6531d38b2b7617666"],
+  ["tools/store-apps.mjs", "42d83c78c2fd4ad85487d2efb2eb9b6f64ca718cf686f50b55739dc79e18e667"],
   ["benchmark/check.mjs", "1b87e81043f222dce8b7caa8089ecd62810ffad2041443ba7e62d3a4c1a84614"],
 ]);
 /// The jobs pinned whole: the sandboxed ones, and the Documentation job, which runs the policy and
@@ -175,5 +233,44 @@ export const PINNED_JOBS = new Map([
   ["generated-nightly.yml#alarm", "362bd08920cd3c3830502a91997feda6e45cb81604fcdf9bbe596e16e8ceb946"],
   ["mutants-full.yml#alarm", "61563727026e3b1ee149e9720963b3dd6336e8a19642c64cccf2437f9b93b598"],
 ]);
+/// The gate files PINNED_FILES does not pin, by class, each with why it needs no pin: data and
+/// configuration a pinned gate reads and holds, and the Rust source of the gates, which cargo builds
+/// and the required jobs run. Every tracked file GATE_FILES owns is exactly one of a pin, a file of
+/// the policy (POLICY_FILES), a vendored file (VENDORED), or a file of one class here; a script
+/// (isScriptFile) is never one of these. A pattern is read as CODEOWNERS reads it (owns); one that
+/// names a directory or holds a `*` names the extensions it takes, so that a new kind of file
+/// there is in no class until one names it (the design review of step 3, its finding 4).
+export const GATE_EXEMPT = Object.freeze([
+  { patterns: ["/.github/workflows/"], extensions: [".yml"], why: "a workflow: the policy reads every job, and PINNED_JOBS holds each job that runs the tests whole" },
+  { patterns: ["/.github/CODEOWNERS"], why: "gives the gate files to their owner, its patterns held equal to GATE_FILES" },
+  { patterns: ["/.github/dependabot.yml"], why: "asks for pull requests that move a pin, which pass the gates like any other" },
+  { patterns: ["/.github/gate-commands.txt", "/.github/instrument-paths.txt", "/.github/required-checks.txt"], why: "a list the policy and the Rust gates hold against the workflows" },
+  { patterns: ["/.github/scripts/fixtures/"], extensions: [".json", ".diff", ".log"], why: "data the run tests and the policy read, what each expects of it held in that test" },
+  { patterns: ["/.github/scripts/policy/README.md"], why: "describes the policy, and nothing reads it" },
+  { patterns: ["/.cargo/mutants.toml"], why: "cargo-mutants' options, read only in the Mutants jobs, which PINNED_JOBS holds whole" },
+  { patterns: ["/.claude/agents/"], extensions: [".md"], why: "the instructions of the agents that review, which no job reads" },
+  { patterns: ["/.claude/settings.json"], why: "the laptop's hooks for a session, which no job reads" },
+  { patterns: ["/.config/"], extensions: [".txt", ".toml"], why: "lists and limits the Rust gates and nextest read, each held by its gate's test" },
+  { patterns: ["/.gitattributes"], why: "how git checks text out; the gates read the bytes git gives them" },
+  { patterns: ["/Cargo.toml", "/Cargo.lock", "/rust-toolchain.toml", "/clippy.toml", "/compiler/*/Cargo.toml", "/spikes/*/Cargo.toml"], extensions: [".toml", ".lock"], why: "what cargo reads to build, held by the build-time check and the Rust gates' rules of crates and of the lock" },
+  { patterns: ["/package.json", "/package-lock.json"], why: "npm's manifest and lock: npm ci installs exactly the lock" },
+  { patterns: ["/.spec-guard.json", "/.spec-graph.json", "/.spec-brief.json", "/CLAUDE.md", "/spec/philosophy.md"], why: "documentation, and the configuration of its tools, held by the Documentation job's checks" },
+  { patterns: ["/benchmark/corpus.lock"], why: "the corpus's digests, which check.mjs computes again and compares" },
+  { patterns: ["/benchmark/harness/fixtures/"], extensions: [".md", ".mn", ".odin", ".rs", ".json"], why: "tasks and programs the harness's tests read and run, what each gives held by those tests" },
+  { patterns: ["/compiler/*/src/", "/compiler/mente-cli/tests/"], extensions: [".rs"], why: "Rust source of a gate: cargo builds it, and the required jobs run its tests" },
+  { patterns: ["/compiler/mente-cli/src/front-matter/"], extensions: [".txt", ".md"], why: "the cases of the front matter's reader, which its gate test reads" },
+  { patterns: ["/compiler/mente-cli/tests/golden/work.txt"], why: "the golden the work test compares" },
+  { patterns: ["/tools/evidence-reporter.jsonl"], why: "the case the evidence reporter's test reads" },
+]);
+/// A file that runs as a script: a JavaScript or TypeScript module by its name, a shell or
+/// PowerShell script, or a file whose first bytes are `#!`, which a shell runs whatever its name.
+export const isScriptFile = (file, bytes) => JS_MODULE.test(file) || /\.(sh|ps1)$/.test(file) || (bytes[0] === 0x23 && bytes[1] === 0x21);
+/// Whether an entry of GATE_EXEMPT takes `file`: one of its patterns owns it, and its extension is
+/// one the entry names, where it names any.
+export const exemptTakes = (entry, file) => entry.patterns.some((p) => owns(p, file)) && (entry.extensions === undefined || entry.extensions.some((x) => file.endsWith(x)));
+/// Whether a vendored file is held: its bytes are exactly those whose SHA-256 VENDORED names, in a
+/// pinned file (lib/vendored.mjs).
+export const vendoredHeld = (file, bytes) => vendoredFiles().get(file)?.sha256 === crypto.createHash("sha256").update(bytes).digest("hex");
+
 /// The map of the quick checks before a push (tools/quick.mjs), which this policy reads as data.
 export const QUICK_MAP = "tools/quick-checks.json";
