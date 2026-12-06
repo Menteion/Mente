@@ -60,7 +60,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "4a0cfd0392dcc7d91e401b00c752ba9022c1ced7f8ab2864ad765744ae0af021"],
+  [".github/scripts/policy/modules.json", "cbab19311efd4e07983748afdbab01fee70ba6a03f84aa4c2c8bf19452421758"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -95,7 +95,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "6976df4ef4bac49c540fd3beab2b1462c6330be09c948920e248e40db9b9e2a1"],
   [".github/scripts/policy-collect.mjs", "f1b4326c0f38d6bcaaaec2ce012a761bacfb062cc79c83e8f61311f555a464c7"],
-  [".github/scripts/policy-run.test.mjs", "0eb35e52b990ad799fea64490c9a4d3fc25bdbf3692ffd053a7ada5def137414"],
+  [".github/scripts/policy-run.test.mjs", "d37a0d5f20bb66b18bd119ad4339ea471b1b9762fb00f4c410e679b749706855"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -104,7 +104,7 @@ export const PINNED_FILES = new Map([
   // The node scripts the pinned jobs run, and the modules they import: the build-time check, the
   // Mutants floor, the watch, the actions' pins and the YAML reader the policy reads every
   // workflow with.
-  [".github/scripts/build-time-code.mjs", "874280f8818d786a0c6f0bca3a60ced4ae397c0f13169a1244303d4a436487ec"],
+  [".github/scripts/build-time-code.mjs", "1203d99b9124584d43cd3677e741e83466dc3720f4d421ba05635e1214822c2a"],
   [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
   [".github/scripts/mutants-floor.mjs", "d5d77a5c925392289dc769e1b3c47a0aba73c090a860480c67e44174afd06b77"],
   [".github/scripts/lib/mutants-floor.mjs", "687e9bab4553969a7ba9ada603ec7c738345497ed0075a1bf8a5cb70a8b32693"],
@@ -134,7 +134,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/sandbox-root.sh", "2298f2a5e113cd18c796a1359c54ffb0cd755b783ae0d056d662e06eaf24fbc6"],
   ["benchmark/harness/fetch-held-out.sh", "c16dff5677b17c9d6e9090cf35f93dc9f58782a182b2e417f1d23482fdce9792"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
-  ["benchmark/harness/broker.ts", "20ad249db858d152ef201a89e96ba41035d619918764d2b8a6a8b2aa6db8df7e"],
+  ["benchmark/harness/broker.ts", "f89fdc538cef665c012d1a9b916af7fbae89ad6db252a2c3c9d1c019098ddae1"],
   // Every file a secret job runs before its secret steps, with every module those import: none of
   // them can leave the secret steps an environment, a program first on PATH or a library to preload
   // without an edit review sees (secretPrefixFiles; the re-check of c55cf8f). And the pins of
@@ -142,7 +142,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/install-toolchains.sh", "203c53c0196c482005db46ac598011eb5fc83cd6f389b2325487e3841801c136"],
   ["benchmark/harness/toolchains.json", "cd656ee22820f70bb218457f5941066bde4d3ae758355251830646bcaf4034e8"],
   ["benchmark/harness/sandbox.sh", "e07589a6e45ed458002d77165e37866ac9987098ae705f5a9405ca672317c218"],
-  ["benchmark/harness/sandbox-check.ts", "982132df137c367d307fdc3a7d45761b45bd9a214860cf63262f5752d9114a54"],
+  ["benchmark/harness/sandbox-check.ts", "a2adcc08a2c3f4d244ea96519c60cd574d5cb3b1cc54f2e2aef0be7a49af0325"],
   ["benchmark/harness/build.ts", "3612ade619f53db8a825ea40317cfbd6be5bb0f2fab5d2fb9500a5ba61804ba9"],
   ["benchmark/harness/languages.ts", "c20a2cc3728849d6262d207194cc64a28efed6be7421a71da191602e8d668200"],
   ["benchmark/harness/tasks.ts", "b9386ec2e03484721e3e05feb0b86c1ba35710c883f418473e188fe7045b2240"],

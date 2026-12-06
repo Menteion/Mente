@@ -28,7 +28,7 @@
     ".github/scripts/policy/actions-and-permissions.test.mjs": 14,
     ".github/scripts/policy/build-and-toolchain.test.mjs": 10,
     ".github/scripts/policy/commits.test.mjs": 5,
-    ".github/scripts/policy/instruments.test.mjs": 9,
+    ".github/scripts/policy/instruments.test.mjs": 10,
     ".github/scripts/policy/local-tools.test.mjs": 6,
     ".github/scripts/policy/mutation.test.mjs": 7,
     ".github/scripts/policy/nightly-alarm.test.mjs": 3,

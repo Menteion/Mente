@@ -16,7 +16,7 @@ const tracked = (root) => execFileSync("git", ["ls-files", "-z"], { cwd: root, e
 
 try {
   const root = process.cwd();
-  const { problems, summary } = main(root, cargoMetadata, { beforeToolchain: process.argv.includes("--before-toolchain"), toolchain: { tracked: tracked(root) } });
+  const { problems, summary } = main(root, cargoMetadata, { beforeToolchain: process.argv.slice(2).includes("--before-toolchain"), toolchain: { tracked: tracked(root) } });
   if (problems.length > 0) {
     for (const p of problems) console.log(`::error::${p}`);
     process.exit(1);

@@ -3,13 +3,14 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { globToRegExp } from "../lib/watch.mjs";
 import { JS_MODULE } from "./js.mjs";
-import { GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, isPolicy, jobDigest, owns } from "./pins.mjs";
+import { GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, isPolicy, jobDigest, owns, vendoredFiles } from "./pins.mjs";
 import { FACTS, ROOT, digest, filesUnder, gitHead, read, readFacts, tracked, workspace } from "./repo.mjs";
 import { LEFT_OUTSIDE } from "./sandbox.mjs";
 import { admittedFiles } from "../lib/policy-runtime.mjs";
@@ -127,6 +128,13 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
   // allowlist of the commands they run would hold it, at the cost of rewriting the scripts to a
   // form a checker can read whole, which these few reviewed files do not repay.
   assert.notEqual(digest(`${read(installer)}echo "BASH_ENV=$RUNNER_TEMP/x.sh" >> "$GITHUB_ENV"\n`), PINNED_FILES.get(installer), "an edit to install-toolchains.sh keeps its pin");
+  // A vendored file is held by the SHA-256 of its exact bytes, which VENDORED names in a pinned
+  // file (lib/vendored.mjs), and only while its bytes are those.
+  const vendoredHeld = (f, bytes) => vendoredFiles().get(f)?.sha256 === crypto.createHash("sha256").update(bytes).digest("hex");
+  const acorn = ".github/scripts/vendor/acorn.mjs";
+  const acornBytes = fs.readFileSync(path.join(ROOT, acorn));
+  assert.ok(vendoredHeld(acorn, acornBytes), "the vendored acorn is not the bytes VENDORED names");
+  assert.ok(!vendoredHeld(acorn, Buffer.concat([acornBytes, Buffer.from("\n")])), "the vendored acorn, one byte added, is held");
   // Every file a pinned job or file runs, through the closure from the jobs' scripts (`start`) and
   // the pins, that `pinned` does not hold.
   const unpinned = (pinned, start, readText = read) => {
@@ -137,7 +145,7 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
       const [from, f] = todo.pop();
       if (seen.has(f)) continue;
       seen.add(f);
-      if (!pinned.has(f)) found.push(`${from} runs ${f}, which PINNED_FILES does not hold`);
+      if (!pinned.has(f) && !vendoredHeld(f, fs.readFileSync(path.join(ROOT, f)))) found.push(`${from} runs ${f}, which PINNED_FILES does not hold`);
       for (const g of namedScripts(readText(f))) todo.push([f, g]);
       // A pinned module's imports are pinned too, and the scripts it names by its own directory.
       if (JS_MODULE.test(f)) {

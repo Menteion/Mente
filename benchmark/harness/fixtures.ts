@@ -46,9 +46,12 @@ function odinBlocks(markdown: string): string[] {
   return [...markdown.replace(/\r\n/g, "\n").matchAll(/^```odin\n([\s\S]*?)^```$/gm)].map((m) => m[1]);
 }
 
+/** The arguments after the script's path: the one read of the command line (the workflow policy holds it). */
+const ARGS = process.argv.slice(2);
+
 function option(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  return at > 0 && at + 1 < process.argv.length ? process.argv[at + 1] : fallback;
+  const at = ARGS.indexOf(`--${name}`);
+  return at >= 0 && at + 1 < ARGS.length ? ARGS[at + 1] : fallback;
 }
 
 async function main(): Promise<void> {
