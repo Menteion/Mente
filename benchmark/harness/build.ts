@@ -99,12 +99,19 @@ export function sandboxed(sandbox: string, workdir: string, cmd: string, args: s
   return [BASH, [resolve(sandbox), resolve(workdir), command, ...args]];
 }
 
-/** A path as the file system resolves it, links and all, or as written when it is not there yet. */
+/**
+ * A path as the file system resolves it, links and all, or as written when it is not there yet.
+ * Any other failure throws: under the permission model a read refused is no missing file, and
+ * reading it as one would compare a path as written where its links decide (the gate classes'
+ * design, page A).
+ */
 function real(path: string): string {
   try {
     return realpathSync(path);
-  } catch {
-    return resolve(path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return resolve(path);
+    throw e;
   }
 }
 

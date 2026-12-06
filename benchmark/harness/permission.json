@@ -1,5 +1,5 @@
 {
-  "about": "How the broker, the one process of a benchmark run that holds the API key, is started (benchmark/harness/broker.ts; docs/design-review.md, untrusted-test-isolation): under exactly this version of Node, whose permission model these flags rely on, with an environment cleared but for PATH (env -i, since NODE_OPTIONS could add --allow-child-process), and with exactly these flags, $GITHUB_WORKSPACE standing for the workspace. The workflow policy (.github/scripts/policy/) requires each secret job's broker step to start it so, and every job that runs the harness's tests to run them on this version of Node; the harness's test runs planted escapes under these flags. None of refused may appear among them: each would let the process start another, run a worker, an addon or WASI, write a file, or open an inspector.",
+  "about": "How the node processes of a job that holds a secret start (docs/design-review.md, untrusted-test-isolation and policy-runtime-judge): under exactly this version of Node, whose permission model these flags rely on, with an environment cleared but for the names given (env -i, since NODE_OPTIONS could add --allow-child-process), $GITHUB_WORKSPACE standing for the workspace. The broker, the one process that holds the API key, runs with exactly its flags; none of refused may appear among them: each would let the process start another, run a worker, an addon or WASI, write a file, or open an inspector. Each other node step of those jobs is an entry of steps: its script; the names of its environment; what it may read and write; and, derived by the workflow policy from the script's imports and checked equal, the files it may load, the builtins they import, the spawners among them, which alone may load node:child_process and which give the step --allow-child-process, and whether a file of them ends the run early. .github/scripts/policy-preload.mjs reads its entry (MENTE_RUNTIME and MENTE_RUNTIME_ENTRY) and refuses every other load. The workflow policy (.github/scripts/policy/) requires each secret job's broker step to start it so, each node line of those jobs to be the one secrets.mjs builds from its entry, and every job that runs the harness's tests to run them on this version of Node; the harness's job runs each entry's line on every change, and the harness's test runs planted escapes under the broker's flags.",
   "node": "24.22.1",
   "broker": {
     "script": "benchmark/harness/broker.ts",
@@ -18,5 +18,185 @@
     "--allow-wasi",
     "--allow-fs-write",
     "--allow-inspector"
-  ]
+  ],
+  "steps": {
+    "sandbox-check": {
+      "script": "benchmark/harness/sandbox-check.ts",
+      "env": [
+        "PATH",
+        "HOME",
+        "CI",
+        "RUNNER_TEMP",
+        "RUSTUP_HOME",
+        "CARGO_HOME"
+      ],
+      "reads": [
+        "*"
+      ],
+      "writes": [
+        "$RUNNER_TEMP/*",
+        "$HOME/.config/*",
+        "$GITHUB_WORKSPACE/.held-out-stand-in/*"
+      ],
+      "files": [
+        "benchmark/harness/build.ts",
+        "benchmark/harness/languages.ts",
+        "benchmark/harness/sandbox-check.ts",
+        "benchmark/harness/tasks.ts",
+        "benchmark/own.mjs"
+      ],
+      "builtins": [
+        "fs",
+        "net",
+        "path",
+        "url"
+      ],
+      "spawners": [
+        "benchmark/harness/build.ts"
+      ],
+      "exit": true
+    },
+    "check": {
+      "script": "benchmark/check.mjs",
+      "env": [
+        "PATH",
+        "HOME"
+      ],
+      "reads": [
+        "$GITHUB_WORKSPACE/*"
+      ],
+      "writes": [],
+      "files": [
+        "benchmark/check.mjs",
+        "benchmark/own.mjs",
+        "benchmark/reference.mjs",
+        "held-out-set/own.mjs",
+        "held-out-set/reference.mjs"
+      ],
+      "builtins": [
+        "crypto",
+        "fs",
+        "path",
+        "url"
+      ],
+      "spawners": [
+        "benchmark/check.mjs"
+      ],
+      "exit": true
+    },
+    "bench": {
+      "script": "benchmark/harness/bench.ts",
+      "env": [
+        "PATH",
+        "HOME",
+        "GITHUB_SHA",
+        "RUSTUP_HOME",
+        "CARGO_HOME"
+      ],
+      "reads": [
+        "$GITHUB_WORKSPACE/*",
+        "$RUNNER_TEMP/*",
+        "/etc/mente-sandbox.conf"
+      ],
+      "writes": [
+        "$RUNNER_TEMP/runs/*"
+      ],
+      "files": [
+        "benchmark/harness/api.ts",
+        "benchmark/harness/bench.ts",
+        "benchmark/harness/broker.ts",
+        "benchmark/harness/brokered.ts",
+        "benchmark/harness/build.ts",
+        "benchmark/harness/languages.ts",
+        "benchmark/harness/prompts.ts",
+        "benchmark/harness/report.ts",
+        "benchmark/harness/tasks.ts",
+        "benchmark/own.mjs"
+      ],
+      "builtins": [
+        "crypto",
+        "fs",
+        "net",
+        "path",
+        "url"
+      ],
+      "spawners": [
+        "benchmark/harness/build.ts"
+      ],
+      "exit": true
+    },
+    "prelim": {
+      "script": "benchmark/harness/prelim.ts",
+      "env": [
+        "PATH",
+        "HOME",
+        "GITHUB_SHA",
+        "RUSTUP_HOME",
+        "CARGO_HOME"
+      ],
+      "reads": [
+        "$GITHUB_WORKSPACE/*",
+        "$RUNNER_TEMP/*",
+        "/etc/mente-sandbox.conf"
+      ],
+      "writes": [
+        "$RUNNER_TEMP/runs/*"
+      ],
+      "files": [
+        "benchmark/harness/api.ts",
+        "benchmark/harness/broker.ts",
+        "benchmark/harness/brokered.ts",
+        "benchmark/harness/build.ts",
+        "benchmark/harness/languages.ts",
+        "benchmark/harness/prelim.ts",
+        "benchmark/harness/tasks.ts",
+        "benchmark/own.mjs"
+      ],
+      "builtins": [
+        "fs",
+        "net",
+        "path",
+        "url"
+      ],
+      "spawners": [
+        "benchmark/harness/build.ts",
+        "benchmark/harness/prelim.ts"
+      ],
+      "exit": true
+    },
+    "probe": {
+      "script": "benchmark/harness/probe.ts",
+      "env": [
+        "PATH",
+        "HOME",
+        "GITHUB_SHA"
+      ],
+      "reads": [
+        "$GITHUB_WORKSPACE/*"
+      ],
+      "writes": [
+        "$GITHUB_WORKSPACE/probe-out/*"
+      ],
+      "files": [
+        "benchmark/harness/api.ts",
+        "benchmark/harness/broker.ts",
+        "benchmark/harness/brokered.ts",
+        "benchmark/harness/build.ts",
+        "benchmark/harness/languages.ts",
+        "benchmark/harness/probe.ts",
+        "benchmark/harness/tasks.ts",
+        "benchmark/own.mjs"
+      ],
+      "builtins": [
+        "fs",
+        "net",
+        "path",
+        "url"
+      ],
+      "spawners": [
+        "benchmark/harness/build.ts"
+      ],
+      "exit": true
+    }
+  }
 }

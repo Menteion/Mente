@@ -642,6 +642,13 @@ test("an output directory outside the sandbox's runs root is refused, and the ro
     symlinkSync(join(linked, "elsewhere"), join(linked, "root", "held-out-set"), "junction");
     assert.equal(insideAny(join(linked, "root", "held-out-set"), [join(linked, "root")]), false, "a link out of the root passed for inside it");
     assert.equal(insideAny(join(linked, "root"), [join(linked, "root")]), true);
+    // Under the permission model, as each node step of a secret job runs, a path whose read is
+    // refused is no missing path: insideAny throws rather than compare it as written, where a link
+    // in it would decide (the gate classes' design, page A).
+    const probe = join(linked, "probe.mjs");
+    writeFileSync(probe, `import { insideAny } from ${JSON.stringify(pathToFileURL(join(REPOSITORY, "benchmark", "harness", "build.ts")).href)};\ntry {\n  insideAny(${JSON.stringify(join(linked, "elsewhere", "x"))}, [${JSON.stringify(join(linked, "root"))}]);\n  console.log("read as missing");\n} catch (e) {\n  console.log(e.code);\n}\n`);
+    const refused = spawnSync(process.execPath, ["--permission", `--allow-fs-read=${join(REPOSITORY, "*")}`, `--allow-fs-read=${probe}`, probe], { encoding: "utf8", timeout: 60_000 });
+    assert.equal(refused.stdout.trim(), "ERR_ACCESS_DENIED", `a refused read passed for a missing path: ${refused.stdout}${refused.stderr}`);
   } finally {
     rmSync(linked, { recursive: true, force: true });
   }

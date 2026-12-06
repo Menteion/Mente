@@ -11,10 +11,12 @@ import path from "node:path";
 /// builtin not listed is refused, whatever node adds later.
 export const BUILTINS = new Set(["assert", "assert/strict", "crypto", "fs", "os", "path", "test", "url", "util"]);
 
-/// The members of `process` the preload removes before any module of the policy runs: the ways to
-/// reach a builtin past the hooks, to load an addon or replace the process, and to end the process
-/// early, which with every test file in one process would end the run green with files unread.
-export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve", "exit", "reallyExit"];
+/// The members of `process` the preload removes before any module runs: the ways to reach a
+/// builtin past the hooks, and to load an addon or replace the process.
+export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve"];
+/// The members it removes too where a run may not end early: the policy's, where every test file
+/// runs in one process and an early end would leave files unread with the run green.
+export const EXITS = ["exit", "reallyExit"];
 
 /// The tracked files the policy may load: those a pattern of GATE_FILES gives the code owner, as
 /// paths relative to the repository root.
@@ -22,17 +24,39 @@ export function admittedFiles(tracked, gateFiles, owns) {
   return [...tracked].filter((f) => gateFiles.some((p) => owns(p, f))).sort();
 }
 
-/// Why a URL may not be loaded, or null when it may: a builtin of BUILTINS, or a `file:` URL whose
-/// real path is admitted. Every other scheme (`data:`, `http:`, `blob:`) is refused.
-export function refusal(url, realPath, admitted) {
+/// What a run of the runtime may load, as the preload reads it from MENTE_RUNTIME (a JSON file) and
+/// MENTE_RUNTIME_ENTRY (a key of its `steps`, if given): `files`, relative to the repository root,
+/// the only files it loads; `builtins`, the only builtins, by name after `node:`; `spawners`, the
+/// only files that may load `node:child_process`; and `exit`, whether the run may end early. The
+/// policy's run is written by its launcher; each secret step's is its entry of
+/// benchmark/harness/permission.json, which the policy derives from the step's imports. Any other
+/// shape is refused, so that a missing field never reads as a grant.
+export function runtimeConfig(json, entry) {
+  const config = entry === undefined ? json : Object.hasOwn(json?.steps ?? {}, entry) ? json.steps[entry] : undefined;
+  const strings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+  if (config === null || typeof config !== "object" || !strings(config.files) || !strings(config.builtins) || !strings(config.spawners) || typeof config.exit !== "boolean") {
+    throw new Error(`the runtime's configuration${entry === undefined ? "" : ` ${entry}`} is not { files, builtins, spawners, exit }`);
+  }
+  if (config.builtins.includes("child_process")) throw new Error("the runtime's configuration lists child_process among its builtins: only its spawners load it");
+  const outside = config.spawners.filter((f) => !config.files.includes(f));
+  if (outside.length > 0) throw new Error(`the runtime's configuration names spawners it does not load: ${outside.join(", ")}`);
+  return config;
+}
+
+/// Why a URL may not be loaded by the module at `parent` (a real path, or null for the entry), or
+/// null when it may: a builtin of `rules.builtins`; `node:child_process` from a real path of
+/// `rules.spawners` alone; or a `file:` URL whose real path is of `rules.admitted`. Every other
+/// scheme (`data:`, `http:`, `blob:`) is refused.
+export function refusal(url, realPath, rules, parent = null) {
   if (url.startsWith("node:")) {
     const name = url.slice("node:".length);
-    return BUILTINS.has(name) ? null : `the builtin node:${name}, which the policy may not load`;
+    if (name === "child_process") return parent !== null && rules.spawners.has(parent) ? null : `node:child_process, loaded by ${parent ?? "no module"}, which is none of the run's spawners`;
+    return rules.builtins.has(name) ? null : `the builtin node:${name}, which the run may not load`;
   }
-  if (!url.startsWith("file:")) return `${url.split(":")[0]}: URLs, which the policy may not load`;
+  if (!url.startsWith("file:")) return `${url.split(":")[0]}: URLs, which the run may not load`;
   const real = realPath(url);
   if (real === null) return `${url}, which is no file`;
-  return admitted.has(real) ? null : `${real}, which is no gate file the code owner holds`;
+  return rules.admitted.has(real) ? null : `${real}, which is no file the run may load`;
 }
 
 /// The arguments node runs the policy's tests with: the permission model with no grant to start a
@@ -63,10 +87,10 @@ export function runtimeArgs({ root, temp, reads, preload, files }) {
 }
 
 /// The environment node runs the policy's tests in, from `env`: default-deny, the names node needs
-/// and the runtime's two, the list of admitted files and the one directory it may write, and so no
+/// and the runtime's two, its configuration and the one directory it may write, and so no
 /// NODE_OPTIONS, which could grant what the flags withhold.
-export function runtimeEnv(env, list, temp, platform) {
-  const out = { PATH: env.PATH ?? "", MENTE_POLICY_ADMITTED: list, MENTE_POLICY_TEMP: temp };
+export function runtimeEnv(env, config, temp, platform) {
+  const out = { PATH: env.PATH ?? "", MENTE_RUNTIME: config, MENTE_POLICY_TEMP: temp };
   if (platform === "win32") for (const name of ["SystemRoot", "windir"]) if (env[name]) out[name] = env[name];
   return out;
 }

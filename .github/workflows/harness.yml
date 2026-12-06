@@ -97,7 +97,69 @@ jobs:
         if: "!cancelled() && steps.watch.outputs.run != 'false'"
         env:
           ODIN: ${{ steps.toolchains.outputs.odin }}
-        run: node benchmark/harness/sandbox-check.ts --odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"
+        run: >-
+          /usr/bin/env -i PATH="$PATH" HOME="$HOME" CI="$CI" RUNNER_TEMP="$RUNNER_TEMP"
+          RUSTUP_HOME="$RUSTUP_HOME" CARGO_HOME="$CARGO_HOME" MENTE_RUNTIME=benchmark/harness/permission.json
+          MENTE_RUNTIME_ENTRY=sandbox-check "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node"
+          --disallow-code-generation-from-strings --permission --allow-fs-read="*"
+          --allow-fs-write="$RUNNER_TEMP/*" --allow-fs-write="$HOME/.config/*"
+          --allow-fs-write="$GITHUB_WORKSPACE/.held-out-stand-in/*" --allow-child-process
+          --import ./.github/scripts/policy-preload.mjs benchmark/harness/sandbox-check.ts --odin "$ODIN"
+          --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"
+      - name: Plan the benchmark's run under the line of its secret step
+        # Each node step of a job that holds a secret runs by one line, under the runtime its
+        # script's imports derive (benchmark/harness/permission.json, held by the workflow policy):
+        # here the same lines run on every change, the sandbox check for real above, each script that
+        # calls the API as a plan with its run's arguments, and the corpus checker on the public
+        # corpus, so that every grant, the preload and each step's configuration load as they do
+        # beside a secret.
+        if: "!cancelled() && steps.watch.outputs.run != 'false'"
+        env:
+          ODIN: ${{ steps.toolchains.outputs.odin }}
+          BUDGET: "1"
+          MODELS: claude-sonnet-5-5,claude-haiku-5-5
+          LANGUAGES: mente,rust,odin
+          MILESTONE: M1
+          RUNS: "1"
+          TASKS: all
+        run: |
+          held_out=()
+          /usr/bin/env -i PATH="$PATH" HOME="$HOME" GITHUB_SHA="$GITHUB_SHA" RUSTUP_HOME="$RUSTUP_HOME" \
+            CARGO_HOME="$CARGO_HOME" MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
+            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/*" \
+            --allow-child-process --import ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts \
+            --budget "$BUDGET" --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" \
+            --runs "$RUNS" --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
+            "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" --plan
+      - name: Plan the preliminary run and the probe, and check the public corpus, under the lines of their secret steps
+        if: "!cancelled() && steps.watch.outputs.run != 'false'"
+        env:
+          TASKS: core
+          RUNS: "1"
+          BUDGET: "1"
+        run: |
+          /usr/bin/env -i PATH="$PATH" HOME="$HOME" GITHUB_SHA="$GITHUB_SHA" RUSTUP_HOME="$RUSTUP_HOME" \
+            CARGO_HOME="$CARGO_HOME" MENTE_RUNTIME=benchmark/harness/permission.json \
+            MENTE_RUNTIME_ENTRY=prelim "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
+            --disallow-code-generation-from-strings --permission --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-read="$RUNNER_TEMP/*" --allow-fs-read="/etc/mente-sandbox.conf" \
+            --allow-fs-write="$RUNNER_TEMP/runs/*" --allow-child-process \
+            --import ./.github/scripts/policy-preload.mjs benchmark/harness/prelim.ts --sandbox "$SANDBOX" \
+            --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" \
+            --out "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket" --plan
+          /usr/bin/env -i PATH="$PATH" HOME="$HOME" GITHUB_SHA="$GITHUB_SHA" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=probe \
+            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+            --permission --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-write="$GITHUB_WORKSPACE/probe-out/*" --allow-child-process \
+            --import ./.github/scripts/policy-preload.mjs benchmark/harness/probe.ts --runs "$RUNS" \
+            --budget "$BUDGET" --out probe-out --broker "$RUNNER_TEMP/broker/socket" --plan
+          /usr/bin/env -i PATH="$PATH" HOME="$HOME" MENTE_RUNTIME=benchmark/harness/permission.json \
+            MENTE_RUNTIME_ENTRY=check "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
+            --disallow-code-generation-from-strings --permission --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-child-process --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs
       - name: Test the harness
         if: steps.watch.outputs.run != 'false'
         run: npm run test:harness

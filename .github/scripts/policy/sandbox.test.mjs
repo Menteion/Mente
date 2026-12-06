@@ -329,11 +329,16 @@ check("every required job on Linux runs the change's code in the sandbox, or say
   assert.equal(runnersOf({ "runs-on": "${{ matrix.os }}", strategy: { matrix: "${{ fromJSON('[]') }}" } }), null);
 });
 
+/// A plan (`--plan`, last on its line) chooses the runs and stops before any call or build, so
+/// it measures nothing: the harness plans the benchmark under its secret step's line on every
+/// change.
+const measures = (s) => typeof s.run === "string" && logicalLines(s.run).some((l) => /benchmark\/harness\/bench\.ts/.test(l) && !/\s--plan$/.test(l.trim()));
+
 check("every measured benchmark run proves its sandbox first", () => {
   let measured = 0;
   for (const { file, id, job } of allJobs()) {
     const all = steps(job);
-    const run = all.findIndex((s) => /benchmark\/harness\/bench\.ts/.test(String(s.run ?? "")));
+    const run = all.findIndex(measures);
     if (run < 0) continue;
     measured++;
     const check = all.findIndex((s) => /benchmark\/harness\/sandbox-check\.ts/.test(String(s.run ?? "")));
@@ -343,6 +348,7 @@ check("every measured benchmark run proves its sandbox first", () => {
     }
   }
   assert.ok(measured > 0, "no workflow runs benchmark/harness/bench.ts");
+  assert.ok(!measures({ run: "node benchmark/harness/bench.ts --runs 1 --plan" }) && measures({ run: "node benchmark/harness/bench.ts --plan --runs 1" }) && measures({ run: "node benchmark/harness/bench.ts --plan-x" }), "a plan read as a measured run, or a run as a plan");
 });
 
 /// The sandbox every job that confines agent code names, and nothing else may change.

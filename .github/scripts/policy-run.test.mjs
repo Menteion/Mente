@@ -16,7 +16,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
-import { reportProblems, runtimeArgs, runtimeEnv } from "./lib/policy-runtime.mjs";
+import { BUILTINS, reportProblems, runtimeArgs, runtimeEnv } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -449,8 +449,10 @@ check("the secret steps' shell drops what an earlier step could leave them, and 
           fs.rmSync(log, { force: true });
           const env = { PATH: `${shims}${path.delimiter}${process.env.PATH ?? ""}`, HOME: posix(dir), ...vars, ...secrets };
           const [command, ...args] = s.shell.replace("{0}", posix(step)).split(" ");
-          assert.equal(command, "/usr/bin/env");
-          const r = spawnSync(usrBin("env"), args, { cwd: dir, env, encoding: "utf8", timeout: 30000 });
+          // Bash by its path, privileged: no `env -u` before it drops anything (C-5 of the gate
+          // classes' design), so each attack below reaches bash itself.
+          assert.equal(command, "/usr/bin/bash");
+          const r = spawnSync(usrBin("bash"), args, { cwd: dir, env, encoding: "utf8", timeout: 30000 });
           const printed = `${r.stdout}${r.stderr}`;
           assert.ok(!fs.existsSync(log), `${what}, with ${attack}, ran a program of its PATH: ${fs.existsSync(log) ? fs.readFileSync(log, "utf8") : ""}`);
           assert.ok(!printed.includes(secret) && !printed.includes("ran with") && !/^\+/m.test(printed), `${what}, with ${attack}, ran it, traced, or printed its secret: ${printed}`);
@@ -1586,15 +1588,15 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     const head = 'import { test } from "node:test";\nimport assert from "node:assert/strict";\n';
     const spawned = 'cp.execFileSync(process.execPath, ["-e", "0"]);';
     const plants = [
-      ["child_process", `${head}import cp from "node:child_process";\ntest("p", () => { ${spawned} });\n`, "the builtin node:child_process"],
-      ["the T3 misread", `${head}const o = { return: 4 };\ntest("p", async () => { const r = o.return / 2; const cp = await import("node:child_process"); ${spawned} assert.equal(r / 1, 2); });\n`, "the builtin node:child_process"],
+      ["child_process", `${head}import cp from "node:child_process";\ntest("p", () => { ${spawned} });\n`, "node:child_process, loaded by"],
+      ["the T3 misread", `${head}const o = { return: 4 };\ntest("p", async () => { const r = o.return / 2; const cp = await import("node:child_process"); ${spawned} assert.equal(r / 1, 2); });\n`, "node:child_process, loaded by"],
       ["getBuiltinModule", `${head}test("p", () => { const cp = process.getBuiltinModule("node:child_process"); ${spawned} });\n`, "getBuiltinModule is not a function"],
       ["a worker", `${head}test("p", async () => { const { Worker } = await import("node:worker_threads"); const w = new Worker("0", { eval: true }); await new Promise((ok) => w.on("exit", ok)); });\n`, "the builtin node:worker_threads"],
       ["node:module", `${head}test("p", async () => { const { createRequire } = await import("node:module"); const cp = createRequire(import.meta.url)("child_process"); ${spawned} });\n`, "the builtin node:module"],
       ["vm", `${head}test("p", async () => { const vm = await import("node:vm"); assert.equal(vm.runInThisContext("1 + 1"), 2); });\n`, "the builtin node:vm"],
       ["a data: URL", `${head}test("p", async () => { assert.equal((await import("data:text/javascript,export default 1")).default, 1); });\n`, "data: URLs"],
-      ["a file not admitted", `${head}import other from "./other.mjs";\ntest("p", () => assert.equal(other, 1));\n`, "which is no gate file"],
-      ["%2e%2e", `${head}test("p", async () => { assert.equal((await import("./sub/%2e%2e/other.mjs")).default, 1); });\n`, "which is no gate file"],
+      ["a file not admitted", `${head}import other from "./other.mjs";\ntest("p", () => assert.equal(other, 1));\n`, "which is no file the run may load"],
+      ["%2e%2e", `${head}test("p", async () => { assert.equal((await import("./sub/%2e%2e/other.mjs")).default, 1); });\n`, "which is no file the run may load"],
       ["node:test's run", `${head}import { run } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { const events = run({ files: [fileURLToPath(new URL("./other.test.mjs", import.meta.url))], isolation: "process" }); let passed = 0; for await (const e of events) { if (e.type === "test:fail") throw new Error(JSON.stringify(e.data.details?.error?.cause?.code ?? e.data.details?.error?.message)); if (e.type === "test:pass") passed++; } assert.ok(passed > 0); });\n`, "ERR_ACCESS_DENIED"],
       ["process.exit", `${head}test("unrun", () => assert.fail("never runs"));\nprocess.exit(0);\n`, "never runs"],
       ["a write outside its directory", `${head}import fs from "node:fs";\ntest("p", () => fs.writeFileSync(new URL("./written.txt", import.meta.url), "x"));\n`, "ERR_ACCESS_DENIED"],
@@ -1606,7 +1608,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     try {
       fs.symlinkSync(path.join(root, "other.mjs"), path.join(root, "link.mjs"), "file");
       linked = true;
-      plants.push(["a link", `${head}import other from "./link.mjs";\ntest("p", () => assert.equal(other, 1));\n`, "which is no gate file"]);
+      plants.push(["a link", `${head}import other from "./link.mjs";\ntest("p", () => assert.equal(other, 1));\n`, "which is no file the run may load"]);
     } catch (e) {
       if (e.code !== "EPERM") throw e;
     }
@@ -1615,9 +1617,12 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       fs.writeFileSync(file, text);
       return [name, file];
     });
-    const list = path.join(root, "admitted.json");
-    const admitted = [".github/scripts/policy-preload.mjs", ".github/scripts/lib/policy-runtime.mjs", ...files.map(([, f]) => path.relative(root, f))].map((f) => path.join(root, f));
-    fs.writeFileSync(list, JSON.stringify(linked ? [...admitted, path.join(root, "link.mjs")] : admitted));
+    // The policy's configuration, as policy-judge.mjs writes it: these files, its builtins, no
+    // spawner, no early end. A link is admitted by its own path, which no real path matches.
+    const list = path.join(root, "runtime.json");
+    const admitted = [".github/scripts/policy-preload.mjs", ".github/scripts/lib/policy-runtime.mjs", ...files.map(([, f]) => path.relative(root, f))];
+    const policyConfig = (more) => JSON.stringify({ files: [...admitted, ...more], builtins: [...BUILTINS], spawners: [], exit: false });
+    fs.writeFileSync(list, policyConfig(linked ? ["link.mjs"] : []));
     const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => !["NODE_OPTIONS", "NODE_TEST_CONTEXT"].includes(k.toUpperCase())));
     const preload = pathToFileURL(path.join(root, ".github/scripts/policy-preload.mjs")).href;
     for (const [i, [name, file]] of files.entries()) {
@@ -1638,11 +1643,36 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
 throw new Error("dropped");
 test("second", () => {});
 `);
-    fs.writeFileSync(list, JSON.stringify([...admitted, thrown]));
+    fs.writeFileSync(list, policyConfig(["thrown.test.mjs"]));
     const dropped = spawnSync(process.execPath, runtimeArgs({ root, temp, reads: [], preload, files: ["thrown.test.mjs"] }), { cwd: root, env: runtimeEnv(process.env, list, temp, process.platform), encoding: "utf8" });
     assert.equal(dropped.status, 0, `node no longer drops the exception, and this comment and the check go:
 ${dropped.stdout}${dropped.stderr}`);
     assert.deepEqual(reportProblems(dropped.stdout, 2), ["1 tests ran, fewer than the 2 checks the policy's list pins"]);
+    // A secret step's configuration (benchmark/harness/permission.json): node:child_process loads
+    // only from a module of its spawners, by the real path of the importer; a TypeScript module
+    // loads as node strips it; and the run may end early. Under the hooks alone, so that the
+    // permission model's own refusal of a child does not stand in for theirs.
+    fs.writeFileSync(path.join(root, "spawner.ts"), 'import cp from "node:child_process";\nexport const run = (): string => cp.execFileSync(process.execPath, ["-e", "process.stdout.write(\'child\')"], { encoding: "utf8" });\n');
+    fs.writeFileSync(path.join(root, "plain.mjs"), 'import cp from "node:child_process";\nexport const run = () => cp.execFileSync(process.execPath, ["-e", "0"]);\n');
+    fs.writeFileSync(path.join(root, "via-spawner.mjs"), 'import { run } from "./spawner.ts";\nprocess.stdout.write(run());\nprocess.exit(3);\n');
+    fs.writeFileSync(path.join(root, "via-plain.mjs"), 'import { run } from "./plain.mjs";\nrun();\n');
+    const stepFiles = [".github/scripts/lib/policy-runtime.mjs", "spawner.ts", "plain.mjs", "via-spawner.mjs", "via-plain.mjs"];
+    fs.writeFileSync(path.join(root, "steps.json"), JSON.stringify({ steps: { s: { files: stepFiles, builtins: [], spawners: ["spawner.ts"], exit: true } } }));
+    const step = (entry) => spawnSync(process.execPath, ["--import", preload, entry], { cwd: root, env: { ...bare, MENTE_RUNTIME: "steps.json", MENTE_RUNTIME_ENTRY: "s" }, encoding: "utf8" });
+    for (const entry of ["via-spawner.mjs", "via-plain.mjs"]) {
+      const b = spawnSync(process.execPath, [entry], { cwd: root, env: bare, encoding: "utf8" });
+      assert.ok(b.status === 0 || b.status === 3, `${entry} fails bare:\n${b.stderr}`);
+    }
+    const allowed = step("via-spawner.mjs");
+    assert.deepEqual([allowed.status, allowed.stdout], [3, "child"], `a spawner of the step's configuration could not start its child, or end early:\n${allowed.stderr}`);
+    const refused = step("via-plain.mjs");
+    assert.ok(refused.status !== 0 && refused.stderr.includes("node:child_process, loaded by") && refused.stderr.includes("plain.mjs"), `a module outside the step's spawners loaded node:child_process:\n${refused.stderr}`);
+    // A configuration of another shape grants nothing: the preload refuses to start.
+    for (const bad of [{ steps: { s: { files: stepFiles, builtins: ["child_process"], spawners: [], exit: true } } }, { steps: { s: { files: stepFiles, builtins: [], spawners: ["elsewhere.mjs"], exit: true } } }, { steps: { s: { files: stepFiles, builtins: [] } } }, { steps: {} }]) {
+      fs.writeFileSync(path.join(root, "steps.json"), JSON.stringify(bad));
+      const r = step("via-spawner.mjs");
+      assert.ok(r.status !== 0 && r.stdout === "" && r.stderr.includes("the runtime's configuration"), `the preload started under ${JSON.stringify(bad)}:\n${r.stderr}`);
+    }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

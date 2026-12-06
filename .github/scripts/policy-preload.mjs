@@ -1,48 +1,56 @@
-// The workflow policy's preload (policy-runtime-judge in docs/design-review.md): node runs it with
-// `--import` before any test module, under the permission model (.github/scripts/policy-judge.mjs).
-// It removes the members of `process` that reach past the hooks or end the run early, and registers
-// hooks that load only the builtins of BUILTINS and the files the code owner holds, by the real path
-// of the URL node resolved, so that a link, `%2e%2e` or a `data:` URL loads nothing else. node:module
-// is no builtin of BUILTINS, so no module after this one can register a hook before these.
+// The runtime's preload (policy-runtime-judge in docs/design-review.md): node runs it with
+// `--import` before any other module, under the permission model, for the workflow policy's tests
+// (.github/scripts/policy-judge.mjs) and for each node step of a job that holds a secret
+// (benchmark/harness/permission.json). It removes the members of `process` that reach past the
+// hooks, and those that end the run early where it may not, and registers hooks that load only the
+// builtins its configuration lists, `node:child_process` only from its spawners, and only the files
+// it lists, by the real path of the URL node resolved, so that a link, `%2e%2e` or a `data:` URL
+// loads nothing else. node:module is never a builtin a configuration may list, so no module after
+// this one can register a hook before these.
 
 import fs from "node:fs";
 import { registerHooks } from "node:module";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { REMOVED, refusal } from "./lib/policy-runtime.mjs";
+import { EXITS, REMOVED, refusal, runtimeConfig } from "./lib/policy-runtime.mjs";
 
-const list = process.env.MENTE_POLICY_ADMITTED;
-if (!list) throw new Error("policy-preload.mjs: MENTE_POLICY_ADMITTED names no list of admitted files");
-const admitted = new Set(JSON.parse(fs.readFileSync(list, "utf8")));
-
-for (const name of REMOVED) {
-  Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });
-}
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const file = process.env.MENTE_RUNTIME;
+if (!file) throw new Error("policy-preload.mjs: MENTE_RUNTIME names no configuration");
+const config = runtimeConfig(JSON.parse(fs.readFileSync(path.resolve(ROOT, file), "utf8")), process.env.MENTE_RUNTIME_ENTRY || undefined);
 
 const realPath = (url) => {
   try {
-    return fs.realpathSync.native(fileURLToPath(url));
+    return fs.realpathSync.native(url.startsWith("file:") ? fileURLToPath(url) : url);
   } catch {
     return null;
   }
 };
+const real = (files) => new Set(files.map((f) => realPath(path.join(ROOT, f))).filter((f) => f !== null));
+const rules = { admitted: real(config.files), builtins: new Set(config.builtins), spawners: real(config.spawners) };
 
-const check = (url) => {
-  const why = refusal(url, realPath, admitted);
-  if (why !== null) throw new Error(`the workflow policy's runtime refuses ${why}`);
+for (const name of config.exit ? REMOVED : [...REMOVED, ...EXITS]) {
+  Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });
+}
+
+const check = (url, parentURL) => {
+  const why = refusal(url, realPath, rules, parentURL?.startsWith("file:") ? realPath(parentURL) : null);
+  if (why !== null) throw new Error(`the runtime refuses ${why}`);
 };
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const resolved = nextResolve(specifier, context);
-    check(resolved.url);
+    check(resolved.url, context.parentURL);
     return resolved;
   },
   load(url, context, nextLoad) {
-    check(url);
+    // A builtin was judged with its importer when it resolved; a file is judged again here.
+    if (!url.startsWith("node:")) check(url, null);
     const loaded = nextLoad(url, context);
-    // An ES module alone: CommonJS reaches `require` and `module`, and WebAssembly is no module of
-    // the policy's.
-    if (url.startsWith("file:") && loaded.format !== "module") throw new Error(`the workflow policy's runtime refuses ${url}, a module of format ${loaded.format}`);
+    // An ES module alone, in JavaScript or in TypeScript node strips: CommonJS reaches `require`
+    // and `module`, and WebAssembly is no module of a run's.
+    if (url.startsWith("file:") && loaded.format !== "module" && loaded.format !== "module-typescript") throw new Error(`the runtime refuses ${url}, a module of format ${loaded.format}`);
     return loaded;
   },
 });

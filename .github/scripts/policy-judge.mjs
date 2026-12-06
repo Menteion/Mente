@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { GATE_FILES, owns } from "./lib/gate-files.mjs";
-import { admittedFiles, reportProblems, runtimeArgs, runtimeEnv } from "./lib/policy-runtime.mjs";
+import { BUILTINS, admittedFiles, reportProblems, runtimeArgs, runtimeEnv } from "./lib/policy-runtime.mjs";
 
 // No module of the policy itself: the launcher runs outside the runtime, and the pins hold it and
 // each module it imports (the policy cannot pin pins.mjs). So it reads the two facts it needs as
@@ -46,14 +46,14 @@ function main(files) {
     console.error("the workflow policy's run: no tracked files or count of checks: run node .github/scripts/policy-collect.mjs first");
     return 1;
   }
-  const admitted = admittedFiles(tracked, GATE_FILES, owns).map((f) => fs.realpathSync.native(path.join(root, f)));
-  // Outside the directory the run may write, so no test can change what the preload admits.
-  const list = path.join(root, "target", "policy-admitted.json");
-  fs.mkdirSync(path.dirname(list), { recursive: true });
-  fs.writeFileSync(list, JSON.stringify(admitted));
+  // The run's configuration (runtimeConfig), outside the directory it may write, so no test can
+  // change what the preload admits: the gate files, the policy's builtins, no spawner, no early end.
+  const config = path.join(root, "target", "policy-runtime.json");
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, JSON.stringify({ files: admittedFiles(tracked, GATE_FILES, owns), builtins: [...BUILTINS], spawners: [], exit: false }));
   const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mente-policy-")));
   const args = runtimeArgs({ root, temp, reads: gitDirs(root), preload: pathToFileURL(path.join(root, ".github/scripts/policy-preload.mjs")).href, files });
-  const env = runtimeEnv(process.env, list, temp, process.platform);
+  const env = runtimeEnv(process.env, config, temp, process.platform);
   const run = spawnSync(process.execPath, args, { cwd: root, env, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const problems = [];
   if (run.error) problems.push(`node did not run: ${run.error.message}`);
