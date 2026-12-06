@@ -1,11 +1,13 @@
 // The workflow policy's preload (policy-runtime-judge in docs/design-review.md): node runs it with
 // `--import` before any test module, in each test process the launcher starts under the permission
 // model (policy-judge.mjs, policy-launch.mjs). First it checks the state node reports: no grant but
-// workers, no NODE_OPTIONS, and no code loaded before or beside it. Then it removes the members of
-// `process` that reach past the hooks, wraps those that end the process so that an early end always
-// fails, and registers the hooks (policy-hooks.mjs) on node's loader thread, where nothing the run
-// patches reaches them. node:module and node:worker_threads are no builtins of BUILTINS, so no
-// module after this one can register a hook or start a thread.
+// workers, no NODE_OPTIONS, and no option that loads code before or beside it. A module loaded before
+// this one could hide itself from that state, so the check holds only a start with no module before
+// it; the launcher's refusal of its own options and of NODE_OPTIONS keeps such a module out. Then it
+// removes the members of `process` that reach past the hooks, wraps those that end the process so
+// that an early end always fails, and registers the hooks (policy-hooks.mjs) on node's loader
+// thread, where nothing the run patches reaches them. node:module and node:worker_threads are no
+// builtins of BUILTINS, so no module after this one can register a hook or start a thread.
 
 import fs from "node:fs";
 import { register } from "node:module";
