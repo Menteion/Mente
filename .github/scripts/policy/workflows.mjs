@@ -5,8 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
-import { JS_MODULE, jsImports, jsTokens } from "./js.mjs";
-import { ROOT, filesUnder, read, tracked } from "./repo.mjs";
+import { JS_MODULE, jsImports, readModule } from "./js.mjs";
+import { ROOT, filesUnder, moduleSource, read, tracked } from "./repo.mjs";
 export const WORKFLOWS = ".github/workflows";
 export const REQUIRED_FILE = ".github/required-checks.txt";
 export const WATCH = "steps.watch.outputs.run != 'false'";
@@ -292,9 +292,10 @@ export function repoPaths(texts) {
     if (out.has(file)) return;
     out.add(file);
     if (!imported && !JS_MODULE.test(file)) return;
-    // Read from its tokens, so that no spacing or comment hides an import from the closure (the
-    // review of b2be87b: `import"../../docs/leak2.mjs"` was past the regular expression before).
-    for (const { v } of jsImports(jsTokens(read(file))).specifiers.filter((s) => /^\.{1,2}\//.test(s.v))) {
+    // Read from its syntax tree, so that no spacing, comment or misread `/` hides an import from
+    // the closure (the review of b2be87b: `import"../../docs/leak2.mjs"` was past the regular
+    // expression before; the T3 hunt, finding 1). A module that does not parse is refused.
+    for (const { v } of jsImports(readModule(file, moduleSource(file)).ast).specifiers.filter((s) => /^\.{1,2}\//.test(s.v))) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), v));
       if (files.has(target)) addScript(target, true);
     }
@@ -312,9 +313,9 @@ export function repoPaths(texts) {
         // A glob names paths only with a directory in it: a bare `*)` is a shell case's default.
         if (!/[\w.-]\//.test(token)) continue;
         const re = globToRegExp(token);
-        [...files].filter((f) => re.test(f)).forEach(addScript);
+        for (const f of [...files].filter((g) => re.test(g))) addScript(f);
       } else if (files.has(token)) addScript(token);
-      else filesUnder(token).forEach(addScript);
+      else for (const f of filesUnder(token)) addScript(f);
     }
   }
   return out;

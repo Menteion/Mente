@@ -94,7 +94,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-runtime.mjs", "b52a5a97d209f22973b8992e78dcfd92cdf035e19ace0996146f71b058b99749"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "6976df4ef4bac49c540fd3beab2b1462c6330be09c948920e248e40db9b9e2a1"],
-  [".github/scripts/policy-collect.mjs", "05c047314060a7790a122c57ecc618784cd4cb98ec440822bd696592c0eb048a"],
+  [".github/scripts/policy-collect.mjs", "f1b4326c0f38d6bcaaaec2ce012a761bacfb062cc79c83e8f61311f555a464c7"],
   [".github/scripts/policy-run.test.mjs", "0eb35e52b990ad799fea64490c9a4d3fc25bdbf3692ffd053a7ada5def137414"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],

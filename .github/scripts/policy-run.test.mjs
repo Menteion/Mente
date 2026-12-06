@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import { stripTypeScriptTypes } from "node:module";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
@@ -29,7 +30,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 25;
+const FLOOR = 26;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -477,6 +478,61 @@ check("node refuses to generate code from strings under the flag the secret jobs
     assert.notEqual(r.status, 0, `node ran ${code} under --disallow-code-generation-from-strings`);
     assert.match(r.stderr, /Code generation from strings disallowed/, code);
   }
+});
+
+check("acorn parses a tracked module exactly when V8 does, finds the static imports V8 finds, and runs with no code generated from strings", () => {
+  // Every tracked .mjs and .js, and every .ts as the collector strips it, by node's own stripper.
+  // V8's module parse is the one `node --check` runs on a module; one child reads them all, by
+  // vm.SourceTextModule, which parses and links nothing and runs no code. The same child parses each
+  // with acorn under --disallow-code-generation-from-strings, the flag the policy's runtime holds.
+  const files = git(["ls-files", "-z", "--", "*.mjs", "*.js", "*.ts"]).split("\0").filter(Boolean);
+  const items = files.map((file) => {
+    const raw = read(file);
+    return { file, text: file.endsWith(".ts") ? stripTypeScriptTypes(raw, { mode: "strip" }) : raw };
+  });
+  assert.ok(items.some((i) => i.file === ".github/scripts/vendor/acorn.mjs") && items.some((i) => i.file.endsWith(".ts")), "the differential reads no vendored file or no TypeScript");
+  const child = [
+    'import fs from "node:fs";',
+    'import vm from "node:vm";',
+    `import { jsImports, readModule } from ${JSON.stringify(pathToFileURL(path.join(HERE, "policy/js.mjs")).href)};`,
+    'const out = JSON.parse(fs.readFileSync(0, "utf8")).map(({ file, text }) => {',
+    "  let v8;",
+    "  try {",
+    "    v8 = { ok: true, specifiers: [...new Set(new vm.SourceTextModule(text, { identifier: file }).moduleRequests.map((r) => r.specifier))].sort() };",
+    "  } catch (e) {",
+    "    v8 = { ok: false, why: String(e.message) };",
+    "  }",
+    "  let acorn;",
+    "  try {",
+    "    acorn = { ok: true, specifiers: [...new Set(jsImports(readModule(file, text).ast).specifiers.filter((s) => !s.dynamic).map((s) => s.v))].sort() };",
+    "  } catch (e) {",
+    "    acorn = { ok: false, why: String(e.message) };",
+    "  }",
+    "  return { file, v8, acorn };",
+    "});",
+    "process.stdout.write(JSON.stringify(out));",
+  ].join("\n");
+  const run = (list) => {
+    const r = spawnSync(process.execPath, ["--experimental-vm-modules", "--disallow-code-generation-from-strings", "--no-warnings", "--input-type=module", "-e", child], { input: JSON.stringify(list), encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: bareEnv() });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const differ = (results) => results.filter(({ v8, acorn }) => v8.ok !== acorn.ok || (v8.ok && JSON.stringify(v8.specifiers) !== JSON.stringify(acorn.specifiers))).map(({ file, v8, acorn }) => `${file}: V8 ${JSON.stringify(v8)}, acorn ${JSON.stringify(acorn)}`);
+  const results = run(items);
+  assert.equal(results.length, items.length);
+  assert.deepEqual(differ(results), [], "acorn and V8 read a tracked module differently");
+  assert.ok(results.every((r) => r.acorn.ok), "a tracked module does not parse");
+  // The differential sees a difference: texts each parses or refuses alike, with their imports, and
+  // one acorn alone is given another reading of.
+  const planted = run([
+    { file: "a.mjs", text: 'import a from "./a.mjs";\nimport "./a.mjs";\nexport * from "x";\nconst q = a / 2; import("./y.mjs"); /r/.test(q);' },
+    { file: "b.mjs", text: "const s = 'unclosed;\n" },
+    { file: "c.mjs", text: "with (x) {}" },
+  ]);
+  assert.deepEqual(differ(planted), []);
+  assert.deepEqual(planted.map((r) => [r.v8.ok, r.acorn.ok]), [[true, true], [false, false], [false, false]]);
+  assert.deepEqual(planted[0].acorn.specifiers, ["./a.mjs", "x"]);
+  assert.equal(differ([{ file: "d.mjs", v8: { ok: true, specifiers: ["./a.mjs"] }, acorn: { ok: true, specifiers: [] } }]).length, 1);
 });
 
 check("timeout, in bash, stops a command at its limit and passes one within it", () => {

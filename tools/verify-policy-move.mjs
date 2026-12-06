@@ -8,7 +8,7 @@
 //
 // PR 200 ran it as `node tools/verify-policy-move.mjs 60f2e52 <the split's commit>`.
 import { execFileSync } from "node:child_process";
-import { jsTokens } from "../.github/scripts/policy/js.mjs";
+import { readModule } from "../.github/scripts/policy/js.mjs";
 
 const [base, head] = process.argv.slice(2);
 if (!base || !head) {
@@ -30,10 +30,10 @@ function statements(text) {
     const v = s.toks.slice(0, 3).map((t) => t.v);
     return v.includes("function") || v[0] === "class";
   };
-  for (const t of jsTokens(text)) {
+  for (const t of readModule("module", text).toks) {
     if (!cur && depth === 0) cur = { toks: [] };
     cur.toks.push(t);
-    if (t.t === "punct" && "{([".includes(t.v)) depth++;
+    if (t.t === "punct" && (t.v === "${" || "{([".includes(t.v))) depth++;
     if (t.t === "punct" && "})]".includes(t.v)) depth--;
     if (depth === 0 && t.t === "punct" && (t.v === ";" || (t.v === "}" && isFn(cur)))) {
       out.push(cur);

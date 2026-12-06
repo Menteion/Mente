@@ -359,11 +359,11 @@ check("the policy reads the commit checked out from .git, in each form git keeps
   // And the policy reads its facts only at the commit checked out, and whole: facts of another
   // commit, none at all, with a part missing or of another type, are refused.
   assert.equal(FACTS.head, gitHead(ROOT));
-  const whole = { head: "a".repeat(40), tracked: ["README.md"], base: "b".repeat(40), tags: ["m0a"], baseRoadmap: "# Roadmap\n" };
+  const whole = { head: "a".repeat(40), tracked: ["README.md", "a.ts"], base: "b".repeat(40), tags: ["m0a"], baseRoadmap: "# Roadmap\n", stripped: { "a.ts": "const a       = 1;\n" } };
   assert.deepEqual(readFacts(JSON.stringify(whole), "a".repeat(40)), whole);
   assert.throws(() => readFacts(JSON.stringify(whole), "c".repeat(40)), /not of c+, the commit checked out/);
   assert.throws(() => readFacts(null, "a".repeat(40)), /no facts from the collector/);
-  for (const part of ["tracked", "base", "tags", "baseRoadmap"]) {
+  for (const part of ["tracked", "base", "tags", "baseRoadmap", "stripped"]) {
     const { [part]: _, ...rest } = whole;
     assert.throws(() => readFacts(JSON.stringify(rest), "a".repeat(40)), /not whole/, part);
   }
@@ -382,6 +382,10 @@ check("the policy reads the commit checked out from .git, in each form git keeps
     "a base that is not a string": { base: 7 },
     "a base that is a list holding an id": { base: ["b".repeat(40)] },
     "a ROADMAP.md that is not a string": { baseRoadmap: ["# Roadmap\n"] },
+    "a TypeScript file left out of the stripped texts": { stripped: {} },
+    "a stripped text of no tracked TypeScript file": { stripped: { "a.ts": "", "b.ts": "" } },
+    "a stripped text that is not a string": { stripped: { "a.ts": 7 } },
+    "stripped texts as a list": { stripped: [""] },
   };
   for (const [what, part] of Object.entries(misshapen)) {
     assert.throws(() => readFacts(JSON.stringify({ ...whole, ...part }), "a".repeat(40)), /not whole/, what);
