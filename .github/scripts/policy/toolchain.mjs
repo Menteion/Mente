@@ -20,9 +20,10 @@ export const CHECKOUT_INPUTS = [{ "persist-credentials": false }, { "fetch-depth
 /// read here, and by the harness's test of the escapes.
 export const PERMISSION = JSON.parse(read("benchmark/harness/permission.json"));
 export const NODE_INPUTS = { "node-version": PERMISSION.node, "package-manager-cache": false };
-/// The Documentation job's first run: the collector, then the policy, its run tests and the YAML
-/// reader's (policy-runtime-judge), as BEFORE_TOOLCHAIN reads a step's script, trimmed.
-export const POLICY_RUN = "node .github/scripts/policy-collect.mjs\nnode --test \".github/scripts/policy/*.test.mjs\" .github/scripts/policy-run.test.mjs .github/scripts/yaml.test.mjs";
+/// The Documentation job's first run: the collector, then the policy and the YAML reader's tests
+/// under the policy's runtime, then its run tests (policy-runtime-judge), as BEFORE_TOOLCHAIN reads
+/// a step's script, trimmed.
+export const POLICY_RUN = "node .github/scripts/policy-collect.mjs\nnode .github/scripts/policy-judge.mjs \".github/scripts/policy/*.test.mjs\" .github/scripts/yaml.test.mjs\nnode --test .github/scripts/policy-run.test.mjs";
 export const BEFORE_TOOLCHAIN = new Map([
   ["bash .github/scripts/publish-tag.sh", { job: "pages-publish.yml#build", env: { TAG: "${{ inputs.tag }}" }, why: "the milestone tag the run was given, checked out once its commit is proven in main's history, before anything of it runs" }],
   [POLICY_RUN, { job: "ci.yml#docs", why: "the policy, first in the Documentation job: its collector, then its tests" }],

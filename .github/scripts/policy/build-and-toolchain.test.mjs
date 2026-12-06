@@ -288,7 +288,7 @@ check("as cargo reads the manifests and the lock, no package of the workspace ru
   assert.throws(() => listedMembers('[workspace]\nmembers = ["compiler/*"]\n'), /is a glob/);
   // The CLI itself, with a stand-in for cargo: it runs cargo only on a lock it can read, and
   // reports what cargo read.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "build-time-"));
+  const dir = fs.mkdtempSync(path.join(process.env.MENTE_POLICY_TEMP ?? os.tmpdir(), "build-time-"));
   try {
     fs.mkdirSync(path.join(dir, ".config"));
     fs.writeFileSync(path.join(dir, ".config", "approved-crates.txt"), "top: top\n");
