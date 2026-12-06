@@ -270,8 +270,31 @@ check("every required job runs the commands it exists for, in steps that cannot 
     "alias gate=true\ngate --x\n",
     "gate() { true; }\ngate --x\n",
     "function gate { :; }\ngate --x\n",
+    // The final pass on 253: a line bash ends that the policy joined hid what follows it. A comment
+    // that ends in a backslash, and a line that ends in an escaped one, end there for both.
+    "# a note \\\nexit 0\ngate --x\n",
+    "echo a \\\\\nexit 0\ngate --x\n",
   ]) {
     assert.ok(verdict(script), `the line rule lets through: ${script}`);
+  }
+  // And a fold of a form the two readings disagree on, before a gate command, is refused outright:
+  // glued to its word, which bash joins with no break, or behind a `#` that may begin a comment.
+  for (const script of ["echo a\\\nexit 0\ngate --x\n", "echo a # b \\\nexit 0\ngate --x\n", "echo a\\\\\\\nexit 0\ngate --x\n"]) {
+    assert.throws(() => verdict(script), /no form the policy reads as bash does/, script);
+  }
+  // The reader itself: a fold after a blank joins by one space, the next line's indentation
+  // dropped; an even run of backslashes and a whole-line comment end their line; a fold after a
+  // fold, and one on the last line, join too.
+  assert.deepEqual(logicalLines("a \\\n  b \\\n\tc\nd"), ["a b c", "d"]);
+  assert.deepEqual(logicalLines("a\t\\\nb"), ["a b"]);
+  assert.deepEqual(logicalLines("a \\\\\nb"), ["a \\\\", "b"]);
+  assert.deepEqual(logicalLines("  # a \\\nb"), ["  # a \\", "b"]);
+  assert.deepEqual(logicalLines("a \\\\\\ \\\nb"), ["a \\\\\\ b"]);
+  assert.deepEqual(logicalLines("a \\"), ["a"]);
+  assert.deepEqual(logicalLines("a \\\r\nb"), ["a \\\r", "b"]);
+  assert.deepEqual(logicalLines(""), [""]);
+  for (const script of ["a\\\nb", "a \\\\\\\nb", 'a "#" \\\nb', "a \\\n# b \\\nc"]) {
+    assert.throws(() => logicalLines(script), /no form the policy reads as bash does/, script);
   }
   for (const script of ["if [ -z \"$x\" ]; then echo none; exit 1; fi\ngate --x\n", ". .github/scripts/limits.sh\ngate --x\n", "count() { :; }\ngate --x\n", "echo exit\ngate --x\n"]) {
     assert.ok(!verdict(script), `the line rule refuses: ${script}`);

@@ -184,8 +184,40 @@ export const isPlain = (v) => v !== null && typeof v === "object" && !Array.isAr
 /// on a pull request's head with the work it chose.
 export const REQUIRED_EVENTS = new Set(["pull_request", "merge_group", "push"]);
 
-/// The logical lines of a script: each continued line joined to the next by one space.
-export const logicalLines = (script) => String(script).replace(/[ \t]*\\\r?\n[ \t]*/g, " ").split("\n");
+/// The logical lines of a script, each read as bash reads it, by default-deny on a fold's form
+/// (the final pass on 253: every backslash-newline was read as a space, where bash deletes it, so
+/// `--held-out\` folded onto its value with no blank between was one word to bash and two to the
+/// policy). A physical line is joined to the next by one space only where its last character is a
+/// backslash that is a fold of the one form both readings agree on: a lone backslash, so that it is
+/// not itself escaped and escapes nothing before it, after a space or a tab, so that bash's deletion
+/// falls between two words, on a line with no `#`, so that it is no comment. The next line's
+/// indentation is dropped, which bash reads as the same word break. Two forms are kept apart, as
+/// bash keeps them: an even run of backslashes, which escape each other and end the line, and a
+/// whole-line comment, which a backslash does not continue. Every other line ending in a backslash
+/// (glued to its word, an odd run of three or more, which leaves a backslash before the fold, or
+/// behind a `#` bash may read either way) is refused, so that no check reads it at all.
+export function logicalLines(script) {
+  const out = [];
+  let joined = null;
+  for (const line of String(script).split("\n")) {
+    const piece = joined === null ? line : line.replace(/^[ \t]+/, "");
+    const text = joined === null ? piece : `${joined} ${piece}`;
+    const run = /\\+$/.exec(line)?.[0].length ?? 0;
+    const comment = /^[ \t]*#/.test(line);
+    if (run % 2 === 0 || (comment && joined === null)) {
+      out.push(text);
+      joined = null;
+      continue;
+    }
+    const before = line.at(-2);
+    if (run !== 1 || line.includes("#") || (before !== " " && before !== "\t")) {
+      throw new Error(`a line ends in a backslash of no form the policy reads as bash does (one after a blank, on a line with no #): ${JSON.stringify(line)}`);
+    }
+    joined = text.slice(0, -1).replace(/[ \t]+$/, "");
+  }
+  if (joined !== null) out.push(joined);
+  return out;
+}
 
 /// The texts a job's scripts read: every run: script, every env value (the workflow's, the job's,
 /// each step's), and the package.json script behind every `npm run`, recursively.

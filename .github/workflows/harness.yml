@@ -142,7 +142,7 @@ jobs:
             "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn \
             "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out \
             "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" --plan || status=$?
-          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Plan the preliminary run under the line of its secret step
         if: "!cancelled() && steps.watch.outputs.run != 'false'"
@@ -166,7 +166,7 @@ jobs:
             benchmark/harness/prelim.ts --sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks \
             "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
             "$RUNNER_TEMP/broker/socket" --plan || status=$?
-          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Plan the probe under the line of its secret step
         if: "!cancelled() && steps.watch.outputs.run != 'false'"
@@ -185,7 +185,7 @@ jobs:
             --allow-child-process --disable-warning=PERM0002 --import \
             ./.github/scripts/policy-preload.mjs benchmark/harness/probe.ts --runs "$RUNS" --budget \
             "$BUDGET" --out probe-out --broker "$RUNNER_TEMP/broker/socket" --plan || status=$?
-          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Check the public corpus under the line of the benchmark's corpus check
         if: "!cancelled() && steps.watch.outputs.run != 'false'"
@@ -203,8 +203,8 @@ jobs:
         # A set of the real one's shape with fake content (benchmark/harness/fixtures/held-out-set),
         # committed where a measured run checks the real one out. The checker must stop at its last
         # stage, the commit corpus.lock names, so that both of its computed imports, every task's
-        # check and both of its git calls ran under the runtime: never a refusal (97), nor an earlier
-        # error, which a missing directory gives too.
+        # check and both of its git calls ran under the runtime: never a refusal (96 of its start, 97
+        # of a load), nor an earlier error, which a missing directory gives too.
         if: steps.watch.outputs.run != 'false'
         run: |
           set="$GITHUB_WORKSPACE/held-out-set"
@@ -272,7 +272,7 @@ jobs:
             "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn \
             "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out \
             "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" || status=$?
-          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Run the preliminary run against the stub broker, under the line of its secret step
         if: steps.watch.outputs.run != 'false'
@@ -296,7 +296,7 @@ jobs:
             benchmark/harness/prelim.ts --sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks \
             "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
             "$RUNNER_TEMP/broker/socket" || status=$?
-          if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi
+          case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Remove the stand-in held-out set and stop the stub broker
         if: "!cancelled() && steps.watch.outputs.run != 'false'"

@@ -161,10 +161,10 @@ const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out probe-out --broker "
 /// ends with 97 itself). The held-out check's own messages could name held-out tasks, so its line
 /// sends them nowhere and only its verdict reaches the log.
 export const STATUS_REPORTS = new Map([
-  ["bench", 'if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi'],
-  ["prelim", 'if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi'],
-  ["probe", 'if [ "$status" = 97 ]; then echo "the runtime refused a load"; fi'],
-  ["check", 'case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac'],
+  ["bench", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
+  ["prelim", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
+  ["probe", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
+  ["check", 'case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 96) echo "the runtime refused to start the held-out check" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac'],
 ]);
 
 /// Every node line of each secret job, as [entry of permission.json's `steps`, the script's

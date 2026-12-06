@@ -16,7 +16,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
-import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -1773,7 +1773,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     ]) {
       stepConfig(bad);
       const r = step("via-spawner.mjs");
-      assert.ok(r.status !== 0 && r.stdout === "" && r.stderr.includes("the runtime's configuration"), `the preload started under ${JSON.stringify(bad)}:\n${r.stderr}`);
+      assert.ok(r.status === START_REFUSED_STATUS && r.stdout === "" && r.stderr.includes("the runtime may not start: the runtime's configuration"), `the preload started under ${JSON.stringify(bad)}:\n${r.stderr}`);
     }
     // A grant under an anchor the step's environment does not hold refuses the start, never a
     // grant of an empty value; with the anchor passed, the same line starts.
@@ -1781,7 +1781,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     stepConfig(anchored);
     const anchoredOptions = stepOptions(anchored, () => temp);
     const unanchored = step("via-spawner.mjs", anchoredOptions, Object.fromEntries(Object.entries(stepEnv).filter(([k]) => k !== "RUNNER_TEMP")));
-    assert.ok(unanchored.status !== 0 && unanchored.stdout === "" && unanchored.stderr.includes("name $RUNNER_TEMP, which its environment does not hold"), `a step started with an anchor its environment does not hold:\n${unanchored.stderr}`);
+    assert.ok(unanchored.status === START_REFUSED_STATUS && unanchored.stdout === "" && unanchored.stderr.includes("name $RUNNER_TEMP, which its environment does not hold"), `a step started with an anchor its environment does not hold:\n${unanchored.stderr}`);
     const passed = step("via-spawner.mjs", anchoredOptions, { ...stepEnv, RUNNER_TEMP: temp });
     assert.deepEqual([passed.status, passed.stdout], [1, "child"], `a step whose anchor its environment holds did not start:\n${passed.stderr}`);
     // A secret step's options equal its line's, which stepOptions builds (M1 of the review of 253;
@@ -1809,7 +1809,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       ["no child where the step names a spawner", goodOptions.filter((o) => o !== "--allow-child-process"), "where its line gives --allow-child-process"],
     ]) {
       const r = step("via-spawner.mjs", options);
-      assert.ok(r.status !== 0 && r.stdout === "" && r.stderr.includes("the runtime may not start") && r.stderr.includes("the step's options are not its line's") && r.stderr.includes(named), `a step started with ${what}, or its refusal does not name ${named}:\n${r.stderr}`);
+      assert.ok(r.status === START_REFUSED_STATUS && r.stdout === "" && r.stderr.includes("the runtime may not start") && r.stderr.includes("the step's options are not its line's") && r.stderr.includes(named), `a step started with ${what}, or its refusal does not name ${named}:\n${r.stderr}`);
     }
     // The limit no check inside the process closes (L1 of the review of 253): a module required
     // before the preload runs first and can rewrite execArgv to what the preload expects, so this

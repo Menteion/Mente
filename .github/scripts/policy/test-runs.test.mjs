@@ -702,5 +702,8 @@ check("the Coverage job's merge drops each profile it cannot read by name, withi
   for (const planted of ["cargo llvm-cov report --summary-only", "cargo llvm-cov  report --lcov --failure-mode=any", "cargo llvm-cov report --lcov --failure-mode=all2"]) {
     assert.deepEqual(unmerged([...lines, planted]), [planted], planted);
   }
+  // A reading aid, not a boundary (F3 of the final pass on 253): two spellings of a second reader
+  // or cutter of profiles, which another spelling passes. Coverage is no required check and ci.yml
+  // is code-owned, so its review holds the job to the steps above.
   assert.ok(!lines.some((l) => !l.startsWith("#") && /\bllvm-profdata\b|\bhead -c\b/.test(l)), "the Coverage job reads or cuts profiles beside cargo-llvm-cov and the CLI");
 });

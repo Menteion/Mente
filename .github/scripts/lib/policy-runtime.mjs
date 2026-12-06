@@ -47,6 +47,13 @@ export const EXITS = ["exit", "reallyExit"];
 /// removing the preload's listener, so never a boundary. The refusal itself throws.
 export const REFUSED_STATUS = 97;
 
+/// The status a run ends with when the preload refuses to start it: a configuration it cannot read,
+/// a state node reports that its rules refuse, or an anchor its grants name that the environment
+/// lacks. Its own status, so that a step's report names a refused start and never reads it as the
+/// script's failure (the final pass on 253: the held-out check read status 1 as a mismatch). A
+/// report, as REFUSED_STATUS is: no script of a secret step ends with 96 itself.
+export const START_REFUSED_STATUS = 96;
+
 /// The options of node 24.22.1 that load code before the main module, in the spellings this list
 /// names (`--x v`, `--x=v`): in a test process of the policy, the preload requires them to be
 /// exactly one `--import` of itself. A reading aid, not a boundary: node takes spellings no list

@@ -374,7 +374,9 @@ export function brokerProblems(key, job, doc = {}) {
   const stops = all.filter((s) => isStep(s, STOP_STEP) && s.if === "always()");
   if (stops.length !== 1 || all.at(-1) !== stops[0]) found.push(`${key} does not stop the broker in its last step, as STOP_STEP`);
   const harness = all.filter((s) => /benchmark\/harness\/(bench|prelim|probe)\.ts/.test(String(s.run ?? "")));
-  // The harness's line as its shell reads it, each continuation a space, wherever a fold falls.
+  // The harness's line as logicalLines reads it: each fold of the one form bash also reads as a
+  // word break, a lone backslash after a blank, joined by a space wherever it falls; any other line
+  // ending in a backslash refused (the final pass on 253).
   const logical = harness.length === 1 ? logicalLines(harness[0].run).join("\n") : "";
   const talks = logical.includes('--broker "$RUNNER_TEMP/broker/socket"') && all.indexOf(harness[0]) > all.indexOf(brokers[0]);
   if (!talks) found.push(`${key} does not run the harness once, after the broker starts, talking to it`);
@@ -779,6 +781,17 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   ]) {
     assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true), [], what);
   }
+  // The final pass on 253: a fold of the bench line in each form bash reads otherwise than as a word
+  // break. Glued to its word (bash joins two words the policy read apart) or behind a `#` (which may
+  // begin a comment), it is refused outright; an escaped backslash ends the line for both readers,
+  // which then derives nothing.
+  assert.ok(/ \\\n/.test(run.run), "the bench line has no fold to plant in");
+  const refold = (to) => ({ ...bench, steps: steps(bench).map((s) => (s === run ? { ...s, run: s.run.replace(/ \\\n[ \t]*/, to) } : s)) });
+  for (const to of ["\\\n", " # x \\\n            ", " \\\\\\\n            "]) {
+    assert.throws(() => nodeLineProblems(PERMISSION, key, refold(to), secretWant.get(key), true), /no form the policy reads as bash does/, JSON.stringify(to));
+  }
+  assert.notDeepEqual(nodeLineProblems(PERMISSION, key, refold(" \\\\\n            "), secretWant.get(key), true), [], "an escaped backslash ending a line of the bench step");
+  assert.deepEqual(nodeLineProblems(PERMISSION, key, refold(" \\\n"), secretWant.get(key), true), [], "a fold of the one form both readers agree on, with no indentation after it");
   // A name the lists do not hold, pinned in a job's file or read by a script, is refused; so is a
   // value a shell would split or expand.
   const pinnedText = read(jobEnvFile(key));
