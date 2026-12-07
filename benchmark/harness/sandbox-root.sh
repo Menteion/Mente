@@ -16,7 +16,12 @@
 #   - it opens nothing as root but its configuration: it looks paths up to check and mount them,
 #     which follows no device, FIFO or file it could be pointed at, and builds every directory it
 #     makes on scratch of its own;
-#   - the command starts with descriptors 0, 1 and 2 alone, whatever ran before it;
+#   - the command starts with descriptors 0, 1 and 2 alone, whatever ran before it, and with a fresh
+#     session keyring root owns, which it cannot change and which goes with the run, never the one
+#     the runner's user owns and every later run would inherit (Step 3b, W4);
+#   - the mount code it shares with the secret step's root half comes from
+#     /usr/local/lib/mente/mounts.sh, root's, which it sources only if its SHA-256 is the one this
+#     file carries, so that sudo's digest of this file covers that one too (Step 3b, K1);
 #   - everything after the working directory is the command, which runs only after the drop.
 #
 #   sudo -n /usr/local/sbin/mente-sandbox <workdir> <command> [args...]
@@ -33,6 +38,8 @@
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
+MOUNTS=/usr/local/lib/mente/mounts.sh
+MOUNTS_SHA256=0000000000000000000000000000000000000000000000000000000000000000
 
 refuse() {
   echo "mente-sandbox: $1" >&2
@@ -49,6 +56,8 @@ home="$(getent passwd "$uid" | cut -d: -f6)"
 [ "$#" -ge 2 ] || refuse "usage: mente-sandbox <workdir> <command> [args...]"
 case "$1" in -*) refuse "it takes no option: what it hides comes from $CONF alone" ;; esac
 [ -f "$CONF" ] && [ "$(stat -c %u:%a -- "$CONF")" = "0:644" ] || refuse "$CONF is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
+[ -f "$MOUNTS" ] && [ "$(stat -c %u:%a -- "$MOUNTS")" = "0:644" ] || refuse "$MOUNTS is missing or not root's alone; benchmark/harness/lock-sudo.sh installs it"
+[ "$(sha256sum < "$MOUNTS" | cut -d' ' -f1)" = "$MOUNTS_SHA256" ] || refuse "$MOUNTS is not the mount code this entry was installed with"
 
 # The configuration: `hide <directory>` lines and one `runs <directory>` line, each an absolute
 # path written as the real path it is.
@@ -152,12 +161,14 @@ set +e
 # renames while this runs moves a mount within this namespace alone, which changes what the
 # command, running as the caller, sees of the caller's own files, and nothing on the host.
 unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
-  /usr/bin/env -i "PATH=$PATH" \
+  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
   "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" \
   "BENCH_WORKDIR=$workdir" "BENCH_PARENT=$parent" \
   "BENCH_REL=${workdir#"$parent"/}" "BENCH_HIDDEN=$(printf '%s\n' "${hidden[@]:-}")" \
   /bin/bash -c '
     set -euo pipefail
+    # shellcheck source=benchmark/harness/mounts.sh
+    source "$MENTE_MOUNTS"
     mount --make-rprivate /
     # A private /tmp first, and on it the scratch: an unreadable empty directory, bound over each
     # credential directory; one to hold the working directory while its parent is covered; and one
@@ -204,56 +215,10 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
       chown "$BENCH_UID:$BENCH_GID" "/run/user/$BENCH_UID"
     fi
     keep="$(printf "%s\n" "$BENCH_WORKDIR" /tmp /dev/shm /dev/mqueue /run)"
-    # The mount table, read whole, so that a table it cannot read stops the sandbox, in the order
-    # the mounts were made: a mount is reachable by its path unless a later one lies on that path or
-    # on one above it, as a cover, the new /proc and the private /run do. A path the table escapes
-    # past these two forms is no path that exists, and its remount stops the sandbox.
-    table() {
-      targets=()
-      options=()
-      local text line t o
-      text="$(cat /proc/self/mountinfo)"
-      while IFS= read -r line; do
-        read -r _ _ _ _ t o _ <<< "$line"
-        t="${t//\\040/ }"
-        t="${t//\\134/\\}"
-        targets+=("$t")
-        options+=("$o")
-      done <<< "$text"
-      if [ "${#targets[@]}" -lt 2 ]; then
-        echo "mente-sandbox: the mount table holds too little to be read" >&2
-        exit 2
-      fi
-    }
-    reachable() {
-      local j u t="${targets[$1]}"
-      for ((j = $1 + 1; j < ${#targets[@]}; j++)); do
-        u="${targets[$j]}"
-        if [ "$u" = "$t" ] || [ "$u" = / ] || [[ "$t" == "$u"/* ]]; then return 1; fi
-      done
-      return 0
-    }
-    # Every other reachable mount read-only, each one the table lists, so that one this does not
-    # know of, a new shared mount among them, is read-only too; a remount that fails stops it.
-    table
-    for i in "${!targets[@]}"; do
-      t="${targets[$i]}"
-      if grep -qxF -- "$t" <<< "$keep" || ! reachable "$i"; then continue; fi
-      mount -o remount,bind,ro -- "$t"
-    done
-    # And then they are read-only, as the table reads afresh says, or the sandbox stops.
-    table
-    for i in "${!targets[@]}"; do
-      t="${targets[$i]}"
-      if grep -qxF -- "$t" <<< "$keep" || ! reachable "$i"; then continue; fi
-      case "${options[$i]}," in
-        ro,*) ;;
-        *)
-          echo "mente-sandbox: $t is still writable after the read-only pass" >&2
-          exit 2
-          ;;
-      esac
-    done
+    # Every other reachable mount read-only, and then shown read-only by the table read afresh, or
+    # the sandbox stops (mounts.sh).
+    mente_readonly_pass "$keep"
+    mente_readonly_check "$keep"
     cd "$BENCH_WORKDIR"
     # The command starts with descriptors 0, 1 and 2 alone: every other this shell holds, whatever
     # opened it, is closed here, last.
@@ -261,7 +226,7 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
       n="${f##*/}"
       if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
-    exec setpriv --reuid "$BENCH_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
+    exec keyctl session - setpriv --reuid "$BENCH_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
   ' bench "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi

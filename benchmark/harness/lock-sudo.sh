@@ -13,7 +13,12 @@
 #     process of the runner's user has once sudo is gone;
 #   - stops the container daemons, whose sockets give whoever reaches them root;
 #   - lets no unprivileged process watch another through perf (perf_event_paranoid at its highest);
-#   - leaves sudo one rule for the runner's user, the sandbox's root half by its SHA-256, so that
+#   - installs a root-owned copy of benchmark/harness/step-root.sh at /usr/local/sbin/mente-step, a
+#     secret step's root half, and of the mount code both share, benchmark/harness/mounts.sh, at
+#     /usr/local/lib/mente/mounts.sh, whose SHA-256 each root half carries (Step 3b, K1);
+#   - lets no process of the runner's user make a kernel key or keyring from then on: the quotas
+#     of every user but root, kernel.keys.maxkeys and maxbytes, set to 0 (Step 3b, row 14);
+#   - leaves sudo two rules for the runner's user, the two root halves by their SHA-256, so that
 #     sudo itself refuses a changed file, with its environment reset and its path fixed, and takes
 #     every other rule.
 # Before the rule stands, it calls the installed root half once as root holding descriptors 7, 8
@@ -26,6 +31,8 @@
 set -euo pipefail
 
 ENTRY=/usr/local/sbin/mente-sandbox
+STEP=/usr/local/sbin/mente-step
+MOUNTS=/usr/local/lib/mente/mounts.sh
 CONF=/etc/mente-sandbox.conf
 RULE=/etc/sudoers.d/00-mente-sandbox
 CORE='|/bin/false'
@@ -35,6 +42,7 @@ SECURE_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 NETWORK_CAPS=" cap_net_raw cap_net_admin cap_net_bind_service "
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 digest="$(sha256sum "$here/sandbox-root.sh" | cut -d' ' -f1)"
+step_digest="$(sha256sum "$here/step-root.sh" | cut -d' ' -f1)"
 
 fail() {
   echo "::error::$1"
@@ -45,13 +53,13 @@ fail() {
 problems() {
   if sudo -n true 2> /dev/null; then echo "sudo -n true still runs as root"; fi
   if sudo -n cat /etc/shadow > /dev/null 2>&1; then echo "sudo -n cat still reads what only root reads"; fi
-  # The one rule sudo lists for this user is the sandbox's root half, by its digest; and the last of
+  # The two rules sudo lists for this user are the root halves, each by its digest; and the last of
   # the defaults it lists, which win, reset the environment, keep none of it, let no caller set it
   # and fix the path, on which the root half's own shell relies.
   local listing listed defaults
   listing="$(sudo -n -l 2> /dev/null)"
   listed="$(awk '/may run the following commands/ { on = 1; next } on && NF { sub(/^[ \t]+/, ""); print }' <<< "$listing")"
-  if [ "$listed" != "(root) NOPASSWD: sha256:$digest $ENTRY" ]; then echo "sudo lists for $(id -un) something other than its one rule, the sandbox by its digest: ${listed:-nothing}"; fi
+  if [ "$listed" != "(root) NOPASSWD: sha256:$digest $ENTRY"$'\n'"(root) NOPASSWD: sha256:$step_digest $STEP" ]; then echo "sudo lists for $(id -un) something other than its two rules, the root halves by their digest: ${listed:-nothing}"; fi
   defaults="$(awk '/^Matching Defaults entries/ { getline; sub(/^[ \t]+/, ""); print; exit }' <<< "$listing")"
   case "$defaults" in
     *"env_reset, !env_keep, !setenv, secure_path=${SECURE_PATH//:/\\:}") ;;
@@ -63,7 +71,7 @@ problems() {
   # runners), so it is read through sudo -l above; sudo itself refuses a rules file that is not
   # root's alone.
   local p d
-  for p in "$ENTRY" "$CONF" /etc/sudoers "$(dirname "$RULE")" ${SECURE_PATH//:/ }; do
+  for p in "$ENTRY" "$STEP" "$MOUNTS" "$CONF" /etc/sudoers "$(dirname "$RULE")" ${SECURE_PATH//:/ }; do
     d="$p"
     while :; do
       local mode
@@ -78,7 +86,13 @@ problems() {
     done
   done
   if [ "$(stat -c %u:%g:%a "$ENTRY" 2> /dev/null)" != "0:0:755" ] || ! cmp -s "$ENTRY" "$here/sandbox-root.sh"; then echo "$ENTRY is not root's copy of sandbox-root.sh"; fi
+  if [ "$(stat -c %u:%g:%a "$STEP" 2> /dev/null)" != "0:0:755" ] || ! cmp -s "$STEP" "$here/step-root.sh"; then echo "$STEP is not root's copy of step-root.sh"; fi
+  if [ "$(stat -c %u:%g:%a "$MOUNTS" 2> /dev/null)" != "0:0:644" ] || ! cmp -s "$MOUNTS" "$here/mounts.sh"; then echo "$MOUNTS is not root's copy of mounts.sh"; fi
   if [ "$(stat -c %u:%a "$CONF" 2> /dev/null)" != "0:644" ]; then echo "$CONF is not root's alone"; fi
+  local k
+  for k in maxkeys maxbytes; do
+    if [ "$(cat "/proc/sys/kernel/keys/$k" 2> /dev/null)" != 0 ]; then echo "kernel.keys.$k is not 0, so a process of the user could make a kernel key another run reads"; fi
+  done
   case "$(cat /proc/sys/kernel/yama/ptrace_scope 2> /dev/null)" in
     2 | 3) ;;
     *) echo "Yama's ptrace_scope is not 2 or 3, so a process of the user could trace another" ;;
@@ -136,13 +150,16 @@ check() {
     printf '::error::%s\n' "${found//$'\n'/$'\n'::error::}"
     exit 1
   fi
-  echo "root is out of $(id -un)'s reach, but for $ENTRY"
+  echo "root is out of $(id -un)'s reach, but for $ENTRY and $STEP"
 }
 
 lock() {
   [ "$(id -u)" != 0 ] || fail "run it as the runner's user, whose sudo it takes"
   : "${GITHUB_WORKSPACE:?the workspace, which the sandbox covers}" "${RUNNER_TEMP:?the temporary directory of the runner, where the broker listens}"
   sudo -n install -o root -g root -m 0755 "$here/sandbox-root.sh" "$ENTRY"
+  sudo -n install -o root -g root -m 0755 "$here/step-root.sh" "$STEP"
+  sudo -n install -d -o root -g root -m 0755 "$(dirname "$MOUNTS")"
+  sudo -n install -o root -g root -m 0644 "$here/mounts.sh" "$MOUNTS"
   mkdir -p "$RUNNER_TEMP/runs"
   {
     printf 'hide %s\n' "$(realpath -e "$GITHUB_WORKSPACE")" "$(realpath -m "$RUNNER_TEMP/broker")"
@@ -160,6 +177,14 @@ lock() {
     "$GITHUB_WORKSPACE" "$RUNNER_TEMP/runs" "$CONF" "$ENTRY" "$probe" | tr '\n' ' ')"
   rmdir "$probe"
   [ "$fds" = "0 1 2 " ] || fail "the root half started its command with descriptors it was handed: $fds"
+  # And the step's root half, the same way, with a grant named as its real path and stdin the null
+  # device, as every secret step's line gives it.
+  probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
+  fds="$(sudo -n /bin/bash -c 'exec 7< "$1" 8< "$2" 9< "$3" && exec "$4" --write "$5" -- /bin/sh -c "ls /proc/\$\$/fd"' check \
+    "$GITHUB_WORKSPACE" "$RUNNER_TEMP/runs" "$CONF" "$STEP" "$probe" < /dev/null | tr '\n' ' ')"
+  rmdir "$probe"
+  [ "$fds" = "0 1 2 " ] || fail "the step's root half started its command with descriptors it was handed: $fds"
+  sudo -n sysctl -q -w kernel.keys.maxkeys=0 kernel.keys.maxbytes=0
   sudo -n sysctl -q -w "kernel.core_pattern=$CORE"
   sudo -n sysctl -q -w kernel.yama.ptrace_scope=2
   # The highest level the kernel takes: 4 where the distribution's kernel knows it, else 3.
@@ -174,10 +199,11 @@ lock() {
   # out of reach, so that this is the last command sudo runs as root for this user but the sandbox.
   sudo -n /bin/bash -c '
     set -euo pipefail
-    user="$1"; entry="$2"; rule="$3"; digest="$4"; path="$5"
+    user="$1"; entry="$2"; rule="$3"; digest="$4"; path="$5"; step="$6"; step_digest="$7"
     {
       printf "Defaults:%s env_reset, !env_keep, !setenv, secure_path=\"%s\"\n" "$user" "$path"
       printf "%s ALL=(root) NOPASSWD: sha256:%s %s\n" "$user" "$digest" "$entry"
+      printf "%s ALL=(root) NOPASSWD: sha256:%s %s\n" "$user" "$step_digest" "$step"
     } > "$rule.new"
     chmod 0440 "$rule.new"
     visudo -cqf "$rule.new"
@@ -187,7 +213,7 @@ lock() {
     done
     mv "$rule.new" "$rule"
     visudo -cq
-  ' lock "$(id -un)" "$ENTRY" "$RULE" "$digest" "$SECURE_PATH"
+  ' lock "$(id -un)" "$ENTRY" "$RULE" "$digest" "$SECURE_PATH" "$STEP" "$step_digest"
   check
 }
 
