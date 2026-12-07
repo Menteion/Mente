@@ -1,7 +1,8 @@
 // Tests of benchmark/harness/step-fs.ts, the one door to the file system of every secret step,
-// on every platform: tools/quick.mjs runs them on the Windows laptop through npm run test:harness,
-// the Harness job on Linux, and the Debuggers job on Windows, where the plants below must run
-// (T3, option A, in the gate classes' design: a link, a junction and a linked parent directory). The plants that need a process outside node, or a FIFO, are in harness.test.ts.
+// on every platform: the Debuggers job runs them on x86-64 Linux, AArch64 Linux and Windows,
+// where the plants below must run (T3, option A, in the gate classes' design: a link, a junction
+// and a linked parent directory). The plants that need a process outside node, or a FIFO, are in
+// harness.test.ts.
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

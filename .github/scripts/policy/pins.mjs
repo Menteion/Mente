@@ -183,7 +183,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-fs.ts", "c1fc1e48b0a8b00a9b98f3a530da61715e732b6a48bf1c54cb55d95163ec9516"],
   ["benchmark/harness/step-net.ts", "eaabd9448617282ff5444c6dbfe7ddf9c48c96bfab53ea46fb6397f09842b5d3"],
   ["benchmark/harness/fixtures.ts", "d2f582ef34fb394bfe7cf4624d1a18610d77820f3a7c2c78c0a547f94ff6828b"],
-  ["benchmark/harness/step-fs.test.ts", "57b3a295eada263e803e78d2674f583eb0172fa4c30ff496f2af51576a86f3f3"],
+  ["benchmark/harness/step-fs.test.ts", "6cfb0ba7c1787087fb69282eef5276e50a90a886cf89e88b61b122869488a8c9"],
   ["benchmark/harness/harness.test.ts", "9ef9c307a81f8aab0f8ed082ceb4e28078af91eedd79921205bbd36290daceee"],
   ["benchmark/harness/prelim.ts", "b52ecf5fc940e7de00d4f103df4ecb0caf7fc7efbd0ab2814aba3f8b495ed07e"],
   ["benchmark/harness/probe.ts", "5e87413af49f9bd9f781a4ef2c1179284a62d8d27fefd075ef8dc030c97afcfb"],

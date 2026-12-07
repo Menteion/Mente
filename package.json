@@ -17,7 +17,7 @@
     "spec-brief": "spec-brief lint --strict",
     "check:benchmark": "node benchmark/check.mjs",
     "test:benchmark": "node --test benchmark/check.test.mjs",
-    "test:harness": "node --test benchmark/harness/harness.test.ts benchmark/harness/step-fs.test.ts",
+    "test:harness": "node --test benchmark/harness/harness.test.ts",
     "site": "node site/build.mjs",
     "test:site": "node --test site/site.test.mjs",
     "test:guard": "node --test .github/scripts/guard-whole.test.mjs",
