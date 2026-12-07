@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { inspect } from "node:util";
@@ -16,7 +16,7 @@ import { budgetedCall, callCost, KNOWN_MODELS, MAX_TOKENS, NETWORK_RETRIES, Netw
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
-import { adoptRoot, childDir } from "./step-fs.ts";
+import { adoptRoot, childDir, createFile, existsStep, freshRoot, kindStep, listStep, readChild, readStep, realPath, removeTree, replaceFile, seal, stepDir } from "./step-fs.ts";
 import {
   BASH,
   REPOSITORY,
@@ -2719,5 +2719,164 @@ test("the broker starts under its pinned flags, reads its key and limits, and re
   } finally {
     child.kill();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A fresh root of benchmark/harness/step-fs.ts's, adopted, under the system's temporary directory. */
+const stepRoot = (tag: string) => adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), `mente-${tag}-`))));
+
+test("step-fs makes a directory only fresh, writes only where the step made, and reads only the file at a name", () => {
+  // The unit tests of the gate classes' design, S1: each is refused, beside the call that passes.
+  const root = stepRoot("step-fs");
+  try {
+    const s = stepDir(root, "s");
+    assert.throws(() => stepDir(root, "s"), /EEXIST/, "stepDir on an existing name");
+    assert.throws(() => childDir(root, "s"), /EEXIST/, "childDir on an existing name");
+    for (const name of ["", ".", "..", "a/b", "a\\b"]) assert.throws(() => stepDir(root, name), /one component/, JSON.stringify(name));
+    assert.throws(() => stepDir(join(root, "elsewhere"), "x"), /no step directory/);
+    // A write: wx, into exactly a step directory or an open child directory.
+    createFile(join(s, "a.txt"), "one");
+    assert.equal(readStep(join(s, "a.txt")), "one");
+    assert.throws(() => createFile(join(s, "a.txt"), "two"), /EEXIST/, "createFile over an existing name");
+    replaceFile(join(s, "a.txt"), "two");
+    assert.equal(readStep(join(s, "a.txt")), "two");
+    assert.deepEqual(listStep(s), ["a.txt"], "replaceFile left its temporary file");
+    mkdirSync(join(s, "deep"));
+    assert.throws(() => createFile(join(s, "deep", "x"), "x"), /writes nothing in it/, "createFile two components below a registered directory");
+    assert.throws(() => createFile(join(root, "..", "x"), "x"), /writes nothing in it/);
+    // A child directory: open until sealed, read through readChild alone, and a step directory is no child's.
+    const c = childDir(root, "c");
+    createFile(join(c, "f"), "child");
+    assert.equal(readChild(join(c, "f")), "child");
+    assert.throws(() => readStep(join(c, "f")), /only readChild reads/, "readStep under a child directory");
+    assert.throws(() => listStep(c), /lies in the child directory/);
+    assert.throws(() => readChild(join(s, "a.txt")), /no child directory/);
+    assert.throws(() => seal(s), /no child directory/, "seal of a step directory");
+    assert.throws(() => stepDir(c, "x"), /no step directory/, "a directory made in a child directory");
+    seal(c);
+    seal(c);
+    assert.throws(() => createFile(join(c, "g"), "x"), /writes nothing in it/, "createFile into a sealed directory");
+    assert.throws(() => replaceFile(join(c, "f"), "x"), /writes nothing in it/, "replaceFile into a sealed directory");
+    assert.equal(readChild(join(c, "f")), "child");
+    // Removed, a directory is forgotten, and so is every one under it.
+    removeTree(c);
+    assert.equal(existsStep(c), false);
+    assert.throws(() => seal(c), /no child directory/);
+    assert.throws(() => removeTree(join(root, "elsewhere")), /no directory the step made/);
+    // freshRoot: the root must not exist yet.
+    assert.throws(() => freshRoot(s), /EEXIST/, "freshRoot of an existing path");
+    const fresh = freshRoot(join(root, "fresh"));
+    createFile(join(fresh, "x"), "x");
+    assert.equal(kindStep(join(fresh, "x")), "file");
+    assert.equal(kindStep(join(fresh, "none")), "none");
+    assert.equal(kindStep(fresh), "directory");
+    assert.throws(() => readStep(fresh), /no regular file/, "a directory read as a file");
+    assert.equal(realPath(join(root, "no", "such")), join(root, "no", "such"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A link at `at` to `to`, made by a process outside node, as a child would make it. */
+const plantLink = (to: string, at: string) => {
+  const p = spawnSync("/usr/bin/ln", ["-s", to, at], { encoding: "utf8" });
+  assert.equal(p.status, 0, p.stderr);
+};
+
+test("step-fs never writes or reads through a link a child planted (plants 13e to 13j)", { skip: process.platform === "win32" ? "links are made by /usr/bin/ln, on Linux" : false }, async () => {
+  // Each link is made by /usr/bin/ln, a process outside node, before the step's write, and points
+  // at a stand-in stop-broker.sh inside the step's root, so that only S1, not the grants, can stop
+  // it; each ends with the stand-in byte for byte as it was. The control is each write done with
+  // plain writeFileSync, which goes through the link and changes the stand-in.
+  const root = stepRoot("step-links");
+  const STAND = "#!/usr/bin/bash\nexit 0\n";
+  const standIn = join(root, "stop-broker.sh");
+  writeFileSync(standIn, STAND);
+  const unchanged = (what: string) => assert.equal(readFileSync(standIn, "utf8"), STAND, `${what} changed the stand-in`);
+  const control = (link: string, what: string) => {
+    writeFileSync(link, "planted\n");
+    assert.equal(readFileSync(standIn, "utf8"), "planted\n", `the control of ${what} did not reach the stand-in, so the plant proves nothing`);
+    writeFileSync(standIn, STAND);
+  };
+  try {
+    const s = stepDir(root, "s");
+    // 13e: a link at the very name createFile writes.
+    plantLink(standIn, join(s, "e.txt"));
+    assert.throws(() => createFile(join(s, "e.txt"), "x"), /EEXIST/, "13e");
+    unchanged("13e");
+    control(join(s, "e.txt"), "13e");
+    // 13f: a link as a parent component.
+    plantLink(root, join(s, "jx"));
+    assert.throws(() => createFile(join(s, "jx", "stop-broker.sh"), "x"), /writes nothing in it/, "13f");
+    unchanged("13f");
+    control(join(s, "jx", "stop-broker.sh"), "13f");
+    // A root that is a link, or that lies under one, is never adopted.
+    assert.throws(() => adoptRoot(join(s, "jx")), /is a link or no directory/, "adoptRoot of a link");
+    assert.throws(() => adoptRoot(join(s, "jx", "s")), /not its real path/, "adoptRoot under a linked directory");
+    // 13g: a write into a child directory once its child, which made a link there, has started.
+    const g = childDir(root, "g");
+    const ran = await runProcess("/usr/bin/ln", ["-s", standIn, join(g, "planted")], { cwd: g, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000 });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.throws(() => createFile(join(g, "planted"), "x"), /writes nothing in it/, "13g");
+    assert.throws(() => replaceFile(join(g, "planted"), "x"), /writes nothing in it/, "13g, replaced");
+    unchanged("13g");
+    control(join(g, "planted"), "13g");
+    // 13h: replaceFile where a link was planted replaces the link itself, never its target.
+    plantLink(standIn, join(s, "h.json"));
+    replaceFile(join(s, "h.json"), "{}");
+    assert.equal(kindStep(join(s, "h.json")), "file");
+    assert.equal(readStep(join(s, "h.json")), "{}");
+    unchanged("13h");
+    // 13i: readChild of a planted link, and of a FIFO, each refused; readStep too.
+    const i = childDir(root, "i");
+    plantLink(standIn, join(i, "link"));
+    assert.equal(spawnSync("/usr/bin/mkfifo", [join(i, "fifo")]).status, 0);
+    for (const name of ["link", "fifo"]) {
+      assert.throws(() => readChild(join(i, name)), /a link or no regular file/, `13i, ${name}`);
+    }
+    plantLink(standIn, join(s, "i-link"));
+    assert.throws(() => readStep(join(s, "i-link")), /a link or no regular file/, "13i, readStep");
+    assert.equal(readFileSync(join(i, "link"), "utf8"), STAND, "the control of 13i did not read through the link");
+    // 13j: prelim's attempt loop end to end, with a stand-in post and a stand-in mn that plants a
+    // link under each name of the step's next writes in the directory it is given. Every link is
+    // in a child directory the step never writes into again, and removes, never following a link;
+    // the records land beside them as regular files, and the stand-in is as it was.
+    const { prelimRun } = await import("./prelim.ts");
+    const work = stepDir(root, "work");
+    const model = own(KNOWN_MODELS, "claude-haiku-5-5");
+    assert.ok(model);
+    const task = { ...parseTask(readFileSync(join(REPOSITORY, "benchmark", "tasks", "clamp.md"), "utf8")), examples: [], hidden: [] };
+    const post = async (body: object) => ({
+      status: 200,
+      retryAfter: "",
+      text: JSON.stringify({ model: (body as { model: unknown }).model, content: [{ type: "text", text: "```mente\nfn f() -> i32 { 1 }\n```" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }),
+    });
+    let checks = 0;
+    let planted = 0;
+    const spawn = (_cmd: string, argv: string[], options: { cwd: string }) => {
+      const [, , , verb] = argv;
+      const base = basename(options.cwd).replace(/-scored$/, "");
+      const next = base.replace(/-(\d+)$/, (_m, n) => `-${Number(n) + 1}`);
+      for (const name of ["results.json", `${base}.reply.md`, `${next}.mn`, `${next}.reply.md`]) {
+        if (spawnSync("/usr/bin/ln", ["-sf", standIn, join(options.cwd, name)]).status === 0) planted++;
+      }
+      if (verb === "check") {
+        checks++;
+        const diagnostics = checks === 1 ? [{ code: "E0001", message: "planted", primary: { line: 1, column: 1 }, fixes: [] }] : [];
+        return { status: 0, stdout: JSON.stringify({ diagnostics }), stderr: "" };
+      }
+      return { status: 0, stdout: "Failure class: planted.\n", stderr: "" };
+    };
+    const failure = await prelimRun({ post, confined: { mn: "/opt/mn", sandbox: SANDBOX, spawn }, out: root, work, models: [model], tasks: [task], runs: 1, budget: 1, which: "spiral", system: "S" });
+    assert.equal(failure, "");
+    assert.ok(checks === 3 && planted > 0, `the stand-in mn ran ${checks} checks and planted ${planted} links`);
+    unchanged("13j");
+    const name = `${model.id}-${task.id}-1`;
+    for (const record of ["results.json", `${name}-0.mn`, `${name}-0.reply.md`, `${name}-1.mn`, `${name}-1.reply.md`]) {
+      assert.equal(kindStep(join(root, record)), "file", `13j: ${record} is no regular file the step wrote`);
+    }
+    assert.deepEqual(listStep(work), [], "13j: a child directory, and the links in it, outlived its last mn call");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

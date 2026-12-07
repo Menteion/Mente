@@ -21,7 +21,7 @@ let flag = null;
 /// The rules the preload derived from its configuration (runtimeRules), and the flag a refusal
 /// sets, which the preload reads when the run ends (REFUSED_STATUS).
 export function initialize(data) {
-  const only = (files) => (files === null ? null : new Set(files));
+  const only = (files) => (files === null || files === undefined ? null : new Set(files));
   rules = { admitted: new Set(data.admitted), builtins: new Set(data.builtins), spawners: new Set(data.spawners), fsFiles: only(data.fsFiles), netFiles: only(data.netFiles) };
   flag = new Int32Array(data.flag);
 }
