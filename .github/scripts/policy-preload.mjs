@@ -23,7 +23,7 @@ import fs from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXITS, REFUSED_STATUS, REMOVED, START_REFUSED_STATUS, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { EXITS, REFUSED_STATUS, REMOVED, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // Every refusal to start, of whatever kind, ends the run here with START_REFUSED_STATUS and its
@@ -50,9 +50,31 @@ const anchor = (name) => {
   return value;
 };
 
+// A secret step runs inside its root half's namespaces (Step 3b, K1 and K-b): what the kernel
+// reports of this process, read through the reads every step's options grant (STEP_PROC_READS).
+// Each write grant is the directory the root half bound for it: `<dir>/*` or `<dir>`, never `*`.
+const inNamespaces = () => {
+  const writes = config.writes.map((g) => {
+    const parts = parseGrant(g);
+    if (parts === null || parts.everywhere) throw new Error("the step writes everywhere, which no root half grants");
+    const base = parts.anchor === null ? parts.root : anchor(parts.anchor);
+    return path.posix.join(base, ...parts.names);
+  });
+  const ownNs = Object.fromEntries(["pid", "mnt", "net", "ipc"].map((ns) => [ns, fs.readlinkSync(`/proc/self/ns/${ns}`)]));
+  return namespaceProblems({
+    hostNs: process.env.MENTE_HOST_NS,
+    ownNs,
+    netDev: fs.readFileSync("/proc/self/net/dev", "utf8"),
+    mountinfo: fs.readFileSync("/proc/self/mountinfo", "utf8"),
+    limits: fs.readFileSync("/proc/self/limits", "utf8"),
+    corePattern: fs.readFileSync("/proc/sys/kernel/core_pattern", "utf8"),
+    writes,
+  });
+};
+
 const problems = (() => {
   try {
-    return startProblems({
+    const start = startProblems({
       has: (scope) => process.permission?.has(scope),
       execArgv: process.execArgv,
       nodeOptions: process.env.NODE_OPTIONS,
@@ -61,6 +83,7 @@ const problems = (() => {
       child: config.spawners.length > 0,
       step: entry === undefined ? null : stepOptions(config, anchor),
     });
+    return entry === undefined || start.length > 0 ? start : inNamespaces();
   } catch (e) {
     return [e.message];
   }

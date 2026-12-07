@@ -140,8 +140,87 @@ export const grantForm = (grant) => parseGrant(grant) !== null;
 /// The anchors `grants` start with, each once, in ANCHORS' order.
 export const grantAnchors = (grants) => ANCHORS.filter((a) => grants.some((g) => parseGrant(g)?.anchor === a));
 
+/// The kernel's files a secret step's preload reads before anything else, to see that the step
+/// runs inside its root half's namespaces (namespaceProblems; Step 3b, K-b): each granted to every
+/// step's node as a read of exactly that path, which node checks as written, without resolving
+/// `/proc/self`. They name the process's own namespaces, interfaces, mounts and limits, and the
+/// kernel's core pattern, nothing a run writes.
+export const STEP_PROC_READS = [
+  "/proc/self/ns/pid",
+  "/proc/self/ns/mnt",
+  "/proc/self/ns/net",
+  "/proc/self/ns/ipc",
+  "/proc/self/net/dev",
+  "/proc/self/mountinfo",
+  "/proc/self/limits",
+  "/proc/sys/kernel/core_pattern",
+];
+
+/// The namespaces whose identity the start check compares with the host's, in MENTE_HOST_NS's order.
+const STEP_NAMESPACES = ["pid", "mnt", "net", "ipc"];
+/// The mounts a step's root half makes private and writable, besides its grants.
+const STEP_PRIVATE_MOUNTS = ["/tmp", "/run", "/dev/shm", "/dev/mqueue"];
+
+/// A mountinfo field's path, its octal escapes undone.
+const mountPath = (field) => field.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
+
+/// Why a secret step's node may not start, from what its preload reads of the kernel (Step 3b, K-b):
+/// `hostNs`, MENTE_HOST_NS as the step's shell read it before the root half
+/// (`pid:[N],mnt:[N],net:[N],ipc:[N]`), or undefined; `ownNs`, the process's own links of
+/// STEP_NAMESPACES; `netDev`, `mountinfo` and `limits`, its /proc/self files; `corePattern`; and
+/// `writes`, the directories its options grant. It must run in namespaces of its own (each link
+/// differs from the host's; a forged MENTE_HOST_NS passes this reading alone, so the next ones are
+/// what hold a start outside), with the loopback alone, every reachable mount read-only but its
+/// grants, each rw and nosymfollow, and the root half's private mounts, its core size 0 and the core
+/// pattern the lock sets. Each refusal names the reading, never a path an agent chose.
+export function namespaceProblems({ hostNs, ownNs, netDev, mountinfo, limits, corePattern, writes }) {
+  const problems = [];
+  const host = /^pid:\[(\d+)\],mnt:\[(\d+)\],net:\[(\d+)\],ipc:\[(\d+)\]$/.exec(hostNs ?? "");
+  if (host === null) {
+    problems.push("MENTE_HOST_NS is missing or not pid:[N],mnt:[N],net:[N],ipc:[N]");
+  } else {
+    for (const [i, ns] of STEP_NAMESPACES.entries()) {
+      if (ownNs[ns] === `${ns}:[${host[i + 1]}]`) problems.push(`the step runs in the host's ${ns} namespace`);
+      else if (!new RegExp(`^${ns}:\\[\\d+\\]$`).test(ownNs[ns] ?? "")) problems.push(`the step's ${ns} namespace cannot be read`);
+    }
+  }
+  const interfaces = netDev
+    .split("\n")
+    .slice(2)
+    .map((l) => l.split(":")[0].trim())
+    .filter((n) => n !== "");
+  if (interfaces.length !== 1 || interfaces[0] !== "lo") problems.push(`the step's network holds ${interfaces.length} interfaces, not the loopback alone`);
+  const mounts = mountinfo
+    .split("\n")
+    .filter((l) => l.trim() !== "")
+    .map((l) => {
+      const f = l.split(" ");
+      return { target: mountPath(f[4] ?? ""), options: (f[5] ?? "").split(",") };
+    });
+  const reachable = (i) => {
+    const t = mounts[i].target;
+    return !mounts.slice(i + 1).some(({ target: u }) => u === t || u === "/" || t.startsWith(`${u}/`));
+  };
+  const granted = new Set();
+  for (const [i, { target, options }] of mounts.entries()) {
+    if (!reachable(i)) continue;
+    if (writes.includes(target)) {
+      if (options[0] !== "rw" || !options.includes("nosymfollow")) problems.push(`a grant's mount is not writable with links unfollowed`);
+      granted.add(target);
+    } else if (!STEP_PRIVATE_MOUNTS.includes(target) && options[0] !== "ro") {
+      problems.push(`the step's mount table holds a writable mount outside its grants`);
+    }
+  }
+  if (mounts.length < 2 || writes.some((w) => !granted.has(w))) problems.push("a grant is no reachable mount of its own, as the root half binds it");
+  const core = /^Max core file size\s+(\S+)\s+(\S+)/m.exec(limits);
+  if (core === null || core[1] !== "0" || core[2] !== "0") problems.push("the step may write a core file");
+  if (corePattern.trim() !== "|/bin/false") problems.push("the kernel's core pattern is not the lock's");
+  return [...new Set(problems)];
+}
+
 /// A step's exact node options, in order, from its configuration (an entry of
-/// benchmark/harness/permission.json's `steps`): RUNTIME_FLAGS, a read of each of its `reads`, a
+/// benchmark/harness/permission.json's `steps`): RUNTIME_FLAGS, a read of each of STEP_PROC_READS
+/// and of each of its `reads`, a
 /// write of each of its `writes`, CHILD_FLAGS exactly where it names a spawner, and the import of
 /// the preload. `anchor(name)` gives an anchor's text: `$NAME` in the line the policy derives
 /// (nodeLine, .github/scripts/policy/secrets.mjs), the directory itself in the preload, which
@@ -153,6 +232,7 @@ export function stepOptions(step, anchor) {
   };
   return [
     ...RUNTIME_FLAGS,
+    ...STEP_PROC_READS.map((p) => `--allow-fs-read=${p}`),
     ...step.reads.map((g) => `--allow-fs-read=${place(g)}`),
     ...step.writes.map((g) => `--allow-fs-write=${place(g)}`),
     ...(step.spawners.length > 0 ? CHILD_FLAGS : []),

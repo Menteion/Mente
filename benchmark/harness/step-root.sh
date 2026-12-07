@@ -6,7 +6,9 @@
 # namespaces, where every mount is read-only but the directories the step's line grants it, each
 # bound on itself and following no link, and a private /tmp, /run, /dev/shm and mqueue.
 #
-#   sudo -n /usr/local/sbin/mente-step [--keep-sudo] --write <dir> [--write <dir>]... -- <command> [args...]
+#   sudo -n /usr/local/sbin/mente-step [--keep-sudo] [--write <dir>]... -- <command> [args...]
+#
+# A step with no --write, such as the corpus check, gets every mount read-only.
 #
 # It takes nothing from its caller that would let the caller act as root, nor more than the caller
 # already holds, so that a call from inside a step only narrows (K-a, measured):
@@ -71,7 +73,6 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$#" -ge 1 ] || refuse "usage: mente-step [--keep-sudo] --write <dir>... -- <command> [args...]"
-[ "${#grants[@]}" -ge 1 ] || refuse "a step writes somewhere: name its directories with --write"
 
 [ -f "$CONF" ] && [ "$(stat -c %u:%a -- "$CONF")" = "0:644" ] || refuse "$CONF is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
 [ -f "$MOUNTS" ] && [ "$(stat -c %u:%a -- "$MOUNTS")" = "0:644" ] || refuse "$MOUNTS is missing or not root's alone; benchmark/harness/lock-sudo.sh installs it"
@@ -145,7 +146,7 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
     source "$MENTE_MOUNTS"
     mount --make-rprivate /
     grants="$(printf "%s" "$STEP_GRANTS")"
-    while IFS= read -r g; do mount --bind -- "$g" "$g"; done <<< "$grants"
+    while IFS= read -r g; do [ -z "$g" ] || mount --bind -- "$g" "$g"; done <<< "$grants"
     mount -t tmpfs -o nosuid,nodev,nosymfollow,mode=1777 tmpfs /tmp
     mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
     mkdir -m 0755 /run/user
@@ -156,7 +157,7 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
     if [ -e /dev/fuse ]; then mount --bind /dev/null /dev/fuse; fi
     private="$(printf "%s\n" /tmp /run /dev/shm /dev/mqueue)"
     mente_readonly_pass "$(printf "%s\n" "$grants" "$private")"
-    while IFS= read -r g; do mount -o remount,bind,nosymfollow -- "$g"; done <<< "$grants"
+    while IFS= read -r g; do [ -z "$g" ] || mount -o remount,bind,nosymfollow -- "$g"; done <<< "$grants"
     mente_readonly_check "$private" "$grants"
     cd /
     for f in "/proc/$BASHPID/fd/"*; do

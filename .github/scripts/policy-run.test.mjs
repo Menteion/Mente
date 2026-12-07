@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
 import { logicalLines, nodeStarts, requiredJobs, scriptTexts } from "./policy/workflows.mjs";
-import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, realPath, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { BUILTINS, REFUSED_STATUS, RUNTIME_BUILTINS, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -2345,4 +2345,75 @@ check("the runtime's library resolves a junction, reads the options that load co
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+check("a secret step's start is refused outside its root half's namespaces, by each reading the kernel gives, and every step reads exactly those files", () => {
+  // Step 3b, K-b, as measured on the runner: inside, all four links differ from the host's, the
+  // network holds the loopback alone, and every reachable mount is read-only but the grants and the
+  // root half's private mounts.
+  const grant = "/home/runner/work/_temp/runs/bench";
+  const line = (id, target, options) => `${id} 1 0:1 / ${target} ${options} - x x rw`;
+  const inside = [
+    line(20, "/", "ro,relatime"),
+    line(21, "/home/runner/work/_temp/runs/bench", "rw,nosymfollow,relatime"),
+    line(22, "/proc", "rw,nosuid"),
+    line(23, "/tmp", "rw,nosuid,nodev,nosymfollow"),
+    line(24, "/run", "rw,nosuid,nodev"),
+    line(25, "/dev/shm", "rw,nosuid,nodev,nosymfollow"),
+    line(26, "/dev/mqueue", "rw,nosuid,nodev,noexec"),
+    line(27, "/dev/fuse", "ro,nosuid"),
+    line(28, "/proc", "ro,nosuid,nodev,noexec"),
+  ].join("\n");
+  const reading = {
+    hostNs: "pid:[4026531836],mnt:[4026531832],net:[4026531833],ipc:[4026531839]",
+    ownNs: { pid: "pid:[4026532752]", mnt: "mnt:[4026532750]", net: "net:[4026532753]", ipc: "ipc:[4026532751]" },
+    netDev: "Inter-|   Receive\n face |bytes\n    lo: 0 0 0\n",
+    mountinfo: inside,
+    limits: "Limit                     Soft Limit           Hard Limit           Units\nMax core file size        0                    0                    bytes\n",
+    corePattern: "|/bin/false\n",
+    writes: [grant],
+  };
+  const read = (over) => namespaceProblems({ ...reading, ...over });
+  assert.deepEqual(read({}), [], "the reading inside the root half was refused");
+  // Each reading refuses on its own, the others as inside.
+  const refusals = [
+    ["no MENTE_HOST_NS", { hostNs: undefined }, /MENTE_HOST_NS/],
+    ["a misshapen MENTE_HOST_NS", { hostNs: "pid:[1],mnt:[2],net:[3]" }, /MENTE_HOST_NS/],
+    ["the host's pid namespace", { ownNs: { ...reading.ownNs, pid: "pid:[4026531836]" } }, /host's pid namespace/],
+    ["the host's mnt namespace", { ownNs: { ...reading.ownNs, mnt: "mnt:[4026531832]" } }, /host's mnt namespace/],
+    ["the host's net namespace", { ownNs: { ...reading.ownNs, net: "net:[4026531833]" } }, /host's net namespace/],
+    ["the host's ipc namespace", { ownNs: { ...reading.ownNs, ipc: "ipc:[4026531839]" } }, /host's ipc namespace/],
+    ["an unreadable link", { ownNs: { ...reading.ownNs, net: "" } }, /net namespace cannot be read/],
+    ["the host's interfaces", { netDev: "h\nh\n    lo: 0\nenp39s0: 0\ndocker0: 0\n" }, /interfaces/],
+    ["no interface", { netDev: "h\nh\n" }, /interfaces/],
+    ["a writable mount outside the grants", { mountinfo: `${inside}\n${line(29, "/home/runner", "rw,relatime")}` }, /writable mount outside/],
+    ["a grant that follows links", { mountinfo: inside.replace("rw,nosymfollow,relatime", "rw,relatime") }, /grant's mount/],
+    ["a grant read-only", { mountinfo: inside.replace("rw,nosymfollow,relatime", "ro,nosymfollow,relatime") }, /grant's mount/],
+    ["a grant never bound", { writes: [grant, "/home/runner/work/_temp/runs/other"] }, /no reachable mount/],
+    ["a grant covered by a later mount", { mountinfo: `${inside}\n${line(29, "/home/runner/work/_temp", "ro")}` }, /no reachable mount/],
+    ["an empty table", { mountinfo: "" }, /no reachable mount/],
+    ["a core size", { limits: "Max core file size        unlimited            unlimited            bytes\n" }, /core file/],
+    ["a soft core size of 0 alone", { limits: "Max core file size        0                    unlimited            bytes\n" }, /core file/],
+    ["another core pattern", { corePattern: "core\n" }, /core pattern/],
+  ];
+  for (const [what, over, reason] of refusals) {
+    const problems = read(over);
+    assert.ok(problems.some((p) => reason.test(p)), `${what} passed: ${problems.join("; ")}`);
+  }
+  // A forged MENTE_HOST_NS passes the identity reading alone; outside, the host's table and its
+  // interfaces still refuse the start (W3).
+  const outside = read({
+    ownNs: { pid: "pid:[4026531836]", mnt: "mnt:[4026531832]", net: "net:[4026531833]", ipc: "ipc:[4026531839]" },
+    hostNs: "pid:[1],mnt:[2],net:[3],ipc:[4]",
+    netDev: "h\nh\n    lo: 0\nenp39s0: 0\n",
+    mountinfo: [line(20, "/", "rw,relatime"), line(21, grant, "rw,relatime")].join("\n"),
+  });
+  assert.ok(outside.some((p) => /interfaces/.test(p)) && outside.some((p) => /writable mount outside|grant's mount/.test(p)), outside.join("; "));
+  // Escaped targets are read as the kernel writes them.
+  const spaced = "/home/runner/work/_temp/runs/a b";
+  assert.deepEqual(read({ writes: [spaced], mountinfo: inside.replace(" /home/runner/work/_temp/runs/bench ", " /home/runner/work/_temp/runs/a\\040b ") }), []);
+  // Every step's options read exactly those files, after the runtime's flags and before its own reads.
+  const options = stepOptions({ reads: ["$GITHUB_WORKSPACE/*"], writes: [], spawners: [] }, (a) => `$${a}`);
+  assert.deepEqual(options.filter((o) => o.startsWith("--allow-fs-read=/proc")), STEP_PROC_READS.map((p) => `--allow-fs-read=${p}`));
+  assert.ok(options.indexOf(`--allow-fs-read=${STEP_PROC_READS[0]}`) < options.indexOf("--allow-fs-read=$GITHUB_WORKSPACE/*"));
 });
