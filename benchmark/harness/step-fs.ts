@@ -33,8 +33,9 @@
 // A write on Windows: a create there reparses a link at its name, where POSIX O_EXCL refuses one,
 // so a `wx` create through a dangling junction makes a directory at the junction's target
 // (measured). So every create first refuses any entry at its name, a link or a dangling one
-// included, by `lstat`, and a rename onto a link fails there with EPERM, its temporary file
-// removed. What is left on Windows is the window between that `lstat` and the create, in which
+// included, by `lstat`. A rename onto a junction fails there with EPERM (measured), and onto a link
+// to a file it replaces the link or fails, never writing the link's target (planted on Windows CI);
+// a failed rename's temporary file is removed. What is left on Windows is the window between that `lstat` and the create, in which
 // only a process outside the step could plant a link: no child is ever given a step directory, and
 // a child directory is sealed before its child starts. On Linux O_EXCL closes that window too. No
 // secret runs on Windows.
@@ -46,7 +47,7 @@
 // secret is present.
 
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** The most a step reads of one file. */
 export const READ_CAP = 64 * 1024 * 1024;
@@ -61,8 +62,9 @@ const READ_FLAGS: number = constants.O_RDONLY | (typeof constants.O_NOFOLLOW ===
 /** Whether `path` lies strictly under `dir`. */
 function under(dir: string, path: string): boolean {
   const rel = relative(dir, path);
-  // By its first component: a name that merely starts with ".." lies under `dir`.
-  return rel !== "" && !isAbsolute(rel) && !/^\.\.(?:[\\/]|$)/.test(rel);
+  // By its first component, split at the platform's separator: a name that merely starts with ".."
+  // lies under `dir`, and so on Linux does a name holding a backslash, such as "..\x".
+  return rel !== "" && !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
 }
 
 /** A directory the step may adopt or make a root in: a real directory the step's user owns, named as its real path. */

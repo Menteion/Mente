@@ -819,6 +819,26 @@ export function writeGrantProblems(entry, writes, places = noWritePlaces()) {
   }
   return found;
 }
+/// Whether the read grant `read` covers every place the write grant `write` names, comparing the
+/// paths as written, by their names: `*` covers everything, and a grant ending in `/*` its
+/// directory and everything under it.
+export function readCovers(read, write) {
+  if (read === "*") return true;
+  if (!read.endsWith("/*")) return false;
+  const names = (p) => p.replace(/\/\*$/, "").split("/").filter((x) => x !== "");
+  const r = names(read);
+  const w = names(write);
+  return write !== "*" && r.length <= w.length && r.every((x, i) => x === w[i]);
+}
+
+/// What is wrong with a step's grants where it writes and does not read: benchmark/harness/step-fs.ts
+/// reads where it writes (adoptRoot's lstat and realpath, a create's lstat), so a write no read
+/// covers fails at the step's first call (the verification of PR 260, V1: the probe's line wrote its
+/// --out and read none of it, and CI ran the probe only as --plan).
+export function readCoverProblems(entry, reads, writes) {
+  return writes.filter((w) => !reads.some((r) => readCovers(r, w))).map((w) => `permission.json's step ${entry} writes ${w}, which none of its reads covers, though step-fs reads where it writes`);
+}
+
 /// The sandbox's configuration, the one file a step may be granted by its absolute path.
 const SANDBOX_CONF = "/etc/mente-sandbox.conf";
 /// Whether `grant` is a place a step may read, each as its line writes it, its form read by
@@ -909,6 +929,7 @@ export function permissionStepProblems(permission, entry) {
     }
     if (Array.isArray(s.writes) && s.writes.every((x) => typeof x === "string")) found.push(...writeGrantProblems(entry, s.writes));
   }
+  if (Array.isArray(s.reads) && Array.isArray(s.writes) && [...s.reads, ...s.writes].every((x) => typeof x === "string")) found.push(...readCoverProblems(entry, s.reads, s.writes));
   try {
     runtimeConfig(permission, entry);
   } catch (e) {
@@ -1256,6 +1277,22 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   assert.ok(writeGrantProblems("unlisted", ["$RUNNER_TEMP/runs/unlisted/*"]).length > 0, "a step the allowlist does not name writes");
   assert.ok(noWritePlaces().has("/home/runner/.cargo/bin"), "the pinned PATH's first directory is no place of the rule");
   for (const [entry, step] of Object.entries(PERMISSION.steps)) if (!isHost(PERMISSION, entry)) assert.deepEqual(writeGrantProblems(entry, step.writes), [], entry);
+  // V1 of the verification of PR 260: every write lies under a read, for every step. The plants: a
+  // write no read covers, one beside the read, one above it, and everywhere under a read of one
+  // directory; the control: every entry's own grants, and the rule's own cases.
+  for (const [entry, step] of Object.entries(PERMISSION.steps)) assert.deepEqual(readCoverProblems(entry, step.reads, step.writes), [], entry);
+  const probeStep = PERMISSION.steps.probe;
+  assert.deepEqual(
+    permissionStepProblems({ ...PERMISSION, steps: { ...PERMISSION.steps, probe: { ...probeStep, reads: probeStep.reads.filter((r) => r !== "$RUNNER_TEMP/runs/probe/*") } } }, "probe"),
+    ["permission.json's step probe writes $RUNNER_TEMP/runs/probe/*, which none of its reads covers, though step-fs reads where it writes"],
+    "the probe's line before V1",
+  );
+  for (const [read, write] of [["$GITHUB_WORKSPACE/*", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/runs/prelim/*", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/runs/probe/x/*", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/runs/probe", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/*", "*"]]) {
+    assert.equal(readCovers(read, write), false, `${read} covers ${write}`);
+  }
+  for (const [read, write] of [["*", "*"], ["$RUNNER_TEMP/*", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/runs/probe/*", "$RUNNER_TEMP/runs/probe/*"]]) {
+    assert.equal(readCovers(read, write), true, `${read} does not cover ${write}`);
+  }
   // A host step may write where no root half binds, and no other step is one.
   assert.deepEqual(permissionStepProblems(PERMISSION, "sandbox-check-host"), []);
   assert.deepEqual(Object.keys(PERMISSION.steps).filter((e) => isHost(PERMISSION, e)), ["sandbox-check-host"]);

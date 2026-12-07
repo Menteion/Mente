@@ -2901,7 +2901,9 @@ test("everything a held-out build writes lies under what the held-out removal re
 test("the held-out removal removes a build directory a program left unwritable, and fails while anything is left", { skip: LINUX_ONLY || (process.getuid?.() === 0 ? "root removes an unwritable directory" : false) }, () => {
   // The first review of PR 260, M1: a held-out program can leave a directory of its build
   // unwritable, and the sandbox gives the tree back by owner, not by mode. The step makes the tree
-  // writable first; the control, the step without that, cannot remove it and fails.
+  // writable first; the control, the step without that, cannot remove it and fails. And a held-out
+  // build tree left at all fails the job once everything is removed; the control, the held-out
+  // records alone, as bench leaves them at a normal end, passes.
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "mente-removal-")));
   const plant = () => {
     const d = join(temp, "runs", "bench", "held-out", "work", "held-out-1-rust-model-1-0", "d");
@@ -2912,18 +2914,30 @@ test("the held-out removal removes a build directory a program left unwritable, 
     writeFileSync(join(temp, "held-out-set", "tasks", "task.md"), "a held-out task");
   };
   const run = (script: string) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: temp, env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp }, encoding: "utf8" });
+  const lines = REMOVE_HELD_OUT_STEP.run.split("\n");
+  const chmod = lines.filter((l) => l.startsWith("chmod -R u+rwX -- held-out-set "));
+  const noted = lines.filter((l) => l.startsWith("left=false; "));
+  assert.equal(chmod.length, 1);
+  assert.equal(noted.length, 1);
+  const gone = () => existsSync(join(temp, "runs", "bench", "held-out")) || existsSync(join(temp, "held-out-set"));
   try {
+    // The control of the unwritable directory: the step without its chmod cannot remove it.
     plant();
-    const [first, ...rest] = REMOVE_HELD_OUT_STEP.run.split("\n");
-    assert.match(first ?? "", /^chmod -R u\+rwX -- held-out-set "\$RUNNER_TEMP\/runs\/bench\/held-out"/);
-    const control = run(rest.join("\n"));
+    const control = run(lines.filter((l) => !chmod.includes(l)).join("\n"));
     assert.equal(control.status, 1, `the control removed the unwritable directory: ${control.stdout}${control.stderr}`);
     assert.match(control.stdout, /held-out is still there/);
+    // The step: everything removed, and the job failed for the build tree left.
     plant();
     const p = run(REMOVE_HELD_OUT_STEP.run);
-    assert.equal(p.status, 0, p.stdout + p.stderr);
-    assert.equal(existsSync(join(temp, "runs", "bench", "held-out")), false);
-    assert.equal(existsSync(join(temp, "held-out-set")), false);
+    assert.equal(p.status, 1, p.stdout + p.stderr);
+    assert.match(p.stdout, /the run left .*held-out\/work/);
+    assert.equal(gone(), false, "the step left the held-out material");
+    // The control, a normal end: the held-out records alone, and no build tree.
+    mkdirSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1"), { recursive: true });
+    writeFileSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1", "record.json"), "{}");
+    const normal = run(REMOVE_HELD_OUT_STEP.run);
+    assert.equal(normal.status, 0, normal.stdout + normal.stderr);
+    assert.equal(gone(), false);
   } finally {
     spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);
     rmSync(temp, { recursive: true, force: true });

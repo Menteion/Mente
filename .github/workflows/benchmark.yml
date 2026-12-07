@@ -296,13 +296,15 @@ jobs:
         run: /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh
       - name: Remove the held-out set from the runner
         # Before the copy that is uploaded, and shown gone: a build directory left unwritable is
-        # made writable first.
+        # made writable first, and a held-out build tree bench left fails the job once removed.
         id: removal
         if: always()
         run: |
+          left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi
           chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true
           rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"
           for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done
+          if $left; then echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end"; exit 1; fi
       - name: Copy the harness's own records out of every tree agent code wrote into
         id: records
         if: always() && steps.alone.outcome == 'success' && steps.removal.outcome == 'success'

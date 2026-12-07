@@ -354,6 +354,7 @@ export const HARNESS_NODE_LINES = new Map([
       ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> ${HELD_OUT_CHECK_FIFO}`]],
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench")],
       ["prelim.yml#prelim", secretLine("prelim.yml#prelim", "prelim")],
+      ["probe.yml#write", secretLine("probe.yml#write", "probe")],
     ],
   ],
 ]);
@@ -405,15 +406,19 @@ export const ALONE_STEP = {
 /// these two: the set itself, and bench's `held-out`, which holds the held-out runs' records and,
 /// in `held-out/work`, their builds (the first review of PR 260, M1), as a harness test checks;
 /// the tree is made writable first, since a program may leave a directory of its build unwritable,
-/// and anything left fails the step.
+/// and anything left fails the step. bench removes `held-out/work` whole at its end, so finding it
+/// here means a held-out build was left: the step removes everything as ever, and then fails the
+/// job (the verification of PR 260).
 export const REMOVE_HELD_OUT_STEP = {
   name: "Remove the held-out set from the runner",
   id: "removal",
   if: "always()",
   run:
+    'left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi\n' +
     'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true\n' +
     'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"\n' +
-    'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done\n',
+    'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done\n' +
+    'if $left; then echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end"; exit 1; fi\n',
 };
 
 /// The script that copies a harness script's own records, by their places alone, out of its

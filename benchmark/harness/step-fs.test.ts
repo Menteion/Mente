@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { test } from "node:test";
 import { adoptRoot, childDir, createFile, existsStep, freshRoot, identityProblem, kindStep, listStep, READ_CAP, readChild, readStep, realPath, removeTree, replaceFile, seal, stepDir } from "./step-fs.ts";
 
@@ -240,6 +240,16 @@ test("a create refuses a dangling link at its name, which a create on Windows wo
       assert.equal(kindStep(join(s, "df")), "link", "the control: a link stands at the name");
       assert.throws(() => createFile(join(s, "df"), "x"), /EEXIST/, "a create at a dangling link to a file");
       assert.equal(existsSync(missingFile), false, "the create made the link's target");
+      // replaceFile at it: the rename replaces the link, or fails where the platform refuses a
+      // rename onto a link; it never writes the link's target, and leaves no temporary file.
+      try {
+        replaceFile(join(s, "df"), "x");
+        assert.equal(kindStep(join(s, "df")), "file", "replaceFile left the link at the name");
+      } catch (e) {
+        assert.equal(kindStep(join(s, "df")), "link", `replaceFile failed and moved the link: ${(e as Error).message}`);
+      }
+      assert.equal(existsSync(missingFile), false, "replaceFile made the link's target");
+      assert.deepEqual(listStep(s).filter((n) => n.includes(".tmp-")), [], "replaceFile left its temporary file");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -290,5 +300,21 @@ test("a root another user owns is never adopted", { skip: typeof process.getuid 
     assert.equal(adoptRoot(mine), mine, "the control: a root of the step's user is adopted");
   } finally {
     rmSync(mine, { recursive: true, force: true });
+  }
+});
+
+test("on Linux a name holding a backslash, such as ..\\x, lies in its directory", { skip: sep === "/" ? false : "a backslash separates a path's components on Windows" }, () => {
+  // The verification of PR 260, L1: under() split a path at either slash, so on Linux, where a
+  // backslash is a character of a name, "..\\x" in a child directory was taken for a path above it.
+  const root = stepRoot("step-backslash");
+  try {
+    const c = childDir(root, "c");
+    createFile(join(c, "..\\x"), "child's");
+    mkdirSync(join(c, "..\\d"));
+    assert.throws(() => readStep(join(c, "..\\x")), /only readChild reads/, "readStep of ..\\x in a child directory");
+    assert.throws(() => listStep(join(c, "..\\d")), /lies in the child directory/, "listStep of ..\\d in a child directory");
+    assert.equal(readChild(join(c, "..\\x")), "child's", "the control: readChild reads it");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

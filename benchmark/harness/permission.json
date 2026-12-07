@@ -192,7 +192,8 @@
     "probe": {
       "script": "benchmark/harness/probe.ts",
       "reads": [
-        "$GITHUB_WORKSPACE/*"
+        "$GITHUB_WORKSPACE/*",
+        "$RUNNER_TEMP/runs/probe/*"
       ],
       "writes": [
         "$RUNNER_TEMP/runs/probe/*"
