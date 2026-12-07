@@ -328,7 +328,7 @@ is "13v, what the first run wrote, the runner's again" "$runner_uid" "$(/usr/bin
 # The one form the filter leaves open, the join of a fresh session keyring, which the root half
 # makes, as root, when a step that keeps sudo calls the sandbox: the filter does not refuse it in a
 # run, which the quotas may (EDQUOT), and a key in the run's session keyring is refused either way.
-is "13v, a run's join of a fresh session keyring, not refused by the filter, then a key in it" yes "$(r="$(sandboxed "$keys"' print errno(syscall($ctl, 1, 0)), " ", errno(syscall($add, my $type = "user", my $name = "mente-13v", my $payload = "marker", 6, -3))), "\n"')"; case "$r" in "0 1" | "122 1") echo yes ;; *) echo "no: $r" ;; esac)"
+is "13v, a run's join of a fresh session keyring, not refused by the filter, then a key in it" yes "$(r="$(sandboxed "$keys"' print errno(syscall($ctl, 1, 0)), " ", errno(syscall($add, my $type = "user", my $name = "mente-13v", my $payload = "marker", 6, -3)), "\n"')"; case "$r" in "0 1" | "122 1") echo yes ;; *) echo "no: $r" ;; esac)"
 # Another table of numbers reaches the facility no more: on x86-64, keyctl by its x32 number is
 # refused by the filter (EPERM), where outside, the control, the kernel answers it otherwise (ENOSYS
 # where the x32 ABI is off, or what keyctl itself answers where it is on).
