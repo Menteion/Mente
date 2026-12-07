@@ -8,7 +8,7 @@ import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullR
 import { CARGO_HARMLESS, decide as rawBuildDecide, message as rawBuildMessage, refusal as rawBuildRefusal } from "../../../tools/raw-build.mjs";
 import { blockString, bodyRefusal, decide as bodyDecide, graphqlTexts, requestPath } from "../../../tools/pr-body-guard.mjs";
 import { SYSTEM_POWERSHELL, storePowerShell, withoutStoreApps } from "../../../tools/store-apps.mjs";
-import { holds, jsImports, jsTokens } from "./js.mjs";
+import { holds, jsImports, readModule } from "./js.mjs";
 import { GATE_FILES, QUICK_MAP, owns } from "./pins.mjs";
 import { read, strings, tracked } from "./repo.mjs";
 
@@ -70,7 +70,7 @@ function callArguments(toks, name) {
         args.push([]);
         continue;
       }
-      if (["(", "[", "{"].includes(v)) depth++;
+      if (["(", "[", "{", "${"].includes(v)) depth++;
       if ([")", "]", "}"].includes(v)) depth--;
       args.at(-1).push(toks[j]);
     }
@@ -97,9 +97,20 @@ function callArguments(toks, name) {
 /// - the quick map runs the proofs for a change to any file of LOCAL_LIMITS.
 export function localLimitsProblems({ quick, limits, capped, mn, cargo, map }) {
   const problems = [];
-  const q = jsTokens(quick);
+  // Each module read whole by acorn (js.mjs): a text that does not parse is a problem, read as no
+  // tokens, so that every rule below then fails on it too.
+  const read = (file, text) => {
+    try {
+      return readModule(file, text);
+    } catch (e) {
+      problems.push(e.message);
+      return { ast: null, toks: [] };
+    }
+  };
+  const quickModule = read("tools/quick.mjs", quick);
+  const q = quickModule.toks;
   const allowed = new Set(["node:child_process", "node:fs", "./local-limits.mjs"]);
-  for (const s of jsImports(q).specifiers) if (!allowed.has(s.v)) problems.push(`tools/quick.mjs imports ${s.v}, which could start a process past the limits`);
+  for (const s of quickModule.ast ? jsImports(quickModule.ast).specifiers : []) if (!allowed.has(s.v)) problems.push(`tools/quick.mjs imports ${s.v}, which could start a process past the limits`);
   const starters = ["spawn", "spawnSync", "exec", "execSync", "execFile", "fork"];
   for (const t of q) if (t.t === "id" && starters.includes(t.v)) problems.push(`tools/quick.mjs:${t.line}: ${t.v} starts a process past the limits`);
   for (const args of callArguments(q, "execFileSync")) {
@@ -113,7 +124,8 @@ export function localLimitsProblems({ quick, limits, capped, mn, cargo, map }) {
     if (!(args[1]?.length === 1 && args[1][0].v === "BUILD")) problems.push("tools/quick.mjs runs a check under other limits than BUILD");
   }
 
-  const l = jsTokens(limits);
+  const limitsModule = read("tools/local-limits.mjs", limits);
+  const l = limitsModule.toks;
   const number = (name, key) => {
     const at = l.findIndex((t, i) => t.t === "id" && t.v === name && l[i + 1]?.v === "=");
     if (at < 0) return NaN;
@@ -131,7 +143,7 @@ export function localLimitsProblems({ quick, limits, capped, mn, cargo, map }) {
   }
   const most = number("MAX_MINUTES", null);
   if (!(most > 0 && most <= LOCAL_CEILING.minutes)) problems.push(`tools/local-limits.mjs lets --minutes ask for ${most}, past ${LOCAL_CEILING.minutes}`);
-  if (!holds(l, ["minutes", "<", "=", "MAX_MINUTES"])) problems.push("tools/local-limits.mjs does not hold --minutes to MAX_MINUTES");
+  if (!holds(l, ["minutes", "<=", "MAX_MINUTES"])) problems.push("tools/local-limits.mjs does not hold --minutes to MAX_MINUTES");
   if (l.some((t) => /pwsh/i.test(t.v))) problems.push("tools/local-limits.mjs names pwsh, which takes the processes it starts out of the job");
   const strings = new Set(l.filter((t) => t.t === "str").map((t) => t.v));
   for (const s of ["System32", "WindowsPowerShell", "v1.0", "powershell.exe", "capped.ps1", "-File"]) if (!strings.has(s)) problems.push(`tools/local-limits.mjs does not name ${s} in the way it starts capped.ps1`);
@@ -151,9 +163,9 @@ export function localLimitsProblems({ quick, limits, capped, mn, cargo, map }) {
   // The Store's pwsh, started in a job, takes every process it starts out of it (Norman,
   // 2026-11-22): a capped run refuses it as its program, and its PATH holds no WindowsApps
   // directory, where it is found by name.
-  if (!jsImports(l).specifiers.some((s) => s.v === "./store-apps.mjs")) problems.push("tools/local-limits.mjs does not take the Store's apps from tools/store-apps.mjs");
+  if (!(limitsModule.ast ? jsImports(limitsModule.ast).specifiers : []).some((s) => s.v === "./store-apps.mjs")) problems.push("tools/local-limits.mjs does not take the Store's apps from tools/store-apps.mjs");
   if (!holds(l, ["if", "(", "storePowerShell", "(", "run", "[", "0", "]", ")", ")"])) problems.push("tools/local-limits.mjs does not refuse the Store's pwsh as a capped command");
-  if (!holds(l, ["env", ":", "{", ".", ".", ".", "withoutStoreApps", "(", "process", ".", "env", ")"])) problems.push("tools/local-limits.mjs leaves the WindowsApps directories on a capped command's PATH");
+  if (!holds(l, ["env", ":", "{", "...", "withoutStoreApps", "(", "process", ".", "env", ")"])) problems.push("tools/local-limits.mjs leaves the WindowsApps directories on a capped command's PATH");
   const untouched = [...limits.matchAll(/spawned = \{ cmd: run\[0\]/g)].length;
   const gated = [...limits.matchAll(/(?:if|else if) \(([^\n]*)\) \{\n(?:\s*console\.error\([^\n]*\);\n)?\s*spawned = \{ cmd: run\[0\]/g)].map((m) => m[1]);
   if (gated.length !== untouched || gated.some((c) => !["menteOnly && !inMente(cwd ?? process.cwd())", "!WINDOWS"].includes(c))) problems.push("tools/local-limits.mjs runs a command untouched where it should bound it");
@@ -167,7 +179,7 @@ export function localLimitsProblems({ quick, limits, capped, mn, cargo, map }) {
   if (!code.includes("$env:MENTE_CAPPED") || /\$args\b/i.test(code)) problems.push("tools/capped.ps1 reads its call from somewhere other than MENTE_CAPPED");
 
   for (const [file, text] of [["tools/quick.mjs", quick], ["tools/mn.mjs", mn], ["tools/cargo.mjs", cargo]]) {
-    const t = jsTokens(text);
+    const t = read(file, text).toks;
     const first = (name) => t.findIndex((x, i) => x.t === "id" && x.v === name && t[i + 1]?.v === "(" && t[i - 1]?.v !== ".");
     const required = first("requireRunner");
     if (required < 0 || required > first("acquireSlot")) problems.push(`${file} does not require cargo's runner before it takes a slot`);
@@ -179,9 +191,9 @@ export function localLimitsProblems({ quick, limits, capped, mn, cargo, map }) {
   for (const s of ["capped.mjs", "x86_64-pc-windows-msvc", "config.toml"]) if (!strings.has(s)) problems.push(`tools/local-limits.mjs does not name ${s} in the runner it requires`);
   // The line it tells the laptop to add, and what it takes for that runner, both with --mente-only.
   if (!/^export const runnerLine = [^\n]*"capped\.mjs"[^\n]*, "--mente-only", "--"\]`;$/m.test(limits)) problems.push("tools/local-limits.mjs tells the laptop to add a runner line other than tools/capped.mjs --mente-only --");
-  if (!holds(l, ["words", "[", "2", "]", "=", "=", "=", "--mente-only"]) || !holds(l, ["words", "[", "3", "]", "=", "=", "=", "--"])) problems.push("tools/local-limits.mjs takes a runner without --mente-only -- for the capped one");
+  if (!holds(l, ["words", "[", "2", "]", "===", { str: "--mente-only" }]) || !holds(l, ["words", "[", "3", "]", "===", { str: "--" }])) problems.push("tools/local-limits.mjs takes a runner without --mente-only -- for the capped one");
   for (const [file, text] of [["tools/mn.mjs", mn], ["tools/cargo.mjs", cargo]]) {
-    const t = jsTokens(text);
+    const t = read(file, text).toks;
     const calls = (name, dotted) => t.map((x, i) => (x.t === "id" && x.v === name && t[i + 1]?.v === "(" && (t[i - 1]?.v === ".") === dotted ? i : -1)).filter((i) => i >= 0);
     const slot = calls("acquireSlot", false);
     const ran = calls("runCapped", false);
@@ -202,6 +214,11 @@ check("the quick checks run every command in one of the machine's build slots, u
   // of two build slots for the machine (tools/local-limits.mjs). Read as text, never run.
   const texts = { quick: read("tools/quick.mjs"), limits: read("tools/local-limits.mjs"), capped: read("tools/capped.ps1"), mn: read("tools/mn.mjs"), cargo: read("tools/cargo.mjs"), map: JSON.parse(read(QUICK_MAP)) };
   for (const f of LOCAL_LIMITS) assert.ok(tracked().has(f), `${f} is not in the repository`);
+  // The reading these rules stand on matches each token by its kind: a string "===" is not the
+  // operator, nor a name the string of its text.
+  const kinds = readModule("x.mjs", 'if (w === "--") f("===", "w");\n').toks;
+  assert.ok(holds(kinds, ["w", "===", { str: "--" }]));
+  for (const seq of [[{ str: "w" }, "==="], ["(", "==="], ["===", "--"], [",", "w"]]) assert.ok(!holds(kinds, seq), `holds() matched ${JSON.stringify(seq)} across kinds`);
   // Each is a gate file, so that no edit lifts a limit without its owner's review (the review of
   // 8f03074's round: cargo's runner, tools/capped.mjs, came in without an owner).
   for (const f of LOCAL_LIMITS) assert.ok(GATE_FILES.some((p) => owns(p, f)), `${f}, one of the local limits, has no owner in .github/CODEOWNERS`);

@@ -46,9 +46,12 @@ const MAX_REPAIRS = 10;
 // The models, a mid tier and a weaker one, with their prices from broker-limits.json (api.ts).
 const MODELS = [own(KNOWN_MODELS, "claude-sonnet-5-5"), own(KNOWN_MODELS, "claude-haiku-5-5")];
 
+/** The arguments after the script's path: the one read of the command line (the workflow policy holds it). */
+const ARGS = process.argv.slice(2);
+
 function option(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  return at > 0 && at + 1 < process.argv.length ? own(process.argv, at + 1) : fallback;
+  const at = ARGS.indexOf(`--${name}`);
+  return at >= 0 && at + 1 < ARGS.length ? own(ARGS, at + 1) : fallback;
 }
 
 /** The public tasks of `dir`, in the order of their ids. */
@@ -128,7 +131,7 @@ async function main(): Promise<void> {
   const budget = Number(option("budget", "5"));
   const out = resolve(option("out", "prelim-out"));
   const sandbox = option("sandbox", "");
-  const plan = process.argv.includes("--plan");
+  const plan = ARGS.includes("--plan");
   // The broker holds the key; this process runs agent code through the sandbox, and holds none.
   if (process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is set: the harness holds no key, the broker does (benchmark/harness/broker.ts)");
   const brokerAt = option("broker", "");

@@ -371,7 +371,7 @@ function ms(ns) {
 function cell(r) {
   if (!r) return "";
   if (r.error) return "not built";
-  return `${ms(r.time.median)} ms ±${(r.time.spread * 50).toFixed(1)}%`;
+  return `${ms(r.time.median)} ms \u00b1${(r.time.spread * 50).toFixed(1)}%`;
 }
 
 function big(v) {
@@ -413,7 +413,7 @@ export function report(results) {
   lines.push(`|${head.map(() => " :--- ").join("|")}|`);
   for (const k of results.kernels) {
     const r = k.results;
-    const g = k.gap ? `${k.gap.ratio.toFixed(2)}× ${LABELS[k.gap.fastest]}` : "";
+    const g = k.gap ? `${k.gap.ratio.toFixed(2)}\u00d7 ${LABELS[k.gap.fastest]}` : "";
     const row = [k.name, cell(r.mente), cell(r.c), cell(r.cpp), cell(r.rust), g, cell(r["rust-checked"])];
     if (hasBase) {
       const v = k.gate;
@@ -430,7 +430,7 @@ export function report(results) {
   }
   lines.push("");
   lines.push(
-    "Time: the median of the rounds, ± half the range over the median. Gap: Mente's median over the fastest of C, C++ and Rust.",
+    "Time: the median of the rounds, \u00b1 half the range over the median. Gap: Mente's median over the fastest of C, C++ and Rust.",
   );
   if (counted.some((e) => e !== "duration_time" && e !== "task-clock")) {
     lines.push("");

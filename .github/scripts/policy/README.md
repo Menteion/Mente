@@ -44,9 +44,12 @@ number of tests each file the launcher runs holds, the YAML reader's tests inclu
 the gates test hold this directory to exactly those files, this README and the list, with no
 dotfile, which node's glob would not run; each module's checks equal its count; the launcher
 (`policy-judge.mjs`) fails a run in which a file ran other than its count; and the pins exempt
-exactly the listed files, while any other script here that a pinned job runs is pinned like every
-other. `PINNED_FILES` pins the list, so a new module, a module renamed or a lower count changes a
-digest the owner holds. `tools/verify-policy-move.mjs`
+exactly the listed files. Every gate file is exactly one of a pin, a file of this list, a vendored
+file (`lib/vendored.mjs`) or a file of a class `GATE_EXEMPT` names with its reason, and a script is
+never exempt, so any other script here is pinned like every other. `PINNED_FILES` pins the list,
+so a new module, a module renamed or a lower count changes a digest the owner holds. The list holds
+this directory alone: the libraries under `../lib/` and the vendored acorn the modules load are gate
+files the launcher admits, pinned or held by their bytes. `tools/verify-policy-move.mjs`
 compares the old `policy.test.mjs` with the modules, statement by statement.
 
 | Module | Concern |

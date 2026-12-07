@@ -36,12 +36,22 @@ export function gitHead(root) {
 
 /// What .github/scripts/policy-collect.mjs gave the policy, run just before it (the Documentation
 /// job's step, and npm run test:ci): the files git tracks and the milestones' facts. Refused when
-/// they are of another commit than the one checked out, so that no stale facts pass.
+/// they are of another commit than the one checked out, so that no stale facts pass; and the stripped
+/// text of each tracked TypeScript file.
 export const FACTS_FILE = path.join(ROOT, "target", "policy-facts.json");
 /// The collector's facts from their text, refused unless they are of `head` and whole: an object
 /// whose files and tags are names, each a string that is not empty, and whose base is a full commit
 /// id, so that nothing the policy reads from them is of another type than it expects (the review of
 /// 100e1e5).
+/// Whether the facts hold the stripped text of each tracked TypeScript file, exactly those, each a
+/// string or null (the stripper refused it).
+const stripped = (facts) => {
+  const s = facts.stripped;
+  if (s === null || typeof s !== "object" || Array.isArray(s) || !Array.isArray(facts.tracked)) return false;
+  const want = facts.tracked.filter((f) => typeof f === "string" && f.endsWith(".ts"));
+  const keys = Object.keys(s);
+  return keys.length === want.length && want.every((f) => Object.hasOwn(s, f) && (s[f] === null || typeof s[f] === "string"));
+};
 export function readFacts(text, head) {
   if (text === null) throw new Error("no facts from the collector: run node .github/scripts/policy-collect.mjs first, as npm run test:ci does");
   const facts = JSON.parse(text);
@@ -54,11 +64,22 @@ export function readFacts(text, head) {
     typeof facts.base === "string" &&
     /^[0-9a-f]{40}$/.test(facts.base) &&
     names(facts.tags) &&
-    typeof facts.baseRoadmap === "string";
+    typeof facts.baseRoadmap === "string" &&
+    stripped(facts);
   if (!whole) throw new Error("the collector's facts are not whole: run node .github/scripts/policy-collect.mjs again");
   return facts;
 }
 export const FACTS = readFacts(fs.existsSync(FACTS_FILE) ? fs.readFileSync(FACTS_FILE, "utf8") : null, gitHead(ROOT));
+
+/// A module's text as node runs it: a TypeScript file's as the collector stripped it of its types
+/// (policy-collect.mjs, with node's own stripper, which keeps every line and column), any other's as
+/// it is. A TypeScript file the stripper refused, or one the facts do not hold, is refused.
+export function moduleSource(file) {
+  if (!file.endsWith(".ts")) return read(file);
+  const text = FACTS.stripped[file];
+  if (typeof text !== "string") throw new Error(`${file}: no text stripped of its types in the collector's facts, which refused it or do not hold it`);
+  return text;
+}
 
 export let trackedCache;
 export function tracked() {

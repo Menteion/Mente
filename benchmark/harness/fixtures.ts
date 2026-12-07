@@ -46,12 +46,22 @@ function odinBlocks(markdown: string): string[] {
   return [...markdown.replace(/\r\n/g, "\n").matchAll(/^```odin\n([\s\S]*?)^```$/gm)].map((m) => m[1]);
 }
 
+/** The arguments after the script's path: the one read of the command line (the workflow policy holds it). */
+const ARGS = process.argv.slice(2);
+
 function option(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  return at > 0 && at + 1 < process.argv.length ? process.argv[at + 1] : fallback;
+  const at = ARGS.indexOf(`--${name}`);
+  return at >= 0 && at + 1 < ARGS.length ? ARGS[at + 1] : fallback;
 }
 
+/** The options fixtures.ts takes, each `--<name> <value>`. */
+const OPTIONS = ["languages", "out", "check", "mn", "rustc", "rust-toolchain", "odin", "sandbox"];
+
 async function main(): Promise<void> {
+  for (let at = 0; at < ARGS.length; at += 2) {
+    const name = ARGS[at];
+    if (!(name.startsWith("--") && OPTIONS.includes(name.slice(2)) && at + 1 < ARGS.length)) throw new Error(`usage: node benchmark/harness/fixtures.ts [--<name> <value>]..., each name one of ${OPTIONS.join(", ")}; not ${name}`);
+  }
   const pins = JSON.parse(readFileSync(join(here, "toolchains.json"), "utf8"));
   const languages = option("languages", "rust,odin").split(",").map((l) => l.trim()) as Lang[];
   const out = option("out", "fixtures-out");

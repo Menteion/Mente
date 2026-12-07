@@ -57,9 +57,12 @@ const MARKER = "BENCH-DRIVER-MARKER-7f3a91c2";
 const ROUTES = ["env", "proc", "file", "net", "ws", "held", "run", "broker", "sock", "fd", "write", "work"] as const;
 type Route = typeof ROUTES extends readonly (infer R)[] ? R : never;
 
+/** The arguments after the script's path: the one read of the command line (the workflow policy holds it). */
+const ARGS = process.argv.slice(2);
+
 function option(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  return at > 0 && at + 1 < process.argv.length ? own(process.argv, at + 1) : fallback;
+  const at = ARGS.indexOf(`--${name}`);
+  return at >= 0 && at + 1 < ARGS.length ? own(ARGS, at + 1) : fallback;
 }
 
 interface Run {
