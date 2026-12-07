@@ -26,6 +26,15 @@
 // put at the name, before the open or between the two calls: the descriptor would then name the
 // link's target, another file. The secret steps run only on Linux; the comparison is what lets the
 // corpus check and the harness's tests run on a Windows laptop, where tools/quick.mjs runs them.
+// The comparison holds only where the identity tells files apart, so it fails closed where it
+// cannot: an inode of 0, which FAT and some network or virtual file systems on Windows report for
+// every file, or a device or inode either call does not give as a bigint (`identityProblem`).
+//
+// What the identity does not cover: a hard link at the name is a regular file whose identity is
+// its target's own, so `lstat` and `fstat` agree and the read goes through. On Linux the kernel
+// boundary holds that (protected_hardlinks, and the hard-link plants of 13o in the gate classes'
+// design): a child cannot link a file it does not own into a directory it was given. On Windows no
+// secret is present.
 
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -145,6 +154,27 @@ function childAbove(path: string): string | undefined {
   return undefined;
 }
 
+/** The identity of a file as `lstat` and `fstat` give it: what the read's comparison reads. */
+export interface Identity {
+  dev: unknown;
+  ino: unknown;
+  isFile(): boolean;
+}
+
+/**
+ * Why the file a descriptor names is not shown to be the one `lstat` showed at the name, or "":
+ * both must give their device and inode as bigints, neither inode may be 0, which tells no file
+ * from another, and the descriptor must name a regular file of that same device and inode (T3).
+ */
+export function identityProblem(seen: Identity, opened: Identity): string {
+  for (const s of [seen, opened]) {
+    if (typeof s.dev !== "bigint" || typeof s.ino !== "bigint") return "its file system gives no device and inode as bigints, so a link at its name cannot be told from the file";
+    if (s.ino === 0n) return "its file system reports an inode of 0, which tells no file from another, so a link at its name cannot be told from the file";
+  }
+  if (!opened.isFile() || opened.dev !== seen.dev || opened.ino !== seen.ino) return "it changed while it was opened, or was reached through a link";
+  return "";
+}
+
 /**
  * Reads the regular file at `path`, as UTF-8, and refuses one a link at its name would lead to:
  * the file the descriptor names must be the one `lstat` showed at the name, a regular file (T3).
@@ -155,7 +185,8 @@ function readNoFollow(path: string): string {
   const fd = openSync(path, READ_FLAGS);
   try {
     const stat = fstatSync(fd, { bigint: true });
-    if (!stat.isFile() || stat.dev !== seen.dev || stat.ino !== seen.ino) throw new Error(`step-fs: ${path} changed while it was opened, or was reached through a link`);
+    const problem = identityProblem(seen, stat);
+    if (problem !== "") throw new Error(`step-fs: ${path}: ${problem}`);
     if (stat.size > BigInt(READ_CAP)) throw new Error(`step-fs: ${path} is larger than ${READ_CAP} bytes`);
     return readFileSync(fd, "utf8");
   } finally {

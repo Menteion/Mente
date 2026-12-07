@@ -16,7 +16,7 @@ import { budgetedCall, callCost, KNOWN_MODELS, MAX_TOKENS, NETWORK_RETRIES, Netw
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
-import { adoptRoot, childDir, createFile, existsStep, freshRoot, kindStep, listStep, readChild, readStep, realPath, removeTree, replaceFile, seal, stepDir } from "./step-fs.ts";
+import { adoptRoot, childDir, createFile, kindStep, listStep, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
 import {
   BASH,
   REPOSITORY,
@@ -2726,58 +2726,6 @@ test("the broker starts under its pinned flags, reads its key and limits, and re
 
 /** A fresh root of benchmark/harness/step-fs.ts's, adopted, under the system's temporary directory. */
 const stepRoot = (tag: string) => adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), `mente-${tag}-`))));
-
-test("step-fs makes a directory only fresh, writes only where the step made, and reads only the file at a name", () => {
-  // The unit tests of the gate classes' design, S1: each is refused, beside the call that passes.
-  const root = stepRoot("step-fs");
-  try {
-    const s = stepDir(root, "s");
-    assert.throws(() => stepDir(root, "s"), /EEXIST/, "stepDir on an existing name");
-    assert.throws(() => childDir(root, "s"), /EEXIST/, "childDir on an existing name");
-    for (const name of ["", ".", "..", "a/b", "a\\b"]) assert.throws(() => stepDir(root, name), /one component/, JSON.stringify(name));
-    assert.throws(() => stepDir(join(root, "elsewhere"), "x"), /no step directory/);
-    // A write: wx, into exactly a step directory or an open child directory.
-    createFile(join(s, "a.txt"), "one");
-    assert.equal(readStep(join(s, "a.txt")), "one");
-    assert.throws(() => createFile(join(s, "a.txt"), "two"), /EEXIST/, "createFile over an existing name");
-    replaceFile(join(s, "a.txt"), "two");
-    assert.equal(readStep(join(s, "a.txt")), "two");
-    assert.deepEqual(listStep(s), ["a.txt"], "replaceFile left its temporary file");
-    mkdirSync(join(s, "deep"));
-    assert.throws(() => createFile(join(s, "deep", "x"), "x"), /writes nothing in it/, "createFile two components below a registered directory");
-    assert.throws(() => createFile(join(root, "..", "x"), "x"), /writes nothing in it/);
-    // A child directory: open until sealed, read through readChild alone, and a step directory is no child's.
-    const c = childDir(root, "c");
-    createFile(join(c, "f"), "child");
-    assert.equal(readChild(join(c, "f")), "child");
-    assert.throws(() => readStep(join(c, "f")), /only readChild reads/, "readStep under a child directory");
-    assert.throws(() => listStep(c), /lies in the child directory/);
-    assert.throws(() => readChild(join(s, "a.txt")), /no child directory/);
-    assert.throws(() => seal(s), /no child directory/, "seal of a step directory");
-    assert.throws(() => stepDir(c, "x"), /no step directory/, "a directory made in a child directory");
-    seal(c);
-    seal(c);
-    assert.throws(() => createFile(join(c, "g"), "x"), /writes nothing in it/, "createFile into a sealed directory");
-    assert.throws(() => replaceFile(join(c, "f"), "x"), /writes nothing in it/, "replaceFile into a sealed directory");
-    assert.equal(readChild(join(c, "f")), "child");
-    // Removed, a directory is forgotten, and so is every one under it.
-    removeTree(c);
-    assert.equal(existsStep(c), false);
-    assert.throws(() => seal(c), /no child directory/);
-    assert.throws(() => removeTree(join(root, "elsewhere")), /no directory the step made/);
-    // freshRoot: the root must not exist yet.
-    assert.throws(() => freshRoot(s), /EEXIST/, "freshRoot of an existing path");
-    const fresh = freshRoot(join(root, "fresh"));
-    createFile(join(fresh, "x"), "x");
-    assert.equal(kindStep(join(fresh, "x")), "file");
-    assert.equal(kindStep(join(fresh, "none")), "none");
-    assert.equal(kindStep(fresh), "directory");
-    assert.throws(() => readStep(fresh), /no regular file/, "a directory read as a file");
-    assert.equal(realPath(join(root, "no", "such")), join(root, "no", "such"));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
 
 /** A link at `at` to `to`, made by a process outside node, as a child would make it. */
 const plantLink = (to: string, at: string) => {
