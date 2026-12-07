@@ -112,7 +112,7 @@ jobs:
         # The sandbox hides the workspace, where the held-out set is checked out, from agent code,
         # so mn runs from the runner's temp. An artifact keeps no mode.
         run: chmod +x "$RUNNER_TEMP/bin/mn"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
           package-manager-cache: false
