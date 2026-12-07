@@ -293,6 +293,12 @@ const quoteFlag = (f) => (f.includes("=$") ? f.replace(/=(.*)$/, '="$1"') : f);
 /// process of that user, outside the sandbox, reads the key out of the broker's memory or the
 /// runner's (benchmark/harness/lock-sudo.sh; docs/design-review.md, untrusted-test-isolation).
 export const LOCK_STEP = { name: "Take root from the runner's user, but for the sandbox", run: "bash benchmark/harness/lock-sudo.sh" };
+/// The step right after LOCK_STEP in each job that starts a line through the root half: it proves
+/// that the root half refuses each route out of a step, as the kernel holds it (writes outside the
+/// grant and through links, socket binds, /proc roots, inherited descriptors, core dumps, re-entry
+/// and the descriptor rule; plants 13o to 13u of benchmark/harness/step-check.sh), before any line
+/// runs through it.
+export const STEP_CHECK_STEP = { name: "The root half refuses each route out of a step", run: "/usr/bin/bash --noprofile --norc -p benchmark/harness/step-check.sh" };
 /// The last step of a secret job: it stops the broker, whatever came before, and checks that root
 /// is still out of the runner's user's reach.
 export const STOP_STEP = { name: "Stop the broker", if: "always()", run: "bash benchmark/harness/stop-broker.sh\nbash benchmark/harness/lock-sudo.sh --check\n" };
@@ -380,13 +386,21 @@ export function brokerProblems(key, job, doc = {}) {
 
 /// What is wrong with a job that runs the benchmark's sandbox: root taken from the runner's user
 /// (LOCK_STEP) before the first step that runs it, and checked out of reach in the job's last step
-/// (STOP_STEP in a secret job, LOCKED_STEP in another).
+/// (STOP_STEP in a secret job, LOCKED_STEP in another); and, in a job that starts a line through
+/// the root half, STEP_CHECK_STEP right after the lock.
 export function sudoLockProblems(key, job) {
   const all = steps(job);
   const first = all.findIndex((s) => /"\$SANDBOX"|benchmark\/harness\/sandbox(-check)?\.(sh|ts)/.test(String(s.run ?? "")));
-  if (first < 0) return [];
   const found = [];
   const locks = all.filter((s) => isStep(s, LOCK_STEP));
+  // A job that starts a line through the root half, whether or not it runs the sandbox, proves the
+  // root half's refusals first, in the step right after the lock, before anything else runs
+  // (STEP_CHECK_STEP, plants 13o to 13u).
+  if (all.some((s) => String(s.run ?? "").includes(STEP_ENTRY))) {
+    const checks = all.filter((s) => isStep(s, STEP_CHECK_STEP));
+    if (checks.length !== 1 || locks.length !== 1 || all.indexOf(checks[0]) !== all.indexOf(locks[0]) + 1) found.push(`${key} starts a line through the root half, but does not run STEP_CHECK_STEP once, right after LOCK_STEP`);
+  }
+  if (first < 0) return found;
   if (locks.length !== 1 || all.indexOf(locks[0]) > first) found.push(`${key} runs the sandbox, but does not take root from the runner's user once, as LOCK_STEP, before it`);
   const last = all.at(-1);
   if (!last || !(isStep(last, STOP_STEP) || isStep(last, LOCKED_STEP))) found.push(`${key} runs the sandbox, but does not check in its last step that root is still out of reach`);
@@ -620,6 +634,22 @@ check("the broker, the one process that holds the key, starts under permission.j
   // Every job that runs the sandbox takes root from the runner's user before it, and checks at its
   // end that it is still out of reach.
   for (const { file, id, job } of allJobs()) assert.deepEqual(sudoLockProblems(`${file}#${id}`, job), []);
+  // Planted, in each job that starts a line through the root half: no step-check, one that runs
+  // after another step, one changed, and two.
+  for (const { file, id, job } of allJobs().filter(({ job }) => steps(job).some((s) => String(s.run ?? "").includes(STEP_ENTRY)))) {
+    const all = steps(job);
+    const at = all.findIndex((s) => isStep(s, STEP_CHECK_STEP));
+    assert.ok(at > 0, `${file}#${id} runs no step-check`);
+    const moved = [...all.slice(0, at), all[at + 1], all[at], ...all.slice(at + 2)];
+    for (const [what, planted] of [
+      ["no step-check", all.filter((_, i) => i !== at)],
+      ["step-check after another step", moved],
+      ["step-check changed", all.map((s, i) => (i === at ? { ...s, run: `${s.run} || true` } : s))],
+      ["step-check twice", [...all.slice(0, at + 1), all[at], ...all.slice(at + 1)]],
+    ]) {
+      assert.ok(sudoLockProblems(`${file}#${id}`, { ...job, steps: planted }).some((p) => p.includes("STEP_CHECK_STEP")), `${file}#${id} with ${what} passes`);
+    }
+  }
   assert.ok(allJobs().some(({ file, id, job }) => !SECRET_JOBS.has(`${file}#${id}`) && sudoLockProblems(`${file}#${id}`, { steps: steps(job).filter((s) => !isStep(s, LOCK_STEP)) }).length > 0), "no job that runs the sandbox outside the secret jobs proves the lock on every change");
   // Planted: each way a secret job's broker could go wrong.
   const job = {

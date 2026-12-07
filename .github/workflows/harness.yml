@@ -81,6 +81,12 @@ jobs:
         # (benchmark/harness/lock-sudo.sh; docs/design-review.md, untrusted-test-isolation).
         if: steps.watch.outputs.run != 'false'
         run: bash benchmark/harness/lock-sudo.sh
+      - name: The root half refuses each route out of a step
+        # Before any line runs through the root half, on this runner: writes outside the grant and
+        # through links, socket binds, /proc roots, inherited descriptors, core dumps, re-entry and
+        # the descriptor rule are each refused, as the kernel holds them (benchmark/harness/step-check.sh).
+        if: steps.watch.outputs.run != 'false'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/step-check.sh
       - name: Build and run the fixtures through the sandbox
         if: steps.watch.outputs.run != 'false'
         env:

@@ -137,6 +137,9 @@ export const PINNED_FILES = new Map([
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
   ["benchmark/harness/step-root.sh", "704d8c5412e01392126da88360a2ee59ed1d298e0dfafa9a2a36f2aad436fc9f"],
   ["benchmark/harness/mounts.sh", "011e0c8b4902d87fd3553ec1a783a7b4494794bc776f3f88d7a41348a46185a5"],
+  // The check, right after the lock, that the root half refuses each route out of a step: it runs
+  // as the runner's user before any line runs through the root half.
+  ["benchmark/harness/step-check.sh", "4530212122418375c143ca39423196aceca0f9010647a54783b0977df5a10003"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
@@ -234,9 +237,9 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "8d1b2c22db13de1ea00049435e3a6aee24798a89b2fe7c185b3e76ab2dae093e"],
-  ["prelim.yml#prelim", "51b6905b7f90d97182d48da9b43c437972c38fc6fda6383bfcf619dbc70eb66c"],
-  ["probe.yml#write", "81eb5c18c20280a17553f1ec7fc29d1f6b9cac650841c777905cc67294e344a0"],
+  ["benchmark.yml#bench", "36d39cc9e9bfc438f0c400fb3ee1d30f2598d20f2898f4efa5ef5bbebebf4def"],
+  ["prelim.yml#prelim", "c19dca27d15d947c68144fcb42172a0e0cfb5bebc1481c4d55e87fb15040f569"],
+  ["probe.yml#write", "9b2ff618fb563915bafb9515ccb30c60b81ffd7d2d7388b2942db2f32b86de2d"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag
   // on main first (the review of 7ba7a5c).
   ["pages-publish.yml#build", "576f730be30b3daf87b6eb04b0675d7defc124d744250f0578f5ec7a66445593"],
