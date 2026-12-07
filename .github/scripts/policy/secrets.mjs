@@ -243,19 +243,52 @@ export const HELD_OUT_STEP = {
   run: "home=\"$(/usr/bin/mktemp -d)\"\nprintf '%s\\n' \"$HELD_OUT_TOKEN\" | /usr/bin/env -i PATH=/usr/bin:/bin HOME=\"$home\" HELD_OUT_COMMIT=\"$HELD_OUT_COMMIT\" /usr/bin/bash --noprofile --norc -p benchmark/harness/fetch-held-out.sh\n",
 };
 
-/// The step of a job that checks the held-out set out which removes it, and every record of a
-/// held-out run, from the runner: whatever came before, and before any upload, so that nothing
-/// uploaded can name the set (the verification of step 3b's revision 3, 2026-12-07).
-export const REMOVE_HELD_OUT_STEP = {
-  name: "Remove the held-out set from the runner",
+/// The step of a job that holds a secret and uploads which fails when any process of the sandbox
+/// is left, after the harness's run and before anything is removed, copied or uploaded, and which
+/// the copy waits on: no agent program is left to write, or to make a link, once the run is over
+/// (the first review of PR 257: a program outlived its time limit and the step after it).
+export const ALONE_STEP = {
+  name: "No sandboxed process outlived the run",
+  id: "alone",
   if: "always()",
-  run: 'rm -rf held-out-set "$RUNNER_TEMP/runs/bench/held-out"',
+  run: "/usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh",
 };
 
-/// The script a job that holds a secret runs over exactly the paths of each upload, in a step of
-/// this name before it, which the upload waits on: it refuses anything but regular files and
-/// directories, so that no link an agent's program made is uploaded, whatever
-/// actions/upload-artifact does with one (benchmark/harness/regular-files.sh).
+/// The step of a job that checks the held-out set out which removes it, and every record of a
+/// held-out run, from the runner, and then shows them gone: whatever came before, and before the
+/// copy that is uploaded, which waits on it (the verification of step 3b's revision 3, 2026-12-07;
+/// the first review of PR 257: a held-out program could leave its build directory unwritable, so
+/// that the removal failed and the upload went on).
+export const REMOVE_HELD_OUT_STEP = {
+  name: "Remove the held-out set from the runner",
+  id: "removal",
+  if: "always()",
+  run:
+    'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true\n' +
+    'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"\n' +
+    'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done\n',
+};
+
+/// The script that copies a harness script's own records, by their places alone, out of its
+/// output directory into a new directory under $RUNNER_TEMP/upload, and the name of its step: an
+/// upload of a job that holds a secret takes only that copy, never a tree agent code wrote into,
+/// since upload-artifact follows links (the first review of PR 257, from the action's source).
+export const COPY_RECORDS = "benchmark/harness/copy-records.sh";
+export const COPY_RECORDS_STEP = "Copy the harness's own records out of every tree agent code wrote into";
+/// The kinds of records it copies, each a harness script's, by the output directory each script
+/// writes as its step's command line names it.
+export const RECORD_SOURCES = new Map([
+  ["bench", '"$RUNNER_TEMP/runs/bench"'],
+  ["prelim", '"$RUNNER_TEMP/runs/prelim"'],
+  ["probe", "probe-out"],
+]);
+/// The command line of the copy of a kind's records, and of the check of that copy.
+export const copyRecordsRun = (kind) => `/usr/bin/bash --noprofile --norc -p ${COPY_RECORDS} ${kind} ${RECORD_SOURCES.get(kind)} "$RUNNER_TEMP/upload/${kind}"`;
+export const regularFilesRun = (kind) => `/usr/bin/bash --noprofile --norc -p ${REGULAR_FILES} "$RUNNER_TEMP/upload/${kind}"`;
+
+/// The script a job that holds a secret runs over exactly the path of each upload, the copy, in a
+/// step of this name right before it, which the upload waits on: it refuses anything but regular
+/// files and directories (benchmark/harness/regular-files.sh).
 export const REGULAR_FILES = "benchmark/harness/regular-files.sh";
 export const REGULAR_FILES_STEP = "Upload only regular files and directories";
 

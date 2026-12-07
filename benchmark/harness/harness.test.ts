@@ -2050,6 +2050,118 @@ test("regular-files.sh passes a tree of regular files and directories alone, and
   }
 });
 
+test("copy-records.sh copies a harness script's own records alone, never a tree agent code wrote into nor what an agent left at a record's place, and names none", { skip: LINUX_ONLY }, () => {
+  // The first review of PR 257: upload-artifact follows links, and an agent program could outlive
+  // its run and make one after the check. A secret job uploads only this copy.
+  const dir = mkdtempSync(join(tmpdir(), "mente-records-"));
+  try {
+    const copy = (kind: string, from: string, to: string) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "copy-records.sh"), kind, from, to], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+    const files = (root: string): string[] =>
+      readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter((e) => !e.isDirectory())
+        .map((e) => join(e.parentPath, e.name).slice(root.length + 1).replace(/\\/g, "/"))
+        .sort();
+    const secret = join(dir, "secret.txt");
+    writeFileSync(secret, "held out\n");
+    const put = (root: string, rel: string, text = "{}\n") => {
+      mkdirSync(join(root, rel, ".."), { recursive: true });
+      writeFileSync(join(root, rel), text);
+    };
+    // The benchmark's tree: its records, an attempt's build directory holding names like a record's,
+    // a link and a FIFO beside them, and the held-out runs.
+    const bench = join(dir, "bench");
+    for (const rel of ["results.json", "runs/r-1/record.json", "runs/r-1/prompt.md", "runs/r-1/0.reply.md", "runs/r-1/1.reply.md"]) put(bench, rel);
+    for (const rel of ["runs/r-1/0/solution.mn", "runs/r-1/0/record.json", "runs/r-1/0/results.json", "explain/x.reply.md", "held-out/results.json", "held-out/r-2/record.json", "runs/r-1/notes.txt"]) put(bench, rel);
+    symlinkSync(secret, join(bench, "runs", "r-1", "0", "leaked-name"));
+    assert.equal(spawnSync("mkfifo", [join(bench, "runs", "r-1", "0", "pipe")]).status, 0);
+    const benchCopy = join(dir, "upload", "bench");
+    const b = copy("bench", bench, benchCopy);
+    assert.equal(b.status, 0, b.stdout + b.stderr);
+    assert.deepEqual(files(benchCopy), ["results.json", "runs/r-1/0.reply.md", "runs/r-1/1.reply.md", "runs/r-1/prompt.md", "runs/r-1/record.json"]);
+    assert.match(b.stdout, /records copied: 5; left out, not a regular file of at most 16 MB: 0/);
+    // The preliminary run's tree is mn's working directory: at a record's place an agent could
+    // leave a link, a FIFO or a directory, each left out and counted, never followed or named.
+    const prelim = join(dir, "prelim");
+    for (const rel of ["results.json", "m-t-1-0.mn", "m-t-1-0.reply.md", "sub/m-t-1-1.mn", "notes.txt"]) put(prelim, rel);
+    symlinkSync(secret, join(prelim, "leaked-name.mn"));
+    assert.equal(spawnSync("mkfifo", [join(prelim, "leaked-pipe.reply.md")]).status, 0);
+    mkdirSync(join(prelim, "leaked-dir.mn"));
+    const prelimCopy = join(dir, "upload", "prelim");
+    const p = copy("prelim", prelim, prelimCopy);
+    assert.equal(p.status, 0, p.stdout + p.stderr);
+    assert.deepEqual(files(prelimCopy), ["m-t-1-0.mn", "m-t-1-0.reply.md", "results.json"]);
+    assert.match(p.stdout, /records copied: 3; left out, not a regular file of at most 16 MB: 3/);
+    for (const r of [b, p]) assert.doesNotMatch(r.stdout + r.stderr, /leaked|secret|r-1|m-t-1/, "the copy names an entry");
+    // Refused: a destination that is there already, one that is relative, a kind it does not know,
+    // an output directory that is a link, and a tree it cannot read whole.
+    assert.notEqual(copy("bench", bench, benchCopy).status, 0, "a copy into a directory already there passed");
+    assert.notEqual(copy("bench", bench, "upload/relative").status, 0, "a relative destination passed");
+    assert.notEqual(copy("other", bench, join(dir, "upload", "other")).status, 0, "a kind it does not know passed");
+    const linked = join(dir, "linked");
+    symlinkSync(bench, linked);
+    assert.notEqual(copy("bench", linked, join(dir, "upload", "linked")).status, 0, "an output directory that is a link passed");
+    assert.equal(spawnSync("chmod", ["000", join(bench, "runs")]).status, 0);
+    assert.notEqual(copy("bench", bench, join(dir, "upload", "unreadable")).status, 0, "a tree it cannot read passed");
+  } finally {
+    spawnSync("chmod", ["-R", "u+rwx", dir]);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("no-sandbox-left.sh passes a table with no process in a nested PID namespace and no root half, and refuses either, by counts alone", { skip: LINUX_ONLY }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "mente-alone-"));
+  try {
+    const check = (proc?: string) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "no-sandbox-left.sh"), ...(proc ? [proc] : [])], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+    const table = (name: string, procs: [string, string][]) => {
+      const root = join(dir, name);
+      for (const [i, [nspid, cmdline]] of procs.entries()) {
+        mkdirSync(join(root, String(100 + i)), { recursive: true });
+        writeFileSync(join(root, String(100 + i), "status"), `Name:\tx\nNSpid:\t${nspid}\nUid:\t1001\n`);
+        writeFileSync(join(root, String(100 + i), "cmdline"), cmdline.split(" ").join("\0") + "\0");
+      }
+      return root;
+    };
+    const plain: [string, string] = ["120", "/usr/bin/node bench.ts --secret-arg"];
+    const clean = check(table("clean", [plain, ["121", "/usr/bin/bash --noprofile"]]));
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    for (const [what, proc] of [
+      ["a process in a nested PID namespace", ["130\t1", "/tmp/agent --secret-arg"]],
+      ["the root half still running", ["131", "/bin/bash /usr/local/sbin/mente-sandbox /runs/x /bin/sleep 600"]],
+    ] as [string, [string, string]][]) {
+      const r = check(table(what.replace(/\W+/g, "-"), [plain, proc]));
+      assert.notEqual(r.status, 0, `${what} passed`);
+      assert.doesNotMatch(r.stdout + r.stderr, /secret-arg|agent|sleep/, `${what}: the refusal names a command`);
+    }
+    // And on a runner the sandbox is installed on, now: no sandbox runs while the harness's tests do,
+    // and lock-sudo.sh has stopped every container service.
+    if (existsSync("/usr/local/sbin/mente-sandbox")) {
+      const now = check();
+      assert.equal(now.status, 0, now.stdout + now.stderr);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a sandboxed program that outlives its time limit leaves no process, its children's sessions included, and its run ends promptly", { skip: LINUX_ONLY || (existsSync("/usr/local/sbin/mente-sandbox") && process.getuid?.() !== 0 ? false : "the sandbox is not installed: lock-sudo.sh installs it") }, async () => {
+  // The first review of PR 257: the time limit killed sudo, which cannot relay a SIGKILL, so the
+  // root-owned namespace lived on, held the output pipe, and the run hung to the step's limit with
+  // the program still alive. Now a SIGTERM reaches the root half, which ends the namespace.
+  const { runs } = readSandboxRoots();
+  const dir = mkdtempSync(join(runs, "outlive-"));
+  try {
+    const started = Date.now();
+    const [cmd, args] = sandboxed(SANDBOX, dir, "/bin/sh", ["-c", "setsid /bin/sleep 600 & /bin/sleep 600 & /bin/sleep 600"]);
+    const p = await runProcess(cmd, args, { cwd: dir, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 2_000 });
+    assert.ok(p.timedOut, `the program ended before its limit: ${p.status} ${p.stderr}`);
+    assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms to end after its limit of 2000`);
+    const left = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "no-sandbox-left.sh")], { encoding: "utf8" });
+    assert.equal(left.status, 0, left.stdout + left.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("fetch-held-out.sh checks the held-out set out at its commit, into a directory it makes, and prints nothing of it", { skip: spawnSync("bash", ["-c", "true"]).status === 0 ? false : "no bash" }, () => {
   // Run 3 of the plan (2026-11-16): actions/checkout printed the held-out commit's subject into this
   // public repository's log. A repository standing in for the held-out one, reached through a `git`

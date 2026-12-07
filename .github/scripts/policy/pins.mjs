@@ -109,7 +109,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/start-broker.sh", "9d3255c058d22c79fb2816413eb066d761ccd022a13eebe96c78f1946055853b"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
   ["benchmark/harness/lock-sudo.sh", "c6562d1115b5561722fc3657860b057cdbf75190c491b46e19b1cf4a6d132cdc"],
-  ["benchmark/harness/sandbox-root.sh", "2298f2a5e113cd18c796a1359c54ffb0cd755b783ae0d056d662e06eaf24fbc6"],
+  ["benchmark/harness/sandbox-root.sh", "b9a146acea44a04cd25f92234a68c89109371078bb65ec30138f86b7b1e6e83f"],
   ["benchmark/harness/fetch-held-out.sh", "c16dff5677b17c9d6e9090cf35f93dc9f58782a182b2e417f1d23482fdce9792"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
   ["benchmark/harness/broker.ts", "20ad249db858d152ef201a89e96ba41035d619918764d2b8a6a8b2aa6db8df7e"],
@@ -121,7 +121,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/toolchains.json", "cd656ee22820f70bb218457f5941066bde4d3ae758355251830646bcaf4034e8"],
   ["benchmark/harness/sandbox.sh", "e07589a6e45ed458002d77165e37866ac9987098ae705f5a9405ca672317c218"],
   ["benchmark/harness/sandbox-check.ts", "982132df137c367d307fdc3a7d45761b45bd9a214860cf63262f5752d9114a54"],
-  ["benchmark/harness/build.ts", "3612ade619f53db8a825ea40317cfbd6be5bb0f2fab5d2fb9500a5ba61804ba9"],
+  ["benchmark/harness/build.ts", "4460bbd5fcde3db6db13ad53e5f7e4eb3e97e6e0abf107b4be59777fcc3f4ac9"],
   ["benchmark/harness/languages.ts", "c20a2cc3728849d6262d207194cc64a28efed6be7421a71da191602e8d668200"],
   ["benchmark/harness/tasks.ts", "b9386ec2e03484721e3e05feb0b86c1ba35710c883f418473e188fe7045b2240"],
   ["benchmark/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
@@ -141,9 +141,9 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "dd4d7080164bb502599cbf7e354cebaef22944cfec0c6c27e6b5a61508ccbf73"],
-  ["prelim.yml#prelim", "906019e099adb9ce7a75f86692989e1a92993e6eb06dee84005772d7ee4aecf7"],
-  ["probe.yml#write", "b0dc2008817bff1d6166150eec1ca69d3fc42b135e0cb44b1c08716d865764d0"],
+  ["benchmark.yml#bench", "39b25dee2ad52d462ebfa4f736593da49a89304133fc6d58aa664f7b5933b6e3"],
+  ["prelim.yml#prelim", "0765db04fada7a55d88b6a2a0dbdab0082dbcc1c8006045d5cc2159d0d94fbc7"],
+  ["probe.yml#write", "86590847b6b2dc4778bd2f6b23c83a9b9851dc69c7b94e6afefe53946836ab60"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag
   // on main first (the review of 7ba7a5c).
   ["pages-publish.yml#build", "576f730be30b3daf87b6eb04b0675d7defc124d744250f0578f5ec7a66445593"],

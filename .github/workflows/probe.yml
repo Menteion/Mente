@@ -81,17 +81,26 @@ jobs:
             "$BUDGET" --out probe-out --broker "$RUNNER_TEMP/broker/socket" || status=$?
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
-      - name: Upload only regular files and directories
-        # Nothing that names another file is uploaded from a job that holds a secret
-        # (uploadProblems in secrets-and-broker.test.mjs).
-        id: regular
+      - name: No sandboxed process outlived the run
+        # As in every job that holds a secret and uploads (uploadProblems in
+        # secrets-and-broker.test.mjs), though this one runs no agent code.
+        id: alone
         if: always()
-        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/regular-files.sh probe-out
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh
+      - name: Copy the harness's own records out of every tree agent code wrote into
+        id: records
+        if: always() && steps.alone.outcome == 'success'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/copy-records.sh probe probe-out "$RUNNER_TEMP/upload/probe"
+      - name: Upload only regular files and directories
+        # What the copy holds, checked again (uploadProblems in secrets-and-broker.test.mjs).
+        id: regular
+        if: always() && steps.records.outcome == 'success'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/regular-files.sh "$RUNNER_TEMP/upload/probe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.regular.outcome == 'success'
         with:
           name: syntax-probe-programs
-          path: probe-out
+          path: ${{ runner.temp }}/upload/probe
       - name: Stop the broker
         # Whatever came before; its log holds no key, which the broker takes out of every byte it
         # writes. Then root must still be out of the runner's user's reach, as the lock left it.

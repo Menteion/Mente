@@ -21,6 +21,12 @@ import { own, setOwn } from "../own.mjs";
 export const RUN_TIMEOUT_MS = 10_000;
 /** The time a build may take, in milliseconds. */
 export const BUILD_TIMEOUT_MS = 180_000;
+/**
+ * How long a child has, once sent a SIGTERM at its time limit, before a SIGKILL. The sandbox's
+ * root half ends every run itself at 240 seconds (LIMIT in sandbox-root.sh), past the longest time
+ * limit here, BUILD_TIMEOUT_MS.
+ */
+export const KILL_GRACE_MS = 10_000;
 
 export const RUST_FLAGS = ["--edition", "2024", "-C", "opt-level=1", "-C", "overflow-checks=on", "-C", "debug-assertions=on"];
 
@@ -236,16 +242,25 @@ export function runProcess(
     child.stderr.on("data", (d) => {
       if (stderr.length < OUTPUT_CAP) stderr += d;
     });
+    // A SIGTERM first: through the sandbox the child is sudo, which relays a SIGTERM to the
+    // sandbox's root half, which ends the whole namespace, and cannot relay a SIGKILL
+    // (sandbox-root.sh; the first review of PR 257). The SIGKILL follows for a child that ignores it.
+    let kill: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      child.kill("SIGTERM");
+      kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
     }, opts.timeoutMs);
-    child.on("error", (e) => {
+    const settle = () => {
       clearTimeout(timer);
+      clearTimeout(kill);
+    };
+    child.on("error", (e) => {
+      settle();
       done({ status: null, signal: null, stdout, stderr: `${stderr}${String(e)}`, timedOut });
     });
     child.on("close", (status, signal) => {
-      clearTimeout(timer);
+      settle();
       done({ status, signal, stdout, stderr, timedOut });
     });
   });
