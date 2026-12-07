@@ -401,7 +401,11 @@ export const ALONE_STEP = {
 /// held-out run, from the runner, and then shows them gone: whatever came before, and before the
 /// copy that is uploaded, which waits on it (the verification of step 3b's revision 3, 2026-12-07;
 /// the first review of PR 257: a held-out program could leave its build directory unwritable, so
-/// that the removal failed and the upload went on).
+/// that the removal failed and the upload went on). Every place a held-out run writes lies under
+/// these two: the set itself, and bench's `held-out`, which holds the held-out runs' records and,
+/// in `held-out/work`, their builds (the first review of PR 260, M1), as a harness test checks;
+/// the tree is made writable first, since a program may leave a directory of its build unwritable,
+/// and anything left fails the step.
 export const REMOVE_HELD_OUT_STEP = {
   name: "Remove the held-out set from the runner",
   id: "removal",

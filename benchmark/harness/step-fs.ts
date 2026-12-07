@@ -13,9 +13,9 @@
 //     directory, open until the child that uses it starts and sealed from then on;
 //   - every directory the step makes is made without `recursive`, so it fails on any existing
 //     name, link or not, and every directory a child is given is fresh;
-//   - every write is `wx`, or a `wx` temporary file and a rename, and lands only in a directory the
-//     step made: its parent must be exactly a registered step directory or an open child
-//     directory, never merely under one;
+//   - every write is `wx`, or a `wx` temporary file and a rename, at a name where `lstat` shows
+//     nothing, and lands only in a directory the step made: its parent must be exactly a registered
+//     step directory or an open child directory, never merely under one;
 //   - every read reads only the regular file that stood at its name, never one a link there leads
 //     to; a read in a child directory goes through `readChild` alone.
 //
@@ -29,6 +29,15 @@
 // The comparison holds only where the identity tells files apart, so it fails closed where it
 // cannot: an inode of 0, which FAT and some network or virtual file systems on Windows report for
 // every file, or a device or inode either call does not give as a bigint (`identityProblem`).
+//
+// A write on Windows: a create there reparses a link at its name, where POSIX O_EXCL refuses one,
+// so a `wx` create through a dangling junction makes a directory at the junction's target
+// (measured). So every create first refuses any entry at its name, a link or a dangling one
+// included, by `lstat`, and a rename onto a link fails there with EPERM, its temporary file
+// removed. What is left on Windows is the window between that `lstat` and the create, in which
+// only a process outside the step could plant a link: no child is ever given a step directory, and
+// a child directory is sealed before its child starts. On Linux O_EXCL closes that window too. No
+// secret runs on Windows.
 //
 // What the identity does not cover: a hard link at the name is a regular file whose identity is
 // its target's own, so `lstat` and `fstat` agree and the read goes through. On Linux the kernel
@@ -52,7 +61,8 @@ const READ_FLAGS: number = constants.O_RDONLY | (typeof constants.O_NOFOLLOW ===
 /** Whether `path` lies strictly under `dir`. */
 function under(dir: string, path: string): boolean {
   const rel = relative(dir, path);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  // By its first component: a name that merely starts with ".." lies under `dir`.
+  return rel !== "" && !isAbsolute(rel) && !/^\.\.(?:[\\/]|$)/.test(rel);
 }
 
 /** A directory the step may adopt or make a root in: a real directory the step's user owns, named as its real path. */
@@ -135,17 +145,31 @@ function writable(path: string): string {
   return p;
 }
 
-/** Writes a new file; it fails if the name exists, link or not. */
-export function createFile(path: string, data: string): void {
-  writeFileSync(writable(path), data, { flag: "wx" });
+/** A name a file is created at: nothing may stand there, a link, a dangling one included, or not. */
+function vacant(p: string): string {
+  if (lstatSync(p, { throwIfNoEntry: false }) !== undefined) throw new Error(`step-fs: ${p} exists (EEXIST), a link or not, so the step creates no file there`);
+  return p;
 }
 
-/** Writes a file whole, by a new temporary file renamed onto it: a link at the name is replaced, never followed. */
+/** Writes a new file; it fails if the name exists, link or not. */
+export function createFile(path: string, data: string): void {
+  writeFileSync(vacant(writable(path)), data, { flag: "wx" });
+}
+
+/**
+ * Writes a file whole, by a new temporary file renamed onto it: a link at the name is replaced on
+ * Linux, and on Windows the rename fails; never followed. A failed rename removes the temporary file.
+ */
 export function replaceFile(path: string, data: string): void {
   const p = writable(path);
-  const temp = join(dirname(p), `.${basename(p)}.tmp-${counter++}`);
+  const temp = vacant(join(dirname(p), `.${basename(p)}.tmp-${counter++}`));
   writeFileSync(temp, data, { flag: "wx" });
-  renameSync(temp, p);
+  try {
+    renameSync(temp, p);
+  } catch (e) {
+    rmSync(temp, { force: true });
+    throw e;
+  }
 }
 
 /** The child directory `path` is or lies under, if any. */

@@ -20,7 +20,7 @@
 // Each turn sends the conversation so far as it was, the model's earlier replies unchanged, and the run stops
 // before a call that could take its spending past the budget, in US dollars.
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   REPOSITORY,
   checkUnderRuns,
@@ -47,7 +47,7 @@ import {
   type Task,
 } from "./tasks.ts";
 import { API_VERSION, budgetedCall, KNOWN_MODELS, MAX_TOKENS, thinkingCarried, type Budget, type Message, type Model, type Post } from "./api.ts";
-import { adoptRoot, childDir, createFile, listStep, readStep, removeTree, replaceFile, seal, stepDir } from "./step-fs.ts";
+import { adoptRoot, childDir, createFile, listStep, readStep, removeTree, replaceFile, stepDir } from "./step-fs.ts";
 import { connectBroker } from "./step-net.ts";
 import { own } from "../own.mjs";
 
@@ -90,12 +90,11 @@ export interface Confined {
 /**
  * Runs `mn` on an agent's program: through the benchmark's own sandbox, the one command this
  * process starts beside the key (`namedCommand`), with no secret in its environment. Its working
- * directory is a child directory of the attempt (benchmark/harness/step-fs.ts), sealed first in
- * every call, so that the step writes nothing more where a program `mn` runs may have planted a
- * link (S1, T2); a directory the step did not make so is refused.
+ * directory is a child directory of the attempt (benchmark/harness/step-fs.ts), which `sandboxed`
+ * seals in every call, so that the step writes nothing more where a program `mn` runs may have
+ * planted a link (S1, T2); a directory the step did not make so is refused.
  */
 function mnSync(confined: Confined, workdir: string, args: string[], timeout?: number) {
-  seal(workdir);
   if (!confined.sandbox) throw new Error("an agent's program would run outside the sandbox");
   const [cmd, argv] = sandboxed(confined.sandbox, workdir, confined.mn, args);
   if (!namedCommand(cmd, argv)) throw new Error(`${confined.sandbox} is not the benchmark's sandbox, benchmark/harness/sandbox.sh`);
@@ -184,11 +183,26 @@ export async function prelimRun(r: PrelimRun): Promise<string> {
     tasks: r.which,
     system_prompt: r.system,
     runs: [] as object[],
+    build_directories_left: 0,
     spent: 0,
     stopped_early: false,
     failure: "",
   };
   const spending: Budget = { limit: r.budget, spent: 0, reserved: 0, stopped: false };
+  /**
+   * Removes an attempt's child directory once its last `mn` call is behind it. A failure, such as
+   * a directory a program left unwritable, is counted and logged, and the run goes on: the
+   * workflow uploads the records alone (copy-records.sh), never `work` (the first review of PR 260,
+   * L4).
+   */
+  const leave = (dir: string) => {
+    try {
+      removeTree(dir);
+    } catch {
+      record.build_directories_left++;
+      console.log(`${basename(dir)}: its directory could not be removed`);
+    }
+  };
   let failure = "";
   try {
     outer: for (const model of r.models) {
@@ -230,7 +244,7 @@ export async function prelimRun(r: PrelimRun): Promise<string> {
             finished = refused || (reported.length === 0 && results.every((x) => x.pass));
             const named = reported.map((d) => failureClass(confined, dirname(file), d.code));
             // The attempt's last `mn` call is behind it.
-            removeTree(dirname(file));
+            leave(dirname(file));
             attempts.push({
               attempt,
               answered_by: reply.model,
@@ -258,7 +272,7 @@ export async function prelimRun(r: PrelimRun): Promise<string> {
           const final = last === "" ? "" : fresh(`${last}-scored`, last, source);
           const builds = final !== "" && check(confined, final).length === 0;
           const scored = builds ? runCases(confined, final, [...examples, ...hidden]) : [];
-          if (final !== "") removeTree(dirname(final));
+          if (final !== "") leave(dirname(final));
           const solved = builds && !hasTodo(program) && scored.every((x) => x.pass);
           record.runs.push({
             model: model.id,
@@ -330,7 +344,11 @@ async function main(): Promise<void> {
   const work = stepDir(root, "work");
   const failure = await prelimRun({ post: (body) => broker.post(body), confined: { mn, sandbox, spawn: (cmd, args, options) => spawnSync(cmd, args, options) }, out: root, work, models: MODELS, tasks, runs, budget, which, system });
   broker.close();
-  removeTree(work);
+  try {
+    removeTree(work);
+  } catch {
+    console.log("the work directory could not be removed");
+  }
   if (failure) process.exit(1);
 }
 

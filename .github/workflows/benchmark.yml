@@ -231,7 +231,7 @@ jobs:
       - name: The broker, the one process that holds the API key
         # The key reaches the broker on its standard input and in no environment. Under Node's
         # permission model and the flags of benchmark/harness/permission.json it can start no process,
-        # worker, addon or WASI, read only its own file and its limits, and write none; it sends on only
+        # worker, addon or WASI, read only the files those flags name, and write none; it sends on only
         # the shape of request the harness makes, within the limits of broker-limits.json; and its
         # socket is the runner's user's alone, out of the sandbox's reach. The step ends once it
         # listens, and the shell that held the key with it, a privileged bash that reads no BASH_ENV,

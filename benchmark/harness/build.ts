@@ -102,9 +102,13 @@ export const REPOSITORY = resolve(dirname(fileURLToPath(import.meta.url)), "..",
  * A command, wrapped so it runs through the sandbox when one is set: `sandbox.sh <workdir> <cmd>
  * <args>`, run with bash. The process starts in its build directory, so the script,
  * the paths, and a command given as a path (such as `target/release/mn`) are made absolute against
- * the driver's own directory; a bare command name is left for PATH to find.
+ * the driver's own directory; a bare command name is left for PATH to find. The working directory
+ * is sealed here, with or without a sandbox, so that the step writes nothing more where the child
+ * will run, whatever directory the caller then starts it in (S1, T2); one the step did not make a
+ * child directory (benchmark/harness/step-fs.ts) is refused.
  */
 export function sandboxed(sandbox: string, workdir: string, cmd: string, args: string[]): [string, string[]] {
+  seal(workdir);
   const command = /[\\/]/.test(cmd) ? resolve(cmd) : cmd;
   if (!sandbox) return [command, args];
   return [BASH, [resolve(sandbox), resolve(workdir), command, ...args]];

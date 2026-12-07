@@ -5,11 +5,12 @@
 // harness.test.ts.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { adoptRoot, childDir, createFile, existsStep, freshRoot, identityProblem, kindStep, listStep, readChild, readStep, realPath, removeTree, replaceFile, seal, stepDir } from "./step-fs.ts";
+import { adoptRoot, childDir, createFile, existsStep, freshRoot, identityProblem, kindStep, listStep, READ_CAP, readChild, readStep, realPath, removeTree, replaceFile, seal, stepDir } from "./step-fs.ts";
 
 /** A fresh root of step-fs's, adopted, under the system's temporary directory. */
 const stepRoot = (tag: string) => adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), `mente-${tag}-`))));
@@ -128,5 +129,166 @@ test("step-fs never reads or writes through a link, a junction or a linked paren
     assert.throws(() => listStep(join(c, "j")), /lies in the child directory/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A symbolic link to a file at `at`, or false where this machine may not make one and the run need not. */
+const fileLink = (to: string, at: string): boolean => {
+  try {
+    symlinkSync(to, at, "file");
+    return true;
+  } catch (e) {
+    if (MUST_PLANT || (e as NodeJS.ErrnoException).code !== "EPERM") throw e;
+    return false;
+  }
+};
+
+/**
+ * Runs `read` with node's `openSync` swapped, through `syncBuiltinESMExports`, for one that first
+ * calls `between`: what a process racing the read does between its `lstat` and its open.
+ */
+const racing = <T>(between: () => void, read: () => T): T => {
+  const real = fs.openSync;
+  let done = false;
+  fs.openSync = ((...args: Parameters<typeof fs.openSync>) => {
+    if (!done) {
+      done = true;
+      between();
+    }
+    return real(...args);
+  }) as typeof fs.openSync;
+  syncBuiltinESMExports();
+  try {
+    return read();
+  } finally {
+    fs.openSync = real;
+    syncBuiltinESMExports();
+  }
+};
+
+test("a read refuses what is renamed onto its name between its lstat and its open (the race plants)", () => {
+  // The first review of PR 260, M2: every link planted before the read is refused by the lstat, so
+  // no plant reached the guards that exist for the window after it. Here the file is swapped in
+  // that window. Another regular file must meet the identity comparison; a link must meet
+  // O_NOFOLLOW where the platform defines it (ELOOP, before the comparison), and the comparison
+  // where it does not.
+  const root = stepRoot("step-race");
+  try {
+    const c = childDir(root, "c");
+    const name = join(c, "name");
+    const other = join(root, "other");
+    const target = join(root, "target");
+    writeFileSync(target, "target");
+    // The control: with no swap the read takes the file at the name.
+    createFile(name, "first");
+    assert.equal(racing(() => {}, () => readChild(name)), "first");
+    // Another regular file renamed onto the name.
+    writeFileSync(other, "swapped");
+    assert.throws(() => racing(() => renameSync(other, name), () => readChild(name)), /changed while it was opened, or was reached through a link/, "a regular file swapped in");
+    assert.equal(readFileSync(name, "utf8"), "swapped", "the control of the swap: the other file stands at the name");
+    // A symbolic link renamed onto the name.
+    const link = join(root, "link");
+    if (fileLink(target, link)) {
+      const swapped = () => racing(() => renameSync(link, name), () => readChild(name));
+      if (typeof fs.constants.O_NOFOLLOW === "number") {
+        assert.throws(swapped, (e: NodeJS.ErrnoException) => e.code === "ELOOP", "a link swapped in, refused by O_NOFOLLOW at the open");
+      } else {
+        assert.throws(swapped, /changed while it was opened, or was reached through a link/, "a link swapped in, refused by the comparison");
+      }
+      assert.equal(readFileSync(name, "utf8"), "target", "the control of the link: it leads to its target");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a create refuses a dangling link at its name, which a create on Windows would follow", () => {
+  // The first review of PR 260, M3: on Windows a create reparses a link at its name, where POSIX
+  // O_EXCL refuses one, so a wx create through a dangling junction makes a directory at the
+  // junction's target. step-fs refuses any entry at a create's name by lstat first.
+  const root = stepRoot("step-dangling");
+  try {
+    const s = stepDir(root, "s");
+    // A dangling junction (a dangling link to a directory, on Linux).
+    const missing = join(root, "missing-j");
+    symlinkSync(missing, join(s, "dj"), "junction");
+    assert.throws(() => createFile(join(s, "dj"), "x"), /EEXIST/, "a create at a dangling junction");
+    assert.equal(existsSync(missing), false, "the create made its target");
+    // replaceFile renames over the link on Linux and fails on Windows; neither follows it, and no
+    // temporary file is left.
+    try {
+      replaceFile(join(s, "dj"), "x");
+      assert.notEqual(process.platform, "win32", "a rename onto a junction succeeded on Windows");
+      assert.equal(kindStep(join(s, "dj")), "file");
+    } catch (e) {
+      assert.equal(process.platform, "win32", `replaceFile over a link failed: ${(e as Error).message}`);
+    }
+    assert.equal(existsSync(missing), false, "replaceFile made the link's target");
+    assert.deepEqual(listStep(s).filter((n) => n.includes(".tmp-")), [], "replaceFile left its temporary file");
+    // The control: a plain wx create at a dangling junction makes its target on Windows, and on
+    // Linux is refused by O_EXCL.
+    symlinkSync(join(root, "missing-control"), join(s, "control"), "junction");
+    try {
+      writeFileSync(join(s, "control"), "x", { flag: "wx" });
+    } catch {
+      // EISDIR on Windows, once the directory is made; EEXIST on Linux.
+    }
+    assert.equal(existsSync(join(root, "missing-control")), process.platform === "win32", "the control of the dangling junction");
+    // A dangling symbolic link to a file.
+    const missingFile = join(root, "missing-f");
+    if (fileLink(missingFile, join(s, "df"))) {
+      assert.equal(kindStep(join(s, "df")), "link", "the control: a link stands at the name");
+      assert.throws(() => createFile(join(s, "df"), "x"), /EEXIST/, "a create at a dangling link to a file");
+      assert.equal(existsSync(missingFile), false, "the create made the link's target");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a name that starts with two dots lies in its directory, not above it", () => {
+  // The first review of PR 260, L1: under() took any relative path starting with ".." for one
+  // outside, so a name such as "..plain" in a child directory passed readStep's check.
+  const root = stepRoot("step-dots");
+  try {
+    const c = childDir(root, "c");
+    createFile(join(c, "..plain"), "child's");
+    mkdirSync(join(c, "..sub"));
+    assert.throws(() => readStep(join(c, "..plain")), /only readChild reads/, "readStep of ..plain in a child directory");
+    assert.throws(() => listStep(join(c, "..sub")), /lies in the child directory/, "listStep of ..sub in a child directory");
+    assert.equal(readChild(join(c, "..plain")), "child's", "the control: readChild reads it");
+    // removeTree forgets every directory under the one it removes, one named "..x" too.
+    const s = stepDir(root, "s");
+    const dots = stepDir(s, "..x");
+    removeTree(s);
+    assert.throws(() => stepDir(dots, "y"), /no step directory/, "a directory under a removed one is still registered");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a read refuses a file past READ_CAP", () => {
+  // The first review of PR 260, L3.
+  const root = stepRoot("step-cap");
+  try {
+    createFile(join(root, "at-cap"), "");
+    truncateSync(join(root, "at-cap"), READ_CAP);
+    assert.equal(readStep(join(root, "at-cap")).length, READ_CAP, "the control: a file of READ_CAP bytes reads");
+    createFile(join(root, "past-cap"), "");
+    truncateSync(join(root, "past-cap"), READ_CAP + 1);
+    assert.throws(() => readStep(join(root, "past-cap")), /larger than/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a root another user owns is never adopted", { skip: typeof process.getuid !== "function" || process.getuid() === 0 ? "the owner check needs a user other than root, on Linux" : false }, () => {
+  // The first review of PR 260, L3: /tmp is a real directory, its own real path, root's.
+  assert.throws(() => adoptRoot("/tmp"), /is not the step's user's/);
+  const mine = realpathSync(mkdtempSync(join(tmpdir(), "mente-owner-")));
+  try {
+    assert.equal(adoptRoot(mine), mine, "the control: a root of the step's user is adopted");
+  } finally {
+    rmSync(mine, { recursive: true, force: true });
   }
 });

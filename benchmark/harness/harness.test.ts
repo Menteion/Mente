@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
@@ -16,6 +16,7 @@ import { budgetedCall, callCost, KNOWN_MODELS, MAX_TOKENS, NETWORK_RETRIES, Netw
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
+import { RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
 import { adoptRoot, childDir, createFile, kindStep, listStep, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
 import {
   BASH,
@@ -640,20 +641,31 @@ test("a run's output is read back in the case's form, a line the agent printed a
   ]);
 });
 
-test("a command is wrapped in the sandbox when one is set, with every path made absolute", () => {
+test("a command is wrapped in the sandbox when one is set, with every path made absolute, and its directory sealed", () => {
   // A process starts in its build directory, so a relative path would be read from there.
-  assert.deepEqual(sandboxed("", "out/w", "rustc", ["-o", "x", "main.rs"]), ["rustc", ["-o", "x", "main.rs"]]);
-  assert.deepEqual(sandboxed("", "out/w", "target/release/mn", ["check"]), [resolve("target/release/mn"), ["check"]]);
-  assert.deepEqual(sandboxed("benchmark/harness/sandbox.sh", "out/w", "rustc", ["-o", "x", "main.rs"]), [
-    BASH,
-    [resolve("benchmark/harness/sandbox.sh"), resolve("out/w"), "rustc", "-o", "x", "main.rs"],
-  ]);
-  assert.deepEqual(sandboxed("sb.sh", "out/w", "out/w/main", ["0"]), [
-    BASH,
-    [resolve("sb.sh"), resolve("out/w"), resolve("out/w/main"), "0"],
-  ]);
-  // The sandbox takes no path to hide: what it covers comes from its root-owned configuration.
-  assert.equal(sandboxed("sb.sh", "/t/w", "odin", ["build", "."]).at(1)?.includes("--hide"), false);
+  const root = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-wrap-"))));
+  try {
+    const w = childDir(root, "w");
+    createFile(join(w, "before"), "x");
+    assert.deepEqual(sandboxed("", w, "rustc", ["-o", "x", "main.rs"]), ["rustc", ["-o", "x", "main.rs"]]);
+    // Sealed by the wrapping itself, with or without a sandbox (L2 of the first review of PR 260).
+    assert.throws(() => createFile(join(w, "after"), "x"), /writes nothing in it/);
+    assert.deepEqual(sandboxed("", w, "target/release/mn", ["check"]), [resolve("target/release/mn"), ["check"]]);
+    assert.deepEqual(sandboxed("benchmark/harness/sandbox.sh", w, "rustc", ["-o", "x", "main.rs"]), [
+      BASH,
+      [resolve("benchmark/harness/sandbox.sh"), w, "rustc", "-o", "x", "main.rs"],
+    ]);
+    assert.deepEqual(sandboxed("sb.sh", w, join(w, "main"), ["0"]), [BASH, [resolve("sb.sh"), w, join(w, "main"), "0"]]);
+    // The sandbox takes no path to hide: what it covers comes from its root-owned configuration.
+    assert.equal(sandboxed("sb.sh", w, "odin", ["build", "."]).at(1)?.includes("--hide"), false);
+    // A directory the step did not make a child directory is refused, with a sandbox or without.
+    for (const sandbox of ["", "sb.sh"]) {
+      assert.throws(() => sandboxed(sandbox, root, "rustc", []), /no child directory/);
+      assert.throws(() => sandboxed(sandbox, "out/w", "rustc", []), /no child directory/);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("an output directory outside the sandbox's runs root is refused, and the roots are read from its configuration", () => {
@@ -726,14 +738,16 @@ test("no process that runs beside the key starts mn but through the sandbox", as
     ["odin", ["run", "."]],
   ];
   for (const [c, a] of refused) assert.ok(!namedCommand(c, a), `${c} ${a.join(" ")} is taken for a named command`);
+  const wrapRoot = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-named-"))));
   const named: [string, string[]][] = [
-    sandboxed(SANDBOX, ".", tools.mn, ["explain", "E0001"], [REPOSITORY]),
-    sandboxed(join("benchmark", "harness", "sandbox.sh"), ".", "rustc", ["-o", "main", "main.rs"]),
+    sandboxed(SANDBOX, childDir(wrapRoot, "mn"), tools.mn, ["explain", "E0001"]),
+    sandboxed(join("benchmark", "harness", "sandbox.sh"), childDir(wrapRoot, "rustc"), "rustc", ["-o", "main", "main.rs"]),
     [join("toolchain", "bin", "rustc"), ["--version"]],
     [join("toolchain", "bin", "rustc.exe"), ["--print", "sysroot"]],
     ["odin", ["version"]],
   ];
   for (const [c, a] of named) assert.ok(namedCommand(c, a), `${c} ${a.join(" ")} is not taken for a named command`);
+  rmSync(wrapRoot, { recursive: true, force: true });
   process.env.BENCH_TEST_API_KEY = "secret";
   try {
     for (const [c, a] of refused) await assert.rejects(runProcess(c, a, { env: process.env, timeoutMs: 5000 }), /no command the harness starts beside a secret/);
@@ -2828,5 +2842,90 @@ test("step-fs never writes or reads through a link a child planted (plants 13e t
     assert.deepEqual(listStep(work), [], "13j: a child directory, and the links in it, outlived its last mn call");
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("every mn call of prelim starts in a directory the step can no longer write", async () => {
+  // The first review of PR 260, L3: 13j could not see the seal, since prelim never writes into an
+  // attempt's directory after its first mn call. Here the stand-in mn tries the step's own write
+  // into its directory as it starts; sandboxed seals it first (L2), so every write is refused.
+  const { prelimRun } = await import("./prelim.ts");
+  const root = stepRoot("prelim-seal");
+  try {
+    const work = stepDir(root, "work");
+    const model = own(KNOWN_MODELS, "claude-haiku-5-5");
+    assert.ok(model);
+    const task = { ...parseTask(readFileSync(join(REPOSITORY, "benchmark", "tasks", "clamp.md"), "utf8")), examples: [], hidden: [] };
+    const post = async (body: object) => ({
+      status: 200,
+      retryAfter: "",
+      text: JSON.stringify({ model: (body as { model: unknown }).model, content: [{ type: "text", text: "```mente\nfn f() -> i32 { 1 }\n```" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }),
+    });
+    const writable: string[] = [];
+    let calls = 0;
+    const spawn = (_cmd: string, _argv: string[], options: { cwd: string }) => {
+      calls++;
+      try {
+        createFile(join(options.cwd, `late-${calls}`), "x");
+        writable.push(options.cwd);
+      } catch (e) {
+        if (!/writes nothing in it/.test((e as Error).message)) throw e;
+      }
+      return { status: 0, stdout: JSON.stringify({ diagnostics: [] }), stderr: "" };
+    };
+    const failure = await prelimRun({ post, confined: { mn: "/opt/mn", sandbox: SANDBOX, spawn }, out: root, work, models: [model], tasks: [task], runs: 1, budget: 1, which: "clamp", system: "S" });
+    assert.equal(failure, "");
+    assert.equal(calls, 2, "the stand-in mn was not called for the attempt and the scoring");
+    assert.deepEqual(writable, [], "the step could still write where mn started");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("everything a held-out build writes lies under what the held-out removal removes", () => {
+  // The first review of PR 260, M1: the builds moved to <out>/work, out of the removal step's
+  // reach. They are made in <out>/held-out/work, and the removal names <out>/held-out.
+  const bench = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench.ts"), "utf8");
+  assert.match(bench, /const heldDir = stepDir\(root, "held-out"\);/);
+  assert.match(bench, /const heldWork = stepDir\(heldDir, "work"\);/);
+  assert.match(bench, /work: \{ public: tools\.work, heldOut: heldWork \}/);
+  assert.match(bench, /const workOf = \(ctx: Context, spec: Spec\): string => \(spec\.set === "public" \? ctx\.work\.public : ctx\.work\.heldOut\);/);
+  // Every build directory is made in its own set's work; the toolchains' version probes alone in
+  // the public one.
+  assert.deepEqual((bench.match(/childDir\([^,]+,/g) ?? []).sort(), [...Array(3).fill("childDir(workOf(ctx,"), "childDir(tools.work,", "childDir(tools.work,"].sort());
+  const out = RECORD_SOURCES.get("bench");
+  assert.equal(out, '"$RUNNER_TEMP/runs/bench"');
+  assert.ok(REMOVE_HELD_OUT_STEP.run.includes('"$RUNNER_TEMP/runs/bench/held-out"'), "the removal step does not remove bench's held-out directory");
+});
+
+test("the held-out removal removes a build directory a program left unwritable, and fails while anything is left", { skip: LINUX_ONLY || (process.getuid?.() === 0 ? "root removes an unwritable directory" : false) }, () => {
+  // The first review of PR 260, M1: a held-out program can leave a directory of its build
+  // unwritable, and the sandbox gives the tree back by owner, not by mode. The step makes the tree
+  // writable first; the control, the step without that, cannot remove it and fails.
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "mente-removal-")));
+  const plant = () => {
+    const d = join(temp, "runs", "bench", "held-out", "work", "held-out-1-rust-model-1-0", "d");
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "f"), "a held-out case");
+    chmodSync(d, 0o500);
+    mkdirSync(join(temp, "held-out-set", "tasks"), { recursive: true });
+    writeFileSync(join(temp, "held-out-set", "tasks", "task.md"), "a held-out task");
+  };
+  const run = (script: string) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: temp, env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp }, encoding: "utf8" });
+  try {
+    plant();
+    const [first, ...rest] = REMOVE_HELD_OUT_STEP.run.split("\n");
+    assert.match(first ?? "", /^chmod -R u\+rwX -- held-out-set "\$RUNNER_TEMP\/runs\/bench\/held-out"/);
+    const control = run(rest.join("\n"));
+    assert.equal(control.status, 1, `the control removed the unwritable directory: ${control.stdout}${control.stderr}`);
+    assert.match(control.stdout, /held-out is still there/);
+    plant();
+    const p = run(REMOVE_HELD_OUT_STEP.run);
+    assert.equal(p.status, 0, p.stdout + p.stderr);
+    assert.equal(existsSync(join(temp, "runs", "bench", "held-out")), false);
+    assert.equal(existsSync(join(temp, "held-out-set")), false);
+  } finally {
+    spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);
+    rmSync(temp, { recursive: true, force: true });
   }
 });

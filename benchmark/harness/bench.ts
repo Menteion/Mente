@@ -25,9 +25,10 @@
 // holds the key, which spends within the run's limits too. It stops before any call that could take
 // its spending past the budget, in US dollars: each call reserves the most it can cost before it is
 // sent. It writes `results.json` after every run, with the public runs in full
-// and the held-out set only in the totals. The held-out runs' prompts, programs and records go to
-// `held-out/` under the output directory, which the workflow never uploads, and the log names a
-// held-out task only by its place in the set, so that its results leave the runner only as totals.
+// and the held-out set only in the totals. The held-out runs' prompts, programs, records and builds
+// go to `held-out/` under the output directory, their builds to `held-out/work/`, which the
+// workflow never uploads and removes before the copy that is uploaded, and the log names a held-out
+// task only by its place in the set, so that its results leave the runner only as totals.
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,6 +121,34 @@ interface Context {
   tools: Tools;
   /** The adopted output root (benchmark/harness/step-fs.ts), whose `runs` and `held-out` are step directories. */
   out: string;
+  /**
+   * The step directory each set's builds are made in: `<out>/work` for the public set, and
+   * `<out>/held-out/work` for the held-out set, so that everything a held-out build writes lies
+   * under `held-out`, which the workflow's removal step removes, writable first, and shows gone
+   * (REMOVE_HELD_OUT_STEP in .github/scripts/policy/secrets.mjs; the first review of PR 260, M1).
+   */
+  work: { public: string; heldOut: string };
+  /** How many build directories could not be removed, recorded in results.json. */
+  left: { count: number };
+}
+
+/** The step directory a spec's builds are made in: its own set's. */
+const workOf = (ctx: Context, spec: Spec): string => (spec.set === "public" ? ctx.work.public : ctx.work.heldOut);
+
+/**
+ * Removes a build's child directory once its last child has run. A failure, such as a directory an
+ * agent's program left unwritable, is counted and logged, and the run goes on: no build directory
+ * is uploaded (copy-records.sh copies the records alone), and a held-out one lies under
+ * `held-out`, which the removal step removes and shows gone, failing the job if it cannot (the
+ * first review of PR 260, L4).
+ */
+function removeBuild(ctx: Context, spec: Spec, dir: string): void {
+  try {
+    removeTree(dir);
+  } catch {
+    ctx.left.count++;
+    console.log(spec.set === "public" ? `${spec.name}: a build directory could not be removed` : "a held-out run's build directory could not be removed");
+  }
 }
 
 /** One call within the budget, with the measured run's cache breakpoints: null when the budget stops it. */
@@ -177,9 +206,9 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
     let build: Build | null = null;
     let results: CaseResult[] = [];
     if (!refused) {
-      build = await buildProgram(spec.lang, childDir(ctx.tools.work, `${spec.name}-${attempt}`), program, spec.sig, solve ? spec.examples : [], ctx.tools);
+      build = await buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-${attempt}`), program, spec.sig, solve ? spec.examples : [], ctx.tools);
       if (build.ok && solve) results = await runCases(build, spec.sig, spec.examples, ctx.tools);
-      removeTree(build.dir);
+      removeBuild(ctx, spec, build.dir);
     }
     finished = refused || (build !== null && build.ok && results.every((r) => r.pass));
     const classes = build ? await classesOf(spec.lang, build, results, ctx.tools) : ["refusal"];
@@ -206,18 +235,18 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
   if (refused) {
     if (solve) solved = false;
   } else if (solve) {
-    const scoring = await buildProgram(spec.lang, childDir(ctx.tools.work, `${spec.name}-scored`), program, spec.sig, spec.scored, ctx.tools);
+    const scoring = await buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-scored`), program, spec.sig, spec.scored, ctx.tools);
     const results = scoring.ok ? await runCases(scoring, spec.sig, spec.scored, ctx.tools) : [];
-    removeTree(scoring.dir);
+    removeBuild(ctx, spec, scoring.dir);
     const todo = hasTodoIn(spec.lang, program);
     solved = scoring.ok && !todo && results.every((r) => r.pass);
     failed = results.filter((r) => !r.pass);
     const classes = await classesOf(spec.lang, scoring, results, ctx.tools);
     setOwn(programs, programs.length - 1, { classes: todo && classes.length === 0 ? ["todo"] : classes });
   } else {
-    const probing = await buildProgram(spec.lang, childDir(ctx.tools.work, `${spec.name}-probe`), program, spec.sig, spec.probe, ctx.tools);
+    const probing = await buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-probe`), program, spec.sig, spec.probe, ctx.tools);
     const results = probing.ok ? await runCases(probing, spec.sig, spec.probe, ctx.tools) : [];
-    removeTree(probing.dir);
+    removeBuild(ctx, spec, probing.dir);
     verdict = verdictOf(probing.ok, results);
     failed = results;
   }
@@ -391,9 +420,10 @@ async function main(): Promise<void> {
   // The runs' folders exist before the first build, so that the sandbox has them to cover.
   stepDir(root, "runs");
   const heldDir = stepDir(root, "held-out");
+  const heldWork = stepDir(heldDir, "work");
   const budget: Budget = { limit: Number(budgetText), spent: 0, reserved: 0, stopped: false };
   const broker = await connectBroker(brokerAt);
-  const ctx: Context = { post: (body) => broker.post(body), budget, systems, tools, out: root };
+  const ctx: Context = { post: (body) => broker.post(body), budget, systems, tools, out: root, work: { public: tools.work, heldOut: heldWork }, left: { count: 0 } };
   const done: Detailed[] = [];
   let failure = "";
   let written = 0;
@@ -427,6 +457,7 @@ async function main(): Promise<void> {
       tasks: { public: publicTasks.map((t) => t.id), held_out: heldTasks.length },
       planned_runs: specs.length,
       finished_runs: done.length,
+      build_directories_left: ctx.left.count,
       summary: summarize(done, runs),
       runs: done.filter((r) => r.set === "public"),
     };
@@ -460,8 +491,16 @@ async function main(): Promise<void> {
   };
   await Promise.all(Array.from({ length: Math.max(concurrency, 1) }, worker));
   broker.close();
-  // Every child directory goes before the upload, so the uploaded tree holds only what the step wrote.
-  removeTree(tools.work);
+  // Every child directory goes before the upload, and the final record is written after the
+  // removal, so that it counts a directory left: a failure here ends nothing (L4).
+  for (const dir of [tools.work, heldWork]) {
+    try {
+      removeTree(dir);
+    } catch {
+      ctx.left.count++;
+      console.log("a work directory could not be removed");
+    }
+  }
   write(true);
   console.log(
     `${done.length} of ${specs.length} runs, $${budget.spent.toFixed(2)} of $${budget.limit}` +
