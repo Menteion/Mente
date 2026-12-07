@@ -19,8 +19,9 @@
 # out) and the broker's directory $RUNNER_TEMP/broker, and over the runs root $RUNNER_TEMP/runs,
 # under which every run's output directory lies, an unreadable directory over each credential
 # directory, a private /tmp and a read-only root, with <workdir> alone writable, put back at its own
-# path inside the cover of the runs root, descriptors 0, 1 and 2 alone, and a drop to the runner's
-# own user with no new privileges, so the command is never root. It takes real root through sudo
+# path inside the cover of the runs root, descriptors 0, 1 and 2 alone, and a drop to a uid of
+# its own for the run, from the runs' range, with no new privileges and the kernel's keys shut, so
+# the command is never root. It takes real root through sudo
 # rather than an unprivileged user namespace, which Ubuntu 24.04 restricts by default. <workdir>
 # must already exist, be the runner's user's and lie under the runs root. CI only: a developer's
 # machine runs the harness without it.

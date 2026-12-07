@@ -124,7 +124,8 @@ export function writesOf(entry, args) {
 export const isHost = (permission, entry) => permission.steps[entry].host === true;
 
 /// The root half every other node line starts through (benchmark/harness/step-root.sh, which
-/// lock-sudo.sh installs here and lets the runner's user run as root, its one rule for it).
+/// lock-sudo.sh installs here and lets the runner's user run as root, one of its two rules for
+/// it, beside the sandbox's root half).
 export const STEP_ENTRY = "/usr/local/sbin/mente-step";
 /// The runs root, under which every grant of a line through the root half lies.
 export const RUNS_ROOT = "$RUNNER_TEMP/runs/";
@@ -171,7 +172,9 @@ const optionValue = (args, name) => new RegExp(`(?:^|\\s)--${name}\\s+("[^"]*"|[
 /// refuses to start without; the host's pathname sockets listed into its output, since the step's
 /// own network namespace shows none in /proc/net/unix; and the stand-in broker, a listener at the
 /// broker's own socket that is a system binary, no code of the repository, which the shell keeps by
-/// its pid. A change to any of them is refused.
+/// its pid, its directory and socket open to every uid, so that only the sandbox's cover of the
+/// broker's directory, and not the run's own uid, stands between the confined canary and it (the
+/// Fable final pass of PR 258, its finding F3). A change to any of them is refused.
 export function canaryPlant(args) {
   const out = optionValue(args, "out");
   const probe = optionValue(args, "write-probe");
@@ -182,11 +185,12 @@ export function canaryPlant(args) {
     `/usr/bin/mkdir -p -- ${record} ${probe} "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"`,
     `for f in "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks/held-out-task.md" ${record.slice(0, -1)}/record.json"; do echo ${CANARY_MARKER} > "$f"; done`,
     `/usr/bin/awk 'NR > 1 && substr($8, 1, 1) == "/" { print $8 }' /proc/net/unix > ${out.slice(0, -1)}/host-sockets.txt"`,
-    '/usr/bin/mkdir -m 0700 -- "$RUNNER_TEMP/broker"',
+    '/usr/bin/mkdir -m 0755 -- "$RUNNER_TEMP/broker"',
     '/usr/bin/nc -lkU "$RUNNER_TEMP/broker/socket" < /dev/null > /dev/null 2>&1 &',
     "listener=$!",
     'for _ in $(/usr/bin/seq 100); do if [ -S "$RUNNER_TEMP/broker/socket" ]; then break; fi; /usr/bin/sleep 0.1; done',
     '[ -S "$RUNNER_TEMP/broker/socket" ]',
+    '/usr/bin/chmod 0666 -- "$RUNNER_TEMP/broker/socket"',
   ];
 }
 /// The lines a step's shell runs right after the sandbox check's line, and after the root half's

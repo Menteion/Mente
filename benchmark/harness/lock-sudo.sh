@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Takes root from the runner's user for the rest of the job, but for the benchmark sandbox's root
-# half (docs/design-review.md, untrusted-test-isolation). A GitHub-hosted runner gives its user
+# Takes root from the runner's user for the rest of the job, but for the benchmark's two root
+# halves, the sandbox's and a secret step's (docs/design-review.md, untrusted-test-isolation). A GitHub-hosted runner gives its user
 # passwordless sudo, and with it any process of that user could read any process's memory: the
 # broker's, which holds the API key, or the runner's own, which holds the job's secrets. So, once
 # the job is set up and before the sandbox runs anything or the key is in reach, this:
@@ -22,10 +22,13 @@
 #     user namespace;
 #   - sets the key quotas of every user but root, kernel.keys.maxkeys and maxbytes, to 1, the
 #     least the kernel takes (it refuses 0): a user that already holds a keyring, as the runner's
-#     does, makes no further key (Step 3b, row 14), and the run uids below close the rest;
+#     does, makes no further key in quota (Step 3b, row 14). The thread, process and persistent
+#     keyrings escape the quotas, so the quotas are a second fence only: the root halves shut the
+#     facility itself, add_key, request_key and keyctl, to every run and step by a seccomp filter
+#     (mounts.sh, mente_exec_keyless; the Fable final pass of PR 258, its finding F1);
 #   - writes the counter of the runs' uids, from which the sandbox's root half gives each call a uid
 #     of its own that no user of the password database or of the subordinate ranges holds, so that
-#     no per-user state of the kernel passes from one run to a later one (row 14's decision);
+#     no state the kernel keeps per uid passes from one run to a later one (row 14's decision);
 #   - leaves sudo two rules for the runner's user, the two root halves by their SHA-256, so that
 #     sudo itself refuses a changed file, with its environment reset and its path fixed, and takes
 #     every other rule.
@@ -69,8 +72,9 @@ problems() {
   if sudo -n cat /etc/shadow > /dev/null 2>&1; then echo "sudo -n cat still reads what only root reads"; fi
   if [ -e "$CONTROL" ] || [ -L "$CONTROL" ]; then echo "$CONTROL, 13t's control, is still installed"; fi
   # The two rules sudo lists for this user are the root halves, each by its digest; and the last of
-  # the defaults it lists, which win, reset the environment, keep none of it, let no caller set it
-  # and fix the path, on which the root half's own shell relies.
+  # the defaults it lists, which win, reset the environment, keep none of it but the variables of
+  # sudo's own env_check list, whose values it checks first and on which the root halves fail
+  # closed, let no caller set it and fix the path, on which the root half's own shell relies.
   local listing listed defaults
   listing="$(sudo -n -l 2> /dev/null)"
   listed="$(awk '/may run the following commands/ { on = 1; next } on && NF { sub(/^[ \t]+/, ""); print }' <<< "$listing")"
@@ -253,8 +257,9 @@ lock() {
     sudo -n systemctl stop "$unit" 2> /dev/null || true
   done
   sudo -n rm -f /run/docker.sock /var/run/docker.sock
-  # Last, in one run of sudo: the one rule, checked before it stands, and every other rule moved
-  # out of reach, so that this is the last command sudo runs as root for this user but the sandbox.
+  # Last, in one run of sudo: the two rules, each checked before it stands, and every other rule
+  # moved out of reach, so that this is the last command sudo runs as root for this user but the
+  # two root halves.
   sudo -n /bin/bash -c '
     set -euo pipefail
     user="$1"; entry="$2"; rule="$3"; digest="$4"; path="$5"; step="$6"; step_digest="$7"

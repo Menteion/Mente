@@ -288,11 +288,11 @@ export const secretModuleProblems = (file, text) => readSecretModule(file, text)
 const SECRET_ENVIRONMENT = "benchmark";
 /// A flag as start-broker.sh writes it: the value of a flag that names the workspace, quoted.
 const quoteFlag = (f) => (f.includes("=$") ? f.replace(/=(.*)$/, '="$1"') : f);
-/// The step that takes root from the runner's user for the rest of a job, but for the sandbox's
-/// root-owned half, before the sandbox runs anything and before the key is in reach: so that no
-/// process of that user, outside the sandbox, reads the key out of the broker's memory or the
-/// runner's (benchmark/harness/lock-sudo.sh; docs/design-review.md, untrusted-test-isolation).
-export const LOCK_STEP = { name: "Take root from the runner's user, but for the sandbox", run: "bash benchmark/harness/lock-sudo.sh" };
+/// The step that takes root from the runner's user for the rest of a job, but for the two
+/// root-owned halves, the sandbox's and a secret step's, before the sandbox runs anything and
+/// before the key is in reach: so that no process of that user, outside the root halves, reads the
+/// key out of the broker's memory or the runner's (benchmark/harness/lock-sudo.sh; docs/design-review.md, untrusted-test-isolation).
+export const LOCK_STEP = { name: "Take root from the runner's user, but for the two root halves", run: "bash benchmark/harness/lock-sudo.sh" };
 /// The step right after LOCK_STEP in each job that starts a line through the root half: it proves
 /// that the root half refuses each route out of a step, as the kernel holds it (writes outside the
 /// grant and through links, socket binds, /proc roots, inherited descriptors, core dumps, re-entry
@@ -909,11 +909,12 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
   for (const [l] of starting) if (!expected.some(([e]) => e === base(l))) found.push(`${key} starts node by a line no entry of permission.json's steps derives: ${l}`);
   // In a secret job every line a run step holds is one the policy derives (a node line, the prelude
   // and epilogue around it, the sandbox check's plants and their removal, its status's report), a
-  // line of a step the policy pins whole, or one of SECRET_LINES, exactly, whatever it runs: so no
-  // module of the repository runs outside the root half, and nothing stands at the broker's place
-  // but the broker and the sandbox check's pinned stand-in, by what a line is and not by how it is
-  // spelled (W1 of Step 3b, plant 13x; the first review of PR 258, its finding M3). A blank line and
-  // a comment, which bash does not run, aside.
+  // line of a step the policy pins whole, or one of SECRET_LINES, exactly, whatever it runs: so what
+  // runs on the host, outside the root half, is code the policy pins (the broker under its start,
+  // the lock, the step check, the toolchains' install, the records' copy), and nothing stands at the
+  // broker's place but the broker and the sandbox check's pinned stand-in, by what a line is and not
+  // by how it is spelled (W1 of Step 3b, plant 13x; the first review of PR 258, its finding M3). A
+  // blank line and a comment, which bash does not run, aside.
   if (all) {
     const allowed = new Set([
       ...expected.flatMap(([e, entry, args]) => [
@@ -1042,9 +1043,9 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   ]) {
     assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true), [], what);
   }
-  // Plant 13x: no module of the repository outside the root half, before it or after it, in any
-  // form, and no listener at the broker's place but the pinned stand-in; the control is the job
-  // itself, whose pinned lines pass above.
+  // Plant 13x: no line outside the root half, before it or after it, in any form, that the policy
+  // neither derives nor pins, so no other module of the repository and no listener at the broker's
+  // place but the pinned stand-in; the control is the job itself, whose pinned lines pass above.
   const before = (run) => ({ ...bench, steps: [{ run }, ...steps(bench)] });
   const after = (run) => ({ ...bench, steps: [...steps(bench), { run }] });
   for (const [what, job] of [

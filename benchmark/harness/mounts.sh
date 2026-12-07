@@ -30,20 +30,57 @@ mente_path_ok() {
   return 0
 }
 
-# Runs its arguments as a command in a fresh anonymous session keyring, joined here as root, so that
-# the command, once dropped to the caller, holds a session keyring root owns, which it cannot
-# change and which goes with the run, never the one the runner's user owns and every later run
-# would inherit (Step 3b, W4). keyutils is not on every runner image (measured: absent on one image,
-# present on another), so the join is the keyctl(2) call itself, KEYCTL_JOIN_SESSION_KEYRING with
-# no name, through perl's syscall: perl-base is Essential on Ubuntu. Measured on the runner: the
-# keyring inside is root's, the caller's setperm of it is refused, and nothing is printed.
-mente_exec_in_fresh_keyring() {
+# Runs its arguments as a command with the kernel's keys shut to it and to every process it starts
+# (Step 3b, row 14; the Fable final pass of PR 258, its finding F1). Two steps, as root, before the
+# command and its drop to the caller:
+#   - it joins a fresh anonymous session keyring, so that the command holds a session keyring root
+#     owns, never the one the runner's user owns and every later run would inherit (W4);
+#   - it then installs a seccomp filter that refuses the whole facility, add_key, request_key and
+#     keyctl, with EPERM, but one form, keyctl(KEYCTL_JOIN_SESSION_KEYRING, NULL), the join above,
+#     which the sandbox's root half makes when a step that keeps sudo calls it; a process that makes
+#     it joins an anonymous keyring of its own, which it can neither fill nor link anywhere, and
+#     which goes with it. The filter refuses every system call of another architecture's numbers
+#     (i386's on x86-64, arm's on aarch64) and every x32 number, so no second table reaches the
+#     facility; it is inherited across fork and every exec, set-user-ID ones included, and no
+#     process can remove it. So no key passes from a run or a step to a later one by any route of
+#     the facility, the thread, process and persistent keyrings, which escape the quotas, among them,
+#     and none is made for /proc/keys to show, whatever the kernel's configuration.
+# keyutils is not on every runner image (measured: absent on one image, present on another), and no
+# helper is compiled: both steps are perl's syscall, and perl-base is Essential on Ubuntu. The
+# filter is classic BPF over struct seccomp_data, little-endian on both architectures: nr at 0,
+# arch at 4, the low and high words of args[0] at 16 and 20, of args[1] at 24 and 28. Root installs
+# it without no_new_privs, which the drop sets after it.
+mente_exec_keyless() {
   exec perl -e '
     use strict;
     use Config;
-    my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)/ or die "mente: no keyctl number for $Config{archname}\n";
-    my $keyctl = $arch eq "x86_64" ? 250 : 219;
+    my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)-linux/ or die "mente: no system call numbers for $Config{archname}\n";
+    my ($audit, $add_key, $request_key, $keyctl, $prctl) = $arch eq "x86_64"
+      ? (0xc000003e, 248, 249, 250, 157)
+      : (0xc00000b7, 217, 218, 219, 167);
     syscall($keyctl, 1, 0) >= 0 or die "mente: cannot join a fresh session keyring: $!\n";
+    my ($ld, $jeq, $jge, $ret) = (0x20, 0x15, 0x35, 0x06);
+    my ($allow, $refuse) = (0x7fff0000, 0x00050001);
+    my @filter = (
+      [$ld, 0, 0, 4],
+      [$jeq, 0, 12, $audit],
+      [$ld, 0, 0, 0],
+      [$jge, 10, 0, 0x40000000],
+      [$jeq, 9, 0, $add_key],
+      [$jeq, 8, 0, $request_key],
+      [$jeq, 0, 6, $keyctl],
+      [$ld, 0, 0, 16],
+      [$jeq, 0, 5, 1],
+      [$ld, 0, 0, 24],
+      [$jeq, 0, 3, 0],
+      [$ld, 0, 0, 28],
+      [$jeq, 0, 1, 0],
+      [$ret, 0, 0, $allow],
+      [$ret, 0, 0, $refuse],
+    );
+    my $program = join "", map { pack "SCCL", @$_ } @filter;
+    my $fprog = pack "S x6 P", scalar @filter, $program;
+    syscall($prctl, 22, 2, $fprog) >= 0 or die "mente: cannot shut the kernel keys: $!\n";
     exec { $ARGV[0] } @ARGV or die "mente: cannot run $ARGV[0]: $!\n";
   ' -- "$@"
 }
@@ -76,6 +113,32 @@ mente_reachable() {
     if [ "$u" = "$t" ] || [ "$u" = / ] || [[ "$t" == "$u"/* ]]; then return 1; fi
   done
   return 0
+}
+
+# The options of the mount the real path $1 lies on, as the table read afresh says: of the
+# reachable mounts, the one whose target is the longest that is $1 or a directory above it. This is
+# the one reading of where a path stands, for the narrowing rule of a secret step's root half and
+# for the plants that read a mount's options (the Fable final pass of PR 258, its finding F2):
+# findmnt -T lists every mount at the target, oldest first, so its first line can be a mount a later
+# one covers. A path no reachable mount holds stops the caller.
+mente_options_at() {
+  local i t best=-1 length=-1
+  mente_table
+  for i in "${!mente_targets[@]}"; do
+    t="${mente_targets[$i]}"
+    if ! mente_reachable "$i"; then continue; fi
+    if [ "$t" = "$1" ] || [ "$t" = / ] || [[ "$1" == "$t"/* ]]; then
+      if [ "${#t}" -gt "$length" ]; then
+        best="$i"
+        length="${#t}"
+      fi
+    fi
+  done
+  if [ "$best" -lt 0 ]; then
+    echo "mente: no reachable mount holds $1" >&2
+    exit 2
+  fi
+  printf '%s\n' "${mente_options[$best]}"
 }
 
 # Every reachable mount read-only but those listed, one a line, in $1: each one the table lists, so

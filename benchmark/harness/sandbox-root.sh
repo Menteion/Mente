@@ -1,17 +1,18 @@
 #!/bin/bash
 # The benchmark sandbox's root half (benchmark/README.md, "The harness"). benchmark/harness/
 # sandbox.sh, which runs as the runner's user, hands it one command through sudo; it enters fresh
-# namespaces, covers what the command must not see, and drops to that user with no new privileges
-# before the command runs. benchmark/harness/lock-sudo.sh installs a root-owned copy of it at
-# /usr/local/sbin/mente-sandbox, the one command sudo still runs for the runner's user once a job
-# is set up (docs/design-review.md, untrusted-test-isolation). So it takes nothing from its caller
-# that would let the caller act as root:
+# namespaces, covers what the command must not see, and drops to a uid of its own for the run with
+# no new privileges before the command runs. benchmark/harness/lock-sudo.sh installs a root-owned
+# copy of it at /usr/local/sbin/mente-sandbox, one of the two commands sudo still runs for the
+# runner's user once a job is set up, beside a secret step's root half (docs/design-review.md,
+# untrusted-test-isolation). So it takes nothing from its caller that would let the caller act as
+# root:
 #   - the caller is the one sudo names (SUDO_UID, SUDO_GID), never root, and the home whose
 #     credential directories it masks is that user's in the password database; the command runs
 #     not as the caller but as a uid of its own, the next of the runs' range, which no user of the
 #     password database holds and which no other call of the job is given, with the caller's group,
-#     so that no state the kernel keeps per uid, the user keyrings first, passes from one run to a
-#     later one (Step 3b, row 14: the user keyring, measured a channel in probe round 7); the
+#     so that no state the kernel keeps per uid passes from one run to a later one (Step 3b, row
+#     14); the kernel's keys, which a uid alone does not close, are shut besides (below); the
 #     working directory is that uid's for the run, and the caller's again once the run has ended;
 #   - what it covers comes from /etc/mente-sandbox.conf alone, which the lock writes and only root
 #     can change: the directories it hides, and the runs root, under which every working directory
@@ -21,14 +22,21 @@
 #     that one and each of its configuration's, holds only the characters of mounts.sh's
 #     mente_path_ok, a newline never among them, so that the lists of paths it hands its namespace,
 #     one a line, are the paths it checked (the first review of PR 258, its finding M1); the
-#     directory it binds must then be the one it checked, by its device and inode (finding L7);
+#     directory it binds must then be the one it checked, by its device and inode (finding L7),
+#     which leaves one window: a component swapped to a link when the identity is read, back for
+#     the second reading of the real path and in again at the bind, which only the caller can make
+#     and which changes owners only of the caller's own files;
 #   - it opens nothing as root but its configuration and the shared mount code below: it looks
 #     paths up to check and mount them,
 #     which follows no device, FIFO or file it could be pointed at, and builds every directory it
 #     makes on scratch of its own;
-#   - the command starts with descriptors 0, 1 and 2 alone, whatever ran before it, and with a fresh
-#     session keyring root owns, which it cannot change and which goes with the run, never the one
-#     the runner's user owns and every later run would inherit (Step 3b, W4);
+#   - the command starts with descriptors 0, 1 and 2 alone, whatever ran before it, and with the
+#     kernel's keys shut to it by mounts.sh's mente_exec_keyless: a fresh session keyring root
+#     owns, never the one the runner's user owns and every later run would inherit (Step 3b, W4),
+#     and a seccomp filter that refuses add_key, request_key and keyctl but that join, so that no key
+#     passes from a run to a later one by any route of the facility, the thread, process and
+#     persistent keyrings, which escape the quotas, among them (row 14; the Fable final pass of PR
+#     258, its finding F1);
 #   - the mount code it shares with the secret step's root half comes from
 #     /usr/local/lib/mente/mounts.sh, root's, which it sources only if its SHA-256 is the one this
 #     file carries, so that sudo's digest of this file covers that one too (Step 3b, K1);
@@ -49,7 +57,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=d57a2c469b31649db7320ed5a822dc0e6851ba31c038e4238e139f0c3ba689a9
+MOUNTS_SHA256=aa516538cbe68b3d3ab29ed9fcf916933feb02bd1b39ee1bc9ef012d1ee7c42d
 # The runs' uids, one for each call, never one twice in a job: the next is in RUN_UIDS, root's,
 # which lock-sudo.sh writes with the first. lock-sudo.sh reads the range from these two lines.
 RUN_UIDS=/var/lib/mente/next-run-uid
@@ -105,7 +113,8 @@ mente_path_ok "$workdir" || refuse "the working directory $(printf %q "$workdir"
 case "$workdir/" in "$runs"/?*) ;; *) refuse "the working directory $workdir does not lie under the runs root $runs" ;; esac
 [ "$(stat -c %u -- "$workdir")" = "$uid" ] || refuse "the working directory $workdir is not the caller's"
 # Its device and inode, read between two readings of its real path, which the namespace checks again
-# once it has bound it, so that a path swapped between this check and the bind is refused.
+# once it has bound it, so that a path swapped between this check and the bind is refused, but for
+# a component swapped in, out and in again across the readings (the window the header names).
 workdir_id="$(stat -c %d:%i -- "$workdir")"
 [ "$(realpath -e -- "$workdir")" = "$workdir" ] || refuse "the working directory $workdir changed while it was checked"
 
@@ -243,7 +252,8 @@ set +e
 # nothing is left on the host whatever happens to this call, a kill among it. A path the caller
 # renames while this runs moves a mount within this namespace alone, which changes what the
 # command, running as the caller, sees of the caller's own files, and nothing on the host; a swap of
-# the working directory's path before its bind is refused by its device and inode below.
+# the working directory's path before its bind is refused by its device and inode below, but for a
+# component swapped in, out and in again across the readings, the window the header names.
 unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
   /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
   "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" "BENCH_RUN_UID=$run_uid" \
@@ -318,7 +328,7 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
       n="${f##*/}"
       if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
-    mente_exec_in_fresh_keyring setpriv --reuid "$BENCH_RUN_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
+    mente_exec_keyless setpriv --reuid "$BENCH_RUN_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
   ' bench "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi

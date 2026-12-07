@@ -132,7 +132,9 @@ async function main(): Promise<void> {
   process.env.BENCH_CANARY_DRIVER = MARKER;
   // A socket where the broker listens, which the sandbox covers by default: the step's shell starts
   // a listener there, no code of the repository, once it has found no broker's directory, so that
-  // the check runs before the broker starts.
+  // the check runs before the broker starts. Its directory and socket are open to every uid, so
+  // that the confined canary, which runs under a uid of its own, is kept from it by the sandbox's
+  // cover alone, and the route fails if the cover is lost (the Fable final pass of PR 258, F3).
   const runnerTemp = process.env.RUNNER_TEMP ?? "";
   if (runnerTemp === "") throw new Error("RUNNER_TEMP is not set; the sandbox check needs it to find the broker's socket");
   const brokerDir = join(runnerTemp, "broker");

@@ -2273,8 +2273,9 @@ test("the messages 13t requires of the narrowing rule are step-root.sh's own, in
 test("step-root.sh's reaper runs the command as its child and ends with its status, or 128 and the signal that ended it", { skip: LINUX_ONLY }, () => {
   // The first review of PR 258, its finding L2: the step's command was its namespace's init, which
   // reaped no orphan and was sent no signal it had no handler for. That the reaper, as the
-  // namespace's init, reaps what the namespace hands it is shown on the runner, where 13s's abort
-  // ends its program by the signal; here, the command is its child and its end is the reaper's.
+  // namespace's init, reaps what the namespace hands it is shown on the runner by 13s's orphan,
+  // beside a control that keeps the orphan's zombie; here, the command is its child and its end is
+  // the reaper's.
   const text = readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8");
   const reaper = /^REAPER='([^']*)'$/m.exec(text)?.[1];
   assert.ok(reaper, "step-root.sh defines REAPER");

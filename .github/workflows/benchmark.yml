@@ -119,11 +119,12 @@ jobs:
       - name: Install the benchmark's Rust and Odin
         id: toolchains
         run: bash benchmark/harness/install-toolchains.sh "$RUNNER_TEMP/odin"
-      - name: Take root from the runner's user, but for the sandbox
-        # From here to the job's end sudo runs nothing for the runner's user but the sandbox's
-        # root-owned half, no core dump is written, no process traces another, and no container
-        # daemon listens, so that no process of that user reads the key out of another's memory
-        # (benchmark/harness/lock-sudo.sh; docs/design-review.md, untrusted-test-isolation).
+      - name: Take root from the runner's user, but for the two root halves
+        # From here to the job's end sudo runs nothing for the runner's user but the two root-owned
+        # halves, the sandbox's and a secret step's, no core dump is written, no process traces
+        # another, and no container daemon listens, so that no process of that user reads the key
+        # out of another's memory (benchmark/harness/lock-sudo.sh; docs/design-review.md,
+        # untrusted-test-isolation).
         run: bash benchmark/harness/lock-sudo.sh
       - name: The root half refuses each route out of a step
         # Before any line runs through the root half, on this runner: writes outside the grant and
@@ -142,11 +143,12 @@ jobs:
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check/held-out/held-out-1-rust-model-1" "$RUNNER_TEMP/runs/write-probe" "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"
           for f in "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks/held-out-task.md" "$RUNNER_TEMP/runs/sandbox-check/held-out/held-out-1-rust-model-1/record.json"; do echo BENCH-DRIVER-MARKER-7f3a91c2 > "$f"; done
           /usr/bin/awk 'NR > 1 && substr($8, 1, 1) == "/" { print $8 }' /proc/net/unix > "$RUNNER_TEMP/runs/sandbox-check/host-sockets.txt"
-          /usr/bin/mkdir -m 0700 -- "$RUNNER_TEMP/broker"
+          /usr/bin/mkdir -m 0755 -- "$RUNNER_TEMP/broker"
           /usr/bin/nc -lkU "$RUNNER_TEMP/broker/socket" < /dev/null > /dev/null 2>&1 &
           listener=$!
           for _ in $(/usr/bin/seq 100); do if [ -S "$RUNNER_TEMP/broker/socket" ]; then break; fi; /usr/bin/sleep 0.1; done
           [ -S "$RUNNER_TEMP/broker/socket" ]
+          /usr/bin/chmod 0666 -- "$RUNNER_TEMP/broker/socket"
           host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"

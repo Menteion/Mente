@@ -27,8 +27,10 @@
 #   - it drops with --no-new-privs unless --keep-sudo, which the policy allows only for a step whose
 #     command runs the benchmark's sandbox, itself through sudo;
 #   - the command starts with descriptors 0, 1 and 2 alone, no core file, the environment of PATH
-#     alone, and a fresh session keyring root owns, which it cannot change and which goes with the
-#     step (W4);
+#     alone, and the kernel's keys shut to it by mounts.sh's mente_exec_keyless: a fresh session
+#     keyring root owns, and a seccomp filter that refuses add_key, request_key and keyctl but that
+#     join, which the sandbox's root half makes when the step calls it (W4 and row 14; the Fable
+#     final pass of PR 258, its finding F1);
 #   - everything after `--` is the command, which runs only after the drop, as the child of a
 #     process of the caller's that reaps every process of the namespace left to it, so that no
 #     orphan stays a zombie, and that the command is not the namespace's init, to which the kernel
@@ -36,7 +38,10 @@
 #
 # Inside, as root, before the drop: each grant is bound on itself and must then be the directory
 # checked above, by its device and inode, so that a path swapped between the check and the bind is
-# refused. /dev/null is bound over /dev/fuse, so that no FUSE mount, which follows links and could
+# refused, but for a component swapped to a link when the identity is read, back for the second
+# reading of the real path and in again at the bind: a window only the caller can use, which binds
+# the caller's own directory, read-only to it in a step's table, where the layer behind the rule
+# refuses a grant that is not rw. /dev/null is bound over /dev/fuse, so that no FUSE mount, which follows links and could
 # swap a directory for a link between this check and a bind, can be made there (W2). Every reachable
 # mount is then remounted read-only and nosuid, each grant `remount,bind,nosymfollow,nosuid`, and
 # the table read afresh must show exactly that, or it stops: no set-user-ID program of the image
@@ -49,7 +54,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=d57a2c469b31649db7320ed5a822dc0e6851ba31c038e4238e139f0c3ba689a9
+MOUNTS_SHA256=aa516538cbe68b3d3ab29ed9fcf916933feb02bd1b39ee1bc9ef012d1ee7c42d
 # The directory of the sandbox's counter of run uids, RUN_UIDS in sandbox-root.sh (the harness's
 # tests hold the two to one directory).
 RUN_UIDS_DIR=/var/lib/mente
@@ -130,8 +135,7 @@ for g in "${grants[@]}"; do
   [ -d "$g" ] && ! [ -L "$g" ] && [ "$(realpath -e -- "$g")" = "$g" ] || refuse "the grant $g is no real directory, named as its real path"
   case "$g/" in "$runs"/?*) ;; *) refuse "the grant $g lies outside the runs root $runs" ;; esac
   [ "$(stat -c %u -- "$g")" = "$uid" ] || refuse "the grant $g is not the caller's"
-  opts="$(findmnt -n -o OPTIONS -T "$g")"
-  opts="${opts%%$'\n'*}"
+  opts="$(mente_options_at "$g")"
   case "$opts," in rw,*) ;; *) refuse "the grant $g is not writable where the caller stands ($opts)" ;; esac
   # The narrowing rule, to here.
   id="$(stat -c %d:%i -- "$g")"
@@ -233,7 +237,7 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
     # The command starts in the caller'"'"'s working directory, where its line names the runtime and
     # its script by relative paths (PR 258'"'"'s first run: from / none was found). The change is made
     # after the drop, as the caller, so that root enters no directory the caller names.
-    mente_exec_in_fresh_keyring /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- /usr/bin/perl -e "$STEP_REAPER" -- "$@"
+    mente_exec_keyless /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- /usr/bin/perl -e "$STEP_REAPER" -- "$@"
   ' step "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi
