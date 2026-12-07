@@ -53,7 +53,9 @@ link_errno='link($ARGV[0], $ARGV[1]) ? print("0\n") : print(($! + 0), "\n")'
 rename_errno='rename($ARGV[0], $ARGV[1]) ? print("0\n") : print(($! + 0), "\n")'
 read_errno='open(my $f, "<", $ARGV[0]) ? print("0\n") : print(($! + 0), "\n")'
 # The kernel's keyrings through perl's syscall, since keyutils is not on every image (probe round
-# 6): add_key, request_key and keyctl by the architecture's numbers; errno of a call; and describe
+# 6): add_key, request_key and keyctl by the architecture's numbers, each string handed to them a
+# variable, since syscall refuses a literal ("Modification of a read-only value", PR 258's fourth
+# run); errno of a call; and describe
 # of a keyring, the user keyring (-4) unless another is named, such as the session keyring (-3).
 keys='use Config; my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)/ or die "no keyctl number for $Config{archname}\n"; my ($add, $req, $ctl) = $arch eq "x86_64" ? (248, 249, 250) : (217, 218, 219); sub errno { $_[0] >= 0 ? 0 : $! + 0 } sub describe { my $id = @_ ? $_[0] : -4; my $b = "\0" x 256; my $n = syscall($ctl, 6, $id, $b, 256); $n >= 0 ? (split /\0/, $b)[0] : "error:" . ($! + 0) }'
 
@@ -197,8 +199,8 @@ is "13u control, standard input closed, which sudo fills with a character device
 # no key and a user keyring of its own, untouched, since each run has a uid of its own; and what the
 # first run wrote is the runner's again. The control, the runner's own user keyring outside: the
 # same change of permissions, to the ones it has, succeeds, and the runner's keyring is as it was.
-keys_first="$keys"' open(my $f, ">", "written") or die "write: $!"; close $f; my @r = ($<); push @r, errno(syscall($add, "user", "mente-13v", "marker", 6, -4)); push @r, errno(syscall($ctl, 5, -4, 0x3f0b0000)); push @r, errno(syscall($ctl, 15, -4, 900)); print "@r\n"'
-keys_later="$keys"' my @r = ($<); push @r, errno(syscall($req, "user", "mente-13v", 0, 0)); push @r, describe(); print "@r\n"'
+keys_first="$keys"' open(my $f, ">", "written") or die "write: $!"; close $f; my @r = ($<); push @r, errno(syscall($add, my $type = "user", my $name = "mente-13v", my $payload = "marker", 6, -4)); push @r, errno(syscall($ctl, 5, -4, 0x3f0b0000)); push @r, errno(syscall($ctl, 15, -4, 900)); print "@r\n"'
+keys_later="$keys"' my @r = ($<); push @r, errno(syscall($req, my $type = "user", my $name = "mente-13v", 0, 0)); push @r, describe(); print "@r\n"'
 keys_control="$keys"' my $d = describe(); $d =~ /^keyring;\d+;\d+;([0-9a-f]+);/ or die "no user keyring: $d\n"; print errno(syscall($ctl, 5, -4, hex $1)), " ", describe(), "\n"'
 sandboxed() {
   /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$keyrun" /usr/bin/perl -e "$1" < /dev/null 2>&1 || true
@@ -218,7 +220,7 @@ in_range() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge "$first_run_uid" ] && [ "$1" -
 is "13v, the first run's uid one of the runs' range" yes "$(in_range "$first_uid")"
 is "13v, the later run's uid one of the runs' range" yes "$(in_range "$later_uid")"
 is "13v, the later run's uid not the first's" yes "$([ "$first_uid" != "$later_uid" ] && echo yes || echo no)"
-is "13v, a key the runner's user makes outside, over the least quota (EDQUOT)" 122 "$(/usr/bin/perl -e "$keys"' print errno(syscall($add, "user", "mente-13v-runner", "marker", 6, -4)), "\n"')"
+is "13v, a key the runner's user makes outside, over the least quota (EDQUOT)" 122 "$(/usr/bin/perl -e "$keys"' print errno(syscall($add, my $type = "user", my $name = "mente-13v-runner", my $payload = "marker", 6, -4)), "\n"')"
 is "13v, the later run's request for that key, which finds none" yes "$([ -n "$later_request" ] && [ "$later_request" != 0 ] && echo yes || echo "no: ${later_request:-nothing}")"
 is "13v, the later run's user keyring its own and untouched" yes "$(case "$later_keyring" in "keyring;$later_uid;"*";3f0b0000;"* | "") echo "no: ${later_keyring:-nothing}" ;; "keyring;$later_uid;"* | error:*) echo yes ;; *) echo "no: $later_keyring" ;; esac)"
 is "13v, the runner's own user keyring as it was" "$before" "$(/usr/bin/perl -e "$keys"' print describe(), "\n"')"
