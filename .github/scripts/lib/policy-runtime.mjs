@@ -390,8 +390,11 @@ export function judgedByImporter(url, rules) {
 /// none), or null when it may, under `rules` (runtimeRules, as Sets): a builtin of `rules.builtins`;
 /// `node:child_process` from a real path of `rules.spawners` alone, and an entry of FS_ENTRIES or
 /// NET_ENTRIES, where the rules name `fsFiles` or `netFiles`, from a real path of those alone; or a
-/// `file:` URL whose real path is of `rules.admitted`. Every other scheme (`data:`, `http:`,
-/// `blob:`) is refused.
+/// `file:` URL whose real path is of `rules.admitted`, with no query or fragment, and for a file of
+/// `rules.fsFiles` or `rules.netFiles` by exactly the URL of its real path: node keeps one module
+/// for each URL, so a query, a fragment or another path to the same file would load a door a second
+/// time, with a registry of its own and its builtins granted (the Fable final pass of PR 260, L4).
+/// Every other scheme (`data:`, `http:`, `blob:`) is refused.
 export function refusal(url, realPathOf, rules, parent = null) {
   if (url.startsWith("node:")) {
     const name = url.slice("node:".length);
@@ -401,8 +404,11 @@ export function refusal(url, realPathOf, rules, parent = null) {
     return rules.builtins.has(name) ? null : `the builtin node:${name}, which the run may not load`;
   }
   if (!url.startsWith("file:")) return `${url.split(":")[0]}: URLs, which the run may not load`;
+  if (/[?#]/.test(url)) return `${url}, whose query or fragment would load its file as a second module`;
   const real = realPathOf(url);
   if (real === null) return `${url}, which is no file`;
+  const door = [rules.fsFiles, rules.netFiles].some((d) => d !== null && d !== undefined && d.has(real));
+  if (door && url !== pathToFileURL(real).href) return `${url}, which names ${real}, a door of the run, by another URL than its own, and would load it a second time`;
   return rules.admitted.has(real) ? null : `${real}, which is no file the run may load`;
 }
 

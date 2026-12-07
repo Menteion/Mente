@@ -416,13 +416,23 @@ export const REMOVE_HELD_OUT_STEP = {
   name: "Remove the held-out set from the runner",
   id: "removal",
   if: "always()",
+  // Its first line sends everything the step and its commands print to /dev/null, and keeps the
+  // log as descriptor 3, where only the step's own fixed messages go: the tree it walks holds names
+  // a held-out program chose, which a tool's message about an entry it cannot remove would print
+  // into the public log (the Fable final pass of PR 260, F1). A failed command goes on to the check
+  // that names only the two fixed places.
   run:
+    "exec 3>&1 > /dev/null 2>&1\n" +
     'left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi\n' +
-    'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true\n' +
-    'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"\n' +
-    'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done\n' +
+    'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true\n' +
+    'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true\n' +
+    'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there" >&3; exit 1; fi; done\n' +
     'if $left; then echo "left=true" >> "$GITHUB_OUTPUT"; fi\n',
 };
+/// The line that opens REMOVE_HELD_OUT_STEP, and the one form a line of it may print in: an echo of
+/// fixed text, or of the loop's own variable over the two fixed places, to descriptor 3.
+export const MUTED_STEP_OPENING = "exec 3>&1 > /dev/null 2>&1";
+export const OWN_MESSAGE = /^echo "(?:[^"$`\\]|\$p\b)*" >&3$/;
 
 /// The step right after the upload of a job that checks the held-out set out which fails the job
 /// when REMOVE_HELD_OUT_STEP found and removed a held-out build tree bench left: the records are

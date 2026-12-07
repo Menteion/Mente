@@ -2421,6 +2421,23 @@ check("the runtime's library resolves a junction, reads the options that load co
     assert.equal(new Int32Array(flag)[0], 0);
     await assert.rejects(hooks.load(pathToFileURL(path.join(base, "none.mjs")).href, {}, nextLoad), /which is no file/);
     assert.equal(new Int32Array(flag)[0], 1);
+    // One module for each file (the Fable final pass of PR 260, L4): a query or a fragment, which
+    // node keys a second module by, is refused, and a door by any URL but its own; the controls,
+    // the same file by its own URL, and a file that is no door through the junction, load.
+    const own = pathToFileURL(path.join(away, "x.mjs")).href;
+    for (const url of [`${own}?again`, `${own}#again`, `${linked}?again`]) await assert.rejects(hooks.load(url, {}, nextLoad), /query or fragment/, url);
+    await assert.rejects(hooks.resolve("./x.mjs?again", { parentURL: own }, async (u, c) => ({ url: new URL(u, c.parentURL).href })), /query or fragment/);
+    const door = new SharedArrayBuffer(4);
+    hooks.initialize({ admitted: [path.join(away, "x.mjs")], builtins: ["fs"], spawners: [], fsFiles: [path.join(away, "x.mjs")], netFiles: [], flag: door });
+    await assert.rejects(hooks.load(linked, {}, nextLoad), /a door of the run, by another URL than its own/);
+    assert.equal(new Int32Array(door)[0], 1);
+    asked.length = 0;
+    await hooks.load(own, {}, nextLoad);
+    assert.deepEqual(asked, [own]);
+    hooks.initialize({ admitted: [path.join(away, "x.mjs")], builtins: [], spawners: [], fsFiles: null, netFiles: null, flag });
+    asked.length = 0;
+    await hooks.load(linked, {}, nextLoad);
+    assert.deepEqual(asked, [own]);
     // The configuration: a builtin only of RUNTIME_BUILTINS, which holds none that loads code or
     // starts a process or a thread; spawners among its files; files inside the repository; no other
     // key. And the judgment: node:child_process from a spawner alone, by the importer's real path.

@@ -35,7 +35,7 @@
     ".github/scripts/policy/pins-and-owners.test.mjs": 4,
     ".github/scripts/policy/required-checks.test.mjs": 10,
     ".github/scripts/policy/sandbox.test.mjs": 5,
-    ".github/scripts/policy/secrets-and-broker.test.mjs": 8,
+    ".github/scripts/policy/secrets-and-broker.test.mjs": 9,
     ".github/scripts/policy/site.test.mjs": 1,
     ".github/scripts/policy/test-runs.test.mjs": 6,
     ".github/scripts/yaml.test.mjs": 9

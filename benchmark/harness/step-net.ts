@@ -5,10 +5,16 @@
 // harness's side of the broker, its refusals and its errors, is brokered.ts, which imports no
 // builtin.
 import net from "node:net";
+import { isAbsolute } from "node:path";
 import type { Answer } from "./broker-rules.ts";
 import { BrokerBroken, refusalOf, type BrokerLink } from "./brokered.ts";
-/** Connects to the broker at `path`, or fails saying it is not there. */
+/**
+ * Connects to the broker at `path`, or fails saying it is not there. `path` must be a string that is
+ * an absolute path, a socket's: net.connect takes a host and a port too, which would make the door to
+ * the broker a door to the network (the Fable final pass of PR 260, L6).
+ */
 export function connectBroker(path: string, timeoutMs = 20 * 60_000): Promise<BrokerLink> {
+  if (typeof path !== "string" || !isAbsolute(path)) return Promise.reject(new BrokerBroken(`the broker is reached only at a socket's absolute path, not ${JSON.stringify(path)}`));
   return new Promise((ready, failed) => {
     const conn = net.connect(path);
     const waiting = new Map<number, { done: (a: Answer) => void; fail: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();

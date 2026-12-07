@@ -83,13 +83,25 @@ function component(name: string): string {
 }
 
 /**
+ * The path of a root step-fs may register: neither a directory it already holds nor one under such
+ * a directory, so that a sealed child directory, or a directory a child made in its own, is never
+ * registered again as a step directory, which would undo its seal (the Fable final pass of PR 260,
+ * L3). A root above one it holds is let be: it replaces no entry, and the directories under it keep
+ * theirs.
+ */
+function unheld(root: string): string {
+  for (const dir of registry.keys()) if (dir === root || under(dir, root)) throw new Error(`step-fs: ${root} is or lies under ${dir}, a directory step-fs already holds`);
+  return root;
+}
+
+/**
  * Registers an output root as a step directory, and gives its resolved path. The workflow's shell
  * makes the root before the step; outside a workflow it is made here, without `recursive`, under a
  * parent that passes the same checks. A root that is a link, no directory, not the step's user's,
  * or not its own real path is refused.
  */
 export function adoptRoot(path: string): string {
-  const root = resolve(path);
+  const root = unheld(resolve(path));
   if (lstatSync(root, { throwIfNoEntry: false }) === undefined) {
     checkDirectory(dirname(root), "the parent of the root");
     mkdirSync(root);
@@ -101,7 +113,7 @@ export function adoptRoot(path: string): string {
 
 /** As `adoptRoot`, but the root must not exist yet. */
 export function freshRoot(path: string): string {
-  const root = resolve(path);
+  const root = unheld(resolve(path));
   checkDirectory(dirname(root), "the parent of the root");
   mkdirSync(root);
   checkDirectory(root, "the root");
@@ -149,7 +161,7 @@ function writable(path: string): string {
 
 /** A name a file is created at: nothing may stand there, a link, a dangling one included, or not. */
 function vacant(p: string): string {
-  if (lstatSync(p, { throwIfNoEntry: false }) !== undefined) throw new Error(`step-fs: ${p} exists (EEXIST), a link or not, so the step creates no file there`);
+  if (lstatSync(p, { throwIfNoEntry: false }) !== undefined) throw new Error(`step-fs: ${p} exists, a link or not, so the step creates no file there`);
   return p;
 }
 

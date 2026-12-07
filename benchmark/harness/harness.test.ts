@@ -1122,6 +1122,37 @@ const haiku = (max = 100) => ({ model: "claude-haiku-5-5", max_tokens: max, mess
 /** What an honest API answers to the body the broker sent: `fields`, written by the model the body names. */
 const asAsked = (body: string, fields: object) => JSON.stringify({ model: JSON.parse(body).model, ...fields });
 
+test("the socket door opens only a socket's absolute path, never a host and a port", async () => {
+  // The Fable final pass of PR 260, L6: net.connect takes a host and a port as well as a path, so a
+  // door that passed on what it was given would open the network. The control: the same options,
+  // given to net.connect itself, reach the listener.
+  let reached = 0;
+  const server = net.createServer((s) => {
+    reached++;
+    s.destroy();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
+  try {
+    const { port } = server.address() as net.AddressInfo;
+    for (const at of [{ host: "127.0.0.1", port }, { port }, port, "relative/socket", ""]) {
+      await assert.rejects(connectBroker(at as unknown as string), /reached only at a socket's absolute path/, JSON.stringify(at));
+    }
+    await new Promise((done) => setTimeout(done, 50));
+    assert.equal(reached, 0, "the door connected over TCP");
+    await new Promise<void>((done, failed) => {
+      const c = net.connect({ host: "127.0.0.1", port }, () => {
+        c.destroy();
+        done();
+      });
+      c.on("error", failed);
+    });
+    for (let i = 0; i < 100 && reached === 0; i++) await new Promise((done) => setTimeout(done, 10));
+    assert.equal(reached, 1, "the control did not reach the listener");
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+});
+
 test("the broker reads its limits, and refuses limits that are not whole", () => {
   const limits = readLimits(LIMITS_TEXT);
   assert.equal(limits.url, "https://api.anthropic.com/v1/messages");
@@ -2766,7 +2797,7 @@ test("step-fs never writes or reads through a link a child planted (plants 13e t
     const s = stepDir(root, "s");
     // 13e: a link at the very name createFile writes.
     plantLink(standIn, join(s, "e.txt"));
-    assert.throws(() => createFile(join(s, "e.txt"), "x"), /EEXIST/, "13e");
+    assert.throws(() => createFile(join(s, "e.txt"), "x"), /exists, a link or not/, "13e");
     unchanged("13e");
     control(join(s, "e.txt"), "13e");
     // 13f: a link as a parent component.
@@ -2774,9 +2805,17 @@ test("step-fs never writes or reads through a link a child planted (plants 13e t
     assert.throws(() => createFile(join(s, "jx", "stop-broker.sh"), "x"), /writes nothing in it/, "13f");
     unchanged("13f");
     control(join(s, "jx", "stop-broker.sh"), "13f");
-    // A root that is a link, or that lies under one, is never adopted.
-    assert.throws(() => adoptRoot(join(s, "jx")), /is a link or no directory/, "adoptRoot of a link");
-    assert.throws(() => adoptRoot(join(s, "jx", "s")), /not its real path/, "adoptRoot under a linked directory");
+    // A root that is a link, or that lies under one, is never adopted; nor is one under a directory
+    // step-fs holds (the Fable final pass of PR 260, L3).
+    assert.throws(() => adoptRoot(join(s, "jx")), /already holds/, "adoptRoot in a step directory");
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "mente-13f-")));
+    try {
+      plantLink(root, join(outside, "jx"));
+      assert.throws(() => adoptRoot(join(outside, "jx")), /is a link or no directory/, "adoptRoot of a link");
+      assert.throws(() => adoptRoot(join(outside, "jx", "s")), /not its real path/, "adoptRoot under a linked directory");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
     // 13g: a write into a child directory once its child, which made a link there, has started.
     const g = childDir(root, "g");
     const ran = await runProcess("/usr/bin/ln", ["-s", standIn, join(g, "planted")], { cwd: g, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000 });
@@ -2898,7 +2937,7 @@ test("everything a held-out build writes lies under what the held-out removal re
   assert.ok(REMOVE_HELD_OUT_STEP.run.includes('"$RUNNER_TEMP/runs/bench/held-out"'), "the removal step does not remove bench's held-out directory");
 });
 
-test("the held-out removal removes a build directory a program left unwritable, fails only while anything is left, and reports a build tree it took", { skip: LINUX_ONLY || (process.getuid?.() === 0 ? "root removes an unwritable directory" : false) }, () => {
+test("the held-out removal removes a build directory a program left unwritable, fails only while anything is left, reports a build tree it took, and prints no name from the tree", { skip: LINUX_ONLY || (process.getuid?.() === 0 ? "root removes an unwritable directory" : false) }, () => {
   // The first review of PR 260, M1: a held-out program can leave a directory of its build
   // unwritable, and the sandbox gives the tree back by owner, not by mode. The step makes the tree
   // writable first; the control, the step without that, cannot remove it and fails, which keeps the
@@ -2906,10 +2945,13 @@ test("the held-out removal removes a build directory a program left unwritable, 
   // could not remove) is removed with the rest, the step passes, so that the public records are
   // still copied, and its output left=true makes HELD_OUT_LEFT_STEP fail the job after the upload
   // (the second verification of PR 260, N1); the control, the held-out records alone, as bench
-  // leaves them at a normal end, passes with no such output.
+  // leaves them at a normal end, passes with no such output. The step runs as GitHub runs it, under
+  // bash -e (the Fable final pass of PR 260, L5), and prints only its own fixed messages: the
+  // unwritable directory's name is a marker a held-out program could have chosen, which rm names
+  // when it cannot remove it; the control, the step with its log not muted, prints it (F1).
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "mente-removal-")));
   const plant = () => {
-    const d = join(temp, "runs", "bench", "held-out", "work", "held-out-1-rust-model-1-0", "d");
+    const d = join(temp, "runs", "bench", "held-out", "work", "held-out-1-rust-model-1-0", "HIDDEN-CASE-add_3_4-gives-7");
     mkdirSync(d, { recursive: true });
     writeFileSync(join(d, "f"), "a held-out case");
     chmodSync(d, 0o500);
@@ -2919,7 +2961,7 @@ test("the held-out removal removes a build directory a program left unwritable, 
   const output = join(temp, "github-output");
   const run = (script: string) => {
     writeFileSync(output, "");
-    return spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: temp, env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp, GITHUB_OUTPUT: output }, encoding: "utf8" });
+    return spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: temp, env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp, GITHUB_OUTPUT: output }, encoding: "utf8" });
   };
   const outputs = () => readFileSync(output, "utf8");
   const lines = REMOVE_HELD_OUT_STEP.run.split("\n");
@@ -2927,6 +2969,7 @@ test("the held-out removal removes a build directory a program left unwritable, 
   const noted = lines.filter((l) => l.startsWith("left=false; "));
   assert.equal(chmod.length, 1);
   assert.equal(noted.length, 1);
+  assert.equal(lines[0], "exec 3>&1 > /dev/null 2>&1");
   const gone = () => existsSync(join(temp, "runs", "bench", "held-out")) || existsSync(join(temp, "held-out-set"));
   try {
     // The control of the unwritable directory: the step without its chmod cannot remove it.
@@ -2934,6 +2977,14 @@ test("the held-out removal removes a build directory a program left unwritable, 
     const control = run(lines.filter((l) => !chmod.includes(l)).join("\n"));
     assert.equal(control.status, 1, `the control removed the unwritable directory: ${control.stdout}${control.stderr}`);
     assert.match(control.stdout, /held-out is still there/);
+    assert.ok(!(control.stdout + control.stderr).includes("HIDDEN-CASE"), "the step printed a name from the held-out tree");
+    // The control of the muted log: the same step printing what its commands print names the marker.
+    const loud = run(["exec 3>&1", ...lines.slice(1).filter((l) => !chmod.includes(l))].join("\n"));
+    assert.equal(loud.status, 1, loud.stdout + loud.stderr);
+    assert.ok(loud.stderr.includes("HIDDEN-CASE-add_3_4-gives-7"), `the control's rm did not name the marker: ${loud.stderr}`);
+    spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);
+    rmSync(join(temp, "runs"), { recursive: true, force: true });
+    rmSync(join(temp, "held-out-set"), { recursive: true, force: true });
     assert.equal(outputs(), "", "the control reported a build tree it did not take");
     // The step: everything removed, the step passed, and the build tree it took reported.
     plant();

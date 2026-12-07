@@ -298,14 +298,16 @@ jobs:
         # Before the copy that is uploaded, and shown gone: a build directory left unwritable is
         # made writable first, and anything still there fails the step, so the copy never runs. A
         # held-out build tree bench left is removed with the rest and reported in the output left,
-        # which fails the job after the upload (REMOVE_HELD_OUT_STEP in .github/scripts/policy/secrets.mjs).
+        # which fails the job after the upload. It prints only its own fixed messages, never a name
+        # from the tree (REMOVE_HELD_OUT_STEP in .github/scripts/policy/secrets.mjs).
         id: removal
         if: always()
         run: |
+          exec 3>&1 > /dev/null 2>&1
           left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi
-          chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true
-          rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"
-          for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done
+          chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true
+          rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true
+          for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there" >&3; exit 1; fi; done
           if $left; then echo "left=true" >> "$GITHUB_OUTPUT"; fi
       - name: Copy the harness's own records out of every tree agent code wrote into
         id: records
