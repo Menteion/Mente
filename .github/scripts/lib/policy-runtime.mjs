@@ -160,6 +160,11 @@ export const STEP_PROC_READS = [
 const STEP_NAMESPACES = ["pid", "mnt", "net", "ipc"];
 /// The mounts a step's root half makes private and writable, besides its grants.
 const STEP_PRIVATE_MOUNTS = ["/tmp", "/run", "/dev/shm", "/dev/mqueue"];
+/// The one shared mount a step's root half leaves writable, in a step that keeps sudo: the directory
+/// of the sandbox's counter of run uids (RUN_UIDS_DIR in benchmark/harness/step-root.sh, which the
+/// harness's tests hold to sandbox-root.sh's RUN_UIDS and to this). It is root's, 0755, its one file
+/// 0600, which lock-sudo.sh --check holds, so the step's user writes nothing there.
+export const STEP_COUNTER_MOUNT = "/var/lib/mente";
 
 /// A mountinfo field's path, its octal escapes undone.
 const mountPath = (field) => field.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
@@ -207,7 +212,7 @@ export function namespaceProblems({ hostNs, ownNs, netDev, mountinfo, limits, co
     if (writes.includes(target)) {
       if (options[0] !== "rw" || !options.includes("nosymfollow")) problems.push(`a grant's mount is not writable with links unfollowed`);
       granted.add(target);
-    } else if (!STEP_PRIVATE_MOUNTS.includes(target) && options[0] !== "ro") {
+    } else if (!STEP_PRIVATE_MOUNTS.includes(target) && target !== STEP_COUNTER_MOUNT && options[0] !== "ro") {
       problems.push(`the step's mount table holds a writable mount outside its grants`);
     }
   }

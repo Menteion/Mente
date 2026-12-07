@@ -92,11 +92,11 @@ export const PINNED_FILES = new Map([
   [".github/scripts/policy-judge.mjs", "d33b3d8299e87d9765f3c02676e243833e533f67791ea623a151d55ef521ba6f"],
   [".github/scripts/policy-preload.mjs", "78bcbd852d9bd934090c7faa4daed47f7da7dc8ff3264f740d3d83e54360498e"],
   [".github/scripts/policy-hooks.mjs", "7313fada4c112443366413c6978825ee42ce282cf620108b9e5cf2ba68cc36c9"],
-  [".github/scripts/lib/policy-runtime.mjs", "5f37ffe3b1b0acac509bbd6dfd8ad5eb5b3453bac1656fa8005721b22e85b8df"],
+  [".github/scripts/lib/policy-runtime.mjs", "8b22f2adf5a461bdd074c60222ec8dc3f6b053a58a495839e020d49799ea5be8"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "cd1b8c5d7b437e3cbf194abc4b99f5c144dc0e3ff17ce66342d54450e396ad26"],
   [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
-  [".github/scripts/policy-run.test.mjs", "39005ac3c901f1661bf5c738087d7d76a4559727302960049ffa58679eb9a73a"],
+  [".github/scripts/policy-run.test.mjs", "eeae45c77fdd96a49f0c3940539baec688cddbed16e53f69a51d9175d8c06a32"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -139,7 +139,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/mounts.sh", "011e0c8b4902d87fd3553ec1a783a7b4494794bc776f3f88d7a41348a46185a5"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
-  ["benchmark/harness/step-check.sh", "e239e63aa77e2ba24ea1419e1952a1f95d1798b4184fcd3030ed173d83ded0d6"],
+  ["benchmark/harness/step-check.sh", "ed8d4b71c3caab4197c9c64d0fecad95039063b4541056832f317d43ca838207"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
@@ -180,7 +180,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/bench.ts", "f6cfd3da2320f38e301c902ce73672370404c1882426941950e5f66c7912a20f"],
   ["benchmark/harness/brokered.ts", "89672555bfc8dd7410f24b7b9bafd4b0b91f30152b8b997c841d591e3e8a4061"],
   ["benchmark/harness/fixtures.ts", "13a4ad515c31aea37534f3271d9d10555de27d95e2ce89158175d8d50e1ced70"],
-  ["benchmark/harness/harness.test.ts", "3ef8cf1ea9820f6c96f8be9243f9ac83ae4c7572d336c1ad8f4b0e9803720dcd"],
+  ["benchmark/harness/harness.test.ts", "c5d18e1c7da7fb11274abeb251cbd4234c8ebfa5eec7dcac84e8b1ca2ee109c7"],
   ["benchmark/harness/prelim.ts", "8f638293fc292525cccf12ef2b69eb29821b51556570335b9a92e00b2111498e"],
   ["benchmark/harness/probe.ts", "67c03c7cb01fb009009d9f86feb663d356d2480df65b2de5e5e0fea16249b36b"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

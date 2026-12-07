@@ -2406,6 +2406,8 @@ check("a secret step's start is refused outside its root half's namespaces, by e
   };
   const read = (over) => namespaceProblems({ ...reading, ...over });
   assert.deepEqual(read({}), [], "the reading inside the root half was refused");
+  // A step that keeps sudo leaves the sandbox's counter directory writable, that one alone.
+  assert.deepEqual(read({ mountinfo: `${inside}\n${line(29, "/var/lib/mente", "rw,relatime")}` }), [], "the counter's directory was refused");
   // Each reading refuses on its own, the others as inside.
   const refusals = [
     ["no MENTE_HOST_NS", { hostNs: undefined }, /MENTE_HOST_NS/],
@@ -2418,6 +2420,8 @@ check("a secret step's start is refused outside its root half's namespaces, by e
     ["the host's interfaces", { netDev: "h\nh\n    lo: 0\nenp39s0: 0\ndocker0: 0\n" }, /interfaces/],
     ["no interface", { netDev: "h\nh\n" }, /interfaces/],
     ["a writable mount outside the grants", { mountinfo: `${inside}\n${line(29, "/home/runner", "rw,relatime")}` }, /writable mount outside/],
+    ["a writable mount beside the counter's directory", { mountinfo: `${inside}\n${line(29, "/var/lib/mentee", "rw,relatime")}` }, /writable mount outside/],
+    ["a writable mount above the counter's directory", { mountinfo: `${inside}\n${line(29, "/var/lib", "rw,relatime")}` }, /writable mount outside/],
     ["a grant that follows links", { mountinfo: inside.replace("rw,nosymfollow,relatime", "rw,relatime") }, /grant's mount/],
     ["a grant read-only", { mountinfo: inside.replace("rw,nosymfollow,relatime", "ro,nosymfollow,relatime") }, /grant's mount/],
     ["a grant never bound", { writes: [grant, "/home/runner/work/_temp/runs/other"] }, /no reachable mount/],

@@ -2411,7 +2411,8 @@ test("the sandbox's root half drops to a uid of its own for each call, never roo
   // this root half takes each run's uid from: one directory, named in each.
   const counter = /^RUN_UIDS=(\/\S+)\/[^/\s]+$/m.exec(readFileSync(script, "utf8"))?.[1];
   const kept = /^RUN_UIDS_DIR=(\/\S+)$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
-  assert.ok(counter !== undefined && counter === kept, `the sandbox's counter lies in ${counter}, the step keeps ${kept} writable`);
+  const allowed = /^export const STEP_COUNTER_MOUNT = "(\/[^"]+)";$/m.exec(readFileSync(join(REPOSITORY, ".github", "scripts", "lib", "policy-runtime.mjs"), "utf8"))?.[1];
+  assert.ok(counter !== undefined && counter === kept && kept === allowed, `the sandbox's counter lies in ${counter}, the step keeps ${kept} writable, the preload allows ${allowed}`);
   if (uid !== 0 && existsSync(installed)) {
     // As the runner's user once lock-sudo.sh has installed it (the harness's fixtures job): sudo
     // runs it, and it runs the command as a uid of the runs' range, a new one each call, with this

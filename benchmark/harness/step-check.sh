@@ -134,7 +134,9 @@ is "13q, the stand-in byte for byte" "stand-in" "$(/usr/bin/cat -- "$standin")"
 # the step, and no descriptor of the step resolves onto a file or directory.
 exec 9< "$RUNNER_TEMP"
 is "13r, descriptor 9 in the step" absent "$(inside /usr/bin/bash --noprofile --norc -c 'if [ -e /proc/$$/fd/9 ]; then echo present; else echo absent; fi')"
-links="$(inside /usr/bin/bash --noprofile --norc -c 'for f in /proc/$$/fd/*; do /usr/bin/readlink "$f"; done')"
+# Each link read, a descriptor gone by the time it is read printing nothing (the shell's own, which
+# the listing opened), so that the loop's status stops nothing here.
+links="$(inside /usr/bin/bash --noprofile --norc -c 'for f in /proc/$$/fd/*; do /usr/bin/readlink "$f" || true; done')"
 is "13r, a descriptor of the step onto a file or directory" "" "$(printf '%s\n' "$links" | /usr/bin/grep '^/' | /usr/bin/grep -vx /dev/null || true)"
 exec 9<&-
 
