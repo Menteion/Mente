@@ -502,19 +502,24 @@ export function uploadProblems(key, job) {
   return found;
 }
 
-/// Which of the steps `all` from `from` on run, and whether the job fails, when every step before
-/// `from` passed and each step that runs ends as `end` says (its outcome, success by default, and
-/// its outputs): the conditions as GitHub reads them, for the terms the secret jobs' last steps
-/// use, `always()`, a step's outcome and a step's output compared with a literal, joined by `&&`;
-/// a condition without `always()` waits on success, and any other term throws.
-export function stepsRun(all, from, end) {
+/// Which of the steps `all` from `from` on run, and the job's status at the end, when the job's
+/// status as step `from` comes is `start` (`success`, `failure` after a step that failed, timed
+/// out or was killed, or `cancelled`) and each step that runs ends as `end` says (its outcome,
+/// success by default, and its outputs): the conditions as GitHub reads them, for the terms the
+/// secret jobs' last steps use, `always()`, a step's outcome and a step's output compared with a
+/// literal, joined by `&&`; a condition without `always()` waits on `success()`, which holds only
+/// while the status is `success`; a step whose outcome is `failure` fails a job that has not been
+/// cancelled, one whose outcome is `cancelled` cancels it; any other term throws (the third
+/// verification of PR 260, S1: N1 exists for the timeout, the kill and the cancellation).
+export function stepsRun(all, from, end, start = "success") {
+  if (!["success", "failure", "cancelled"].includes(start)) throw new Error(`a job status stepsRun does not know: ${start}`);
   const done = new Map();
   const ran = [];
-  let failed = false;
+  let status = start;
   for (let i = from; i < all.length; i++) {
     const s = all[i];
     const terms = s.if === undefined ? [] : String(s.if).split(" && ");
-    let runs = !terms.includes("always()") ? !failed : true;
+    let runs = terms.includes("always()") || status === "success";
     for (const t of terms.filter((x) => x !== "always()")) {
       const m = /^steps\.([a-z]+)\.(outcome|outputs\.[a-z]+) (==|!=) '([a-z]*)'$/.exec(t);
       if (m === null) throw new Error(`a condition stepsRun cannot read: ${t}`);
@@ -526,9 +531,10 @@ export function stepsRun(all, from, end) {
     const e = runs ? { outcome: "success", outputs: {}, ...end(s) } : { outcome: "skipped", outputs: {} };
     if (typeof s.id === "string") done.set(s.id, e);
     if (runs) ran.push(i);
-    if (e.outcome === "failure") failed = true;
+    if (e.outcome === "cancelled") status = "cancelled";
+    else if (e.outcome === "failure" && status !== "cancelled") status = "failure";
   }
-  return { ran, failed };
+  return { ran, status, failed: status !== "success" };
 }
 
 check("every upload of a job that holds a secret takes only a copy of the harness's own records, made once no process of the sandbox is left and the held-out set is gone, and the harness's own run passes the same steps", () => {
@@ -615,20 +621,37 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
   // The bench job's last steps, run as GitHub reads their conditions. A held-out build tree the
   // removal took: the records are copied, checked and uploaded, and the job fails after them. Any
   // of the held-out material still there: the removal fails, and nothing is copied or uploaded.
-  // The control, a normal end: everything runs but the failure, and the job passes.
-  const runOf = (removalEnd) => stepsRun(all, alone, (s) => (s === all[removal] ? removalEnd : s === all[left] ? { outcome: "failure" } : {}));
-  const tookTree = runOf({ outputs: { left: "true" } });
-  for (const i of [records, regular, upload, left]) assert.ok(tookTree.ran.includes(i), `with a held-out build tree the removal took, the bench job's step ${i} does not run`);
-  assert.ok(tookTree.failed, "with a held-out build tree the removal took, the bench job passes");
-  const stillThere = runOf({ outcome: "failure" });
-  for (const i of [records, regular, upload]) assert.ok(!stillThere.ran.includes(i), `with held-out material still there, the bench job's step ${i} runs`);
-  assert.ok(stillThere.failed, "with held-out material still there, the bench job passes");
-  const normalEnd = runOf({});
-  for (const i of [records, regular, upload]) assert.ok(normalEnd.ran.includes(i), `at a normal end, the bench job's step ${i} does not run`);
-  assert.ok(!normalEnd.ran.includes(left) && !normalEnd.failed, "at a normal end, the bench job fails");
-  // The design the second verification of PR 260 refused, planted: a removal that fails on a
-  // build tree it took keeps the records from being copied.
-  assert.ok(!runOf({ outcome: "failure", outputs: { left: "true" } }).ran.includes(records), "a failed removal lets the copy run");
+  // The control, a normal end: everything runs but the failure, and the job ends as it came. Each
+  // case is run with the job as the run left it: passed, failed by a timeout or a kill, or
+  // cancelled, the cases N1 exists for (the third verification of PR 260, S1).
+  const runOf = (removalEnd, start, job = all) => stepsRun(job, alone, (s) => (s === job[removal] ? removalEnd : s === job[left] ? { outcome: "failure" } : {}), start);
+  for (const start of ["success", "failure", "cancelled"]) {
+    const tookTree = runOf({ outputs: { left: "true" } }, start);
+    for (const i of [records, regular, upload, left]) assert.ok(tookTree.ran.includes(i), `with a held-out build tree the removal took, in a job of status ${start}, the bench job's step ${i} does not run`);
+    assert.ok(tookTree.failed, `with a held-out build tree the removal took, in a job of status ${start}, the bench job passes`);
+    const stillThere = runOf({ outcome: "failure" }, start);
+    for (const i of [records, regular, upload, left]) assert.ok(!stillThere.ran.includes(i), `with held-out material still there, in a job of status ${start}, the bench job's step ${i} runs`);
+    assert.ok(stillThere.failed, `with held-out material still there, in a job of status ${start}, the bench job passes`);
+    const normalEnd = runOf({}, start);
+    for (const i of [records, regular, upload]) assert.ok(normalEnd.ran.includes(i), `at a normal end, in a job of status ${start}, the bench job's step ${i} does not run`);
+    assert.ok(!normalEnd.ran.includes(left), `at a normal end, in a job of status ${start}, the bench job fails on a build tree left`);
+    assert.equal(normalEnd.status, start, `at a normal end, the bench job of status ${start} ends otherwise`);
+    // The design the second verification of PR 260 refused, planted: a removal that fails on a
+    // build tree it took keeps the records from being copied.
+    assert.ok(!runOf({ outcome: "failure", outputs: { left: "true" } }, start).ran.includes(records), `a failed removal, in a job of status ${start}, lets the copy run`);
+  }
+  // A copy without always(), planted: it runs in a job that passed, and the model skips it in one
+  // a timeout, a kill or a cancellation ended, as GitHub does, so the records would be lost.
+  const noAlways = all.map((s, i) => (i === records ? { ...s, if: "steps.alone.outcome == 'success' && steps.removal.outcome == 'success'" } : s));
+  assert.ok(runOf({}, "success", noAlways).ran.includes(records), "a copy without always() does not run in a job that passed");
+  for (const start of ["failure", "cancelled"]) assert.ok(!runOf({ outputs: { left: "true" } }, start, noAlways).ran.includes(records), `a copy without always() runs in a job of status ${start}`);
+  // A step that waits on success, after one cancelled, is skipped and the job ends cancelled; after
+  // one that failed, it is skipped and the job ends failed; the control, after one that passed, runs.
+  const pair = [{ id: "a", if: "always()", run: "true" }, { id: "b", run: "true" }];
+  for (const [outcome, status] of [["cancelled", "cancelled"], ["failure", "failure"]]) assert.deepEqual(stepsRun(pair, 0, (s) => (s.id === "a" ? { outcome } : {})), { ran: [0], status, failed: true }, `a step after one ${outcome}`);
+  assert.deepEqual(stepsRun(pair, 0, () => ({})), { ran: [0, 1], status: "success", failed: false });
+  assert.deepEqual(stepsRun(pair, 0, (s) => (s.id === "b" ? { outcome: "failure" } : {}), "cancelled"), { ran: [0], status: "cancelled", failed: true });
+  assert.throws(() => stepsRun(pair, 0, () => ({}), "timed_out"), /does not know/);
   assert.throws(() => stepsRun([{ id: "x", if: "success() || always()", run: "true" }], 0, () => ({})), /cannot read/);
   // An exclusion in the one form both readings share stays an exclusion.
   assert.deepEqual(uploadProblems(key, { steps: path("${{ runner.temp }}/upload/bench\n!${{ runner.temp }}/upload/bench/x") }), []);
