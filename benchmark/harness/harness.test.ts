@@ -16,7 +16,7 @@ import { budgetedCall, callCost, KNOWN_MODELS, MAX_TOKENS, NETWORK_RETRIES, Netw
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
-import { RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
+import { HELD_OUT_LEFT_STEP, RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
 import { adoptRoot, childDir, createFile, kindStep, listStep, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
 import {
   BASH,
@@ -2898,12 +2898,15 @@ test("everything a held-out build writes lies under what the held-out removal re
   assert.ok(REMOVE_HELD_OUT_STEP.run.includes('"$RUNNER_TEMP/runs/bench/held-out"'), "the removal step does not remove bench's held-out directory");
 });
 
-test("the held-out removal removes a build directory a program left unwritable, and fails while anything is left", { skip: LINUX_ONLY || (process.getuid?.() === 0 ? "root removes an unwritable directory" : false) }, () => {
+test("the held-out removal removes a build directory a program left unwritable, fails only while anything is left, and reports a build tree it took", { skip: LINUX_ONLY || (process.getuid?.() === 0 ? "root removes an unwritable directory" : false) }, () => {
   // The first review of PR 260, M1: a held-out program can leave a directory of its build
   // unwritable, and the sandbox gives the tree back by owner, not by mode. The step makes the tree
-  // writable first; the control, the step without that, cannot remove it and fails. And a held-out
-  // build tree left at all fails the job once everything is removed; the control, the held-out
-  // records alone, as bench leaves them at a normal end, passes.
+  // writable first; the control, the step without that, cannot remove it and fails, which keeps the
+  // copy from running. A held-out build tree bench left (by a timeout, a kill or a directory it
+  // could not remove) is removed with the rest, the step passes, so that the public records are
+  // still copied, and its output left=true makes HELD_OUT_LEFT_STEP fail the job after the upload
+  // (the second verification of PR 260, N1); the control, the held-out records alone, as bench
+  // leaves them at a normal end, passes with no such output.
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "mente-removal-")));
   const plant = () => {
     const d = join(temp, "runs", "bench", "held-out", "work", "held-out-1-rust-model-1-0", "d");
@@ -2913,7 +2916,12 @@ test("the held-out removal removes a build directory a program left unwritable, 
     mkdirSync(join(temp, "held-out-set", "tasks"), { recursive: true });
     writeFileSync(join(temp, "held-out-set", "tasks", "task.md"), "a held-out task");
   };
-  const run = (script: string) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: temp, env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp }, encoding: "utf8" });
+  const output = join(temp, "github-output");
+  const run = (script: string) => {
+    writeFileSync(output, "");
+    return spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: temp, env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp, GITHUB_OUTPUT: output }, encoding: "utf8" });
+  };
+  const outputs = () => readFileSync(output, "utf8");
   const lines = REMOVE_HELD_OUT_STEP.run.split("\n");
   const chmod = lines.filter((l) => l.startsWith("chmod -R u+rwX -- held-out-set "));
   const noted = lines.filter((l) => l.startsWith("left=false; "));
@@ -2926,17 +2934,24 @@ test("the held-out removal removes a build directory a program left unwritable, 
     const control = run(lines.filter((l) => !chmod.includes(l)).join("\n"));
     assert.equal(control.status, 1, `the control removed the unwritable directory: ${control.stdout}${control.stderr}`);
     assert.match(control.stdout, /held-out is still there/);
-    // The step: everything removed, and the job failed for the build tree left.
+    assert.equal(outputs(), "", "the control reported a build tree it did not take");
+    // The step: everything removed, the step passed, and the build tree it took reported.
     plant();
     const p = run(REMOVE_HELD_OUT_STEP.run);
-    assert.equal(p.status, 1, p.stdout + p.stderr);
-    assert.match(p.stdout, /the run left .*held-out\/work/);
+    assert.equal(p.status, 0, p.stdout + p.stderr);
+    assert.equal(outputs(), "left=true\n");
     assert.equal(gone(), false, "the step left the held-out material");
+    // The step after the upload, which runs on that output, fails the job.
+    assert.equal(HELD_OUT_LEFT_STEP.if, "always() && steps.removal.outputs.left == 'true'");
+    const failed = run(HELD_OUT_LEFT_STEP.run);
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    assert.match(failed.stdout, /the run left .*held-out\/work/);
     // The control, a normal end: the held-out records alone, and no build tree.
     mkdirSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1"), { recursive: true });
     writeFileSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1", "record.json"), "{}");
     const normal = run(REMOVE_HELD_OUT_STEP.run);
     assert.equal(normal.status, 0, normal.stdout + normal.stderr);
+    assert.equal(outputs(), "", "a normal end reported a build tree left");
     assert.equal(gone(), false);
   } finally {
     spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);

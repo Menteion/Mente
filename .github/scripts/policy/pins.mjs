@@ -184,7 +184,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "eaabd9448617282ff5444c6dbfe7ddf9c48c96bfab53ea46fb6397f09842b5d3"],
   ["benchmark/harness/fixtures.ts", "d2f582ef34fb394bfe7cf4624d1a18610d77820f3a7c2c78c0a547f94ff6828b"],
   ["benchmark/harness/step-fs.test.ts", "36e1f99ba715993b3df4bb47d1660efb8b701bf10cd72ee94d35dc42f045da47"],
-  ["benchmark/harness/harness.test.ts", "a4edac63d3f2e2018d44af68fba56ddcbc6b6e31387ddd90d19e0b07cdf1ad83"],
+  ["benchmark/harness/harness.test.ts", "26a1c0d67ccccd394999cecd3ac549da7a0190eafa72f7f4d79dca0fdab062fe"],
   ["benchmark/harness/prelim.ts", "e52cb01637fe0e7f92d117f99eb8fa84161ec0b04c1f8fcdfa5ab061cdd6108a"],
   ["benchmark/harness/probe.ts", "5e87413af49f9bd9f781a4ef2c1179284a62d8d27fefd075ef8dc030c97afcfb"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
@@ -241,7 +241,7 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "b02ab5f7f562ca341581fa8849fd6a533f41a24e3b47edc0745eb3a8a1465946"],
+  ["benchmark.yml#bench", "f42ef2410beb870a5121c676c15ed30d4c2a2a367201ecac3a81cc465a161491"],
   ["prelim.yml#prelim", "a14f0c58f1acf549f877192bb618619d17effdc2daab15de5def9466a0aecc21"],
   ["probe.yml#write", "6def78c5cf610ca4681f01083f269873aecd80dfdbdec9128ac0dcbbccc072a9"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag

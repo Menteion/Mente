@@ -296,7 +296,9 @@ jobs:
         run: /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh
       - name: Remove the held-out set from the runner
         # Before the copy that is uploaded, and shown gone: a build directory left unwritable is
-        # made writable first, and a held-out build tree bench left fails the job once removed.
+        # made writable first, and anything still there fails the step, so the copy never runs. A
+        # held-out build tree bench left is removed with the rest and reported in the output left,
+        # which fails the job after the upload (REMOVE_HELD_OUT_STEP in .github/scripts/policy/secrets.mjs).
         id: removal
         if: always()
         run: |
@@ -304,7 +306,7 @@ jobs:
           chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true
           rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"
           for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done
-          if $left; then echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end"; exit 1; fi
+          if $left; then echo "left=true" >> "$GITHUB_OUTPUT"; fi
       - name: Copy the harness's own records out of every tree agent code wrote into
         id: records
         if: always() && steps.alone.outcome == 'success' && steps.removal.outcome == 'success'
@@ -319,6 +321,13 @@ jobs:
         with:
           name: agent-benchmark-${{ inputs.milestone }}
           path: ${{ runner.temp }}/upload/bench
+      - name: Fail on a held-out build tree the run left
+        # Right after the upload, so that such a run's records are kept and the run still fails
+        # (HELD_OUT_LEFT_STEP in .github/scripts/policy/secrets.mjs).
+        if: always() && steps.removal.outputs.left == 'true'
+        run: |
+          echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end; the removal took it"
+          exit 1
       - name: Stop the broker
         # Whatever came before; its log holds no key, which the broker takes out of every byte it
         # writes. Then root must still be out of the runner's user's reach, as the lock left it.

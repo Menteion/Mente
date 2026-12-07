@@ -406,9 +406,12 @@ export const ALONE_STEP = {
 /// these two: the set itself, and bench's `held-out`, which holds the held-out runs' records and,
 /// in `held-out/work`, their builds (the first review of PR 260, M1), as a harness test checks;
 /// the tree is made writable first, since a program may leave a directory of its build unwritable,
-/// and anything left fails the step. bench removes `held-out/work` whole at its end, so finding it
-/// here means a held-out build was left: the step removes everything as ever, and then fails the
-/// job (the verification of PR 260).
+/// and anything still there after the removal fails the step, so that the copy, which waits on it,
+/// never runs. bench removes `held-out/work` whole at its end, so finding it here means a held-out
+/// build was left, by a timeout, a kill or a build directory bench could not remove: the step
+/// removes it with the rest and says so in its output `left`, and HELD_OUT_LEFT_STEP, after the
+/// upload, fails the job on it. Failing this step instead would lose the public records of such a
+/// run, since the copy waits on its success (the verification of PR 260, and its second, N1).
 export const REMOVE_HELD_OUT_STEP = {
   name: "Remove the held-out set from the runner",
   id: "removal",
@@ -418,7 +421,16 @@ export const REMOVE_HELD_OUT_STEP = {
     'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true\n' +
     'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"\n' +
     'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done\n' +
-    'if $left; then echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end"; exit 1; fi\n',
+    'if $left; then echo "left=true" >> "$GITHUB_OUTPUT"; fi\n',
+};
+
+/// The step right after the upload of a job that checks the held-out set out which fails the job
+/// when REMOVE_HELD_OUT_STEP found and removed a held-out build tree bench left: the records are
+/// copied and uploaded first, and the run still fails (the second verification of PR 260, N1).
+export const HELD_OUT_LEFT_STEP = {
+  name: "Fail on a held-out build tree the run left",
+  if: "always() && steps.removal.outputs.left == 'true'",
+  run: 'echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end; the removal took it"\nexit 1\n',
 };
 
 /// The script that copies a harness script's own records, by their places alone, out of its

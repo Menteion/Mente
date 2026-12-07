@@ -9,7 +9,7 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -445,7 +445,9 @@ const uploadLine = (line) => {
 /// no sandbox's mount can write; the three steps stand together, the copy, REGULAR_FILES over
 /// exactly that copy, and the upload, each waiting on the one before it; the copy waits on
 /// ALONE_STEP, which runs once before it, and in a job that checks the held-out set out, on the
-/// set's removal, REMOVE_HELD_OUT_STEP, which runs once, after ALONE_STEP and before the copy.
+/// set's removal, REMOVE_HELD_OUT_STEP, which runs once, after ALONE_STEP and before the copy; and
+/// in such a job, HELD_OUT_LEFT_STEP stands once, right after the upload, and fails the job on a
+/// held-out build tree the removal took (the second verification of PR 260, N1).
 export function uploadProblems(key, job) {
   const found = [];
   const all = steps(job);
@@ -453,6 +455,10 @@ export function uploadProblems(key, job) {
   const removals = all.flatMap((s, i) => (isStep(s, REMOVE_HELD_OUT_STEP) ? [i] : []));
   if (holdsSet && removals.length !== 1) found.push(`${key} checks the held-out set out, but does not remove it once, as REMOVE_HELD_OUT_STEP`);
   const removal = removals.length === 1 ? removals[0] : -1;
+  const lefts = all.flatMap((s, i) => (isStep(s, HELD_OUT_LEFT_STEP) ? [i] : []));
+  if (holdsSet && lefts.length !== 1) found.push(`${key} checks the held-out set out, but does not fail once, as HELD_OUT_LEFT_STEP, on a held-out build tree its removal took`);
+  if (!holdsSet && lefts.length > 0) found.push(`${key} holds no held-out set, but waits on a removal of one`);
+  if (holdsSet && lefts.length === 1 && lefts[0] < removal) found.push(`${key} fails on a held-out build tree the removal took before the removal`);
   const uploads = all.flatMap((s, i) => (/^actions\/upload-artifact@/.test(String(s.uses ?? "")) ? [i] : []));
   const alones = all.flatMap((s, i) => (isStep(s, ALONE_STEP) ? [i] : []));
   if (uploads.length > 0 && alones.length !== 1) found.push(`${key} uploads, but does not check once, as ALONE_STEP, that no process of the sandbox is left`);
@@ -490,8 +496,39 @@ export function uploadProblems(key, job) {
     const aloneAt = i - (holdsSet ? 4 : 3);
     if (alone !== aloneAt) found.push(`${at} is not copied right after the check that no process of the sandbox is left${holdsSet ? " and the held-out set's removal" : ""}, with no step in between`);
     if (holdsSet && removal !== i - 3) found.push(`${at} is not copied right after the held-out set's removal, which comes right after the check that no process is left`);
+    // The records of a run that left a held-out build tree are uploaded, and then the job fails.
+    if (holdsSet && !(lefts.length === 1 && lefts[0] === i + 1)) found.push(`${at} is not followed right away by the step that fails the job on a held-out build tree the removal took`);
   }
   return found;
+}
+
+/// Which of the steps `all` from `from` on run, and whether the job fails, when every step before
+/// `from` passed and each step that runs ends as `end` says (its outcome, success by default, and
+/// its outputs): the conditions as GitHub reads them, for the terms the secret jobs' last steps
+/// use, `always()`, a step's outcome and a step's output compared with a literal, joined by `&&`;
+/// a condition without `always()` waits on success, and any other term throws.
+export function stepsRun(all, from, end) {
+  const done = new Map();
+  const ran = [];
+  let failed = false;
+  for (let i = from; i < all.length; i++) {
+    const s = all[i];
+    const terms = s.if === undefined ? [] : String(s.if).split(" && ");
+    let runs = !terms.includes("always()") ? !failed : true;
+    for (const t of terms.filter((x) => x !== "always()")) {
+      const m = /^steps\.([a-z]+)\.(outcome|outputs\.[a-z]+) (==|!=) '([a-z]*)'$/.exec(t);
+      if (m === null) throw new Error(`a condition stepsRun cannot read: ${t}`);
+      const [, id, what, op, value] = m;
+      const d = done.get(id) ?? { outcome: "skipped", outputs: {} };
+      const got = what === "outcome" ? d.outcome : (Object.entries(d.outputs).find(([k]) => `outputs.${k}` === what)?.[1] ?? "");
+      runs = runs && (op === "==" ? got === value : got !== value);
+    }
+    const e = runs ? { outcome: "success", outputs: {}, ...end(s) } : { outcome: "skipped", outputs: {} };
+    if (typeof s.id === "string") done.set(s.id, e);
+    if (runs) ran.push(i);
+    if (e.outcome === "failure") failed = true;
+  }
+  return { ran, failed };
 }
 
 check("every upload of a job that holds a secret takes only a copy of the harness's own records, made once no process of the sandbox is left and the held-out set is gone, and the harness's own run passes the same steps", () => {
@@ -520,6 +557,8 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
   const records = all.findIndex((s) => s.id === "records");
   const removal = all.findIndex((s) => isStep(s, REMOVE_HELD_OUT_STEP));
   const alone = all.findIndex((s) => isStep(s, ALONE_STEP));
+  const left = all.findIndex((s) => isStep(s, HELD_OUT_LEFT_STEP));
+  assert.ok(left === upload + 1, "the bench job does not fail right after its upload on a held-out build tree the removal took");
   assert.ok(upload === regular + 1 && regular === records + 1 && records === removal + 1 && removal === alone + 1 && alone > 0, "the bench job's check that no process is left, removal, copy, check and upload do not stand in that order, one after another");
   const without = (...at) => all.filter((_, i) => !at.includes(i));
   const swap = (a, b) => all.map((s, i) => (i === a ? all[b] : i === b ? all[a] : s));
@@ -535,6 +574,15 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
     ["the removal only on success", at(removal, { ...all[removal], if: undefined })],
     ["a removal that does not show the set gone", at(removal, { ...all[removal], run: all[removal].run.split("\n").slice(0, 2).join("\n") + "\n" })],
     ["the copy whatever the removal says", at(records, { ...all[records], if: "always() && steps.alone.outcome == 'success'" })],
+    ["no failure on a held-out build tree the removal took", without(left)],
+    ["that failure only on success", at(left, { ...all[left], if: "steps.removal.outputs.left == 'true'" })],
+    ["that failure on another output", at(left, { ...all[left], if: "always() && steps.removal.outputs.held == 'true'" })],
+    ["that failure by another script", at(left, { ...all[left], run: "echo left\n" })],
+    ["that failure before the upload", swap(left, upload)],
+    ["that failure after another step", before(left, { name: "Plant", if: "always()", run: "true" })],
+    ["that failure twice", before(left, all[left])],
+    ["a removal that fails on a build tree it took", at(removal, { ...all[removal], run: all[removal].run.replace('echo "left=true" >> "$GITHUB_OUTPUT"', "exit 1") })],
+    ["a removal that does not report a build tree it took", at(removal, { ...all[removal], run: all[removal].run.replace('echo "left=true" >> "$GITHUB_OUTPUT"', "true") })],
     ["no check that no process is left", without(alone)],
     ["the check that no process is left twice", before(records, all[alone])],
     ["the check that no process is left after the removal", swap(alone, removal)],
@@ -564,6 +612,24 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
   ]) {
     assert.ok(uploadProblems(key, { steps: planted }).length > 0, `a secret job with ${what} passes`);
   }
+  // The bench job's last steps, run as GitHub reads their conditions. A held-out build tree the
+  // removal took: the records are copied, checked and uploaded, and the job fails after them. Any
+  // of the held-out material still there: the removal fails, and nothing is copied or uploaded.
+  // The control, a normal end: everything runs but the failure, and the job passes.
+  const runOf = (removalEnd) => stepsRun(all, alone, (s) => (s === all[removal] ? removalEnd : s === all[left] ? { outcome: "failure" } : {}));
+  const tookTree = runOf({ outputs: { left: "true" } });
+  for (const i of [records, regular, upload, left]) assert.ok(tookTree.ran.includes(i), `with a held-out build tree the removal took, the bench job's step ${i} does not run`);
+  assert.ok(tookTree.failed, "with a held-out build tree the removal took, the bench job passes");
+  const stillThere = runOf({ outcome: "failure" });
+  for (const i of [records, regular, upload]) assert.ok(!stillThere.ran.includes(i), `with held-out material still there, the bench job's step ${i} runs`);
+  assert.ok(stillThere.failed, "with held-out material still there, the bench job passes");
+  const normalEnd = runOf({});
+  for (const i of [records, regular, upload]) assert.ok(normalEnd.ran.includes(i), `at a normal end, the bench job's step ${i} does not run`);
+  assert.ok(!normalEnd.ran.includes(left) && !normalEnd.failed, "at a normal end, the bench job fails");
+  // The design the second verification of PR 260 refused, planted: a removal that fails on a
+  // build tree it took keeps the records from being copied.
+  assert.ok(!runOf({ outcome: "failure", outputs: { left: "true" } }).ran.includes(records), "a failed removal lets the copy run");
+  assert.throws(() => stepsRun([{ id: "x", if: "success() || always()", run: "true" }], 0, () => ({})), /cannot read/);
   // An exclusion in the one form both readings share stays an exclusion.
   assert.deepEqual(uploadProblems(key, { steps: path("${{ runner.temp }}/upload/bench\n!${{ runner.temp }}/upload/bench/x") }), []);
   // The prelim job, which holds no held-out set: its check that no process is left stands right
@@ -1000,7 +1066,7 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
 const STARTS_NODE = /(^|[\s;&|(/])node(["\s]|$)/;
 /// The lines of the steps the policy pins whole, each step's run as its constant holds it.
 const pinnedLines = () =>
-  [LOCK_STEP.run, STEP_CHECK_STEP.run, BROKER_STEP.run, HELD_OUT_STEP.run, ALONE_STEP.run, REMOVE_HELD_OUT_STEP.run, ...[...RECORD_SOURCES.keys()].flatMap((k) => [copyRecordsRun(k), regularFilesRun(k)])].flatMap((r) => logicalLines(r).map((x) => x.trim()));
+  [LOCK_STEP.run, STEP_CHECK_STEP.run, BROKER_STEP.run, HELD_OUT_STEP.run, ALONE_STEP.run, REMOVE_HELD_OUT_STEP.run, HELD_OUT_LEFT_STEP.run, ...[...RECORD_SOURCES.keys()].flatMap((k) => [copyRecordsRun(k), regularFilesRun(k)])].flatMap((r) => logicalLines(r).map((x) => x.trim()));
 
 
 /// What is wrong with the node lines of the job `key`: each of its lines that starts node (`all`, a
@@ -1071,6 +1137,25 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
   return found;
 }
 
+/// What the harness's run of the secret jobs' node lines lacks: of each line that calls the API, the
+/// harness runs a plan and the line itself, against the stub broker, so that a line that would die
+/// past its plan, as the probe's did at adoptRoot (the first verification of PR 260), dies on every
+/// change and not in a paid run (the second verification of PR 260, N2).
+export function harnessRunProblems(harness) {
+  const found = [];
+  for (const [job, lines] of SECRET_NODE_LINES) {
+    for (const line of lines.filter(([e]) => e !== "sandbox-check" && e !== "check")) {
+      for (const [what, want] of [
+        ["plan", planOf(line)],
+        ["real run", line],
+      ]) {
+        if (!harness.some(([j, l]) => j === job && JSON.stringify(l) === JSON.stringify(want))) found.push(`the harness runs no ${what} of ${job}'s ${line[0]}`);
+      }
+    }
+  }
+  return found;
+}
+
 check("each node step of a job that holds a secret runs, by its exact line, under the runtime its script's imports derive, and the harness runs each line on every change", () => {
   const secretWant = new Map([...SECRET_NODE_LINES].map(([key, lines]) => [key, lines.map((l) => [key, l])]));
   const all = [...secretWant.values(), ...HARNESS_NODE_LINES.values()].flat();
@@ -1091,14 +1176,16 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   // Each pinned file stands for a secret job, and each secret job has one.
   const envFiles = [...tracked()].filter((f) => f.startsWith(`${JOB_ENV_DIR}/`) && f !== PASSED_FILE).sort();
   assert.deepEqual(envFiles, [...SECRET_JOBS.keys()].map(jobEnvFile).sort(), `the files of ${JOB_ENV_DIR} are not one per secret job`);
-  // The harness runs, beside the sandbox check and the corpus checker, exactly a plan of each line
-  // that calls the API, and the benchmark's and the preliminary run's own lines against the stub.
+  // The harness runs, beside the sandbox check and the corpus checker, a plan of each line that
+  // calls the API and that line itself, against the stub, each derived from SECRET_NODE_LINES; the
+  // probe's real run, or its plan, taken out is planted.
   const harness = HARNESS_NODE_LINES.get("harness.yml#fixtures");
-  for (const [job, lines] of SECRET_NODE_LINES) {
-    for (const line of lines.filter(([e]) => e !== "sandbox-check" && e !== "check")) {
-      assert.ok(harness.some(([j, l]) => j === job && JSON.stringify(l) === JSON.stringify(planOf(line))), `the harness runs no plan of ${job}'s ${line[0]}`);
-    }
-  }
+  assert.deepEqual(harnessRunProblems(harness), []);
+  const probeLine = SECRET_NODE_LINES.get("probe.yml#write").find(([e]) => e === "probe");
+  const withoutLine = (want) => harness.filter(([j, l]) => !(j === "probe.yml#write" && JSON.stringify(l) === JSON.stringify(want)));
+  assert.equal(withoutLine(probeLine).length, harness.length - 1);
+  assert.deepEqual(harnessRunProblems(withoutLine(probeLine)), ["the harness runs no real run of probe.yml#write's probe"]);
+  assert.deepEqual(harnessRunProblems(withoutLine(planOf(probeLine))), ["the harness runs no plan of probe.yml#write's probe"]);
   const jobs = new Map(allJobs().map(({ file, id, job }) => [`${file}#${id}`, job]));
   for (const [lines, every] of [
     [secretWant, true],
