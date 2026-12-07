@@ -857,6 +857,12 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
 
 /// A logical line that starts node: the word, bare or as the last part of a path, as a command.
 const STARTS_NODE = /(^|[\s;&|(/])node(["\s]|$)/;
+/// A logical line that names a module of a kind node, or a runner of TypeScript, loads: a word
+/// ending in one of their extensions, whatever starts it.
+const NAMES_MODULE = /\.(?:mjs|cjs|js|mts|cts|ts|tsx|jsx)(?=$|["'\s;&|)<>])/;
+/// A logical line that names the broker's directory under the runner's temporary directory, in
+/// any of the shell's or the workflow's spellings of it.
+const NAMES_BROKER = /(?:\$RUNNER_TEMP|\$\{RUNNER_TEMP\}|runner\.temp\s*\}\})\/broker\b/;
 
 
 /// What is wrong with the node lines of the job `key`: each of its lines that starts node (`all`, a
@@ -874,6 +880,16 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
   const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
   const found = [];
   for (const [l] of starting) if (!expected.some(([e]) => e === base(l))) found.push(`${key} starts node by a line no entry of permission.json's steps derives: ${l}`);
+  // In a secret job no module of the repository runs outside the root half, in whatever form, and
+  // nothing stands at the broker's place but the broker and the sandbox check's pinned stand-in
+  // (W1 of Step 3b, plant 13x): a line that names a module, or the broker's directory, is a line
+  // derived here, or one of the sandbox check's plants or their removal.
+  if (all) {
+    const allowed = new Set([...expected.map(([e]) => e), ...expected.flatMap(([, entry, args]) => (CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []))]);
+    for (const [l] of held) {
+      if ((NAMES_MODULE.test(l) || NAMES_BROKER.test(l)) && !allowed.has(base(l))) found.push(`${key} names a module of the repository, or the broker's directory, outside the root half's lines: ${l}`);
+    }
+  }
   for (const [e, entry, args] of expected) {
     const at = starting.filter(([l]) => base(l) === e);
     if (at.length !== 1) {
@@ -986,6 +1002,23 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["the bound directory not made first", unfolded('/usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"', "true")],
   ]) {
     assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true), [], what);
+  }
+  // Plant 13x: no module of the repository outside the root half, before it or after it, in any
+  // form, and no listener at the broker's place but the pinned stand-in; the control is the job
+  // itself, whose pinned lines pass above.
+  const before = (run) => ({ ...bench, steps: [{ run }, ...steps(bench)] });
+  const after = (run) => ({ ...bench, steps: [...steps(bench), { run }] });
+  for (const [what, job] of [
+    ["a module run by node before the root half", before("node benchmark/harness/sandbox-check.ts")],
+    ["a module run by another runner after it", after("npx tsx benchmark/harness/bench.ts --plan")],
+    ["a module run through bash -c around it", after("/usr/bin/bash -c './benchmark/harness/stub-broker.ts'")],
+    ["a module run as a shebang script", before("./.github/scripts/policy-collect.mjs")],
+    ["a listener at the broker's place in another form", before('socat UNIX-LISTEN:"$RUNNER_TEMP/broker/socket",fork /dev/null &')],
+    ["the stand-in without -k", before('/usr/bin/nc -lU "$RUNNER_TEMP/broker/socket" < /dev/null > /dev/null 2>&1 &')],
+    ["a listener at the broker's place in the workflow's spelling", after('nc -lkU "${{ runner.temp }}/broker/socket" &')],
+    ["a listener at the broker's place in the braced spelling", after('nc -lkU "${RUNNER_TEMP}/broker/socket" &')],
+  ]) {
+    assert.ok(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true).some((p) => p.includes("outside the root half's lines") || p.includes("no entry of permission.json's steps derives")), what);
   }
   // A host line, which only the harness's job may run, beside a secret.
   const harnessKey = "harness.yml#fixtures";
