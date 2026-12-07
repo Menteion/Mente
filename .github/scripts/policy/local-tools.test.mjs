@@ -4,6 +4,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { POLICY_RUN } from "./toolchain.mjs";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { CARGO_HARMLESS, decide as rawBuildDecide, message as rawBuildMessage, refusal as rawBuildRefusal } from "../../../tools/raw-build.mjs";
 import { blockString, bodyRefusal, decide as bodyDecide, graphqlTexts, requestPath } from "../../../tools/pr-body-guard.mjs";
@@ -36,9 +37,16 @@ check("tools/quick.mjs runs this policy before a push for a change to any file, 
   // spec and the docs, read on 2026-11-16 as some 2,300 paths in every part of the tree. The one
   // trigger that cannot fall behind what it reads is every path, tracked or new.
   // The map is data, read here and never run (the quick check of d471f7e: imported, it could have
-  // turned this policy's assertions off).
+  // turned this policy's assertions off). Quick runs the policy as npm run test:policy: the first two
+  // commands of the Documentation job's first step (POLICY_RUN, which the policy holds that step
+  // to), the collector and the policy's tests under its runtime, joined as npm runs them. Its third,
+  // the run tests, starts many bash, git and node processes and runs on CI alone.
+  const scripts = JSON.parse(read("package.json")).scripts ?? {};
+  const step = POLICY_RUN.split("\n");
+  assert.equal(step.length, 3, "the Documentation job's first step is no longer the collector, the policy and its run tests");
+  assert.equal(scripts["test:policy"], step.slice(0, 2).join(" && "), "npm run test:policy is not the collector and the policy as the Documentation job runs them");
   const map = JSON.parse(read(QUICK_MAP));
-  const policy = map.checks.filter((c) => Array.isArray(c.run) && c.run.join(" ") === "npm run test:ci");
+  const policy = map.checks.filter((c) => Array.isArray(c.run) && c.run.join(" ") === "npm run test:policy");
   assert.equal(policy.length, 1, `${QUICK_MAP} runs the workflow policy in one check`);
   const source = Object.hasOwn(map.patterns, policy[0].when) ? map.patterns[policy[0].when] : null;
   assert.equal(typeof source, "string", `${QUICK_MAP}: the workflow policy's check names no pattern the map defines`);

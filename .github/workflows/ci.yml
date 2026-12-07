@@ -313,7 +313,8 @@ jobs:
 
   debuggers:
     # Native code that `mn build` builds from a .mn program, stepped through by a scripted gdb
-    # session on Linux and a cdb session on Windows (compiler/mente-cli/tests/debuggers).
+    # session on Linux and a cdb session on Windows (compiler/mente-cli/tests/debuggers); and the
+    # push guard's tests, the one job they run in on Windows, whose tests only Windows can run.
     name: Debuggers (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -326,7 +327,7 @@ jobs:
           - name: AArch64 Linux
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -343,6 +344,15 @@ jobs:
           node .github/scripts/build-time-code.mjs --before-toolchain
           rustup toolchain install
           node .github/scripts/build-time-code.mjs
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: The push guard, which refuses a push of a tree the quick checks have not passed
+        # tools/push.mjs and the gates' copy of main, run against repositories the test makes, on
+        # each platform: the tests only Windows can run run here alone, and the file fails when
+        # fewer of its tests ran than its platform's floor. tools/quick.mjs leaves it to CI.
+        run: node --test tools/push.test.mjs
       - name: Install gdb
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q gdb && gdb --version | head -1

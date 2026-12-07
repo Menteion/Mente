@@ -2236,7 +2236,11 @@ test("sandbox-root.sh's running() reads the job table through no pipe, and says 
   const script = readFileSync(join(REPOSITORY, "benchmark", "harness", "sandbox-root.sh"), "utf8");
   const fn = /^running\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0];
   assert.ok(fn, "sandbox-root.sh defines running()");
-  assert.doesNotMatch(fn.replace(/^\s*#.*$/gm, ""), /\|/, "running() holds a pipe");
+  // A pipe is a `|` alone; `||` is a list, which runs no subshell and no pipe.
+  const pipe = /(^|[^|])\|(?!\|)/m;
+  assert.match("jobs -rp | grep -qx", pipe, "the pipe pattern finds a pipe");
+  assert.doesNotMatch('[ -n "$ns" ] || return 1', pipe, "the pipe pattern takes a list for a pipe");
+  assert.doesNotMatch(fn.replace(/^\s*#.*$/gm, ""), pipe, "running() holds a pipe");
   const r = spawnSync(
     "/usr/bin/bash",
     [

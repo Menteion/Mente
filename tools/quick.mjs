@@ -6,6 +6,20 @@
 // change calls for is forgotten: on 2026-11-16 a pull request that added conformance programs went
 // out without its golden files and failed CI for it.
 //
+// Two checks a change calls for run on CI alone, never here, each for its own reason; CI's required
+// checks run both on every push. Their times are warm, on this laptop, on 2026-12-07:
+// - the push guard's tests, `node --test tools/push.test.mjs`, 657 s, near ten times any other
+//   check: real pushes to bare remotes and refreshes of the gates killed at each step. The gates
+//   run from a verified copy of main, so a branch's tools/push.mjs changes nothing a push from this
+//   laptop is held by until it reaches main. They run in the Documentation job (x86-64 Linux) and
+//   the Debuggers job (x86-64 Linux, x86-64 Windows, AArch64 Linux), the tests only Windows can run
+//   on its Windows runner, and the file fails if fewer of its tests ran than its platform's floor.
+// - the workflow policy's run tests, `node --test .github/scripts/policy-run.test.mjs`, 58 s: the
+//   tests of the scripts CI's own jobs run (its shell guards, its sandbox, the Mutants plan, the
+//   nightly alarm), which start many bash, git and node processes. Quick runs the rest of the
+//   policy, `npm run test:policy`, the first two commands of the Documentation job's first step,
+//   which runs all three (x86-64 Linux).
+//
 // It runs in one of the machine's build slots, and runs each check under the build limits
 // (tools/local-limits.mjs): each process at most 8 GB committed, all of a check's at most 16 GB, a
 // check at most 30 minutes (the reset of 2026-11-22).
