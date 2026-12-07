@@ -9,7 +9,7 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -1202,7 +1202,7 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
       ...expected.flatMap(([e, entry, args]) => [
         e,
         ...(CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []),
-        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE]),
+        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE, ENTRY_GUARD_END]),
         ...(STATUS_REPORTS.has(entry) ? [STATUS_REPORTS.get(entry)] : []),
       ]),
       ...pinnedLines(),
@@ -1228,7 +1228,7 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
     // follows it runs whatever its status.
     const canary = CANARY_ENTRIES.has(entry);
     const before = [...(canary ? canaryPlant(args) : []), ...(host ? [] : entryPrelude(writeDirs(permission, entry)))];
-    const after = [...(host ? [] : [ENTRY_EPILOGUE]), ...(canary ? canaryClean(args) : [])];
+    const after = [...(host ? [] : [ENTRY_EPILOGUE, ENTRY_GUARD_END]), ...(canary ? canaryClean(args) : [])];
     const lines = logicalLines(run).map((x) => x.trim());
     const i = lines.indexOf(l);
     if ((before.length > 0 || after.length > 0) && !l.endsWith(KEEP_STATUS)) found.push(`${key}'s line of ${entry} does not keep its status, so the lines after it would not run`);
@@ -1239,6 +1239,27 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
       found.push(`${key}'s line of ${entry} does not keep its status, report it by STATUS_REPORTS' line and end with it`);
     }
   }
+  return found;
+}
+
+/// The command that enters the root half of a step.
+const ROOT_HALF = "/usr/local/sbin/mente-step ";
+
+/// What is wrong with the root-half lines of one step's script: each line that starts mente-step
+/// stands right after ENTRY_GUARD and right before ENTRY_EPILOGUE and ENTRY_GUARD_END, and the guard
+/// stands nowhere else, so that a runner's timeout or cancel, which signals the step's shell alone,
+/// still reaches the root half and its stop, in every workflow, the harness's plants included (the
+/// Fable final pass of PR 260, F2).
+export function rootHalfProblems(where, run) {
+  const lines = logicalLines(String(run)).map((x) => x.trim());
+  const found = [];
+  lines.forEach((l, i) => {
+    if (l.includes(ROOT_HALF)) {
+      if (lines[i - 1] !== ENTRY_GUARD) found.push(`${where} enters the root half with no entry guard right before it: ${l}`);
+      if (lines[i + 1] !== ENTRY_EPILOGUE || lines[i + 2] !== ENTRY_GUARD_END) found.push(`${where} does not end the entry guard right after the root half: ${l}`);
+    }
+    if (l === ENTRY_GUARD && !(lines[i + 1] ?? "").includes(ROOT_HALF)) found.push(`${where} holds an entry guard not right before a root half`);
+  });
   return found;
 }
 
@@ -1284,6 +1305,28 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   assert.deepEqual(Object.keys(PERMISSION.steps).sort(), [...new Set(all.map(([, [e]]) => e))].sort(), "permission.json's steps are not the entries the node lines name");
   for (const entry of Object.keys(PERMISSION.steps)) assert.deepEqual(permissionStepProblems(PERMISSION, entry), []);
   for (const [job, line] of all) assert.deepEqual(lineEnvProblems(PERMISSION, job, line), []);
+  // Every root half of every workflow, the plants of the harness included, runs under the entry
+  // guard, and the rule refuses each way of leaving it out.
+  let roots = 0;
+  for (const { file, id, job } of allJobs()) {
+    for (const s of steps(job)) {
+      if (typeof s.run !== "string") continue;
+      roots += logicalLines(s.run).filter((l) => l.includes(ROOT_HALF)).length;
+      assert.deepEqual(rootHalfProblems(`${file}#${id}#${s.name}`, s.run), []);
+    }
+  }
+  assert.ok(roots > 0, "no workflow enters a root half, so the guard's rule reads nothing");
+  const root = `< /dev/null /usr/bin/sudo -n ${ROOT_HALF}-- /usr/bin/true || status=$?`;
+  assert.deepEqual(rootHalfProblems("p", [ENTRY_GUARD, root, ENTRY_EPILOGUE, ENTRY_GUARD_END].join("\n")), []);
+  for (const plant of [
+    [root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
+    [ENTRY_GUARD, "true", root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
+    [ENTRY_GUARD, root, ENTRY_EPILOGUE],
+    [ENTRY_GUARD, root, ENTRY_GUARD_END, ENTRY_EPILOGUE],
+    [ENTRY_GUARD, "true", ENTRY_GUARD, root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
+  ]) {
+    assert.notDeepEqual(rootHalfProblems("p", plant.join("\n")), [], plant.join(" / "));
+  }
   // Every derived line's words between its node and its script are exactly the options stepOptions
   // builds from its entry, which the preload requires node's options to equal, so an option a line
   // gains anywhere among them fails here, not in a paid run.

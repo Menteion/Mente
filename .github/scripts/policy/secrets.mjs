@@ -148,15 +148,28 @@ export const HOST_NS = 'MENTE_HOST_NS="$host_ns"';
 /// so that nothing the step prints is read as one, and each directory the root half binds, made
 /// the runner's user's; and the one line it runs right after, whatever the line's status, which
 /// starts them again. The token is a shell variable: env -i keeps it out of the step, and the step's
-/// own PID namespace keeps the shell's /proc out of its sight.
+/// own PID namespace keeps the shell's /proc out of its sight. Last, ENTRY_GUARD, and after the
+/// epilogue, ENTRY_GUARD_END.
 export const entryPrelude = (dirs) => [
   'host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"',
   'token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"',
   'token="${token//[!0-9a-f]/}"',
   'echo "::stop-commands::$token"',
   ...(dirs.length === 0 ? [] : [`/usr/bin/mkdir -p -- ${dirs.map((d) => `"${d}"`).join(" ")}`]),
+  ENTRY_GUARD,
 ];
 export const ENTRY_EPILOGUE = 'echo "::$token::"';
+/// The step's guard (the Fable final pass of PR 260, F2): on a timeout or a cancellation the runner
+/// signals the step's shell alone, by its PID, SIGINT, then SIGTERM, then SIGKILL, and never the
+/// sudo the shell waits for, so the root half's stop never ran and the step's run outlived it. A
+/// process of the shell's, started right before the line, watches the shell; once the shell is
+/// gone, whatever signal ended it, it sends SIGTERM to the sudo the shell last started, which
+/// relays it to the root half, whose stop ends the step's namespace and gives its grants back.
+/// The runner's user may signal that sudo, whose real uid is its own. ENTRY_GUARD_END, right after
+/// the epilogue, ends the guard once the line has ended of itself.
+export const ENTRY_GUARD =
+  '( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!';
+export const ENTRY_GUARD_END = 'kill "$guard" 2> /dev/null || true';
 
 /// The entries whose line the sandbox check's plants surround (benchmark/harness/sandbox-check.ts).
 export const CANARY_ENTRIES = new Set(["sandbox-check", "sandbox-check-host"]);

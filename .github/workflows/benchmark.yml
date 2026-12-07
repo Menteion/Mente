@@ -154,6 +154,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/sandbox-check" --write "$RUNNER_TEMP/runs/write-probe" -- \
             /usr/bin/env -i \
@@ -175,6 +176,7 @@ jobs:
             "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" \
             || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           kill "$listener" 2> /dev/null || true
           wait "$listener" 2> /dev/null || true
           /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe"
@@ -211,6 +213,7 @@ jobs:
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
@@ -226,6 +229,7 @@ jobs:
             --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs --held-out \
             held-out-set > /dev/null 2>&1 || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 96) echo "the runtime refused to start the held-out check" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac
           exit "$status"
       - name: The broker, the one process that holds the API key
@@ -264,6 +268,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -286,6 +291,7 @@ jobs:
             "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
             || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: No sandboxed process outlived the run

@@ -2232,6 +2232,7 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
     for (const [what, proc] of [
       ["a process in a nested PID namespace", ["130\t1", "/tmp/agent --secret-arg"]],
       ["the root half still running", ["131", "/bin/bash /usr/local/sbin/mente-sandbox /runs/x /bin/sleep 600"]],
+      ["a step's root half still running", ["134", "/bin/bash /usr/local/sbin/mente-step --keep-sudo --write /runs/x -- /bin/sleep 600"]],
     ] as [string, [string, string]][]) {
       const r = check(table(what.replace(/\W+/g, "-"), [plain, proc]));
       assert.notEqual(r.status, 0, `${what} passed`);
@@ -2668,6 +2669,11 @@ test("the sandbox's root half drops to a uid of its own for each call, never roo
   const kept = /^RUN_UIDS_DIR=(\/\S+)$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
   const allowed = /^export const STEP_COUNTER_MOUNT = "(\/[^"]+)";$/m.exec(readFileSync(join(REPOSITORY, ".github", "scripts", "lib", "policy-runtime.mjs"), "utf8"))?.[1];
   assert.ok(counter !== undefined && counter === kept && kept === allowed, `the sandbox's counter lies in ${counter}, the step keeps ${kept} writable, the preload allows ${allowed}`);
+  // The step's root half kills the processes of, and gives back the entries of, exactly this root
+  // half's range of run uids (the Fable final pass of PR 260, F2): one range, named in each.
+  const rangeOf = (file: string) => ["FIRST_RUN_UID", "LAST_RUN_UID"].map((n) => new RegExp(`^${n}=(\\d+)$`, "m").exec(readFileSync(file, "utf8"))?.[1]);
+  assert.ok(rangeOf(script).every((x) => x !== undefined), "the sandbox's root half names no range of run uids");
+  assert.deepEqual(rangeOf(join(REPOSITORY, "benchmark", "harness", "step-root.sh")), rangeOf(script), "the step's root half names another range of run uids");
   if (uid !== 0 && existsSync(installed)) {
     // As the runner's user once lock-sudo.sh has installed it (the harness's fixtures job): sudo
     // runs it, and it runs the command as a uid of the runs' range, a new one each call, with this

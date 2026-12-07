@@ -1,7 +1,10 @@
 #!/bin/bash
 # Fails when any process of the benchmark's sandbox is still running: one in a PID namespace inside
-# the runner's own, as each sandboxed command runs, or the sandbox's root half itself
-# (benchmark/harness/sandbox-root.sh, installed as /usr/local/sbin/mente-sandbox). A job that holds
+# the runner's own, as each sandboxed command runs, the sandbox's root half itself
+# (benchmark/harness/sandbox-root.sh, installed as /usr/local/sbin/mente-sandbox), or a step's root
+# half (benchmark/harness/step-root.sh, installed as /usr/local/sbin/mente-step), which after a
+# timeout or a cancellation outlives the step's shell while it ends the step's namespace and gives
+# its grants back (the Fable final pass of PR 260, F2). A job that holds
 # a secret runs it after its harness's run and before it removes the held-out set or copies
 # anything to upload, so that no agent program is left alive to write, or to make a link, after
 # the run (the first review of PR 257: a program outlived its time limit, and the step after it).
@@ -49,7 +52,7 @@ scan() {
     read -r -a pids <<< "$ids"
     if [ "${#pids[@]}" -gt 1 ]; then nested=$((nested + 1)); fi
     cmd="$(tr '\0' ' ' < "$d/cmdline" 2> /dev/null)" || continue
-    case "$cmd" in *"/usr/local/sbin/mente-sandbox "*) roots=$((roots + 1)) ;; esac
+    case "$cmd" in *"/usr/local/sbin/mente-sandbox "* | *"/usr/local/sbin/mente-step "*) roots=$((roots + 1)) ;; esac
   done
 }
 deadline=$((SECONDS + wait_for))
@@ -58,5 +61,5 @@ while { [ "$nested" != 0 ] || [ "$roots" != 0 ]; } && [ "$SECONDS" -lt "$deadlin
   sleep 1
   scan
 done
-echo "processes left in a sandbox's namespace: $nested; sandbox root halves still running: $roots"
+echo "processes left in a sandbox's namespace: $nested; root halves of the sandbox or a step still running: $roots"
 [ "$nested" = 0 ] && [ "$roots" = 0 ]
