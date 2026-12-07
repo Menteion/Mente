@@ -270,8 +270,23 @@ while :; do
   running || break
 done
 wait "$timer" 2> /dev/null
-# The working directory the caller's again, of what the run uid owns in it, following no link. The
-# namespace has ended, and with it every process of that uid, which no other call is given.
+# The working directory the caller's again, of what the run uid owns in it, following no link, once
+# no process of that uid, which no other call is given, is left to write in it. unshare has ended,
+# but after a stop the kernel ends the namespace's processes on its own time: a program still alive
+# then could make a file the run uid's after the chown had passed, and leave the caller a working
+# directory it cannot remove (the outlive test on the runner, PR 258).
+left=true
+for _ in $(seq 100); do
+  if ! pgrep -u "$run_uid" > /dev/null && ! pgrep -U "$run_uid" > /dev/null; then
+    left=false
+    break
+  fi
+  sleep 0.1
+done
+if $left; then
+  echo "mente-sandbox: a process of the run's uid outlived its namespace" >&2
+  if [ "$status" = 0 ]; then status=2; fi
+fi
 if ! chown -R -P -h --from="$run_uid" "$uid" -- "$workdir"; then
   echo "mente-sandbox: the working directory $workdir could not be given back to its caller" >&2
   if [ "$status" = 0 ]; then status=2; fi

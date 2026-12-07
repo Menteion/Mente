@@ -2272,16 +2272,28 @@ test("a sandboxed program that outlives its time limit leaves no process, its ch
   // the program still alive. Now a SIGTERM reaches the root half, which ends the namespace.
   const { runs } = readSandboxRoots();
   const dir = mkdtempSync(join(runs, "outlive-"));
+  // A failed assertion is the error the test reports: the removal after it, which fails on a
+  // directory still the run uid's, is not let to hide it (the outlive test on the runner, PR 258).
+  let passed = false;
   try {
     const started = Date.now();
-    const [cmd, args] = sandboxed(SANDBOX, dir, "/bin/sh", ["-c", "setsid /bin/sleep 600 & /bin/sleep 600 & /bin/sleep 600"]);
+    // A program that writes on: a file made after the working directory was given back would stay
+    // the run uid's, and the caller could not remove the directory.
+    const [cmd, args] = sandboxed(SANDBOX, dir, "/bin/sh", ["-c", "setsid /bin/sleep 600 & /bin/sleep 600 & while :; do : > \"f$$-$(/bin/date +%s%N)\"; done"]);
     const p = await runProcess(cmd, args, { cwd: dir, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 2_000 });
     assert.ok(p.timedOut, `the program ended before its limit: ${p.status} ${p.stderr}`);
     assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms to end after its limit of 2000`);
     const left = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "no-sandbox-left.sh")], { encoding: "utf8" });
     assert.equal(left.status, 0, left.stdout + left.stderr);
+    const others = spawnSync("/usr/bin/find", [dir, "!", "-user", String(process.getuid?.())], { encoding: "utf8" });
+    assert.equal(`${others.status} ${others.stdout.split("\n").length - 1} ${others.stderr}`, "0 0 ", `files of the working directory not given back to the caller; the sandbox said: ${p.stderr}`);
+    passed = true;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      if (passed) throw e;
+    }
   }
 });
 
