@@ -520,6 +520,24 @@ export function ownMessageProblems(run) {
   return found;
 }
 
+/// The redirections a shell function of a root half closes with, which mute it as
+/// MUTED_STEP_OPENING mutes a step: its own messages reach the log through descriptor 3 alone.
+export const MUTED_FUNCTION_CLOSE = "} 3>&2 > /dev/null 2>&1";
+
+/// What keeps the function `name` of the shell script `source` from printing only its own fixed
+/// messages: it is defined once, at the start of a line, closes with MUTED_FUNCTION_CLOSE, and its
+/// body passes ownMessageProblems as a muted step's would (the verification of the final pass of
+/// PR 260, V2: the root half's take-back walks and gives back what agents wrote, and find and chown
+/// name what they cannot handle).
+export function mutedFunctionProblems(source, name) {
+  const lines = source.split("\n");
+  const starts = lines.flatMap((l, i) => (l === `${name}() {` ? [i] : []));
+  if (starts.length !== 1) return [`the script defines ${name} ${starts.length} times, not once, as ${name}() {`];
+  const end = lines.findIndex((l, i) => i > starts[0] && l.startsWith("}"));
+  if (end < 0 || lines[end] !== MUTED_FUNCTION_CLOSE) return [`${name} does not close with ${JSON.stringify(MUTED_FUNCTION_CLOSE)}`];
+  return ownMessageProblems([MUTED_STEP_OPENING, ...lines.slice(starts[0] + 1, end)].join("\n")).map((p) => `${name}: ${p}`);
+}
+
 /// Which of the steps `all` from `from` on run, and the job's status at the end, when the job's
 /// status as step `from` comes is `start` (`success`, `failure` after a step that failed, timed
 /// out or was killed, or `cancelled`) and each step that runs ends as `end` says (its outcome,
@@ -688,6 +706,23 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
     ["another descriptor", withLine('ls held-out-set >&4')],
   ]) {
     assert.ok(ownMessageProblems(run).length > 0, `a removal with ${what} passes`);
+  }
+  // So does the root half's take-back, which finds and gives back what the run's uids own in the
+  // grants, each way out of its muting planted.
+  const stepRoot = read("benchmark/harness/step-root.sh");
+  assert.deepEqual(mutedFunctionProblems(stepRoot, "take_back"), []);
+  const close = stepRoot.indexOf(`\n${MUTED_FUNCTION_CLOSE}\n`);
+  assert.ok(close > 0, "step-root.sh's take_back does not close muted");
+  const beforeClose = (l) => `${stepRoot.slice(0, close)}\n${l}${stepRoot.slice(close)}`;
+  for (const [what, source] of [
+    ["no muting", stepRoot.replace(`\n${MUTED_FUNCTION_CLOSE}\n`, "\n}\n")],
+    ["a muting that keeps standard error", stepRoot.replace(`\n${MUTED_FUNCTION_CLOSE}\n`, "\n} 3>&2 > /dev/null\n")],
+    ["a tool's message to the log", beforeClose('  find -P "$g" 2>&3')],
+    ["an echo of a name from a grant", beforeClose('  echo "$g" >&3')],
+    ["the log opened again", beforeClose("  exec 2>&3")],
+    ["a second definition", `${stepRoot}\ntake_back() {\n  true\n}\n`],
+  ]) {
+    assert.ok(mutedFunctionProblems(source, "take_back").length > 0, `a take-back with ${what} passes`);
   }
   // An exclusion in the one form both readings share stays an exclusion.
   assert.deepEqual(uploadProblems(key, { steps: path("${{ runner.temp }}/upload/bench\n!${{ runner.temp }}/upload/bench/x") }), []);

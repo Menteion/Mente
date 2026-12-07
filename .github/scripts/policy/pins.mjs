@@ -135,7 +135,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/sandbox-root.sh", "77dde9d82b67419bbb037e6f826461830fd813a9076f39aa89ed45ced6facf79"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
-  ["benchmark/harness/step-root.sh", "3385073fc8ce620c579d558d1739d8fc962a17e4683041990372e9776c373291"],
+  ["benchmark/harness/step-root.sh", "7ccd1a221277f40e941e9575e11d24a09a4b01264586d8e6e2a82e0910886659"],
   ["benchmark/harness/mounts.sh", "1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
@@ -184,7 +184,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-fs.ts", "f06d78efcb7e9e529013d479c05fccb23064343091fc75dfba053ca3b4c85b2a"],
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "d2f582ef34fb394bfe7cf4624d1a18610d77820f3a7c2c78c0a547f94ff6828b"],
-  ["benchmark/harness/step-fs.test.ts", "6f509d97dc5594e8af68c4f8e1435a5e8e65e9a2412f625b107282bd02bbe09a"],
+  ["benchmark/harness/step-fs.test.ts", "d8b6524937afb2aaeff6b6783e8ab41b45e50aaf3eff3bbf75ef787b8422248c"],
   ["benchmark/harness/harness.test.ts", "daf3bb637ec5d623c1d7599f05fff2abcd99409699d7dec6d33805801597ebba"],
   ["benchmark/harness/prelim.ts", "e52cb01637fe0e7f92d117f99eb8fa84161ec0b04c1f8fcdfa5ab061cdd6108a"],
   ["benchmark/harness/probe.ts", "5e87413af49f9bd9f781a4ef2c1179284a62d8d27fefd075ef8dc030c97afcfb"],

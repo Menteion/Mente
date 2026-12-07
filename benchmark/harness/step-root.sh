@@ -282,6 +282,10 @@ run_uid_pids() {
     done < "$d/status"; } 2> /dev/null || true
   done
 }
+# Run with its output and errors muted, so that nothing find, chown or kill says about an entry,
+# whose name an agent chose, reaches the step's log, which is public: only its own fixed messages
+# do, through descriptor 3 (the verification of the final pass of PR 260, V2; the policy holds the
+# function to that form, as it holds the held-out removal step).
 take_back() {
   # A caller that stopped reading, as a runner does once it has ended the step's shell, ends
   # nothing here.
@@ -297,7 +301,7 @@ take_back() {
     sleep 0.1
   done
   if $left; then
-    echo "mente-step: a process of a run's uid is still alive, so no grant is given back" >&2
+    echo "mente-step: a process of a run's uid is still alive, so no grant is given back" >&3
     return 1
   fi
   while IFS= read -r g; do
@@ -305,10 +309,10 @@ take_back() {
     find -P "$g" -xdev -mindepth 1 -uid +"$((FIRST_RUN_UID - 1))" -uid -"$((LAST_RUN_UID + 1))" -execdir chown -h -- "$uid:$gid" {} + || given=false
   done <<< "$seen"
   if ! $given; then
-    echo "mente-step: a grant could not be given back to its caller whole" >&2
+    echo "mente-step: a grant could not be given back to its caller whole" >&3
     return 1
   fi
-}
+} 3>&2 > /dev/null 2>&1
 if ! take_back && [ "$status" = 0 ]; then status=2; fi
 if $stopped; then exit 137; fi
 exit "$status"

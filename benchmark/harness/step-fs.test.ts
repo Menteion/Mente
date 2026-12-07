@@ -572,7 +572,129 @@ const GUARDS: { name: string; find: string; replace: string; skip?: string; plan
       assert.throws(() => m.readChild(name), /larger than/);
     },
   },
+  {
+    name: "a root's directory must exist",
+    find: 'if (stat === undefined) throw new Error(`step-fs: ${what} ${path} does not exist`);',
+    replace: "if (false) throw new Error('');",
+    plant: (m, dir) => {
+      assert.throws(() => m.freshRoot(join(dir, "no", "root")), /the parent of the root .* does not exist/);
+    },
+  },
+  {
+    name: "a root is a directory, never a link or a file",
+    find: "if (stat.isSymbolicLink() || !stat.isDirectory()) throw",
+    replace: "if (false) throw",
+    plant: (m, dir) => {
+      const file = join(dir, "file");
+      writeFileSync(file, "not a directory");
+      assert.throws(() => m.adoptRoot(file), /is a link or no directory/);
+    },
+  },
+  {
+    name: "a root is the step's user's",
+    find: "if (typeof process.getuid === \"function\" && stat.uid !== process.getuid()) throw",
+    replace: "if (false) throw",
+    skip: typeof process.getuid === "function" && process.getuid() !== 0 ? undefined : "no directory of another user to plant: the platform has no uids, or the test runs as root",
+    plant: (m) => {
+      assert.throws(() => m.adoptRoot("/"), /is not the step's user's/);
+    },
+  },
+  {
+    name: "only a child directory is sealed",
+    find: 'if (registry.get(d)?.kind !== "child") throw',
+    replace: "if (false) throw",
+    plant: (m, dir) => {
+      const s = m.stepDir(m.adoptRoot(dir), "s");
+      assert.throws(() => m.seal(s), /no child directory/);
+      m.createFile(join(s, "f"), "the step's");
+    },
+  },
+  {
+    name: "a file is written only in a directory step-fs holds",
+    find: 'if (entry === undefined || (entry.kind',
+    replace: 'if (entry !== undefined && (entry.kind',
+    plant: (m, dir) => {
+      assert.throws(() => m.createFile(join(dir, "f"), "x"), /writes nothing in it/);
+      assert.equal(existsSync(join(dir, "f")), false);
+    },
+  },
+  {
+    name: "a create refuses a name where anything stands",
+    find: "if (lstatSync(p, { throwIfNoEntry: false }) !== undefined) throw",
+    replace: "if (false) throw",
+    plant: (m, dir) => {
+      const name = join(m.stepDir(m.adoptRoot(dir), "s"), "a");
+      m.createFile(name, "first");
+      assert.throws(() => m.createFile(name, "second"), /exists, a link or not/);
+      assert.equal(readFileSync(name, "utf8"), "first");
+    },
+  },
+  {
+    name: "a read takes only what its lstat shows to be a regular file",
+    find: "if (!seen.isFile()) throw",
+    replace: "if (false) throw",
+    plant: (m, dir) => {
+      const c = m.childDir(m.adoptRoot(dir), "c");
+      mkdirSync(join(c, "d"));
+      assert.throws(() => m.readChild(join(c, "d")), /is a link or no regular file/);
+    },
+  },
+  {
+    name: "readStep reads nothing in a child directory",
+    find: 'if (child !== undefined) throw new Error(`step-fs: ${p} lies in',
+    replace: "if (false) throw new Error(`",
+    plant: (m, dir) => {
+      const c = m.childDir(m.adoptRoot(dir), "c");
+      m.createFile(join(c, "f"), "the child's");
+      assert.throws(() => m.readStep(join(c, "f")), /only readChild reads/);
+    },
+  },
+  {
+    name: "readChild reads only in a child directory",
+    find: 'if (registry.get(dirname(p))?.kind !== "child") throw',
+    replace: "if (false) throw",
+    plant: (m, dir) => {
+      const s = m.stepDir(m.adoptRoot(dir), "s");
+      m.createFile(join(s, "f"), "the step's");
+      assert.throws(() => m.readChild(join(s, "f")), /is no child directory/);
+    },
+  },
+  {
+    name: "listStep lists nothing in a child directory",
+    find: 'if (child !== undefined) throw new Error(`step-fs: ${d} lies in',
+    replace: "if (false) throw new Error(`",
+    plant: (m, dir) => {
+      const c = m.childDir(m.adoptRoot(dir), "c");
+      mkdirSync(join(c, "sub"));
+      assert.throws(() => m.listStep(join(c, "sub")), /lies in the child directory/);
+    },
+  },
+  {
+    name: "removeTree removes only a directory step-fs holds",
+    find: "if (!registry.has(d)) throw",
+    replace: "if (false) throw",
+    plant: (m, dir) => {
+      mkdirSync(join(dir, "other"));
+      assert.throws(() => m.removeTree(join(dir, "other")), /no directory the step made/);
+      assert.equal(existsSync(join(dir, "other")), true);
+    },
+  },
 ];
+
+/**
+ * The refusals of step-fs that no entry of GUARDS holds: each line of its source that throws must
+ * hold the text of an entry, so that a guard added without its plant fails the test below (the
+ * verification of the final pass of PR 260, V1: a refusal lost its plant when another came before
+ * it, and the table was complete by review only).
+ */
+function unplanted(source: string): string[] {
+  const finds = GUARDS.flatMap((g) => g.find.split("\n").map((x) => x.trim()));
+  return source
+    .split("\n")
+    .filter((l) => l.includes("throw new Error("))
+    .filter((l) => !finds.some((x) => l.includes(x)))
+    .map((l) => l.trim());
+}
 
 /** A fresh directory for one plant, its real path, under the system's temporary directory. */
 const plantDir = () => realpathSync(mkdtempSync(join(tmpdir(), "mente-guard-")));
@@ -592,6 +714,8 @@ test("each guard of step-fs holds against its plant", async () => {
 
 test("each guard of step-fs, disabled alone in a copy of it, lets its plant fail", async () => {
   const source = readFileSync(new URL("./step-fs.ts", import.meta.url), "utf8");
+  assert.deepEqual(unplanted(source), [], "a refusal of step-fs has no entry in GUARDS");
+  assert.deepEqual(unplanted(`${source}\nif (x) throw new Error("a new refusal");\n`), ['if (x) throw new Error("a new refusal");'], "the rule passes a refusal with no entry");
   for (const g of GUARDS) {
     assert.equal(source.split(g.find).length, 2, `${g.name}: its text is not in step-fs.ts exactly once`);
     if (g.skip !== undefined) continue;
