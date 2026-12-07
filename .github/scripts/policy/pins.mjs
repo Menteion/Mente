@@ -61,7 +61,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "b3ea8a4d13bd2598c211e37bb0086a2507988078c5cab1dfc12f74280ba0d208"],
+  [".github/scripts/policy/modules.json", "bc194cbc526ef3a22a1ab06fd4f3ac94892b46513f7f58d0bd460a1ac2246d0f"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -132,7 +132,13 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/start-broker.sh", "9d3255c058d22c79fb2816413eb066d761ccd022a13eebe96c78f1946055853b"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
   ["benchmark/harness/lock-sudo.sh", "c6562d1115b5561722fc3657860b057cdbf75190c491b46e19b1cf4a6d132cdc"],
-  ["benchmark/harness/sandbox-root.sh", "2298f2a5e113cd18c796a1359c54ffb0cd755b783ae0d056d662e06eaf24fbc6"],
+  ["benchmark/harness/sandbox-root.sh", "f3e629b66ff29518c923a109c23819e22b9561a9b15cc5a2f464224e67ad8c5d"],
+  // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
+  // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
+  // check that the copy holds regular files only (PR 257).
+  ["benchmark/harness/no-sandbox-left.sh", "51e2b7be51caf9c033323e790c0546987cf07a704515d7129bc1ac9577d29755"],
+  ["benchmark/harness/copy-records.sh", "82d0d74724998d2edb60f2eb2e38cbfa1c9a342302d62deaa24a453870ec36af"],
+  ["benchmark/harness/regular-files.sh", "0edf0322f3953e99a23429437f9fdbbae08559e2018b44b4d60a547ae3811550"],
   ["benchmark/harness/fetch-held-out.sh", "c16dff5677b17c9d6e9090cf35f93dc9f58782a182b2e417f1d23482fdce9792"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
   ["benchmark/harness/broker.ts", "f89fdc538cef665c012d1a9b916af7fbae89ad6db252a2c3c9d1c019098ddae1"],
@@ -147,7 +153,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/toolchains.json", "cd656ee22820f70bb218457f5941066bde4d3ae758355251830646bcaf4034e8"],
   ["benchmark/harness/sandbox.sh", "e07589a6e45ed458002d77165e37866ac9987098ae705f5a9405ca672317c218"],
   ["benchmark/harness/sandbox-check.ts", "a2adcc08a2c3f4d244ea96519c60cd574d5cb3b1cc54f2e2aef0be7a49af0325"],
-  ["benchmark/harness/build.ts", "3612ade619f53db8a825ea40317cfbd6be5bb0f2fab5d2fb9500a5ba61804ba9"],
+  ["benchmark/harness/build.ts", "a35c9392882e513432496654b22455e56ab47feff3c60226c1491e9045a1e9a6"],
   ["benchmark/harness/languages.ts", "c20a2cc3728849d6262d207194cc64a28efed6be7421a71da191602e8d668200"],
   ["benchmark/harness/tasks.ts", "b9386ec2e03484721e3e05feb0b86c1ba35710c883f418473e188fe7045b2240"],
   ["benchmark/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
@@ -164,12 +170,12 @@ export const PINNED_FILES = new Map([
   ["benchmark/check.test.mjs", "6140899b1fbf932b99c2471e013116a7a35a01e4a5c777d0289568013e5dd00a"],
   ["benchmark/reference.mjs", "7be4412421d8e0377e7aabe4b816e947c3679b93c27b529d55cd79c806d02be8"],
   ["benchmark/harness/api.ts", "c987287e25161afda911dec1c8e2389203b0880b505bcd264fc89f196835e7c1"],
-  ["benchmark/harness/bench.ts", "4edfdab6aa90e5e056742f5a67ee3e595cfb736aec14732ef4ab208fed836f2e"],
+  ["benchmark/harness/bench.ts", "f6cfd3da2320f38e301c902ce73672370404c1882426941950e5f66c7912a20f"],
   ["benchmark/harness/brokered.ts", "89672555bfc8dd7410f24b7b9bafd4b0b91f30152b8b997c841d591e3e8a4061"],
   ["benchmark/harness/fixtures.ts", "13a4ad515c31aea37534f3271d9d10555de27d95e2ce89158175d8d50e1ced70"],
-  ["benchmark/harness/harness.test.ts", "336fd1f97db6fd85028a9df09f023536b731e3139affc1bc0c2ee678b5688229"],
-  ["benchmark/harness/prelim.ts", "d7ce559d451c09275da78fb4863798ac186619128a297e122b87d0ddb9c008d6"],
-  ["benchmark/harness/probe.ts", "5966a82fe1461badbb36a77665c47e745f20765e844375d80abffa3079f1e401"],
+  ["benchmark/harness/harness.test.ts", "b524fd6cd5aaf21e34283c4f2969abf401c59d8e6ceead83aa96874a31fe785a"],
+  ["benchmark/harness/prelim.ts", "8f638293fc292525cccf12ef2b69eb29821b51556570335b9a92e00b2111498e"],
+  ["benchmark/harness/probe.ts", "67c03c7cb01fb009009d9f86feb663d356d2480df65b2de5e5e0fea16249b36b"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
   ["benchmark/harness/report.ts", "3ebc042cd3bb699fadd8a77f153c2df32f07540b2fd138ed63c24a3f99b3c8fa"],
   ["benchmark/harness/stub-broker.ts", "3c151be23dc1caa0e37419e64838f679ee7a51a2df9b7f34e820337f906bb126"],
@@ -224,9 +230,9 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "484750e75c6f3b037b242ec8a7a556a4f6d22ee67e173783b0851fce2b887852"],
-  ["prelim.yml#prelim", "f90a68cdbeb2c3f1fd93a083b99024f33a4797be732326551018b3c9fbddb83e"],
-  ["probe.yml#write", "528c156669c28e436d2f47208f27b3c6fb26f7684ef080d9bbfb5b9e24848552"],
+  ["benchmark.yml#bench", "39b25dee2ad52d462ebfa4f736593da49a89304133fc6d58aa664f7b5933b6e3"],
+  ["prelim.yml#prelim", "0765db04fada7a55d88b6a2a0dbdab0082dbcc1c8006045d5cc2159d0d94fbc7"],
+  ["probe.yml#write", "86590847b6b2dc4778bd2f6b23c83a9b9851dc69c7b94e6afefe53946836ab60"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag
   // on main first (the review of 7ba7a5c).
   ["pages-publish.yml#build", "576f730be30b3daf87b6eb04b0675d7defc124d744250f0578f5ec7a66445593"],

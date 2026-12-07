@@ -19,7 +19,7 @@
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runProcess } from "./build.ts";
+import { recordedDiagnostics, runProcess } from "./build.ts";
 import {
   extractProgram,
   parseTask,
@@ -70,7 +70,7 @@ async function checkPrograms(dir: string, mn: string): Promise<void> {
   if (process.env.ANTHROPIC_API_KEY) throw new Error("--check runs agent-written programs: run it without ANTHROPIC_API_KEY");
   const record = JSON.parse(readFileSync(join(dir, "results.json"), "utf8"));
   for (const p of record.programs) {
-    p.diagnostics = p.stop_reason === "refusal" ? [] : await check(mn, join(dir, p.file));
+    p.diagnostics = p.stop_reason === "refusal" ? [] : recordedDiagnostics(await check(mn, join(dir, p.file)));
     console.log(`${p.file}: ${p.diagnostics.length} diagnostics`);
   }
   writeFileSync(join(dir, "results.json"), JSON.stringify(record, null, 2));

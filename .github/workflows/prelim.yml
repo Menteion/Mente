@@ -160,11 +160,26 @@ jobs:
             "$RUNNER_TEMP/broker/socket" || status=$?
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: No sandboxed process outlived the run
+        # Before anything is copied or uploaded: no agent program is left to write after the run
+        # (uploadProblems in secrets-and-broker.test.mjs).
+        id: alone
         if: always()
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh
+      - name: Copy the harness's own records out of every tree agent code wrote into
+        id: records
+        if: always() && steps.alone.outcome == 'success'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/copy-records.sh prelim "$RUNNER_TEMP/runs/prelim" "$RUNNER_TEMP/upload/prelim"
+      - name: Upload only regular files and directories
+        # What the copy holds, checked again (uploadProblems in secrets-and-broker.test.mjs).
+        id: regular
+        if: always() && steps.records.outcome == 'success'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/regular-files.sh "$RUNNER_TEMP/upload/prelim"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.regular.outcome == 'success'
         with:
           name: preliminary-run-${{ inputs.tasks }}
-          path: ${{ runner.temp }}/runs/prelim
+          path: ${{ runner.temp }}/upload/prelim
       - name: Stop the broker
         # Whatever came before; its log holds no key, which the broker takes out of every byte it
         # writes. Then root must still be out of the runner's user's reach, as the lock left it.

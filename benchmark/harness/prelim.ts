@@ -20,9 +20,19 @@
 // Each turn sends the conversation so far as it was, the model's earlier replies unchanged, and the run stops
 // before a call that could take its spending past the budget, in US dollars.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { REPOSITORY, checkUnderRuns, childEnv, insideAny, namedCommand, readSandboxRoots, sandboxed } from "./build.ts";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import {
+  REPOSITORY,
+  checkUnderRuns,
+  childEnv,
+  insideAny,
+  namedCommand,
+  readSandboxRoots,
+  recordedCases,
+  recordedDiagnostics,
+  sandboxed,
+} from "./build.ts";
 import {
   extractProgram,
   feedbackPrompt,
@@ -67,23 +77,28 @@ interface Reported {
   line: string;
 }
 
-/** The sandbox and the directory every `mn` call runs in, set once by main(). */
-const confined = { sandbox: "", workdir: "" };
+/**
+ * The sandbox every `mn` call runs through, set once by main(). Each call runs in a directory of
+ * its own under `<out>/work`, made fresh for its attempt, never in `<out>` itself, where the records
+ * lie: a program `mn` runs may write anything into its working directory, and a file it wrote under
+ * a record's name would be uploaded as one (the verification of PR 257).
+ */
+const confined = { sandbox: "" };
 
 /**
  * Runs `mn` on an agent's program: through the benchmark's own sandbox, the one command this
  * process starts beside the key (`namedCommand`), with no secret in its environment.
  */
-function mnSync(mn: string, args: string[], timeout?: number) {
+function mnSync(mn: string, workdir: string, args: string[], timeout?: number) {
   if (!confined.sandbox) throw new Error("an agent's program would run outside the sandbox");
-  const [cmd, argv] = sandboxed(confined.sandbox, confined.workdir, mn, args);
+  const [cmd, argv] = sandboxed(confined.sandbox, workdir, mn, args);
   if (!namedCommand(cmd, argv)) throw new Error(`${confined.sandbox} is not the benchmark's sandbox, benchmark/harness/sandbox.sh`);
-  return spawnSync(cmd, argv, { encoding: "utf8", cwd: confined.workdir, env: childEnv(), ...(timeout ? { timeout } : {}) });
+  return spawnSync(cmd, argv, { encoding: "utf8", cwd: workdir, env: childEnv(), ...(timeout ? { timeout } : {}) });
 }
 
 /** What `mn check --json` reports for a module: each diagnostic's code, and its line with its fixes. */
 function check(mn: string, file: string): Reported[] {
-  const run = mnSync(mn, ["check", "--json", file]);
+  const run = mnSync(mn, dirname(file), ["check", "--json", file]);
   const doc = JSON.parse(run.stdout);
   return doc.diagnostics.map(
     (d: {
@@ -103,7 +118,7 @@ function check(mn: string, file: string): Reported[] {
 /** Runs each case on the reference interpreter. */
 function runCases(mn: string, file: string, cases: Case[]): CaseResult[] {
   return cases.map((c) => {
-    const run = mnSync(mn, ["run", file, "--call", c.call], 60_000);
+    const run = mnSync(mn, dirname(file), ["run", file, "--call", c.call], 60_000);
     const got = outcome(c, run.status, run.stdout ?? "", run.stderr ?? "");
     return { ...c, got, pass: got === c.expected };
   });
@@ -111,9 +126,9 @@ function runCases(mn: string, file: string, cases: Case[]): CaseResult[] {
 
 /** The failure class `mn explain` gives a code. */
 const classes = new Map<string, string>();
-function failureClass(mn: string, code: string): string {
+function failureClass(mn: string, workdir: string, code: string): string {
   if (!classes.has(code)) {
-    const text = mnSync(mn, ["explain", code]).stdout ?? "";
+    const text = mnSync(mn, workdir, ["explain", code]).stdout ?? "";
     classes.set(code, own(/Failure class: ([^.]+)\./.exec(text), 1) ?? "unknown");
   }
   return classes.get(code) ?? "unknown";
@@ -139,7 +154,6 @@ async function main(): Promise<void> {
     checkUnderRuns(out, roots);
     if (insideAny(mn, [REPOSITORY, ...roots.hide, roots.runs])) throw new Error(`--mn must lie outside ${[...roots.hide, roots.runs].join(" and ")}, which the sandbox covers`);
     confined.sandbox = sandbox;
-    confined.workdir = out;
   }
   const card = readFileSync("docs/language-card.md", "utf8").replace(/^---\n[\s\S]*?\n---\n/, "");
   const system = systemPrompt(card);
@@ -156,6 +170,20 @@ async function main(): Promise<void> {
   const broker = await connectBroker(brokerAt);
   const post: Post = (body) => broker.post(body);
   mkdirSync(out, { recursive: true });
+  // The directories `mn` runs in: under `<out>/work`, which holds no record, one made fresh per
+  // attempt and per scoring, and one for `mn explain`. Records go only into `<out>` itself.
+  const work = join(out, "work");
+  rmSync(work, { recursive: true, force: true });
+  mkdirSync(work);
+  const explained = join(work, "explain");
+  mkdirSync(explained);
+  /** A fresh directory under `work` holding the program alone, as `mn` reads it. */
+  const fresh = (dir: string, name: string, text: string) => {
+    mkdirSync(join(work, dir));
+    const at = join(work, dir, `${name}.mn`);
+    writeFileSync(at, text);
+    return at;
+  };
   const record = {
     models: MODELS,
     api_version: API_VERSION,
@@ -184,7 +212,8 @@ async function main(): Promise<void> {
           const attempts: object[] = [];
           let spent = 0;
           let program = "";
-          let file = "";
+          let source = "";
+          let last = "";
           let finished = false;
           for (let attempt = 0; attempt <= MAX_REPAIRS && !finished; attempt++) {
             const answered = await budgetedCall(post, spending, { model: model.id, max_tokens: MAX_TOKENS, system, messages }, model);
@@ -202,8 +231,10 @@ async function main(): Promise<void> {
             messages.push({ role: "assistant", content: reply.content });
             const name = `${model.id}-${task.id}-${run}-${attempt}`;
             program = extractProgram(reply.text);
-            file = join(out, `${name}.mn`);
-            writeFileSync(file, `module prelim\n\n${program}`);
+            source = `module prelim\n\n${program}`;
+            last = name;
+            writeFileSync(join(out, `${name}.mn`), source);
+            const file = fresh(name, name, source);
             writeFileSync(join(out, `${name}.reply.md`), reply.text);
             const refused = reply.stop_reason === "refusal";
             const reported = refused ? [] : check(mn, file);
@@ -217,9 +248,9 @@ async function main(): Promise<void> {
               thinking_blocks: carried,
               cost,
               file: `${name}.mn`,
-              diagnostics: reported.map((d) => d.line),
-              classes: reported.map((d) => failureClass(mn, d.code)),
-              examples: results,
+              diagnostics: recordedDiagnostics(reported.map((d) => d.line)),
+              classes: reported.map((d) => failureClass(mn, explained, d.code)),
+              examples: recordedCases(results),
             });
             if (!finished && attempt < MAX_REPAIRS) {
               messages.push({
@@ -231,8 +262,11 @@ async function main(): Promise<void> {
               });
             }
           }
-          const builds = file !== "" && check(mn, file).length === 0;
-          const scored = builds ? runCases(mn, file, [...examples, ...hidden]) : [];
+          // Scored afresh from the program the step kept, in a directory of its own, never from a
+          // file an attempt's runs could have changed.
+          const final = last === "" ? "" : fresh(`${last}-scored`, last, source);
+          const builds = final !== "" && check(mn, final).length === 0;
+          const scored = builds ? runCases(mn, final, [...examples, ...hidden]) : [];
           const solved = builds && !hasTodo(program) && scored.every((r) => r.pass);
           record.runs.push({
             model: model.id,
@@ -241,7 +275,7 @@ async function main(): Promise<void> {
             solved,
             repairs: Math.max(attempts.length - 1, 0),
             builds,
-            failed_cases: scored.filter((r) => !r.pass),
+            failed_cases: recordedCases(scored.filter((r) => !r.pass)),
             cost: spent,
             attempts,
           });

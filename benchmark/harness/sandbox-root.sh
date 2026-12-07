@@ -112,13 +112,46 @@ for h in "${hidden[@]:-}"; do
 done
 [ -n "$parent" ] || refuse "the working directory $workdir lies in no covered directory"
 
+# No process of the command outlives its run (the first review of PR 257). The caller's time
+# limit kills sudo, which relays a SIGTERM to this script but cannot relay a SIGKILL, and the
+# runner's user cannot signal a process of root's; and unshare's --kill-child is no stop either,
+# since the kernel clears a process's parent-death signal when setpriv changes its user. So this
+# script, as root, ends the namespace itself: on a SIGTERM, SIGINT or SIGHUP, and at LIMIT seconds
+# whatever the caller does, which is longer than any run the harness gives a time limit
+# (BUILD_TIMEOUT_MS in build.ts, 180 seconds). It kills the namespace's first process, and the
+# kernel then kills every other process of the namespace with it, a program's own children and
+# sessions among them; benchmark/harness/no-sandbox-left.sh, after each run, finds any left.
+LIMIT=240
+ns=""
+stopped=false
+# Whether the namespace's first process is still a running job of this script. The job table, not
+# kill -0, since once bash has reaped it its PID can name another process; and read whole through a
+# command substitution, never a pipe, since under pipefail a grep that stopped reading early could
+# make jobs die of SIGPIPE and this say no for a live namespace, which stop() would then leave
+# running past LIMIT (the Fable pass on PR 257, its finding 3).
+running() {
+  [ -n "$ns" ] || return 1
+  local live
+  live="$(jobs -rp)"
+  [[ $'\n'"$live"$'\n' == *$'\n'"$ns"$'\n'* ]]
+}
+stop() {
+  stopped=true
+  if running; then
+    pkill -KILL -P "$ns" 2> /dev/null || true
+    kill -KILL "$ns" 2> /dev/null || true
+  fi
+}
+trap stop TERM INT HUP
+set +e
+
 # Enter fresh namespaces; arrange the mounts, still as root, by looking paths up and opening none;
 # close every descriptor above 2; then drop to the caller with no new privileges and run the
 # command. Everything the mounts need is made inside the namespace, on its private /tmp, so that
 # nothing is left on the host whatever happens to this call, a kill among it. A path the caller
 # renames while this runs moves a mount within this namespace alone, which changes what the
 # command, running as the caller, sees of the caller's own files, and nothing on the host.
-exec unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
+unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
   /usr/bin/env -i "PATH=$PATH" \
   "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" \
   "BENCH_WORKDIR=$workdir" "BENCH_PARENT=$parent" \
@@ -229,4 +262,21 @@ exec unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child --
       if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
     exec setpriv --reuid "$BENCH_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
-  ' bench "$@"
+  ' bench "$@" <&0 &
+ns=$!
+if $stopped; then stop; fi
+sleep "$LIMIT" < /dev/null > /dev/null 2>&1 &
+timer=$!
+ended=""
+wait -n -p ended "$ns" "$timer"
+if [ "$ended" != "$ns" ]; then stop; fi
+if [ "$ended" != "$timer" ]; then kill "$timer" 2> /dev/null; fi
+status=0
+while :; do
+  wait "$ns"
+  status=$?
+  running || break
+done
+wait "$timer" 2> /dev/null
+if $stopped; then exit 137; fi
+exit "$status"

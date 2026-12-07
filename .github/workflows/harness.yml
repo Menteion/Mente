@@ -298,11 +298,28 @@ jobs:
             "$RUNNER_TEMP/broker/socket" || status=$?
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
+      - name: No sandboxed process outlived the runs
+        # The secret jobs' step, which a normal run must pass (uploadProblems in
+        # secrets-and-broker.test.mjs).
+        if: steps.watch.outputs.run != 'false'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh
       - name: Remove the stand-in held-out set and stop the stub broker
         if: "!cancelled() && steps.watch.outputs.run != 'false'"
         run: |
           rm -rf held-out-set "$RUNNER_TEMP/runs/bench/held-out"
           pkill -f benchmark/harness/stub-broker.ts || true
+      - name: Copy the benchmark's records as its job does
+        if: steps.watch.outputs.run != 'false'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/copy-records.sh bench "$RUNNER_TEMP/runs/bench" "$RUNNER_TEMP/upload/bench"
+      - name: Check the benchmark's copy as its upload does
+        if: steps.watch.outputs.run != 'false'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/regular-files.sh "$RUNNER_TEMP/upload/bench"
+      - name: Copy the preliminary run's records as its job does
+        if: steps.watch.outputs.run != 'false'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/copy-records.sh prelim "$RUNNER_TEMP/runs/prelim" "$RUNNER_TEMP/upload/prelim"
+      - name: Check the preliminary run's copy as its upload does
+        if: steps.watch.outputs.run != 'false'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/regular-files.sh "$RUNNER_TEMP/upload/prelim"
       - name: Test the harness
         if: steps.watch.outputs.run != 'false'
         run: npm run test:harness

@@ -21,6 +21,12 @@ import { own, setOwn } from "../own.mjs";
 export const RUN_TIMEOUT_MS = 10_000;
 /** The time a build may take, in milliseconds. */
 export const BUILD_TIMEOUT_MS = 180_000;
+/**
+ * How long a child has, once sent a SIGTERM at its time limit, before a SIGKILL. The sandbox's
+ * root half ends every run itself at 240 seconds (LIMIT in sandbox-root.sh), past the longest time
+ * limit here, BUILD_TIMEOUT_MS.
+ */
+export const KILL_GRACE_MS = 10_000;
 
 export const RUST_FLAGS = ["--edition", "2024", "-C", "opt-level=1", "-C", "overflow-checks=on", "-C", "debug-assertions=on"];
 
@@ -159,6 +165,47 @@ export interface Proc {
 
 const OUTPUT_CAP = 1_000_000;
 
+/**
+ * The most characters a record keeps of one case's `got`, and of one attempt's diagnostics in all.
+ * Both come from what agent code printed or made a compiler print, up to OUTPUT_CAP a process, and
+ * a record that kept them whole could pass the 16 MB that copy-records.sh copies of one file: a
+ * bench job's results.json holds every public run's attempts, two models by five runs by every
+ * task and language, each with up to eleven attempts (the Fable pass on PR 257, its finding 1). The
+ * agent is still shown the whole of them; only the record is capped, after every comparison.
+ */
+export const RECORDED_GOT = 200;
+export const RECORDED_DIAGNOSTICS = 2_000;
+
+/** `text` cut to at most `max` characters, with what was left out counted, never split in a pair. */
+export function recordedText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}... (${text.length - end} more characters left out)`;
+}
+
+/** Cases as a record keeps them: each `got` cut to RECORDED_GOT characters. */
+export function recordedCases<T extends { got: string }>(cases: T[]): T[] {
+  return cases.map((c) => ({ ...c, got: recordedText(c.got, RECORDED_GOT) }));
+}
+
+/** Diagnostics as a record keeps them: lines up to RECORDED_DIAGNOSTICS characters in all. */
+export function recordedDiagnostics(lines: string[]): string[] {
+  const kept: string[] = [];
+  let left = RECORDED_DIAGNOSTICS;
+  for (const line of lines) {
+    if (left <= 0) {
+      kept.push(`... (${lines.length - kept.length} more lines left out)`);
+      break;
+    }
+    const cut = recordedText(line, left);
+    kept.push(cut);
+    left -= Math.min(line.length, left);
+  }
+  return kept;
+}
+
 /** A variable's name that could hold a secret: no process the harness starts is given one. */
 const SECRET_NAME = /key|token|secret|password|credential/i;
 
@@ -236,16 +283,25 @@ export function runProcess(
     child.stderr.on("data", (d) => {
       if (stderr.length < OUTPUT_CAP) stderr += d;
     });
+    // A SIGTERM first: through the sandbox the child is sudo, which relays a SIGTERM to the
+    // sandbox's root half, which ends the whole namespace, and cannot relay a SIGKILL
+    // (sandbox-root.sh; the first review of PR 257). The SIGKILL follows for a child that ignores it.
+    let kill: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      child.kill("SIGTERM");
+      kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
     }, opts.timeoutMs);
-    child.on("error", (e) => {
+    const settle = () => {
       clearTimeout(timer);
+      clearTimeout(kill);
+    };
+    child.on("error", (e) => {
+      settle();
       done({ status: null, signal: null, stdout, stderr: `${stderr}${String(e)}`, timedOut });
     });
     child.on("close", (status, signal) => {
-      clearTimeout(timer);
+      settle();
       done({ status, signal, stdout, stderr, timedOut });
     });
   });
