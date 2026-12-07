@@ -182,7 +182,7 @@ is "13t, a re-entry granting the workspace" refused "$(reenter "$GITHUB_WORKSPAC
 is "13t, a re-entry granting another step's directory" refused "$(reenter "$other" "$other/t")"
 is "13t, a re-entry granting a directory of its own grant, writing the rest of it" 30 "$(reenter "$grant/sub" "$grant/t")"
 is "13t, a re-entry from a step that does not keep sudo, refused by no_new_privs" refused "$(inside /usr/bin/bash --noprofile --norc -c 'if /usr/bin/sudo -n /usr/local/sbin/mente-step --write "$1" -- /usr/bin/true < /dev/null > /dev/null 2>&1; then echo accepted; else echo refused; fi' plant "$grant/sub")"
-is "13t, a file of the re-entries on the host" """$(/usr/bin/ls -A "$HOME/step-check-t" "$GITHUB_WORKSPACE/step-check-t" "$other/t" "$grant/t" 2> /dev/null || true)"
+is "13t, a file of the re-entries on the host" "" "$(/usr/bin/ls -A "$HOME/step-check-t" "$GITHUB_WORKSPACE/step-check-t" "$other/t" "$grant/t" 2> /dev/null || true)"
 
 # 13u: the root half starts a command only with descriptors 0 to 2 a pipe, a socket or a character
 # device, so that none reopens a file on a writable mount.

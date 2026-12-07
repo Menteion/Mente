@@ -16,6 +16,10 @@
 #   - installs a root-owned copy of benchmark/harness/step-root.sh at /usr/local/sbin/mente-step, a
 #     secret step's root half, and of the mount code both share, benchmark/harness/mounts.sh, at
 #     /usr/local/lib/mente/mounts.sh, whose SHA-256 each root half carries (Step 3b, K1);
+#   - lets no process make a user namespace (user.max_user_namespaces 0): AppArmor's restriction
+#     on the image leaves one creatable, without capabilities, inside a step (measured on the
+#     runner, PR 258), and nothing the jobs run needs one; the root halves unshare as root, with no
+#     user namespace;
 #   - sets the key quotas of every user but root, kernel.keys.maxkeys and maxbytes, to 1, the
 #     least the kernel takes (it refuses 0): a user that already holds a keyring, as the runner's
 #     does, makes no further key (Step 3b, row 14), and the run uids below close the rest;
@@ -112,6 +116,7 @@ problems() {
   for k in maxkeys maxbytes; do
     if [ "$(cat "/proc/sys/kernel/keys/$k" 2> /dev/null)" != 1 ]; then echo "kernel.keys.$k is not 1, the least the kernel takes, so a process of the user could make more kernel keys"; fi
   done
+  if [ "$(cat /proc/sys/user/max_user_namespaces 2> /dev/null)" != 0 ]; then echo "user.max_user_namespaces is not 0, so a process of the user could make a user namespace"; fi
   case "$(cat /proc/sys/kernel/yama/ptrace_scope 2> /dev/null)" in
     2 | 3) ;;
     *) echo "Yama's ptrace_scope is not 2 or 3, so a process of the user could trace another" ;;
@@ -210,6 +215,7 @@ lock() {
   [ "$fds" = "0 1 2 " ] || fail "the step's root half started its command with descriptors it was handed: $fds"
   # The least the kernel takes: it refuses 0 for either (measured on the runner, PR 258).
   sudo -n sysctl -q -w kernel.keys.maxkeys=1 kernel.keys.maxbytes=1
+  sudo -n sysctl -q -w user.max_user_namespaces=0
   sudo -n sysctl -q -w "kernel.core_pattern=$CORE"
   sudo -n sysctl -q -w kernel.yama.ptrace_scope=2
   # The highest level the kernel takes: 4 where the distribution's kernel knows it, else 3.
