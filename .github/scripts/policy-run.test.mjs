@@ -589,10 +589,11 @@ const LINK_RUNS = new Map([
   ["perf/run.mjs", { args: ["--no-such-option"], status: 2, says: "error: unknown argument --no-such-option" }],
   ["site/build.mjs", { args: ["--no-such-option"], status: 1, says: "site/build.mjs: unknown option --no-such-option" }],
 ]);
-/// What the runtime answers a start through a link on Windows, where the working directory keeps
-/// the link: its own start check, which finds the preload at a path that is not the policy's
-/// (status 96); or, where the line grants reads only under the workspace, here the link's path,
-/// node's permission model, before the step's entry is read. Each exactly, with its status.
+/// How the runtime refuses a start through a link, each exactly, with its status: where the line
+/// grants reads only under the workspace, here the link's path, node's permission model refuses the
+/// real path the step resolves to, on every system; and on Windows, where the working directory
+/// keeps the link, its own start check finds the preload at a path that is not the policy's
+/// (status 96).
 const LINK_REFUSALS = [
   [96, "the runtime may not start: the step runs from <WS>, where ./.github/scripts/policy-preload.mjs is not the preload"],
   [1, "Error [ERR_ACCESS_DENIED]: Access to this API has been restricted. Use --allow-fs-read to manage permissions."],
@@ -657,21 +658,19 @@ function linkRun(start, args, ws, temp) {
 /// What is wrong with a start's two runs: by the workspace's path (`direct`) and through a link to
 /// it (`linked`). By its path, the start ends with the status and the line LINK_RUNS expects.
 /// Through the link, a start outside the runtime gives exactly what it gave by its path. A start
-/// under the runtime does too on Linux, where getcwd resolves the link the working directory was
-/// entered by and the line names the step from that directory: there the two runs are one run,
-/// and show only that a workspace entered through a link starts the step as its real path does.
-/// On Windows the working directory keeps the link, and the runtime must refuse the start, by one
-/// of LINK_REFUSALS exactly: never by another failure, and never by running the step.
+/// under the runtime is refused by one of LINK_REFUSALS exactly, or gives exactly what it gave by
+/// its path: on Linux, where getcwd resolves the link the working directory was entered by, a line
+/// that grants every read starts the step from its real path, so the two runs are one run, which
+/// shows only that a workspace entered through a link starts the step as its real path does. Any
+/// other failure, or a run of the step that differs, fails.
 function linkProblems(key, expect, direct, linked, runtime) {
   const problems = [];
   const said = (r) => `${r.stdout}${r.stderr}`.split(/\r?\n/);
   const shown = (r) => `status ${r.status} and ${JSON.stringify(`${r.stdout}${r.stderr}`.slice(0, 200))}`;
   if (!(direct.status === expect.status && said(direct).includes(expect.says))) problems.push(`${key}, by its path: ${shown(direct)}, not status ${expect.status} with the line ${JSON.stringify(expect.says)}`);
-  if (runtime && process.platform === "win32") {
-    if (!LINK_REFUSALS.some(([status, line]) => linked.status === status && said(linked).includes(line))) problems.push(`${key}, through a link: ${shown(linked)}, which is none of the runtime's refusals`);
-  } else if (!(direct.status === linked.status && direct.stdout === linked.stdout && direct.stderr === linked.stderr)) {
-    problems.push(`${key}: through a link gives ${shown(linked)}, by its path ${shown(direct)}`);
-  }
+  const same = direct.status === linked.status && direct.stdout === linked.stdout && direct.stderr === linked.stderr;
+  const refused = runtime && LINK_REFUSALS.some(([status, line]) => linked.status === status && said(linked).includes(line));
+  if (!same && !refused) problems.push(`${key}: through a link gives ${shown(linked)}, by its path ${shown(direct)}${runtime ? ", and none of the runtime's refusals" : ""}`);
   return problems;
 }
 
@@ -709,13 +708,17 @@ check("every script a required job starts runs its main through a link to the wo
     assert.equal(linkProblems("cli.mjs", usage, direct, linkRun(cli, [], plantLink, temp), false).length, 1, "a CLI that skips its main through a link passed");
     const [[quiet]] = linkStarts(["node quiet.mjs"]).values();
     assert.equal(linkProblems("quiet.mjs", usage, linkRun(quiet, [], plant, temp), linkRun(quiet, [], plantLink, temp), false).length, 1, "a CLI that says nothing passed");
-    // And a start under the runtime: through a link, a failure that is none of its refusals, or
-    // a run of the step, fails, on Windows by LINK_REFUSALS and on Linux as a run that differs.
+    // And a start under the runtime: through a link, a failure that is none of its refusals, or a
+    // run of the step that differs, fails; one of its refusals passes, and so does the same run.
     const bench = LINK_RUNS.get("benchmark/harness/bench.ts under the runtime");
     const ran = { status: 1, stdout: "", stderr: `${bench.says}\n` };
     for (const linked of [{ status: 1, stdout: "", stderr: "Error: another failure\n" }, { status: 0, stdout: "ran\n", stderr: "" }]) {
       assert.equal(linkProblems("bench.ts under the runtime", bench, ran, linked, true).length, 1, `a start under the runtime passed through a link with ${JSON.stringify(linked)}`);
     }
+    for (const [status, line] of LINK_REFUSALS) assert.deepEqual(linkProblems("bench.ts under the runtime", bench, ran, { status, stdout: "", stderr: `x\n${line}\n` }, true), []);
+    assert.deepEqual(linkProblems("bench.ts under the runtime", bench, ran, ran, true), []);
+    // Outside the runtime, a refusal through the link is no pass.
+    assert.equal(linkProblems("cli.mjs", bench, ran, { status: 96, stdout: "", stderr: `${LINK_REFUSALS[0][1]}\n` }, false).length, 1);
     // Two starts of one key under other options each run.
     assert.equal(linkStarts(["node --import ./p.mjs a.mjs", "node --import ./p.mjs --permission a.mjs"]).get("a.mjs under the runtime").length, 2);
   } finally {
