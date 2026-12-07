@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Takes root from the runner's user for the rest of the job, but for the benchmark sandbox's root
-# half (docs/design-review.md, untrusted-test-isolation). A GitHub-hosted runner gives its user
+# Takes root from the runner's user for the rest of the job, but for the benchmark's two root
+# halves, the sandbox's and a secret step's (docs/design-review.md, untrusted-test-isolation). A GitHub-hosted runner gives its user
 # passwordless sudo, and with it any process of that user could read any process's memory: the
 # broker's, which holds the API key, or the runner's own, which holds the job's secrets. So, once
 # the job is set up and before the sandbox runs anything or the key is in reach, this:
@@ -13,7 +13,23 @@
 #     process of the runner's user has once sudo is gone;
 #   - stops the container daemons, whose sockets give whoever reaches them root;
 #   - lets no unprivileged process watch another through perf (perf_event_paranoid at its highest);
-#   - leaves sudo one rule for the runner's user, the sandbox's root half by its SHA-256, so that
+#   - installs a root-owned copy of benchmark/harness/step-root.sh at /usr/local/sbin/mente-step, a
+#     secret step's root half, and of the mount code both share, benchmark/harness/mounts.sh, at
+#     /usr/local/lib/mente/mounts.sh, whose SHA-256 each root half carries (Step 3b, K1);
+#   - lets no process make a user namespace (user.max_user_namespaces 0): AppArmor's restriction
+#     on the image leaves one creatable, without capabilities, inside a step (measured on the
+#     runner, PR 258), and nothing the jobs run needs one; the root halves unshare as root, with no
+#     user namespace;
+#   - sets the key quotas of every user but root, kernel.keys.maxkeys and maxbytes, to 1, the
+#     least the kernel takes (it refuses 0): a user that already holds a keyring, as the runner's
+#     does, makes no further key in quota (Step 3b, row 14). The thread, process and persistent
+#     keyrings escape the quotas, so the quotas are a second fence only: the root halves shut the
+#     facility itself, add_key, request_key and keyctl, to every run and step by a seccomp filter
+#     (mounts.sh, mente_exec_keyless; the Fable final pass of PR 258, its finding F1);
+#   - writes the counter of the runs' uids, from which the sandbox's root half gives each call a uid
+#     of its own that no user of the password database or of the subordinate ranges holds, so that
+#     no state the kernel keeps per uid passes from one run to a later one (row 14's decision);
+#   - leaves sudo two rules for the runner's user, the two root halves by their SHA-256, so that
 #     sudo itself refuses a changed file, with its environment reset and its path fixed, and takes
 #     every other rule.
 # Before the rule stands, it calls the installed root half once as root holding descriptors 7, 8
@@ -26,6 +42,10 @@
 set -euo pipefail
 
 ENTRY=/usr/local/sbin/mente-sandbox
+STEP=/usr/local/sbin/mente-step
+# 13t's control, installed only while the lock shows it, before sudo is locked, and removed.
+CONTROL=/usr/local/sbin/mente-step-control
+MOUNTS=/usr/local/lib/mente/mounts.sh
 CONF=/etc/mente-sandbox.conf
 RULE=/etc/sudoers.d/00-mente-sandbox
 CORE='|/bin/false'
@@ -35,6 +55,11 @@ SECURE_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 NETWORK_CAPS=" cap_net_raw cap_net_admin cap_net_bind_service "
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 digest="$(sha256sum "$here/sandbox-root.sh" | cut -d' ' -f1)"
+step_digest="$(sha256sum "$here/step-root.sh" | cut -d' ' -f1)"
+# The runs' uids, as the root half names them, read from it so that the range is written once.
+RUN_UIDS="$(sed -n 's/^RUN_UIDS=//p' "$here/sandbox-root.sh")"
+FIRST_RUN_UID="$(sed -n 's/^FIRST_RUN_UID=//p' "$here/sandbox-root.sh")"
+LAST_RUN_UID="$(sed -n 's/^LAST_RUN_UID=//p' "$here/sandbox-root.sh")"
 
 fail() {
   echo "::error::$1"
@@ -45,13 +70,15 @@ fail() {
 problems() {
   if sudo -n true 2> /dev/null; then echo "sudo -n true still runs as root"; fi
   if sudo -n cat /etc/shadow > /dev/null 2>&1; then echo "sudo -n cat still reads what only root reads"; fi
-  # The one rule sudo lists for this user is the sandbox's root half, by its digest; and the last of
-  # the defaults it lists, which win, reset the environment, keep none of it, let no caller set it
-  # and fix the path, on which the root half's own shell relies.
+  if [ -e "$CONTROL" ] || [ -L "$CONTROL" ]; then echo "$CONTROL, 13t's control, is still installed"; fi
+  # The two rules sudo lists for this user are the root halves, each by its digest; and the last of
+  # the defaults it lists, which win, reset the environment, keep none of it but the variables of
+  # sudo's own env_check list, whose values it checks first and on which the root halves fail
+  # closed, let no caller set it and fix the path, on which the root half's own shell relies.
   local listing listed defaults
   listing="$(sudo -n -l 2> /dev/null)"
   listed="$(awk '/may run the following commands/ { on = 1; next } on && NF { sub(/^[ \t]+/, ""); print }' <<< "$listing")"
-  if [ "$listed" != "(root) NOPASSWD: sha256:$digest $ENTRY" ]; then echo "sudo lists for $(id -un) something other than its one rule, the sandbox by its digest: ${listed:-nothing}"; fi
+  if [ "$listed" != "(root) NOPASSWD: sha256:$digest $ENTRY"$'\n'"(root) NOPASSWD: sha256:$step_digest $STEP" ]; then echo "sudo lists for $(id -un) something other than its two rules, the root halves by their digest: ${listed:-nothing}"; fi
   defaults="$(awk '/^Matching Defaults entries/ { getline; sub(/^[ \t]+/, ""); print; exit }' <<< "$listing")"
   case "$defaults" in
     *"env_reset, !env_keep, !setenv, secure_path=${SECURE_PATH//:/\\:}") ;;
@@ -63,7 +90,7 @@ problems() {
   # runners), so it is read through sudo -l above; sudo itself refuses a rules file that is not
   # root's alone.
   local p d
-  for p in "$ENTRY" "$CONF" /etc/sudoers "$(dirname "$RULE")" ${SECURE_PATH//:/ }; do
+  for p in "$ENTRY" "$STEP" "$MOUNTS" "$CONF" "$RUN_UIDS" /etc/sudoers "$(dirname "$RULE")" ${SECURE_PATH//:/ }; do
     d="$p"
     while :; do
       local mode
@@ -78,7 +105,25 @@ problems() {
     done
   done
   if [ "$(stat -c %u:%g:%a "$ENTRY" 2> /dev/null)" != "0:0:755" ] || ! cmp -s "$ENTRY" "$here/sandbox-root.sh"; then echo "$ENTRY is not root's copy of sandbox-root.sh"; fi
+  if [ "$(stat -c %u:%g:%a "$STEP" 2> /dev/null)" != "0:0:755" ] || ! cmp -s "$STEP" "$here/step-root.sh"; then echo "$STEP is not root's copy of step-root.sh"; fi
+  if [ "$(stat -c %u:%g:%a "$MOUNTS" 2> /dev/null)" != "0:0:644" ] || ! cmp -s "$MOUNTS" "$here/mounts.sh"; then echo "$MOUNTS is not root's copy of mounts.sh"; fi
   if [ "$(stat -c %u:%a "$CONF" 2> /dev/null)" != "0:644" ]; then echo "$CONF is not root's alone"; fi
+  if [ "$(stat -c %u:%a "$RUN_UIDS" 2> /dev/null)" != "0:600" ]; then echo "$RUN_UIDS, the counter of the runs' uids, is not root's alone"; fi
+  # No user of the password database, and no subordinate range, holds a uid of the runs' range.
+  if ! [[ "$FIRST_RUN_UID" =~ ^[0-9]+$ && "$LAST_RUN_UID" =~ ^[0-9]+$ ]] || [ "$FIRST_RUN_UID" -gt "$LAST_RUN_UID" ]; then
+    echo "sandbox-root.sh names no range of the runs' uids"
+  else
+    local held
+    held="$(getent passwd | awk -F: -v a="$FIRST_RUN_UID" -v b="$LAST_RUN_UID" '$3 >= a && $3 <= b { printf "%s ", $1 }')"
+    if [ -n "$held" ]; then echo "users of the password database hold uids of the runs' range: $held"; fi
+    held="$(cat /etc/subuid /etc/subgid 2> /dev/null | awk -F: -v a="$FIRST_RUN_UID" -v b="$LAST_RUN_UID" 'NF == 3 && $2 <= b && $2 + $3 - 1 >= a { printf "%s ", $1 }')"
+    if [ -n "$held" ]; then echo "subordinate ranges overlap the runs' uids: $held"; fi
+  fi
+  local k
+  for k in maxkeys maxbytes; do
+    if [ "$(cat "/proc/sys/kernel/keys/$k" 2> /dev/null)" != 1 ]; then echo "kernel.keys.$k is not 1, the least the kernel takes, so a process of the user could make more kernel keys"; fi
+  done
+  if [ "$(cat /proc/sys/user/max_user_namespaces 2> /dev/null)" != 0 ]; then echo "user.max_user_namespaces is not 0, so a process of the user could make a user namespace"; fi
   case "$(cat /proc/sys/kernel/yama/ptrace_scope 2> /dev/null)" in
     2 | 3) ;;
     *) echo "Yama's ptrace_scope is not 2 or 3, so a process of the user could trace another" ;;
@@ -136,13 +181,21 @@ check() {
     printf '::error::%s\n' "${found//$'\n'/$'\n'::error::}"
     exit 1
   fi
-  echo "root is out of $(id -un)'s reach, but for $ENTRY"
+  echo "root is out of $(id -un)'s reach, but for $ENTRY and $STEP"
 }
 
 lock() {
   [ "$(id -u)" != 0 ] || fail "run it as the runner's user, whose sudo it takes"
   : "${GITHUB_WORKSPACE:?the workspace, which the sandbox covers}" "${RUNNER_TEMP:?the temporary directory of the runner, where the broker listens}"
   sudo -n install -o root -g root -m 0755 "$here/sandbox-root.sh" "$ENTRY"
+  sudo -n install -o root -g root -m 0755 "$here/step-root.sh" "$STEP"
+  sudo -n install -d -o root -g root -m 0755 "$(dirname "$MOUNTS")"
+  sudo -n install -o root -g root -m 0644 "$here/mounts.sh" "$MOUNTS"
+  # The counter of the runs' uids, at the first of the range, before the root half is first called.
+  sudo -n install -d -o root -g root -m 0755 "$(dirname "$RUN_UIDS")"
+  echo "$FIRST_RUN_UID" | sudo -n tee "$RUN_UIDS" > /dev/null
+  sudo -n chown root:root "$RUN_UIDS"
+  sudo -n chmod 0600 "$RUN_UIDS"
   mkdir -p "$RUNNER_TEMP/runs"
   {
     printf 'hide %s\n' "$(realpath -e "$GITHUB_WORKSPACE")" "$(realpath -m "$RUNNER_TEMP/broker")"
@@ -160,6 +213,40 @@ lock() {
     "$GITHUB_WORKSPACE" "$RUNNER_TEMP/runs" "$CONF" "$ENTRY" "$probe" | tr '\n' ' ')"
   rmdir "$probe"
   [ "$fds" = "0 1 2 " ] || fail "the root half started its command with descriptors it was handed: $fds"
+  # And the step's root half, the same way, with a grant named as its real path and stdin the null
+  # device, as every secret step's line gives it.
+  probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
+  fds="$(sudo -n /bin/bash -c 'exec 7< "$1" 8< "$2" 9< "$3" && exec "$4" --write "$5" -- /bin/sh -c "ls /proc/\$\$/fd"' check \
+    "$GITHUB_WORKSPACE" "$RUNNER_TEMP/runs" "$CONF" "$STEP" "$probe" < /dev/null | tr '\n' ' ')"
+  rmdir "$probe"
+  [ "$fds" = "0 1 2 " ] || fail "the step's root half started its command with descriptors it was handed: $fds"
+  # 13t's control (the first review of PR 258, its finding M2): a copy of the step's root half
+  # without its narrowing rule and with its grants remounted rw, installed under another name for
+  # this alone, run from inside a step that keeps sudo as 13t's re-entries are, must write a file of
+  # the host's home, which the real entry refuses by the rule's own message (step-check.sh, 13t). So
+  # the route 13t closes is shown live in the same table, and the rule, not the layer behind it, is
+  # what 13t reads. It runs while sudo still runs anything for this user, and is removed before the
+  # lock; --check finds it gone.
+  local control_text control_probe
+  control_text="$(sed -e '/# The narrowing rule (K-a), from here/,/# The narrowing rule, to here/d' -e 's/mount -o remount,bind,nosymfollow,nosuid/mount -o remount,bind,rw,nosymfollow,nosuid/' "$here/step-root.sh")"
+  if [ "$(grep -c 'lies outside the runs root' <<< "$control_text")" != 0 ] || [ "$(grep -c 'mount -o remount,bind,rw,nosymfollow,nosuid' <<< "$control_text")" != 1 ]; then
+    fail "13t's control was not built: step-root.sh's narrowing rule or its grants' remount is not where the control looks"
+  fi
+  printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+  control_probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
+  rm -f "$HOME/mente-13t-control"
+  sudo -n "$STEP" --keep-sudo --write "$control_probe" -- /usr/bin/env -i PATH=/usr/bin:/bin \
+    /usr/bin/sudo -n "$CONTROL" --write "$HOME" -- /usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or die "write: $!\n"' "$HOME/mente-13t-control" < /dev/null > /dev/null 2>&1 || true
+  sudo -n rm -f "$CONTROL"
+  rmdir "$control_probe"
+  [ -f "$HOME/mente-13t-control" ] || fail "13t's control wrote no file of the host's home: an entry without the narrowing rule and with an rw remount should, so 13t's refusals would show nothing"
+  rm -f "$HOME/mente-13t-control"
+  echo "13t control: an entry without the narrowing rule, from inside a step that keeps sudo, wrote the host's home"
+  # The least the kernel takes: it refuses 0 for either (measured on the runner, PR 258).
+  sudo -n sysctl -q -w kernel.keys.maxkeys=1 kernel.keys.maxbytes=1
+  sudo -n sysctl -q -w user.max_user_namespaces=0
   sudo -n sysctl -q -w "kernel.core_pattern=$CORE"
   sudo -n sysctl -q -w kernel.yama.ptrace_scope=2
   # The highest level the kernel takes: 4 where the distribution's kernel knows it, else 3.
@@ -170,14 +257,16 @@ lock() {
     sudo -n systemctl stop "$unit" 2> /dev/null || true
   done
   sudo -n rm -f /run/docker.sock /var/run/docker.sock
-  # Last, in one run of sudo: the one rule, checked before it stands, and every other rule moved
-  # out of reach, so that this is the last command sudo runs as root for this user but the sandbox.
+  # Last, in one run of sudo: the two rules, each checked before it stands, and every other rule
+  # moved out of reach, so that this is the last command sudo runs as root for this user but the
+  # two root halves.
   sudo -n /bin/bash -c '
     set -euo pipefail
-    user="$1"; entry="$2"; rule="$3"; digest="$4"; path="$5"
+    user="$1"; entry="$2"; rule="$3"; digest="$4"; path="$5"; step="$6"; step_digest="$7"
     {
       printf "Defaults:%s env_reset, !env_keep, !setenv, secure_path=\"%s\"\n" "$user" "$path"
       printf "%s ALL=(root) NOPASSWD: sha256:%s %s\n" "$user" "$digest" "$entry"
+      printf "%s ALL=(root) NOPASSWD: sha256:%s %s\n" "$user" "$step_digest" "$step"
     } > "$rule.new"
     chmod 0440 "$rule.new"
     visudo -cqf "$rule.new"
@@ -187,7 +276,7 @@ lock() {
     done
     mv "$rule.new" "$rule"
     visudo -cq
-  ' lock "$(id -un)" "$ENTRY" "$RULE" "$digest" "$SECURE_PATH"
+  ' lock "$(id -un)" "$ENTRY" "$RULE" "$digest" "$SECURE_PATH" "$STEP" "$step_digest"
   check
 }
 

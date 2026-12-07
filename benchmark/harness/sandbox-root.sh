@@ -1,22 +1,45 @@
 #!/bin/bash
 # The benchmark sandbox's root half (benchmark/README.md, "The harness"). benchmark/harness/
 # sandbox.sh, which runs as the runner's user, hands it one command through sudo; it enters fresh
-# namespaces, covers what the command must not see, and drops to that user with no new privileges
-# before the command runs. benchmark/harness/lock-sudo.sh installs a root-owned copy of it at
-# /usr/local/sbin/mente-sandbox, the one command sudo still runs for the runner's user once a job
-# is set up (docs/design-review.md, untrusted-test-isolation). So it takes nothing from its caller
-# that would let the caller act as root:
-#   - the user it drops to is the one sudo names as the caller (SUDO_UID, SUDO_GID), never root,
-#     and the home whose credential directories it masks is that user's in the password database;
+# namespaces, covers what the command must not see, and drops to a uid of its own for the run with
+# no new privileges before the command runs. benchmark/harness/lock-sudo.sh installs a root-owned
+# copy of it at /usr/local/sbin/mente-sandbox, one of the two commands sudo still runs for the
+# runner's user once a job is set up, beside a secret step's root half (docs/design-review.md,
+# untrusted-test-isolation). So it takes nothing from its caller that would let the caller act as
+# root:
+#   - the caller is the one sudo names (SUDO_UID, SUDO_GID), never root, and the home whose
+#     credential directories it masks is that user's in the password database; the command runs
+#     not as the caller but as a uid of its own, the next of the runs' range, which no user of the
+#     password database holds and which no other call of the job is given, with the caller's group,
+#     so that no state the kernel keeps per uid passes from one run to a later one (Step 3b, row
+#     14); the kernel's keys, which a uid alone does not close, are shut besides (below); the
+#     working directory is that uid's for the run, and the caller's again once the run has ended;
 #   - what it covers comes from /etc/mente-sandbox.conf alone, which the lock writes and only root
 #     can change: the directories it hides, and the runs root, under which every working directory
 #     lies and which it covers but for that directory; it takes no option and no other path;
 #   - the working directory, its one path argument and the one directory the command may write,
-#     must be a directory of the caller's strictly under the runs root;
-#   - it opens nothing as root but its configuration: it looks paths up to check and mount them,
+#     must be a directory of the caller's strictly under the runs root, and every path it takes,
+#     that one and each of its configuration's, holds only the characters of mounts.sh's
+#     mente_path_ok, a newline never among them, so that the lists of paths it hands its namespace,
+#     one a line, are the paths it checked (the first review of PR 258, its finding M1); the
+#     directory it binds must then be the one it checked, by its device and inode (finding L7),
+#     which leaves one window: a component swapped to a link when the identity is read, back for
+#     the second reading of the real path and in again at the bind, which only the caller can make
+#     and which changes owners only of the caller's own files;
+#   - it opens nothing as root but its configuration and the shared mount code below: it looks
+#     paths up to check and mount them,
 #     which follows no device, FIFO or file it could be pointed at, and builds every directory it
 #     makes on scratch of its own;
-#   - the command starts with descriptors 0, 1 and 2 alone, whatever ran before it;
+#   - the command starts with descriptors 0, 1 and 2 alone, whatever ran before it, and with the
+#     kernel's keys shut to it by mounts.sh's mente_exec_keyless: a fresh session keyring root
+#     owns, never the one the runner's user owns and every later run would inherit (Step 3b, W4),
+#     and a seccomp filter that refuses add_key, request_key and keyctl but that join, so that no key
+#     passes from a run to a later one by any route of the facility, the thread, process and
+#     persistent keyrings, which escape the quotas, among them (row 14; the Fable final pass of PR
+#     258, its finding F1);
+#   - the mount code it shares with the secret step's root half comes from
+#     /usr/local/lib/mente/mounts.sh, root's, which it sources only if its SHA-256 is the one this
+#     file carries, so that sudo's digest of this file covers that one too (Step 3b, K1);
 #   - everything after the working directory is the command, which runs only after the drop.
 #
 #   sudo -n /usr/local/sbin/mente-sandbox <workdir> <command> [args...]
@@ -33,6 +56,13 @@
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
+MOUNTS=/usr/local/lib/mente/mounts.sh
+MOUNTS_SHA256=1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d
+# The runs' uids, one for each call, never one twice in a job: the next is in RUN_UIDS, root's,
+# which lock-sudo.sh writes with the first. lock-sudo.sh reads the range from these two lines.
+RUN_UIDS=/var/lib/mente/next-run-uid
+FIRST_RUN_UID=1900000000
+LAST_RUN_UID=1900999999
 
 refuse() {
   echo "mente-sandbox: $1" >&2
@@ -49,6 +79,10 @@ home="$(getent passwd "$uid" | cut -d: -f6)"
 [ "$#" -ge 2 ] || refuse "usage: mente-sandbox <workdir> <command> [args...]"
 case "$1" in -*) refuse "it takes no option: what it hides comes from $CONF alone" ;; esac
 [ -f "$CONF" ] && [ "$(stat -c %u:%a -- "$CONF")" = "0:644" ] || refuse "$CONF is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
+[ -f "$MOUNTS" ] && [ "$(stat -c %u:%a -- "$MOUNTS")" = "0:644" ] || refuse "$MOUNTS is missing or not root's alone; benchmark/harness/lock-sudo.sh installs it"
+[ "$(sha256sum < "$MOUNTS" | cut -d' ' -f1)" = "$MOUNTS_SHA256" ] || refuse "$MOUNTS is not the mount code this entry was installed with"
+# shellcheck source=benchmark/harness/mounts.sh
+source "$MOUNTS"
 
 # The configuration: `hide <directory>` lines and one `runs <directory>` line, each an absolute
 # path written as the real path it is.
@@ -57,6 +91,7 @@ runs=""
 while read -r kind path rest; do
   [ -n "$kind" ] || continue
   [ -z "$rest" ] && [[ "$path" == /* ]] || refuse "$CONF holds a line it does not read: $kind $path $rest"
+  mente_path_ok "$path" || refuse "$CONF names a path with a character outside the set a root half takes in a path"
   case "$kind" in
     hide) hides+=("$path") ;;
     runs)
@@ -74,8 +109,14 @@ case "$runs/" in /tmp/* | /run/*) refuse "$CONF names a runs root under /tmp or 
 [ -d "$1" ] || refuse "the working directory $1 is no directory"
 workdir="$(realpath -e -- "$1")"
 shift
+mente_path_ok "$workdir" || refuse "the working directory $(printf %q "$workdir") holds a character outside the set a root half takes in a path"
 case "$workdir/" in "$runs"/?*) ;; *) refuse "the working directory $workdir does not lie under the runs root $runs" ;; esac
 [ "$(stat -c %u -- "$workdir")" = "$uid" ] || refuse "the working directory $workdir is not the caller's"
+# Its device and inode, read between two readings of its real path, which the namespace checks again
+# once it has bound it, so that a path swapped between this check and the bind is refused, but for
+# a component swapped in, out and in again across the readings (the window the header names).
+workdir_id="$(stat -c %d:%i -- "$workdir")"
+[ "$(realpath -e -- "$workdir")" = "$workdir" ] || refuse "the working directory $workdir changed while it was checked"
 
 # The directories an empty tmpfs covers: the configured ones that are there, as real paths, and
 # the runs root, without repeats, and of nested ones only the outermost, since an inner one is
@@ -84,6 +125,7 @@ hidden=()
 for p in "${hides[@]}" "$runs"; do
   [ -d "$p" ] || continue
   real="$(realpath -e -- "$p")"
+  mente_path_ok "$real" || refuse "the hidden directory $(printf %q "$real") holds a character outside the set a root half takes in a path"
   case " ${hidden[*]:-} " in
     *" $real "*) ;;
     *) hidden+=("$real") ;;
@@ -112,6 +154,19 @@ for h in "${hidden[@]:-}"; do
 done
 [ -n "$parent" ] || refuse "the working directory $workdir lies in no covered directory"
 
+# The run's own uid: the next of the range, taken under a lock on the counter, which then names the
+# one after it, so that two calls, at once or one after the other, never share one. The range
+# spent, the sandbox stops.
+[ -f "$RUN_UIDS" ] && [ "$(stat -c %u:%a -- "$RUN_UIDS")" = "0:600" ] || refuse "$RUN_UIDS is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
+exec 9<> "$RUN_UIDS"
+flock 9
+next=""
+read -r next <&9 || true
+[[ "$next" =~ ^[0-9]+$ ]] && [ "$next" -ge "$FIRST_RUN_UID" ] && [ "$next" -le "$LAST_RUN_UID" ] || refuse "the runs' uids are spent, or $RUN_UIDS names none of them"
+run_uid="$next"
+printf '%s\n' "$((next + 1))" > "$RUN_UIDS"
+exec 9>&-
+
 # No process of the command outlives its run (the first review of PR 257). The caller's time
 # limit kills sudo, which relays a SIGTERM to this script but cannot relay a SIGKILL, and the
 # runner's user cannot signal a process of root's; and unshare's --kill-child is no stop either,
@@ -129,20 +184,66 @@ stopped=false
 # command substitution, never a pipe, since under pipefail a grep that stopped reading early could
 # make jobs die of SIGPIPE and this say no for a live namespace, which stop() would then leave
 # running past LIMIT (the Fable pass on PR 257, its finding 3).
-running() {
-  [ -n "$ns" ] || return 1
-  local live
-  live="$(jobs -rp)"
-  [[ $'\n'"$live"$'\n' == *$'\n'"$ns"$'\n'* ]]
+live() {
+  [ -n "$1" ] || return 1
+  local jobs_live
+  jobs_live="$(jobs -rp)"
+  [[ $'\n'"$jobs_live"$'\n' == *$'\n'"$1"$'\n'* ]]
 }
+running() { live "$ns"; }
+# The namespace's first process alone, which unshare then reaps before it ends, so that no process
+# of the run's uid is left a zombie where no one reaps it, as in a step whose init is its command
+# (the first review of PR 258, its finding L2); unshare itself only if that process is not yet
+# there, which its parent-death signal then ends.
 stop() {
   stopped=true
   if running; then
-    pkill -KILL -P "$ns" 2> /dev/null || true
-    kill -KILL "$ns" 2> /dev/null || true
+    pkill -KILL -P "$ns" 2> /dev/null || kill -KILL "$ns" 2> /dev/null || true
   fi
 }
+# Whatever ends this script once the namespace may have started, the run's end, a stop, a refusal or
+# an error among them, ends the namespace and gives the working directory back: an EXIT trap, so
+# that no path out of the script is left to skip it (the outlive test on the runner, PR 258: an
+# error after a stop ended the script before it gave the directory back).
+give_back() {
+  local code=$?
+  trap - EXIT
+  # A caller that stopped reading its standard error ends nothing here before the chown.
+  trap '' PIPE
+  if running; then
+    stop
+    wait "$ns" 2> /dev/null
+  fi
+  # The timer only while it is a running job, never a PID bash has reaped (the first review of PR
+  # 258, its finding L4).
+  if live "${timer:-}"; then kill "$timer" 2> /dev/null; fi
+  # The working directory the caller's again, of what the run uid owns in it, following no link,
+  # once no process of that uid, which no other call is given, is left to write in it. unshare has
+  # ended, but after a stop the kernel ends the namespace's processes on its own time: a program
+  # still alive then could make a file the run uid's after the chown had passed, and leave the
+  # caller a working directory it cannot remove.
+  local left=true
+  for _ in $(seq 100); do
+    if ! pgrep -u "$run_uid" > /dev/null && ! pgrep -U "$run_uid" > /dev/null; then
+      left=false
+      break
+    fi
+    sleep 0.1
+  done
+  local given=true
+  chown -R -P -h --from="$run_uid" "$uid" -- "$workdir" || given=false
+  if $left; then
+    echo "mente-sandbox: a process of the run's uid outlived its namespace" >&2
+    if [ "$code" = 0 ]; then code=2; fi
+  fi
+  if ! $given; then
+    echo "mente-sandbox: the working directory $workdir could not be given back to its caller" >&2
+    if [ "$code" = 0 ]; then code=2; fi
+  fi
+  exit "$code"
+}
 trap stop TERM INT HUP
+trap give_back EXIT
 set +e
 
 # Enter fresh namespaces; arrange the mounts, still as root, by looking paths up and opening none;
@@ -150,14 +251,18 @@ set +e
 # command. Everything the mounts need is made inside the namespace, on its private /tmp, so that
 # nothing is left on the host whatever happens to this call, a kill among it. A path the caller
 # renames while this runs moves a mount within this namespace alone, which changes what the
-# command, running as the caller, sees of the caller's own files, and nothing on the host.
+# command, running as the caller, sees of the caller's own files, and nothing on the host; a swap of
+# the working directory's path before its bind is refused by its device and inode below, but for a
+# component swapped in, out and in again across the readings, the window the header names.
 unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
-  /usr/bin/env -i "PATH=$PATH" \
-  "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" \
-  "BENCH_WORKDIR=$workdir" "BENCH_PARENT=$parent" \
+  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
+  "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" "BENCH_RUN_UID=$run_uid" \
+  "BENCH_WORKDIR=$workdir" "BENCH_WORKDIR_ID=$workdir_id" "BENCH_PARENT=$parent" \
   "BENCH_REL=${workdir#"$parent"/}" "BENCH_HIDDEN=$(printf '%s\n' "${hidden[@]:-}")" \
   /bin/bash -c '
     set -euo pipefail
+    # shellcheck source=benchmark/harness/mounts.sh
+    source "$MENTE_MOUNTS"
     mount --make-rprivate /
     # A private /tmp first, and on it the scratch: an unreadable empty directory, bound over each
     # credential directory; one to hold the working directory while its parent is covered; and one
@@ -170,6 +275,10 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
     # The working directory as a mount of its own, so it stays writable under a read-only root,
     # held aside while its parent is covered.
     mount --bind "$BENCH_WORKDIR" "$scratch/stash"
+    if [ "$(stat -c %d:%i -- "$scratch/stash")" != "$BENCH_WORKDIR_ID" ]; then
+      echo "mente-sandbox: the working directory changed between its check and its bind" >&2
+      exit 2
+    fi
     for d in .ssh .config .aws .docker .gnupg .kube .npm; do
       if [ -d "$BENCH_HOME/$d" ]; then
         mount --bind "$scratch/empty" "$BENCH_HOME/$d"
@@ -200,60 +309,18 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
     mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
     if $runtime; then
       mkdir -m 0755 /run/user
-      mkdir -m 0700 "/run/user/$BENCH_UID"
-      chown "$BENCH_UID:$BENCH_GID" "/run/user/$BENCH_UID"
+      mkdir -m 0700 "/run/user/$BENCH_RUN_UID"
+      chown "$BENCH_RUN_UID:$BENCH_GID" "/run/user/$BENCH_RUN_UID"
     fi
     keep="$(printf "%s\n" "$BENCH_WORKDIR" /tmp /dev/shm /dev/mqueue /run)"
-    # The mount table, read whole, so that a table it cannot read stops the sandbox, in the order
-    # the mounts were made: a mount is reachable by its path unless a later one lies on that path or
-    # on one above it, as a cover, the new /proc and the private /run do. A path the table escapes
-    # past these two forms is no path that exists, and its remount stops the sandbox.
-    table() {
-      targets=()
-      options=()
-      local text line t o
-      text="$(cat /proc/self/mountinfo)"
-      while IFS= read -r line; do
-        read -r _ _ _ _ t o _ <<< "$line"
-        t="${t//\\040/ }"
-        t="${t//\\134/\\}"
-        targets+=("$t")
-        options+=("$o")
-      done <<< "$text"
-      if [ "${#targets[@]}" -lt 2 ]; then
-        echo "mente-sandbox: the mount table holds too little to be read" >&2
-        exit 2
-      fi
-    }
-    reachable() {
-      local j u t="${targets[$1]}"
-      for ((j = $1 + 1; j < ${#targets[@]}; j++)); do
-        u="${targets[$j]}"
-        if [ "$u" = "$t" ] || [ "$u" = / ] || [[ "$t" == "$u"/* ]]; then return 1; fi
-      done
-      return 0
-    }
-    # Every other reachable mount read-only, each one the table lists, so that one this does not
-    # know of, a new shared mount among them, is read-only too; a remount that fails stops it.
-    table
-    for i in "${!targets[@]}"; do
-      t="${targets[$i]}"
-      if grep -qxF -- "$t" <<< "$keep" || ! reachable "$i"; then continue; fi
-      mount -o remount,bind,ro -- "$t"
-    done
-    # And then they are read-only, as the table reads afresh says, or the sandbox stops.
-    table
-    for i in "${!targets[@]}"; do
-      t="${targets[$i]}"
-      if grep -qxF -- "$t" <<< "$keep" || ! reachable "$i"; then continue; fi
-      case "${options[$i]}," in
-        ro,*) ;;
-        *)
-          echo "mente-sandbox: $t is still writable after the read-only pass" >&2
-          exit 2
-          ;;
-      esac
-    done
+    # Every other reachable mount read-only, and then shown read-only by the table read afresh, or
+    # the sandbox stops (mounts.sh).
+    mente_readonly_pass "$keep"
+    mente_readonly_check "$keep"
+    # The working directory given to the run uid: what the caller owns in it, following no link, and
+    # only now, when every mount but the private ones and the working directory is read-only, so
+    # that no file outside it, through a link or a parent swapped meanwhile, changes owner.
+    chown -R -P -h --from="$BENCH_UID" "$BENCH_RUN_UID" -- "$BENCH_WORKDIR"
     cd "$BENCH_WORKDIR"
     # The command starts with descriptors 0, 1 and 2 alone: every other this shell holds, whatever
     # opened it, is closed here, last.
@@ -261,7 +328,7 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
       n="${f##*/}"
       if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
-    exec setpriv --reuid "$BENCH_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
+    mente_exec_keyless setpriv --reuid "$BENCH_RUN_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
   ' bench "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi
@@ -269,8 +336,9 @@ sleep "$LIMIT" < /dev/null > /dev/null 2>&1 &
 timer=$!
 ended=""
 wait -n -p ended "$ns" "$timer"
-if [ "$ended" != "$ns" ]; then stop; fi
-if [ "$ended" != "$timer" ]; then kill "$timer" 2> /dev/null; fi
+# A trap that interrupts wait leaves ended unset, not empty.
+if [ "${ended:-}" != "$ns" ]; then stop; fi
+if [ "${ended:-}" != "$timer" ]; then kill "$timer" 2> /dev/null; fi
 status=0
 while :; do
   wait "$ns"
@@ -278,5 +346,6 @@ while :; do
   running || break
 done
 wait "$timer" 2> /dev/null
+timer=""
 if $stopped; then exit 137; fi
 exit "$status"

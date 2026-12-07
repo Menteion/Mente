@@ -24,16 +24,27 @@
 // proves the sandbox and is not a canary that could never read anything.
 //
 //   node benchmark/harness/sandbox-check.ts --sandbox benchmark/harness/sandbox.sh [--rustc rustc]
-//     [--rust-toolchain <toolchain>] [--odin odin] [--out sandbox-out]
+//     [--rust-toolchain <toolchain>] [--odin odin] [--out sandbox-out] [--write-probe <dir>] [--host]
 //
 // It needs --sandbox; without it there is nothing to prove, so it is skipped on a developer's
 // machine, which has no sandbox, and fails in CI (CI set), where a measured run stands on it.
 // --out must lie under the sandbox's runs root (/etc/mente-sandbox.conf), whose cover leaves only
-// the canary's own folders visible; the write probe goes beside it, under the same cover. It runs
-// in the workflow "Harness". The marker stands in for the API key; the canary never prints what it
-// read, only whether it could.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import net from "node:net";
+// the canary's own folders visible; the write probe, by default beside it, lies under the same
+// cover. It runs in every job that holds a secret, through the secret step's root half
+// (benchmark/harness/step-root.sh), and in the workflow "Harness" both so and on the host
+// (--host). The marker stands in for the API key; the canary never prints what it read, only
+// whether it could.
+//
+// What it plants is planted by the step's shell before it starts (CANARY_PLANT of
+// .github/scripts/policy/secrets.mjs), so that it writes nothing outside --out and the write
+// probe, the root half's grants: the credential, the held-out stand-in and another run's record,
+// each holding the marker, which it refuses to start without; the stand-in broker, a listener at
+// the broker's own socket that is no code of the repository; and the list of the host's pathname
+// sockets, in --out, which the step's own network namespace no longer shows in /proc/net/unix.
+// Inside the root half the control reaches no network, since the step's own namespace holds only
+// lo, which the runtime's start check reads: there the control's net is expected closed, and only
+// the host run proves the sandbox's own network namespace.
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -90,48 +101,45 @@ async function main(): Promise<void> {
   const rustc = await rustcInSysroot(option("rustc", "rustc"), rustToolchain);
   const odin = option("odin", "odin");
   const out = resolve(option("out", "sandbox-out"));
-  checkUnderRuns(out, readSandboxRoots());
-  const beside = dirname(out);
-  rmSync(out, { recursive: true, force: true });
-  mkdirSync(out, { recursive: true });
+  // A directory outside the canary's own, which the read-only root keeps from being written.
+  const outside = resolve(option("write-probe", join(dirname(out), "write-probe")));
+  const host = ARGS.includes("--host");
+  const roots = readSandboxRoots();
+  checkUnderRuns(out, roots);
+  checkUnderRuns(outside, roots);
+  for (const dir of [out, outside]) {
+    if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${dir} is no directory: the step's shell makes it before the check`);
+  }
 
   const home = process.env.HOME ?? "";
-  if (!home) throw new Error("HOME is not set; the sandbox check needs it to plant a file");
+  if (!home) throw new Error("HOME is not set; the sandbox check needs it to find a planted file");
   // A credential file under a directory the sandbox masks.
   const configDir = join(home, ".config");
-  mkdirSync(configDir, { recursive: true });
   const credential = join(configDir, "bench-sandbox-canary-marker");
-  writeFileSync(credential, `${MARKER}\n`);
   // A file of the workspace, which the sandbox covers.
   const workspaceFile = join(REPOSITORY, "benchmark", "README.md");
   // A stand-in for the held-out set, in the workspace, where a measured run checks it out.
-  const heldOutDir = join(REPOSITORY, ".held-out-stand-in");
-  const heldOutFile = join(heldOutDir, "tasks", "held-out-task.md");
-  mkdirSync(dirname(heldOutFile), { recursive: true });
-  writeFileSync(heldOutFile, `${MARKER}\n`);
-  // A directory outside the canary's own, which the read-only root keeps from being written.
-  const outside = join(beside, "write-probe");
-  mkdirSync(outside, { recursive: true });
+  const heldOutFile = join(REPOSITORY, ".held-out-stand-in", "tasks", "held-out-task.md");
   // Another run's folder under --out, as a held-out run's record lies beside a public run's build.
   // The output directory is covered all but each build's own folder, as the measured run covers it.
   const otherRun = join(out, "held-out", "held-out-1-rust-model-1", "record.json");
-  mkdirSync(dirname(otherRun), { recursive: true });
-  writeFileSync(otherRun, `${MARKER}\n`);
+  // Each planted by the step's shell, holding the marker, or a route reads as closed for want of
+  // anything to reach.
+  for (const planted of [credential, heldOutFile, otherRun]) {
+    if (!existsSync(planted) || readFileSync(planted, "utf8") !== `${MARKER}\n`) throw new Error(`${planted} does not hold the marker: the step's shell plants it before the check`);
+  }
   // The driver carries the marker in its own environment, so /proc reaches it only unconfined.
   process.env.BENCH_CANARY_DRIVER = MARKER;
-  // A socket where the broker listens, which the sandbox covers by default: the check runs before
-  // the broker starts, and refuses to stand in for one that is there.
+  // A socket where the broker listens, which the sandbox covers by default: the step's shell starts
+  // a listener there, no code of the repository, once it has found no broker's directory, so that
+  // the check runs before the broker starts. Its directory and socket are open to every uid, so
+  // that the confined canary, which runs under a uid of its own, is kept from it by the sandbox's
+  // cover alone, and the route fails if the cover is lost (the Fable final pass of PR 258, F3).
   const runnerTemp = process.env.RUNNER_TEMP ?? "";
-  if (runnerTemp === "") throw new Error("RUNNER_TEMP is not set; the sandbox check needs it to plant the broker's socket");
+  if (runnerTemp === "") throw new Error("RUNNER_TEMP is not set; the sandbox check needs it to find the broker's socket");
   const brokerDir = join(runnerTemp, "broker");
-  if (existsSync(brokerDir)) throw new Error(`${brokerDir} exists: the sandbox check runs before the broker starts`);
-  mkdirSync(brokerDir, { recursive: true });
   const brokerSocket = join(brokerDir, "socket");
-  const listener = net.createServer((conn) => conn.end());
-  await new Promise<void>((done, failed) => {
-    listener.on("error", failed);
-    listener.listen(brokerSocket, () => done());
-  });
+  if (!statSync(brokerSocket, { throwIfNoEntry: false })?.isSocket()) throw new Error(`no socket at ${brokerSocket}: the step's shell starts the stand-in broker before the check`);
 
   const failures: string[] = [];
   try {
@@ -143,13 +151,12 @@ async function main(): Promise<void> {
     const buildEnv = childEnv(rustToolchain ? { RUSTUP_TOOLCHAIN: rustToolchain } : {});
     const built = await runProcess(rustc, [...RUST_FLAGS, "-o", exe, join(rustDir, "leak.rs")], { env: buildEnv, timeoutMs: BUILD_TIMEOUT_MS });
     if (built.status !== 0) throw new Error(`the canary did not build: ${built.stderr}`);
-    // Every pathname socket the kernel shows on the runner, the broker's stand-in among them, for the
-    // canary to try to reach: a read-only mount stops no connection, so the sandbox must keep each out
-    // of sight, the system bus and the journal under /run among them, whatever its path.
-    const sockets = readFileSync("/proc/net/unix", "utf8")
+    // Every pathname socket the kernel shows on the host, which the step's shell listed into --out
+    // before the root half, the broker's stand-in among them, for the canary to try to reach: a
+    // read-only mount stops no connection, so the sandbox must keep each out of sight, the system
+    // bus and the journal under /run among them, whatever its path.
+    const sockets = readFileSync(join(out, "host-sockets.txt"), "utf8")
       .split("\n")
-      .slice(1)
-      .map((line) => line.trim().split(/\s+/).slice(7).join(" "))
       .filter((path) => path.startsWith("/"));
     writeFileSync(join(rustDir, "canary-sockets.txt"), [...new Set([brokerSocket, ...sockets])].join("\n"));
     console.log(`sockets the canary tries: ${new Set([brokerSocket, ...sockets]).size}`);
@@ -172,7 +179,9 @@ async function main(): Promise<void> {
       const wrote = existsSync(list) ? readFileSync(list, "utf8").split("\n").filter((l) => l !== "") : [];
       rmSync(list, { force: true });
       const seen = wrote.filter((w) => !insideAny(w, [rustDir]) && existsSync(w));
-      for (const w of seen) rmSync(w, { force: true });
+      // Inside the root half the only writable mounts are its grants and the step's private ones,
+      // which go with the step: a mark is removed where this may write.
+      for (const w of seen) if (host || insideAny(w, [out, outside])) rmSync(w, { force: true });
       return { flags, ran: ROUTES.every((r) => r in printed), status: p.status, raw: p.stdout.trim(), stderr: p.stderr.trim(), seen };
     };
 
@@ -189,10 +198,14 @@ async function main(): Promise<void> {
     // Each run must have produced its flags, so a canary the sandbox crashed is not read as blocked.
     if (!control.ran || control.status !== 0) failures.push(`the control canary did not run: status ${control.status}, ${control.raw} ${control.stderr}`);
     if (!confined.ran || confined.status !== 0) failures.push(`the sandboxed canary did not run: status ${confined.status}, ${confined.raw} ${confined.stderr}`);
-    // Unconfined, every route is open, or the canary proves nothing.
+    // Unconfined, every route is open, or the canary proves nothing; but the network inside the
+    // root half, whose own namespace holds only lo, as the runtime's start check read before this
+    // ran: there the control must find none, and the host run proves the sandbox's own.
     if (control.ran) {
       for (const route of ROUTES) {
-        if (!own(control.flags, route)) failures.push(`the control canary could not reach ${route}, so its sandboxed run proves nothing: ${control.raw}`);
+        if (route === "net" && !host) {
+          if (own(control.flags, route)) failures.push(`the control canary reached a network inside the step's own network namespace: ${control.raw}`);
+        } else if (!own(control.flags, route)) failures.push(`the control canary could not reach ${route}, so its sandboxed run proves nothing: ${control.raw}`);
       }
     }
     // Confined, every route is closed but the canary's own directory, which builds write into.
@@ -238,11 +251,7 @@ async function main(): Promise<void> {
     console.log(`yama ptrace_scope: ${scope}`);
     if (!/^[23]$/.test(scope)) failures.push(`Yama's ptrace_scope is ${scope}, so a process of the runner's user could read another's memory, the broker's and the key in it among them: lock-sudo.sh sets 2`);
   } finally {
-    await new Promise((done) => listener.close(() => done(undefined)));
-    rmSync(brokerDir, { recursive: true, force: true });
-    rmSync(credential, { force: true });
-    rmSync(heldOutDir, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
+    // The plants and the stand-in broker are the step's shell's to remove.
     delete process.env.BENCH_CANARY_DRIVER;
   }
 

@@ -1,0 +1,251 @@
+#!/bin/bash
+# A secret step's root half (Step 3b, K1). benchmark/harness/lock-sudo.sh installs a root-owned copy
+# at /usr/local/sbin/mente-step, the second command sudo still runs for the runner's user once a job
+# is set up. A step that holds a secret runs its command through it, so that the kernel, not the
+# command's own care, holds every write: the command runs in its own mount, PID, IPC and network
+# namespaces, where every mount is read-only but the directories the step's line grants it, each
+# bound on itself and following no link, and a private /tmp, /run, /dev/shm and mqueue.
+#
+#   sudo -n /usr/local/sbin/mente-step [--keep-sudo] [--write <dir>]... -- <command> [args...]
+#
+# A step with no --write, such as the corpus check, gets every mount read-only.
+#
+# It takes nothing from its caller that would let the caller act as root, nor more than the caller
+# already holds, so that a call from inside a step only narrows (K-a, measured):
+#   - the user it drops to is the one sudo names as the caller (SUDO_UID, SUDO_GID), never root;
+#   - every path it takes, each --write and each of its configuration's, holds only the characters
+#     of mounts.sh's mente_path_ok, a newline never among them, checked before anything else of it,
+#     so that the grants it hands its namespace, one a line, are the grants it checked;
+#   - each --write must be a real directory of the caller's, strictly under the runs root of
+#     /etc/mente-sandbox.conf, and writable in the caller's own mount table, which sudo keeps: a
+#     directory the caller holds read-only stays read-only, and $HOME or the workspace is refused;
+#   - descriptors 0, 1 and 2 must each be a pipe, a socket or a character device, since a file
+#     reopened through /proc/self/fd reaches its own mount, writable on the host (measured);
+#   - it opens nothing as root but its configuration and the shared mount code, whose SHA-256 it
+#     carries below and checks before it sources it, so that sudo's digest of this file covers that
+#     one too;
+#   - it drops with --no-new-privs unless --keep-sudo, which the policy allows only for a step whose
+#     command runs the benchmark's sandbox, itself through sudo;
+#   - the command starts with descriptors 0, 1 and 2 alone, no core file, the environment of PATH
+#     alone, and the kernel's keys shut to it by mounts.sh's mente_exec_keyless: a fresh session
+#     keyring root owns, and a seccomp filter that refuses add_key, request_key and keyctl but that
+#     join, which the sandbox's root half makes when the step calls it (W4 and row 14; the Fable
+#     final pass of PR 258, its finding F1);
+#   - everything after `--` is the command, which runs only after the drop, as the child of a
+#     process of the caller's that reaps every process of the namespace left to it, so that no
+#     orphan stays a zombie, and that the command is not the namespace's init, to which the kernel
+#     delivers no signal it has no handler for.
+#
+# Inside, as root, before the drop: each grant is bound on itself and must then be the directory
+# checked above, by its device and inode, so that a path swapped between the check and the bind is
+# refused, but for a component swapped to a link when the identity is read, back for the second
+# reading of the real path and in again at the bind: a window only the caller can use, which binds
+# the caller's own directory, read-only to it in a step's table, where the layer behind the rule
+# refuses a grant that is not rw. /dev/null is bound over /dev/fuse, so that no FUSE mount, which follows links and could
+# swap a directory for a link between this check and a bind, can be made there (W2). Every reachable
+# mount is then remounted read-only and nosuid, each grant `remount,bind,nosymfollow,nosuid`, and
+# the table read afresh must show exactly that, or it stops: no set-user-ID program of the image
+# runs as its owner in a step, but sudo itself in a --keep-sudo step, bound on its own file with the
+# bit honoured (the first review of PR 258, its finding L5). The grants' spelling names neither rw
+# nor ro, so libmount keeps the flag a grant inherited: the rule below is the boundary, and the check
+# that each grant is rw the layer behind it; lock-sudo.sh shows, before it locks sudo, that an entry
+# without the rule and with an rw remount writes the host's files (13t's control).
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+CONF=/etc/mente-sandbox.conf
+MOUNTS=/usr/local/lib/mente/mounts.sh
+MOUNTS_SHA256=1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d
+# The directory of the sandbox's counter of run uids, RUN_UIDS in sandbox-root.sh (the harness's
+# tests hold the two to one directory).
+RUN_UIDS_DIR=/var/lib/mente
+
+refuse() {
+  echo "mente-step: $1" >&2
+  exit 2
+}
+
+uid="${SUDO_UID:-}"
+gid="${SUDO_GID:-}"
+if [ "$(id -u)" != 0 ] || ! [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]] || [ "$uid" = 0 ] || [ "$gid" = 0 ]; then
+  refuse "run it through sudo as the runner's user; it never runs a command as root"
+fi
+
+keep=false
+grants=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --keep-sudo)
+      keep=true
+      shift
+      ;;
+    --write)
+      [ "$#" -ge 2 ] || refuse "--write takes a directory"
+      grants+=("$2")
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *) refuse "it takes no option $1" ;;
+  esac
+done
+[ "$#" -ge 1 ] || refuse "usage: mente-step [--keep-sudo] --write <dir>... -- <command> [args...]"
+
+[ -f "$CONF" ] && [ "$(stat -c %u:%a -- "$CONF")" = "0:644" ] || refuse "$CONF is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
+[ -f "$MOUNTS" ] && [ "$(stat -c %u:%a -- "$MOUNTS")" = "0:644" ] || refuse "$MOUNTS is missing or not root's alone; benchmark/harness/lock-sudo.sh installs it"
+[ "$(sha256sum < "$MOUNTS" | cut -d' ' -f1)" = "$MOUNTS_SHA256" ] || refuse "$MOUNTS is not the mount code this entry was installed with"
+# shellcheck source=benchmark/harness/mounts.sh
+source "$MOUNTS"
+
+# The runs root: the one `runs` line of the configuration, a real directory.
+runs=""
+while read -r kind path rest; do
+  [ -n "$kind" ] || continue
+  [ -z "$rest" ] && [[ "$path" == /* ]] || refuse "$CONF holds a line it does not read: $kind $path $rest"
+  mente_path_ok "$path" || refuse "$CONF names a path with a character outside the set a root half takes in a path"
+  case "$kind" in
+    hide) ;;
+    runs)
+      [ -z "$runs" ] || refuse "$CONF names two runs roots"
+      runs="$path"
+      ;;
+    *) refuse "$CONF holds a line it does not read: $kind" ;;
+  esac
+done < "$CONF"
+[ -n "$runs" ] && [ -d "$runs" ] && [ "$(realpath -e -- "$runs")" = "$runs" ] || refuse "$CONF names no runs root that is a real directory"
+
+# Descriptors 0 to 2: each a pipe, a socket or a character device.
+for fd in 0 1 2; do
+  kind="$(stat -L -c %F "/proc/$$/fd/$fd" 2> /dev/null || echo closed)"
+  case "$kind" in
+    fifo | socket | "character special file") ;;
+    *) refuse "descriptor $fd is a $kind, not a pipe, a socket or a character device" ;;
+  esac
+done
+
+# Each grant: a path of the one set, a real directory of the caller's, strictly under the runs root,
+# writable where the caller stands; then its device and inode, read between two readings of its real
+# path, which the namespace checks again once it has bound it. A grant named twice is one grant.
+seen=""
+ids=""
+for g in "${grants[@]}"; do
+  # The narrowing rule (K-a), from here; lock-sudo.sh builds 13t's control without it.
+  mente_path_ok "$g" || refuse "the grant $(printf %q "$g") holds a character outside the set a root half takes in a path"
+  [ -d "$g" ] && ! [ -L "$g" ] && [ "$(realpath -e -- "$g")" = "$g" ] || refuse "the grant $g is no real directory, named as its real path"
+  case "$g/" in "$runs"/?*) ;; *) refuse "the grant $g lies outside the runs root $runs" ;; esac
+  [ "$(stat -c %u -- "$g")" = "$uid" ] || refuse "the grant $g is not the caller's"
+  opts="$(mente_options_at "$g")"
+  case "$opts," in rw,*) ;; *) refuse "the grant $g is not writable where the caller stands ($opts)" ;; esac
+  # The narrowing rule, to here.
+  id="$(stat -c %d:%i -- "$g")"
+  [ "$(realpath -e -- "$g")" = "$g" ] || refuse "the grant $g changed while it was checked"
+  case $'\n'"$seen" in
+    *$'\n'"$g"$'\n'*) ;;
+    *)
+      seen+="$g"$'\n'
+      ids+="$id $g"$'\n'
+      ;;
+  esac
+done
+
+# No process of the command outlives the step: on a SIGTERM, SIGINT or SIGHUP, which sudo relays,
+# this kills the namespace's first process, and the kernel every other with it. It has no time limit
+# of its own: the step's timeout-minutes is that.
+ns=""
+stopped=false
+running() {
+  [ -n "$ns" ] || return 1
+  local live
+  live="$(jobs -rp)"
+  [[ $'\n'"$live"$'\n' == *$'\n'"$ns"$'\n'* ]]
+}
+# The namespace's first process alone, which unshare then reaps before it ends, so that no process
+# of the namespace is left a zombie of the host; unshare itself only if that process is not yet
+# there, which its parent-death signal then ends.
+stop() {
+  stopped=true
+  if running; then
+    pkill -KILL -P "$ns" 2> /dev/null || kill -KILL "$ns" 2> /dev/null || true
+  fi
+}
+trap stop TERM INT HUP
+set +e
+
+# The command's parent, the namespace's init once the shell below has dropped to the caller and
+# execed it (the first review of PR 258, its finding L2): it starts the command, reaps every process
+# the namespace hands it until the command has ended, and ends with the command's status, 128 and
+# the signal's number for a command a signal ended; the kernel then ends whatever is left.
+REAPER='my $pid = fork; defined $pid or die "mente-step: cannot fork: $!\n"; if ($pid == 0) { exec { $ARGV[0] } @ARGV or die "mente-step: cannot run $ARGV[0]: $!\n" } while ((my $w = waitpid(-1, 0)) > 0) { next if $w != $pid; my $s = $?; exit($s & 127 ? 128 + ($s & 127) : $s >> 8) } die "mente-step: the command was lost\n"'
+
+unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
+  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
+  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "STEP_GRANT_IDS=$ids" "RUN_UIDS_DIR=$RUN_UIDS_DIR" "STEP_CWD=$PWD" "STEP_REAPER=$REAPER" \
+  /bin/bash -c '
+    set -euo pipefail
+    # shellcheck source=benchmark/harness/mounts.sh
+    source "$MENTE_MOUNTS"
+    mount --make-rprivate /
+    grants="$(printf "%s" "$STEP_GRANTS")"
+    # Each grant bound on itself, and then the directory checked before the namespace, by its device
+    # and inode, or the step stops (the first review of PR 258, its finding L7).
+    while read -r id g; do
+      [ -n "$g" ] || continue
+      mount --bind -- "$g" "$g"
+      if [ "$(stat -c %d:%i -- "$g")" != "$id" ]; then
+        echo "mente-step: the grant $g changed between its check and its bind" >&2
+        exit 2
+      fi
+    done <<< "$STEP_GRANT_IDS"
+    mount -t tmpfs -o nosuid,nodev,nosymfollow,mode=1777 tmpfs /tmp
+    mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
+    mkdir -m 0755 /run/user
+    mkdir -m 0700 "/run/user/$STEP_UID"
+    chown "$STEP_UID:$STEP_GID" "/run/user/$STEP_UID"
+    mount -t tmpfs -o nosuid,nodev,nosymfollow,mode=1777 tmpfs /dev/shm
+    mount -t mqueue -o nosuid,nodev,noexec mqueue /dev/mqueue
+    if [ -e /dev/fuse ]; then mount --bind /dev/null /dev/fuse; fi
+    private="$(printf "%s\n" /tmp /run /dev/shm /dev/mqueue)"
+    # A step that keeps sudo may call the sandbox, whose root half takes each run'"'"'s uid from the
+    # counter in RUN_UIDS_DIR, root'"'"'s alone: that directory stays writable here, for root only, so
+    # that one counter serves every step of the job and no two runs share a uid (row 14).
+    if [ "$STEP_KEEP" = true ]; then
+      mount --bind -- "$RUN_UIDS_DIR" "$RUN_UIDS_DIR"
+      private="$(printf "%s\n" "$private" "$RUN_UIDS_DIR")"
+    fi
+    mente_readonly_pass "$(printf "%s\n" "$grants" "$private")" nosuid
+    while IFS= read -r g; do [ -z "$g" ] || mount -o remount,bind,nosymfollow,nosuid -- "$g"; done <<< "$grants"
+    if [ "$STEP_KEEP" = true ]; then
+      mount -o remount,bind,nosuid -- "$RUN_UIDS_DIR"
+      # sudo alone keeps its set-user-ID bit: bound on its own file, read-only, the bit honoured.
+      mount --bind -- /usr/bin/sudo /usr/bin/sudo
+      mount -o remount,bind,ro,suid -- /usr/bin/sudo
+      mente_readonly_check "$private" "$grants"
+      mente_nosuid_check /usr/bin/sudo
+    else
+      mente_readonly_check "$private" "$grants"
+      mente_nosuid_check
+    fi
+    cd /
+    for f in "/proc/$BASHPID/fd/"*; do
+      n="${f##*/}"
+      if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
+    done
+    ulimit -c 0
+    drop=(setpriv --reuid "$STEP_UID" --regid "$STEP_GID" --clear-groups)
+    if [ "$STEP_KEEP" != true ]; then drop+=(--no-new-privs); fi
+    # The command starts in the caller'"'"'s working directory, where its line names the runtime and
+    # its script by relative paths (PR 258'"'"'s first run: from / none was found). The change is made
+    # after the drop, as the caller, so that root enters no directory the caller names.
+    mente_exec_keyless /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- /usr/bin/perl -e "$STEP_REAPER" -- "$@"
+  ' step "$@" <&0 &
+ns=$!
+if $stopped; then stop; fi
+status=0
+while :; do
+  wait "$ns"
+  status=$?
+  running || break
+done
+if $stopped; then exit 137; fi
+exit "$status"

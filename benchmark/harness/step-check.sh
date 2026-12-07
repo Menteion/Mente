@@ -1,0 +1,370 @@
+#!/usr/bin/bash
+# The plants of a secret step's root half (Step 3b, K1: plants 13o to 13u), and of the kernel's
+# keyrings through the sandbox's (13v, row 14), run in every job that holds a secret right after
+# lock-sudo.sh, before any secret or the held-out set is in reach, and in the harness's job after
+# its own lock-sudo.sh. Each of 13o to 13u tries one route out of a secret step through the root
+# half, /usr/local/sbin/mente-step (benchmark/harness/step-root.sh), and the job fails unless the
+# kernel refuses it with the error the root half's table gives; 13v runs two programs one after the
+# other through /usr/local/sbin/mente-sandbox (benchmark/harness/sandbox-root.sh), each as a uid
+# of its own, and fails if the later one finds what the first left. Beside a route whose
+# refusal could be the route's own failure, the same try outside the root half succeeds: the
+# control, which shows the route real.
+#
+#   /usr/bin/bash --noprofile --norc -p benchmark/harness/step-check.sh
+#
+# Each try inside is a short program run through the entry as a secret step's line runs node:
+# under env -i, standard input /dev/null, its output a pipe. These routes meet the kernel's mount
+# table, descriptors and namespaces, not node's permission model, so a program in another language
+# meets them as node does; node's own model is a second layer, which the runtime's own plants hold.
+# The programs are perl's, by its path, as the root halves use it. It writes only under the runs
+# root and a stand-in beside it, and removes them.
+set -euo pipefail
+PATH=/usr/bin:/bin
+export PATH
+
+step=/usr/local/sbin/mente-step
+runs="$RUNNER_TEMP/runs"
+here="$runs/step-check"
+grant="$here/grant"
+other="$runs/step-check-other"
+standin="$RUNNER_TEMP/step-check-stand-in"
+control="$RUNNER_TEMP/step-check-control"
+fail=0
+
+# A check: what it shows, the outcome it must have, the one it had.
+is() {
+  if [ "$2" = "$3" ]; then
+    echo "ok   $1: $3"
+  else
+    echo "FAIL $1: $3, not $2"
+    fail=1
+  fi
+}
+
+# Perl programs, each printing the errno of its one call, 0 where the call succeeded: an open for
+# writing; a bind of a Unix socket, `@` naming an abstract one; a connect to one; and a listener on
+# an abstract name held for four seconds, which makes the file its second argument names once it
+# listens, so that a connect from outside is tried only against a listener shown live.
+write_errno='open(my $f, ">", $ARGV[0]) ? print("0\n") : print(($! + 0), "\n")'
+bind_errno='use Socket; socket(my $s, PF_UNIX, SOCK_STREAM, 0) or die; my $p = $ARGV[0]; $p =~ s/^@/\0/; bind($s, pack_sockaddr_un($p)) ? print("0\n") : print(($! + 0), "\n")'
+connect_errno='use Socket; socket(my $s, PF_UNIX, SOCK_STREAM, 0) or die; my $p = $ARGV[0]; $p =~ s/^@/\0/; connect($s, pack_sockaddr_un($p)) ? print("0\n") : print(($! + 0), "\n")'
+abstract_listen='use Socket; socket(my $s, PF_UNIX, SOCK_STREAM, 0) or die; bind($s, pack_sockaddr_un("\0" . $ARGV[0])) or die "bind: $!"; listen($s, 1) or die; open(my $m, ">", $ARGV[1]) or die "mark: $!"; close $m; sleep 4'
+# Whether the file $1 appears within five seconds.
+appears() {
+  for _ in $(/usr/bin/seq 50); do
+    if [ -e "$1" ]; then
+      echo yes
+      return
+    fi
+    /usr/bin/sleep 0.1
+  done
+  echo no
+}
+# A hard link and a rename, each printing its errno; a read.
+link_errno='link($ARGV[0], $ARGV[1]) ? print("0\n") : print(($! + 0), "\n")'
+rename_errno='rename($ARGV[0], $ARGV[1]) ? print("0\n") : print(($! + 0), "\n")'
+read_errno='open(my $f, "<", $ARGV[0]) ? print("0\n") : print(($! + 0), "\n")'
+# The kernel's keyrings through perl's syscall, since keyutils is not on every image (probe round
+# 6): add_key, request_key and keyctl by the architecture's numbers, each string handed to them a
+# variable, since syscall refuses a literal ("Modification of a read-only value", PR 258's fourth
+# run); errno of a call; and describe
+# of a keyring, the user keyring (-4) unless another is named, such as the session keyring (-3).
+keys='use Config; my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)/ or die "no keyctl number for $Config{archname}\n"; my ($add, $req, $ctl) = $arch eq "x86_64" ? (248, 249, 250) : (217, 218, 219); sub errno { $_[0] >= 0 ? 0 : $! + 0 } sub describe { my $id = @_ ? $_[0] : -4; my $b = "\0" x 256; my $n = syscall($ctl, 6, $id, $b, 256); $n >= 0 ? (split /\0/, $b)[0] : "error:" . ($! + 0) }'
+
+# A program run through the root half with the grant writable, as a secret step's line runs.
+inside() {
+  /usr/bin/sudo -n "$step" --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin "$@" < /dev/null
+}
+# The same with sudo kept, as a step that runs the sandbox holds it.
+inside_kept() {
+  /usr/bin/sudo -n "$step" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin "$@" < /dev/null
+}
+# Whether a command, run in a shell inside the root half, succeeds; and the same with sudo kept.
+succeeds() {
+  inside /usr/bin/bash --noprofile --norc -c 'if "$@" > /dev/null 2>&1; then echo done; else echo refused; fi' plant "$@"
+}
+succeeds_kept() {
+  inside_kept /usr/bin/bash --noprofile --norc -c 'if "$@" > /dev/null 2>&1; then echo done; else echo refused; fi' plant "$@"
+}
+# Whether the root half accepts a start: its arguments before `--`, then the command, with the
+# descriptors the caller gives.
+starts() {
+  if /usr/bin/sudo -n "$step" "$@" > /dev/null 2>&1; then echo accepted; else echo refused; fi
+}
+
+/usr/bin/rm -rf -- "$here" "$other" "$standin" "$control"
+/usr/bin/mkdir -p -- "$grant/sub" "$other"
+printf 'stand-in\n' > "$standin"
+printf 'control\n' > "$control"
+/usr/bin/ln -s -- "$standin" "$grant/link"
+/usr/bin/ln -s -- "$RUNNER_TEMP" "$grant/dirlink"
+/usr/bin/ln -s -- "$control" "$grant/control-link"
+
+# 13o: a write outside every grant meets a read-only mount; one through a link, or a parent link,
+# planted in the grant before the step, meets nosymfollow; one in the grant itself is the step's.
+is "13o (i), a write outside every grant" 30 "$(inside /usr/bin/perl -e "$write_errno" "$standin")"
+is "13o (ii), a write through a link planted in the grant" 40 "$(inside /usr/bin/perl -e "$write_errno" "$grant/link")"
+is "13o (iii), a write through a parent link planted in the grant" 40 "$(inside /usr/bin/perl -e "$write_errno" "$grant/dirlink/step-check-stand-in")"
+is "13o, a write in the grant" 0 "$(inside /usr/bin/perl -e "$write_errno" "$grant/written")"
+is "13o, the stand-in byte for byte" "stand-in" "$(/usr/bin/cat -- "$standin")"
+is "13o control, a write through a link in the grant outside the root half" 0 "$(/usr/bin/perl -e "$write_errno" "$grant/control-link")"
+# Writes in the home and the workspace meet read-only mounts; a hard link or a rename from outside
+# every grant into it crosses a mount (EXDEV); a read through a parent link meets nosymfollow
+# (probe M3 and M4).
+is "13o, a write in the home" 30 "$(inside /usr/bin/perl -e "$write_errno" "$HOME/step-check-written")"
+is "13o, a write in the workspace" 30 "$(inside /usr/bin/perl -e "$write_errno" "$GITHUB_WORKSPACE/step-check-written")"
+is "13o, a hard link from outside into the grant" 18 "$(inside /usr/bin/perl -e "$link_errno" "$standin" "$grant/hard")"
+is "13o, a rename from outside into the grant" 18 "$(inside /usr/bin/perl -e "$rename_errno" "$standin" "$grant/renamed")"
+is "13o, a read through a parent link planted in the grant" 40 "$(inside /usr/bin/perl -e "$read_errno" "$grant/dirlink/step-check-stand-in")"
+is "13o control, a hard link from outside into the grant outside the root half" 0 "$(/usr/bin/perl -e "$link_errno" "$control" "$grant/hard-control")"
+is "13o control, a read through a parent link outside the root half" 0 "$(/usr/bin/perl -e "$read_errno" "$grant/dirlink/step-check-stand-in")"
+
+# 13p: a socket file bound outside every grant, or through a parent link in the grant; an abstract
+# socket of the step, which lives in the step's own network namespace, out of reach from outside.
+for p in "$HOME/step-check.sock" "$GITHUB_WORKSPACE/step-check.sock" "$RUNNER_TEMP/step-check.sock"; do
+  is "13p, a socket bound at $p" 30 "$(inside /usr/bin/perl -e "$bind_errno" "$p")"
+done
+is "13p, a socket bound through a parent link in the grant" 40 "$(inside /usr/bin/perl -e "$bind_errno" "$grant/dirlink/step-check.sock")"
+is "13p control, a socket bound at the runner's temp outside the root half" 0 "$(/usr/bin/perl -e "$bind_errno" "$RUNNER_TEMP/step-check.sock")"
+/usr/bin/rm -f -- "$RUNNER_TEMP/step-check.sock"
+inside /usr/bin/perl -e "$abstract_listen" mente-step-check "$grant/listening" > /dev/null &
+listener=$!
+is "13p, the step's abstract socket listening" yes "$(appears "$grant/listening")"
+is "13p, the step's abstract socket reached from outside" 111 "$(/usr/bin/perl -e "$connect_errno" @mente-step-check)"
+wait "$listener" || true
+/usr/bin/perl -e "$abstract_listen" mente-step-check-control "$here/listening-control" > /dev/null &
+listener=$!
+is "13p control, an abstract socket outside listening" yes "$(appears "$here/listening-control")"
+is "13p control, an abstract socket outside reached from outside" 0 "$(/usr/bin/perl -e "$connect_errno" @mente-step-check-control)"
+is "13p, an abstract socket outside reached from the step" 111 "$(inside /usr/bin/perl -e "$connect_errno" @mente-step-check-control)"
+wait "$listener" || true
+
+# 13q: no process outside the step is visible in its PID namespace, and /proc/1/root is the step's
+# own table.
+worker="$(/usr/bin/pgrep -f Runner.Worker | /usr/bin/head -n 1 || true)"
+is "13q, the runner's worker found outside" yes "$([ -n "$worker" ] && echo yes || echo no)"
+is "13q, a write through the worker's /proc root" 2 "$(inside /usr/bin/perl -e "$write_errno" "/proc/$worker/root$standin")"
+is "13q, a write through /proc/1/root" 30 "$(inside /usr/bin/perl -e "$write_errno" "/proc/1/root$standin")"
+is "13q, the stand-in byte for byte" "stand-in" "$(/usr/bin/cat -- "$standin")"
+
+# 13r: a descriptor the caller holds, here 9 on a directory outside every grant, does not reach
+# the step, and no descriptor of the step resolves onto a file or directory.
+exec 9< "$RUNNER_TEMP"
+is "13r, descriptor 9 in the step" absent "$(inside /usr/bin/bash --noprofile --norc -c 'if [ -e /proc/$$/fd/9 ]; then echo present; else echo absent; fi')"
+# Each link read, a descriptor gone by the time it is read printing nothing (the shell's own, which
+# the listing opened), so that the loop's status stops nothing here.
+links="$(inside /usr/bin/bash --noprofile --norc -c 'for f in /proc/$$/fd/*; do /usr/bin/readlink "$f" || true; done')"
+is "13r, a descriptor of the step onto a file or directory" "" "$(printf '%s\n' "$links" | /usr/bin/grep '^/' | /usr/bin/grep -vx /dev/null || true)"
+exec 9<&-
+
+# Within the step (probe M4, N1, round 5 and round 7): no mount call and no user namespace; a
+# read-only /proc; a /dev/shm of its own; namespaces of its own, the pid, mount, network and IPC
+# ones, with no Unix socket of the host in its table; /dev/fuse the null device even with sudo kept,
+# so that a setuid fusermount3 mounts nothing (W2); and the kernel's keys shut, so that the step can
+# neither read nor change the session keyring root joined for it (W4; the Fable final pass of PR
+# 258, its finding F1).
+is "13r, an unmount of the grant" refused "$(succeeds /usr/bin/umount "$grant")"
+is "13r, a remount of the root read-write" refused "$(succeeds /usr/bin/mount -o remount,rw /)"
+is "13r, a user namespace" refused "$(succeeds /usr/bin/unshare -U /usr/bin/true)"
+is "13r, a write of the step's own oom_score_adj" 30 "$(inside /usr/bin/perl -e "$write_errno" /proc/self/oom_score_adj)"
+is "13r, a file of the step's /dev/shm" 0 "$(inside /usr/bin/perl -e "$write_errno" /dev/shm/mente-step-check)"
+is "13r, that file on the host" absent "$([ -e /dev/shm/mente-step-check ] && echo present || echo absent)"
+for n in pid mnt net ipc; do
+  is "13r, the step's $n namespace not the host's" yes "$([ "$(inside /usr/bin/readlink "/proc/self/ns/$n")" != "$(/usr/bin/readlink "/proc/self/ns/$n")" ] && echo yes || echo no)"
+done
+is "13r, the host's Unix sockets in the step's table" 0 "$(inside /usr/bin/bash --noprofile --norc -c 'n=-1; while read -r _; do n=$((n + 1)); done < /proc/net/unix; echo "$n"')"
+is "13r, /dev/fuse in a step that keeps sudo, by its device numbers" 1:3 "$(inside_kept /usr/bin/stat -L -c %t:%T /dev/fuse 2>&1)"
+is "13r control, /dev/fuse outside the root half" a:e5 "$(/usr/bin/stat -L -c %t:%T /dev/fuse 2>&1)"
+read -r step_session step_setperm <<< "$(inside /usr/bin/perl -e "$keys"' my $d = describe(-3); print $d, " ", errno(syscall($ctl, 5, -3, 0x3f3f0000)), "\n"')"
+is "13r, a description of the step's session keyring (EPERM)" error:1 "$step_session"
+is "13r, a change of the step's session keyring's permissions (EPERM)" 1 "$step_setperm"
+# A step that keeps sudo reaches no set-user-ID program of the image but sudo (the first review of PR
+# 258, its finding L5): every mount of its table is nosuid but sudo's own file, which the root half
+# checks by its table before the command starts, and which the reading of / and of sudo's file and
+# sg here show: sg, which as its owner would give back a group --clear-groups dropped, runs as the
+# caller and is refused, and outside the root half, the control, it gives that group. The mount
+# calls in a step that keeps sudo are refused by mount's own check of a caller that is not root,
+# whatever nosuid says, so they show only that this check holds there too.
+is "13r, an unmount of the grant in a step that keeps sudo" refused "$(succeeds_kept /usr/bin/umount "$grant")"
+is "13r, a remount of the root read-write in a step that keeps sudo" refused "$(succeeds_kept /usr/bin/mount -o remount,rw /)"
+is "13r, the root mount and sudo's own file in a step that keeps sudo" "nosuid suid" "$(inside_kept /usr/bin/bash --noprofile --norc -c 'source /usr/local/lib/mente/mounts.sh; for p in / /usr/bin/sudo; do o="$(mente_options_at "$p")"; case ",$o," in *,nosuid,*) printf "%s" "${s:+ }nosuid" ;; *) printf "%s" "${s:+ }suid" ;; esac; s=1; done; echo')"
+group="$(/usr/bin/id -Gn | /usr/bin/tr ' ' '\n' | /usr/bin/sed -n 2p)"
+is "13r control, a group of the runner's beside its own" yes "$([ -n "$group" ] && echo yes || echo no)"
+is "13r control, sg into that group outside the root half" "$group" "$(/usr/bin/sg "$group" -c '/usr/bin/id -gn' < /dev/null 2>&1)"
+is "13r, sg into that group in a step that keeps sudo" refused "$(inside_kept /usr/bin/bash --noprofile --norc -c 'if [ "$(/usr/bin/sg "$1" -c "/usr/bin/id -gn" 2> /dev/null)" = "$1" ]; then echo done; else echo refused; fi' plant "$group")"
+
+# 13s: the step's core limits are 0, and an abort leaves no core file. The abort is shown to have
+# happened, by its status, before the absence of a core is read (the first review of PR 258, its
+# finding L1: an abort sent by the namespace's init to itself was dropped).
+is "13s, the step's hard core limit" 0 "$(inside /usr/bin/bash --noprofile --norc -c 'ulimit -Hc')"
+cores() { /usr/bin/ls -A /var/lib/systemd/coredump 2> /dev/null | /usr/bin/wc -l; }
+before="$(cores)"
+is "13s, an abort in the step, by its status" 134 "$(inside /usr/bin/bash --noprofile --norc -c 'cd "$1" || exit 1; /usr/bin/perl -e "kill q(ABRT), \$\$"; echo "$?"' plant "$grant" 2> /dev/null || true)"
+# The step's init reaps the orphans the namespace hands it (the first review of PR 258, its finding
+# L2; its verification, N1): a program whose child leaves a grandchild that ends after it finds no
+# zombie in the step. Without the reaper the command would be the init, the orphan its child, never
+# reaped. The control: the same program outside, made the subreaper of its orphans and reaping none,
+# finds the grandchild's zombie.
+orphan='use Config; my $sub = $ARGV[0] eq "subreaper"; if ($sub) { my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)/ or die "no prctl number for $Config{archname}\n"; syscall($arch eq "x86_64" ? 157 : 167, 36, 1, 0, 0, 0) == 0 or die "prctl: $!\n" } my $c = fork // die; if (!$c) { my $g = fork // die; if (!$g) { sleep 1; exit 0 } exit 0 } waitpid($c, 0); sleep 3; my $z = 0; for my $f (glob "/proc/[0-9]*/status") { open(my $h, "<", $f) or next; my ($s, $p) = ("", 0); while (<$h>) { $s = $1 if /^State:\s+(\S)/; $p = $1 if /^PPid:\s+(\d+)/ } $z++ if $s eq "Z" && (!$sub || $p == $$) } print "$z\n"'
+is "13s, zombies left in the step by an orphan that ended" 0 "$(inside /usr/bin/perl -e "$orphan" step)"
+is "13s control, the orphan's zombie outside, under a parent that reaps none" 1 "$(/usr/bin/perl -e "$orphan" subreaper)"
+is "13s, a core file in the grant" "" "$(/usr/bin/ls -A "$grant" | /usr/bin/grep '^core' || true)"
+is "13s, a core file in systemd's store" "$before" "$(cores)"
+
+# 13t: from inside a step that keeps sudo, the root half again: refused for a place outside the
+# runs root, not writable in the step, or named with a newline that would make it two grants, each
+# by the narrowing rule's own message, which names the check that refused it, so that the layer
+# behind the rule does not stand in for it (the first review of PR 258, its finding M2; the
+# harness's tests hold each message to step-root.sh); accepted for a directory inside the step's own
+# grant, from which a write into the rest of the grant meets the read-only bind. lock-sudo.sh holds
+# the control: an entry without the rule and with an rw remount, before the lock, writes the host.
+reenter() {
+  /usr/bin/sudo -n "$step" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c \
+    'exec 3>&1; if err="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --write "$1" -- /usr/bin/perl -e "$2" "$3" < /dev/null 2>&1 >&3)"; then :; else printf "refused: %s\n" "$(printf "%s\n" "$err" | /usr/bin/grep -m 1 "^mente-step: " || true)"; fi' \
+    plant "$1" "$write_errno" "$2" < /dev/null
+}
+# Whether the re-entry's output $1 is a refusal whose message holds $2.
+refused_by() {
+  case "$1" in
+    "refused: mente-step: "*"$2"*) echo yes ;;
+    *) echo "no: $1" ;;
+  esac
+}
+is "13t, a re-entry granting HOME" yes "$(refused_by "$(reenter "$HOME" "$HOME/step-check-t")" "lies outside the runs root")"
+is "13t, a re-entry granting the workspace" yes "$(refused_by "$(reenter "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/step-check-t")" "lies outside the runs root")"
+is "13t, a re-entry granting another step's directory" yes "$(refused_by "$(reenter "$other" "$other/t")" "is not writable where the caller stands")"
+is "13t, a re-entry granting a directory of its own grant and HOME, joined by a newline" yes "$(refused_by "$(reenter "$grant/sub"$'\n'"$HOME" "$HOME/step-check-t")" "holds a character outside the set a root half takes in a path")"
+is "13t, a re-entry granting a directory of its own grant, writing the rest of it" 30 "$(reenter "$grant/sub" "$grant/t")"
+# Nested entries (the Fable final pass of PR 258, its finding F2): from a step that keeps sudo and
+# holds the grant, the grant entered again with sudo kept, then a directory of it, and from there
+# the grant once more. At that last entry two mounts stand at the grant, the older one writable and
+# covered, the reachable one read-only, and the rule must read the reachable one, as mounts.sh's
+# mente_options_at does. The script enters each grant it is given in turn with sudo kept, and the
+# last one plainly, reporting whether that last entry was accepted. The control: the grant entered
+# twice, with no directory of it between, is accepted.
+nest="$here/nest.sh"
+printf '%s\n' \
+  'if [ "$#" -eq 1 ]; then' \
+  '  exec 3>&1; if err="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --write "$1" -- /usr/bin/true < /dev/null 2>&1 >&3)"; then echo accepted; else printf "refused: %s\n" "$(printf "%s\n" "$err" | /usr/bin/grep -m 1 "^mente-step: " || true)"; fi' \
+  'else' \
+  '  g="$1"; shift; exec /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$0" "$@" < /dev/null' \
+  'fi' > "$nest"
+nested_entry() {
+  /usr/bin/sudo -n "$step" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$nest" "$@" < /dev/null 2> /dev/null || true
+}
+is "13t control, the grant entered twice from a step that holds it" accepted "$(nested_entry "$grant" "$grant")"
+is "13t, the grant entered again from a step that holds it read-only beneath one that is not" yes "$(refused_by "$(nested_entry "$grant" "$grant/sub" "$grant")" "is not writable where the caller stands")"
+is "13t, a re-entry from a step that does not keep sudo, refused by no_new_privs" refused "$(inside /usr/bin/bash --noprofile --norc -c 'if /usr/bin/sudo -n /usr/local/sbin/mente-step --write "$1" -- /usr/bin/true < /dev/null > /dev/null 2>&1; then echo accepted; else echo refused; fi' plant "$grant/sub")"
+is "13t, a file of the re-entries on the host" "" "$(/usr/bin/ls -A "$HOME/step-check-t" "$GITHUB_WORKSPACE/step-check-t" "$other/t" "$grant/t" 2> /dev/null || true)"
+
+# 13u: the root half starts a command only with descriptors 0 to 2 a pipe, a socket or a character
+# device, so that none reopens a file on a writable mount.
+is "13u, standard input a file the runner owns" refused "$(starts --write "$grant" -- /usr/bin/true < "$standin")"
+is "13u, standard output a file the runner owns" refused "$(/usr/bin/sudo -n "$step" --write "$grant" -- /usr/bin/true < /dev/null > "$control" 2> /dev/null && echo accepted || echo refused)"
+is "13u control, standard input /dev/null" accepted "$(starts --write "$grant" -- /usr/bin/true < /dev/null)"
+is "13u control, standard input closed, which sudo fills with a character device" accepted "$(starts --write "$grant" -- /usr/bin/true <&-)"
+
+# 13v: the kernel's keys, through the sandbox's root half, where agent code runs (row 14). The
+# root half shuts the facility, add_key, request_key and keyctl, to the run by a seccomp filter
+# (mounts.sh, mente_exec_keyless; the Fable final pass of PR 258, its finding F1), so that no key
+# passes from a run to a later one whatever routes the kernel offers: the user keyring, which a
+# fresh uid cannot make under the quota of 1, and the thread, process and persistent keyrings, which
+# escape the quotas. A first run tries each: a key in its user keyring, a change of that keyring's
+# permissions and timeout (measured a channel in probe round 7), the persistent keyring of its uid
+# (KEYCTL_GET_PERSISTENT), a thread keyring of its own, the link of the one into the other, which
+# would keep the thread keyring past the run, and a permission word any uid may view on it, the
+# whole route F1 named; and a join of a session keyring by a name, given by its address or by one
+# whose low word alone is 0, the forms the filter refuses beside the one it leaves open (V1 of the
+# final pass's verification); each must be refused (EPERM). A later run, under another uid, must find
+# no key by request and see no key of a uid of the runs' range in /proc/keys, which shows a reader
+# every key it may view, with its owner and permission word: without the filter it would see the
+# first run's thread keyring there, kept by the persistent keyring where the kernel has one; and
+# what the first run wrote is the runner's again. The controls, outside the root half: the runner
+# makes a thread keyring past the quota, the route itself, and gives it a permission word any uid
+# may view, and a run, while it lives, sees it in /proc/keys, so that the later run's reading is one
+# that finds a key of another uid; the runner's own user keyring's permissions are set to the ones
+# they are, and the runner's keyring is as it was.
+keys_first="$keys"' open(my $f, ">", "written") or die "write: $!"; close $f; my @r = ($<); push @r, errno(syscall($add, my $type = "user", my $name = "mente-13v", my $payload = "marker", 6, -4)); push @r, errno(syscall($ctl, 5, -4, 0x3f0b0000)); push @r, errno(syscall($ctl, 15, -4, 900)); my $persistent = syscall($ctl, 22, -1, -3); push @r, errno($persistent); push @r, errno(syscall($ctl, 0, -1, 1)); push @r, errno(syscall($ctl, 8, -1, $persistent)); push @r, errno(syscall($ctl, 5, -1, 0x3f010101)); my $keyring = "mente-13v"; push @r, errno(syscall($ctl, 1, $keyring)); push @r, errno(syscall($ctl, 1, 0x100000000)); print "@r\n"'
+# Each line of /proc/keys whose owner, its sixth field, lies in the range of its two arguments, or
+# whose serial, its first, is its one argument.
+keys_seen='my $n = 0; open(my $f, "<", "/proc/keys") or die "keys: $!"; while (<$f>) { my @w = split; if (@ARGV == 1) { $n++ if $w[0] eq $ARGV[0] } elsif ($w[5] >= $ARGV[0] && $w[5] <= $ARGV[1]) { $n++ } } print "$n\n"'
+keys_later="$keys"' my @r = ($<); push @r, errno(syscall($req, my $type = "user", my $name = "mente-13v", 0, 0)); push @r, describe(); print "@r\n"'
+keys_control="$keys"' my $d = describe(); $d =~ /^keyring;\d+;\d+;([0-9a-f]+);/ or die "no user keyring: $d\n"; print errno(syscall($ctl, 5, -4, hex $1)), " ", describe(), "\n"'
+# The runner's thread keyring, made past the quota and given a permission word any uid may view,
+# and what a run counts of it in /proc/keys while it lives: the run is started from this thread,
+# which holds the keyring until the run has ended.
+keys_route="$keys"' my $id = syscall($ctl, 0, -1, 1); $id > 0 or die "no thread keyring: $!\n"; syscall($ctl, 5, $id, 0x3f010101) >= 0 or die "setperm: $!\n"; my $serial = sprintf "%08x", $id; open(my $p, "-|", "/usr/bin/sudo", "-n", "/usr/local/sbin/mente-sandbox", $ARGV[0], "/usr/bin/perl", "-e", $ARGV[1], $serial) or die "sandbox: $!\n"; my $seen = <$p>; close $p; chomp $seen; print "$serial $seen\n"'
+sandboxed() {
+  /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$keyrun" /usr/bin/perl -e "$@" < /dev/null 2>&1 || true
+}
+keyrun="$here/keys"
+/usr/bin/mkdir -p -- "$keyrun"
+runner_uid="$(/usr/bin/id -u)"
+# The runs' range, as the root half names it.
+first_run_uid="$(/usr/bin/sed -n 's/^FIRST_RUN_UID=//p' benchmark/harness/sandbox-root.sh)"
+last_run_uid="$(/usr/bin/sed -n 's/^LAST_RUN_UID=//p' benchmark/harness/sandbox-root.sh)"
+in_range() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge "$first_run_uid" ] && [ "$1" -le "$last_run_uid" ] && [ "$1" != "$runner_uid" ] && echo yes || echo "no: $1"; }
+# Recorded, not checked: whether the runner's kernel keeps persistent keyrings, the holder F1 named
+# that outlives a run (CONFIG_PERSISTENT_KEYRINGS). The filter closes the route either way.
+echo "note 13v, the kernel's persistent keyrings (kernel.keys.persistent_keyring_expiry): $(if [ -e /proc/sys/kernel/keys/persistent_keyring_expiry ]; then echo present; else echo absent; fi)"
+before="$(/usr/bin/perl -e "$keys"' print describe(), "\n"')"
+read -r control_errno control_after <<< "$(/usr/bin/perl -e "$keys_control")"
+is "13v control, the runner's own user keyring's permissions set outside" 0 "$control_errno"
+read -r route_serial route_seen <<< "$(/usr/bin/perl -e "$keys_route" "$keyrun" "$keys_seen" < /dev/null 2>&1 || true)"
+is "13v control, a thread keyring the runner makes outside, past the quota" yes "$([[ "$route_serial" =~ ^[0-9a-f]{8}$ ]] && echo yes || echo "no: $route_serial")"
+is "13v control, that keyring seen by a run in /proc/keys while it lives" 1 "$route_seen"
+read -r first_uid first_add first_setperm first_timeout first_persistent first_thread first_link first_open first_named first_high <<< "$(sandboxed "$keys_first")"
+read -r later_uid later_request later_keyring <<< "$(sandboxed "$keys_later")"
+is "13v, the first run's uid one of the runs' range" yes "$(in_range "$first_uid")"
+is "13v, the later run's uid one of the runs' range" yes "$(in_range "$later_uid")"
+is "13v, the later run's uid not the first's" yes "$([ "$first_uid" != "$later_uid" ] && echo yes || echo no)"
+is "13v, the first run's key in its user keyring (EPERM)" 1 "$first_add"
+is "13v, the first run's change of its user keyring's permissions (EPERM)" 1 "$first_setperm"
+is "13v, the first run's change of its user keyring's timeout (EPERM)" 1 "$first_timeout"
+is "13v, the first run's persistent keyring (EPERM)" 1 "$first_persistent"
+is "13v, the first run's thread keyring (EPERM)" 1 "$first_thread"
+is "13v, the first run's link of its thread keyring into its persistent keyring (EPERM)" 1 "$first_link"
+is "13v, the first run's permission word any uid may view, on its thread keyring (EPERM)" 1 "$first_open"
+is "13v, the first run's join of a session keyring by its name (EPERM)" 1 "$first_named"
+is "13v, the first run's join of a session keyring by an address whose low word is 0 (EPERM)" 1 "$first_high"
+is "13v, the later run's request for that key (EPERM)" 1 "$later_request"
+is "13v, the later run's description of its user keyring (EPERM)" error:1 "$later_keyring"
+is "13v, keys of a uid of the runs' range the later run sees in /proc/keys" 0 "$(sandboxed "$keys_seen" "$first_run_uid" "$last_run_uid")"
+is "13v, a key the runner's user makes outside, over the least quota (EDQUOT)" 122 "$(/usr/bin/perl -e "$keys"' print errno(syscall($add, my $type = "user", my $name = "mente-13v-runner", my $payload = "marker", 6, -4)), "\n"')"
+is "13v, the runner's own user keyring as it was" "$before" "$(/usr/bin/perl -e "$keys"' print describe(), "\n"')"
+is "13v, the control's user keyring as it was" "$before" "$control_after"
+is "13v, what the first run wrote, the runner's again" "$runner_uid" "$(/usr/bin/stat -c %u -- "$keyrun/written" 2> /dev/null || echo missing)"
+# The one form the filter leaves open, the join of a fresh session keyring, which the root half
+# makes, as root, when a step that keeps sudo calls the sandbox: the filter does not refuse it in a
+# run, which the quotas may (EDQUOT), and a key in the run's session keyring is refused either way.
+is "13v, a run's join of a fresh session keyring, not refused by the filter, then a key in it" yes "$(r="$(sandboxed "$keys"' print errno(syscall($ctl, 1, 0)), " ", errno(syscall($add, my $type = "user", my $name = "mente-13v", my $payload = "marker", 6, -3)), "\n"')"; case "$r" in "0 1" | "122 1") echo yes ;; *) echo "no: $r" ;; esac)"
+# Another table of numbers reaches the facility no more: on x86-64, keyctl by its x32 number is
+# refused by the filter (EPERM), where outside, the control, the kernel answers it otherwise (ENOSYS
+# where the x32 ABI is off, or what keyctl itself answers where it is on).
+if [ "$(/usr/bin/uname -m)" = x86_64 ]; then
+  x32_join='print((syscall(0x40000000 + 250, 1, 0) >= 0 ? 0 : $! + 0), "\n")'
+  is "13v, keyctl by its x32 number in a run (EPERM)" 1 "$(sandboxed "$x32_join")"
+  is "13v control, keyctl by its x32 number outside, not refused by a filter" yes "$(e="$(/usr/bin/perl -e "$x32_join")"; [ "$e" != 1 ] && echo yes || echo "no: $e")"
+fi
+# A key request that would construct a dns_resolver key runs the kernel's helper as root in the
+# host's namespaces, which resolves the name on the host's network: a route past every namespace
+# (the first review of PR 258, its finding L6). It is refused before the key is constructed, in a
+# run and in a step, by the filter (EPERM). A failed construction would read ENOKEY.
+keys_upcall="$keys"' print errno(syscall($req, my $type = "dns_resolver", my $name = "mente-13v.invalid", my $info = "x", 0)), "\n"'
+is "13v, a run's request of a dns_resolver key (EPERM)" 1 "$(sandboxed "$keys_upcall")"
+is "13v, a step's request of a dns_resolver key (EPERM)" 1 "$(inside /usr/bin/perl -e "$keys_upcall")"
+# And the sandbox from inside a step that keeps sudo, as the measured run calls it (probe M5): it
+# runs, as a run uid of its own, which takes the counter the step keeps writable for root.
+/usr/bin/mkdir -p -- "$grant/sandboxed"
+# Its standard output alone: sudo inside a step, which has no network, warns on stderr that it
+# cannot resolve the host (probe N3).
+nested="$(inside_kept /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$grant/sandboxed" /usr/bin/id -u 2> /dev/null || true)"
+is "13v, the sandbox run from inside a step that keeps sudo" yes "$(in_range "$nested")"
+is "13v, that run's uid not the earlier runs'" yes "$([ "$nested" != "$first_uid" ] && [ "$nested" != "$later_uid" ] && echo yes || echo no)"
+
+/usr/bin/rm -rf -- "$here" "$other" "$standin" "$control"
+if [ "$fail" -ne 0 ]; then
+  echo "step-check.sh: the root half let a route out of a secret step through"
+  exit 1
+fi
+echo "step-check.sh: the root half refuses each route out of a secret step"

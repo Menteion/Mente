@@ -84,25 +84,126 @@ export function parsePassed(text) {
   return names;
 }
 
-/// The one step that may read everywhere, with its reason, and the one that may write everywhere:
-/// the sandbox check, whose control run, unconfined on purpose, looks for and marks every directory
-/// the runner's user can write, the workspace and HOME included, and removes each mark. Its children
-/// ignore node's grants in any case; what holds the race between the hooks' judgment and their read
-/// there is order: it runs before any other node step of its job, and its imports are static, so
-/// node judges and reads every module it loads before its first statement runs.
-export const READS_EVERYWHERE = new Map([["sandbox-check", "its control run looks for what an escape could leave anywhere"]]);
-export const WRITES_EVERYWHERE = new Map([["sandbox-check", "its control run marks every directory the runner's user can write, and it removes each mark"]]);
+/// The steps that may read everywhere, with their reasons, and the one that may write everywhere:
+/// the sandbox check, whose control run, unconfined on purpose, looks for what an escape could leave
+/// anywhere, and its run on the host in the harness's job, which holds no secret, whose control
+/// marks every directory the runner's user can write, the workspace and HOME included, and which
+/// removes each mark. Inside the root half, where every entry but a host one (isHost) runs, the
+/// only writable mounts are the grants and the step's private ones, so there it writes only its
+/// grants. Its children ignore node's grants in any case; what holds the race between the hooks'
+/// judgment and their read there is order: it runs before any other node step of its job, and its
+/// imports are static, so node judges and reads every module it loads before its first statement
+/// runs.
+export const READS_EVERYWHERE = new Map([
+  ["sandbox-check", "its control run looks for what an escape could leave anywhere"],
+  ["sandbox-check-host", "its control run looks for what an escape could leave anywhere"],
+]);
+export const WRITES_EVERYWHERE = new Map([["sandbox-check-host", "its control run, on the host of a job that holds no secret, marks every directory the runner's user can write, and it removes each mark"]]);
+
+/// The options of a line that name a directory its step writes: its output, and the sandbox
+/// check's write probe, a directory outside the canary's own that the sandbox must keep unwritten.
+const WRITE_OPTIONS = ["out", "write-probe"];
 
 /// The writes of the step `entry` run with `args`: everywhere for WRITES_EVERYWHERE's alone; else
-/// exactly what its `--out` names, a path relative to the workspace taken under $GITHUB_WORKSPACE;
-/// nothing where it names none. A check: each line of an entry derives exactly the entry's declared
-/// `writes`, which stepOptions grants.
+/// exactly what its `--out` and `--write-probe` name, in that order, a path relative to the
+/// workspace taken under $GITHUB_WORKSPACE; nothing where it names none. A check: each line of an
+/// entry derives exactly the entry's declared `writes`, which stepOptions grants.
 export function writesOf(entry, args) {
   if (WRITES_EVERYWHERE.has(entry)) return ["*"];
-  const m = /(?:^|\s)--out\s+("[^"]*"|[^\s"]+)/.exec(args);
-  if (!m) return [];
-  const out = m[1].replace(/^"(.*)"$/, "$1");
-  return [`${out.startsWith("$") || out.startsWith("/") ? out : `$GITHUB_WORKSPACE/${out}`}/*`];
+  return WRITE_OPTIONS.flatMap((name) => {
+    const m = new RegExp(`(?:^|\\s)--${name}\\s+("[^"]*"|[^\\s"]+)`).exec(args);
+    if (!m) return [];
+    const out = m[1].replace(/^"(.*)"$/, "$1");
+    return [`${out.startsWith("$") || out.startsWith("/") ? out : `$GITHUB_WORKSPACE/${out}`}/*`];
+  });
+}
+
+/// The entries of permission.json's `steps` that run on the host, outside the root half: each
+/// marked `"host": true`, which the preload reads to skip the namespace check, and each only in the
+/// harness's job, which holds no secret. Every other node line starts through the root half.
+export const isHost = (permission, entry) => permission.steps[entry].host === true;
+
+/// The root half every other node line starts through (benchmark/harness/step-root.sh, which
+/// lock-sudo.sh installs here and lets the runner's user run as root, one of its two rules for
+/// it, beside the sandbox's root half).
+export const STEP_ENTRY = "/usr/local/sbin/mente-step";
+/// The runs root, under which every grant of a line through the root half lies.
+export const RUNS_ROOT = "$RUNNER_TEMP/runs/";
+/// The directories the root half binds writable for a line: each of its writes, `<dir>/*`, as
+/// `<dir>`. A write everywhere, or one outside the runs root, has none, and derives no line.
+export function writeDirs(permission, entry) {
+  return permission.steps[entry].writes.map((w) => {
+    if (!w.endsWith("/*") || !w.startsWith(RUNS_ROOT) || w.length <= RUNS_ROOT.length + 2) throw new Error(`permission.json's step ${entry} writes ${w}, which no root half grants: every grant lies under ${RUNS_ROOT}`);
+    return w.slice(0, -2);
+  });
+}
+/// Whether a line keeps sudo inside its root half: exactly a line that starts the sandbox, whose
+/// sandbox.sh calls sudo for its own root half; every other line runs with no_new_privs.
+export const keepsSudo = (args) => /(?:^|\s)--sandbox "\$SANDBOX"(?:\s|$)/.test(args);
+/// The variable a step's shell reads the host's namespaces into, before the root half, and the
+/// line passes to node by this name and form (MENTE_HOST_NS, which the start check reads).
+export const HOST_NS = 'MENTE_HOST_NS="$host_ns"';
+/// The lines a step's shell runs right before a line through the root half, in order: the host's
+/// namespaces, a token drawn from /dev/urandom, the stop of the runner's workflow commands by it,
+/// so that nothing the step prints is read as one, and each directory the root half binds, made
+/// the runner's user's; and the one line it runs right after, whatever the line's status, which
+/// starts them again. The token is a shell variable: env -i keeps it out of the step, and the step's
+/// own PID namespace keeps the shell's /proc out of its sight.
+export const entryPrelude = (dirs) => [
+  'host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"',
+  'token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"',
+  'token="${token//[!0-9a-f]/}"',
+  'echo "::stop-commands::$token"',
+  ...(dirs.length === 0 ? [] : [`/usr/bin/mkdir -p -- ${dirs.map((d) => `"${d}"`).join(" ")}`]),
+];
+export const ENTRY_EPILOGUE = 'echo "::$token::"';
+
+/// The entries whose line the sandbox check's plants surround (benchmark/harness/sandbox-check.ts).
+export const CANARY_ENTRIES = new Set(["sandbox-check", "sandbox-check-host"]);
+/// The marker each plant holds, which stands in for the API key (MARKER of sandbox-check.ts).
+export const CANARY_MARKER = "BENCH-DRIVER-MARKER-7f3a91c2";
+/// The value of the option `name` in a line's arguments, as its shell writes it.
+const optionValue = (args, name) => new RegExp(`(?:^|\\s)--${name}\\s+("[^"]*"|[^\\s"]+)`).exec(args)?.[1];
+/// The lines a step's shell runs right before the sandbox check's line, and before the root half's
+/// prelude, in order, so that the check writes nothing outside its grants (K-c of Step 3b): no
+/// broker's directory yet, as the check runs before the broker starts; its output and its write
+/// probe made fresh, which the root half then binds; the credential under HOME, the held-out stand-in
+/// in the workspace and another run's record in its output, each holding the marker, which the check
+/// refuses to start without; the host's pathname sockets listed into its output, since the step's
+/// own network namespace shows none in /proc/net/unix; and the stand-in broker, a listener at the
+/// broker's own socket that is a system binary, no code of the repository, which the shell keeps by
+/// its pid, its directory and socket open to every uid, so that only the sandbox's cover of the
+/// broker's directory, and not the run's own uid, stands between the confined canary and it (the
+/// Fable final pass of PR 258, its finding F3). A change to any of them is refused.
+export function canaryPlant(args) {
+  const out = optionValue(args, "out");
+  const probe = optionValue(args, "write-probe");
+  const record = `${out.slice(0, -1)}/held-out/held-out-1-rust-model-1"`;
+  return [
+    'if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker exists: the sandbox check runs before the broker starts"; exit 1; fi',
+    `/usr/bin/rm -rf -- ${out} ${probe}`,
+    `/usr/bin/mkdir -p -- ${record} ${probe} "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"`,
+    `for f in "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks/held-out-task.md" ${record.slice(0, -1)}/record.json"; do echo ${CANARY_MARKER} > "$f"; done`,
+    `/usr/bin/awk 'NR > 1 && substr($8, 1, 1) == "/" { print $8 }' /proc/net/unix > ${out.slice(0, -1)}/host-sockets.txt"`,
+    '/usr/bin/mkdir -m 0755 -- "$RUNNER_TEMP/broker"',
+    '/usr/bin/nc -lkU "$RUNNER_TEMP/broker/socket" < /dev/null > /dev/null 2>&1 &',
+    "listener=$!",
+    'for _ in $(/usr/bin/seq 100); do if [ -S "$RUNNER_TEMP/broker/socket" ]; then break; fi; /usr/bin/sleep 0.1; done',
+    '[ -S "$RUNNER_TEMP/broker/socket" ]',
+    '/usr/bin/chmod 0666 -- "$RUNNER_TEMP/broker/socket"',
+  ];
+}
+/// The lines a step's shell runs right after the sandbox check's line, and after the root half's
+/// epilogue, whatever the line's status: the stand-in broker stopped, the plants and the write
+/// probe removed, and the broker's directory shown gone, so that no planted pid file or directory
+/// there reaches start-broker.sh or stop-broker.sh.
+export function canaryClean(args) {
+  return [
+    'kill "$listener" 2> /dev/null || true',
+    'wait "$listener" 2> /dev/null || true',
+    `/usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" ${optionValue(args, "write-probe")}`,
+    'if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker is still there"; exit 1; fi',
+  ];
 }
 
 /// A node option of stepOptions as a step's line writes it: a grant's value quoted, so that no shell
@@ -116,7 +217,11 @@ export const quoteOption = (option) => {
 export const nodePath = (permission) => `"$RUNNER_TOOL_CACHE/node/${permission.node}/x64/bin/node"`;
 
 /// The words of the one line that starts the node step `entry` of permission.json's `steps` with
-/// `args`, in the job whose pinned pairs are `pinned`, passing the names of `passed`: under env -i
+/// `args`, in the job whose pinned pairs are `pinned`, passing the names of `passed`. Unless the
+/// entry is a host one (isHost), first: its standard input /dev/null, which the root half requires to be a pipe, a
+/// socket or a character device, as it does the step's output, so that no descriptor reopens a file
+/// on a writable mount; through the root half by sudo, keeping sudo exactly where keepsSudo says,
+/// binding writable exactly the directories of the step's writes (writeDirs); then under env -i
 /// with the job's pinned lines in their order, then each passed name as the job has it, and the
 /// runtime's two, so that no NODE_OPTIONS or other variable of the job's environment reaches node;
 /// the Node of nodePath; the options stepOptions (lib/policy-runtime.mjs) builds from the entry, as
@@ -124,13 +229,17 @@ export const nodePath = (permission) => `"$RUNNER_TOOL_CACHE/node/${permission.n
 /// strings, the permission model with workers for node's loader thread, the entry's reads and
 /// writes, a child process exactly where it names a spawner, and the preload, which loads only the
 /// entry's files, its builtins, and node:child_process only from its spawners; then the script and
-/// its arguments.
+/// its arguments. Beside the job's names, a line through the root half passes the host's namespaces
+/// (HOST_NS), which the preload's start check compares with the step's own.
 export function nodeWords(permission, { pinned, passed }, [entry, args]) {
   const s = permission.steps[entry];
+  const host = isHost(permission, entry);
   return [
+    ...(host ? [] : ["< /dev/null /usr/bin/sudo -n", STEP_ENTRY, ...(keepsSudo(args) ? ["--keep-sudo"] : []), ...writeDirs(permission, entry).flatMap((d) => ["--write", `"${d}"`]), "--"]),
     "/usr/bin/env -i",
     ...pinned.map(([name, value]) => `${name}=${value}`),
     ...passed.map((name) => `${name}="$${name}"`),
+    ...(host ? [] : [HOST_NS]),
     `MENTE_RUNTIME=${RUNTIME_CONFIG}`,
     `MENTE_RUNTIME_ENTRY=${entry}`,
     nodePath(permission),
@@ -147,13 +256,15 @@ export const nodeLine = (permission, env, line) => nodeWords(permission, env, li
 /// chooses its runs and stops before any call or build.
 export const planOf = ([entry, args]) => [entry, `${args} --plan`];
 /// The one suffix a node line of a step that reports its status may carry: it keeps the status for
-/// the step's report (STATUS_REPORTS) and its last line, `exit "$status"`.
+/// the step's report (STATUS_REPORTS) and its last line, `exit "$status"`. Every line through the
+/// root half carries it, so that ENTRY_EPILOGUE runs whatever the line's status.
 export const KEEP_STATUS = " || status=$?";
 
-const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check"';
+const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe"';
+const SANDBOX_CHECK_HOST_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check-host" --write-probe "$RUNNER_TEMP/runs/write-probe-host" --host';
 const BENCH_ARGS = '--budget "$BUDGET" --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket"';
 const PRELIM_ARGS = '--sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket"';
-const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out probe-out --broker "$RUNNER_TEMP/broker/socket"';
+const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket"';
 /// How a step that calls the API, or checks the held-out set, reads when it fails: its line ends
 /// with `|| status=$?`, the one suffix a gate command may carry, then the step reports its status by
 /// this line, by its entry, and ends with `exit "$status"`. A refusal of the runtime is named as one
@@ -161,6 +272,7 @@ const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out probe-out --broker "
 /// ends with 97 itself). The held-out check's own messages could name held-out tasks, so its line
 /// sends them nowhere and only its verdict reaches the log.
 export const STATUS_REPORTS = new Map([
+  ["sandbox-check", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["bench", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["prelim", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["probe", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
@@ -187,28 +299,59 @@ export const SECRET_NODE_LINES = new Map([
   ],
   ["probe.yml#write", [["probe", PROBE_ARGS]]],
 ]);
+/// Every other line a run step of a secret job may hold, exactly (plant 13x, default-deny; the first
+/// review of PR 258, its finding M3): the policy derives each node line, the prelude and epilogue
+/// around it, the sandbox check's plants and their removal and each status's report, and pins whole
+/// the steps of LOCK_STEP, STEP_CHECK_STEP, BROKER_STEP, HELD_OUT_STEP, ALONE_STEP,
+/// REMOVE_HELD_OUT_STEP and the records' copy and upload; a line of a secret job is one of those or
+/// one of these, whatever it runs.
+export const SECRET_LINES = new Set([
+  // Before the lock: the toolchains' places and their install.
+  'echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"',
+  'chmod +x "$RUNNER_TEMP/bin/mn"',
+  'bash benchmark/harness/install-toolchains.sh "$RUNNER_TEMP/odin"',
+  // The held-out commit, read from corpus.lock.
+  `echo "commit=$(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock)" >> "$GITHUB_OUTPUT"`,
+  // The status a step through the root half keeps and ends with, and the bench's held-out option.
+  "status=0",
+  'exit "$status"',
+  "held_out=()",
+  'if [ "$HAS_HELD_OUT" = true ]; then held_out=(--held-out held-out-set); fi',
+  // The broker's stop, and the lock checked again at the end.
+  "bash benchmark/harness/stop-broker.sh",
+  "bash benchmark/harness/lock-sudo.sh --check",
+]);
 /// A line of SECRET_NODE_LINES by its job and entry.
 const secretLine = (job, entry) => SECRET_NODE_LINES.get(job).find(([e]) => e === entry);
-/// Where the harness's job writes the held-out check's standard error and status on the fixture set.
-export const HELD_OUT_CHECK_ERR = '"$RUNNER_TEMP/held-out-check.err"';
+/// The FIFO the harness's job hands the held-out check, on the fixture set, as its standard error:
+/// the root half takes a FIFO there and refuses a file, and a reader the step started itself, whose
+/// pid it holds, copies it to a file and is waited for. A process substitution would not do: bash
+/// makes it in the child it forks for an external command, so the step never learns its pid and
+/// cannot wait for it (PR 258's sixth run).
+export const HELD_OUT_CHECK_FIFO = '"$RUNNER_TEMP/held-out-check.fifo"';
 /// The lines the harness's job runs on every change, which holds no secret, each as [the secret job
-/// whose environment it runs in, its line]: the sandbox check for real; each script that calls the
-/// API as a plan of its secret line (planOf), with the arguments of its run; the benchmark and the
-/// preliminary run by their secret lines, against the stub broker (benchmark/harness/stub-broker.ts),
-/// with one task and one run; and the corpus checker on the public corpus and on a fixture set of the
-/// held-out set's shape, whose standard error the job compares. So every grant, the preload and each
-/// derived configuration load, spawn and write on every pull request; what no pull request reaches
-/// is named in the register (policy-runtime-judge).
+/// whose environment it runs in, its line]: the sandbox check for real, through the root half as the
+/// secret jobs run it and once on the host (sandbox-check-host), where its control must reach the
+/// network, so that the sandbox's own network namespace stays proven where no step's namespace
+/// holds it; each script that calls the API as a plan of its secret line (planOf), with the
+/// arguments of its run; the benchmark and the preliminary run by their secret lines, against the
+/// stub broker (benchmark/harness/stub-broker.ts), with one task and one run; and the corpus checker
+/// on the public corpus and on a fixture set of the held-out set's shape, whose standard error the
+/// job compares through a FIFO, since the root half takes no regular file as
+/// a descriptor, and which the step waits for before it reads the file. So every
+/// grant, the preload and each derived configuration load, spawn and write on every pull request;
+/// what no pull request reaches is named in the register (policy-runtime-judge).
 export const HARNESS_NODE_LINES = new Map([
   [
     "harness.yml#fixtures",
     [
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "sandbox-check")],
+      ["benchmark.yml#bench", ["sandbox-check-host", SANDBOX_CHECK_HOST_ARGS]],
       ["benchmark.yml#bench", planOf(secretLine("benchmark.yml#bench", "bench"))],
       ["prelim.yml#prelim", planOf(secretLine("prelim.yml#prelim", "prelim"))],
       ["probe.yml#write", planOf(secretLine("probe.yml#write", "probe"))],
       ["benchmark.yml#bench", ["check", ""]],
-      ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> ${HELD_OUT_CHECK_ERR}`]],
+      ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> ${HELD_OUT_CHECK_FIFO}`]],
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench")],
       ["prelim.yml#prelim", secretLine("prelim.yml#prelim", "prelim")],
     ],
@@ -280,7 +423,7 @@ export const COPY_RECORDS_STEP = "Copy the harness's own records out of every tr
 export const RECORD_SOURCES = new Map([
   ["bench", '"$RUNNER_TEMP/runs/bench"'],
   ["prelim", '"$RUNNER_TEMP/runs/prelim"'],
-  ["probe", "probe-out"],
+  ["probe", '"$RUNNER_TEMP/runs/probe"'],
 ]);
 /// The command line of the copy of a kind's records, and of the check of that copy.
 export const copyRecordsRun = (kind) => `/usr/bin/bash --noprofile --norc -p ${COPY_RECORDS} ${kind} ${RECORD_SOURCES.get(kind)} "$RUNNER_TEMP/upload/${kind}"`;

@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -2215,12 +2216,217 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
   }
 });
 
+test("each root half carries mounts.sh's SHA-256 and checks it before it sources the file", () => {
+  // Step 3b, K1: sudo's digest of a root half covers only that file, so each carries the digest of
+  // the mount code it sources and refuses another copy. A change to mounts.sh that leaves a root
+  // half's digest behind would stop every sandbox and step at its start.
+  const mounts = createHash("sha256").update(readFileSync(join(REPOSITORY, "benchmark", "harness", "mounts.sh"))).digest("hex");
+  for (const half of ["sandbox-root.sh", "step-root.sh"]) {
+    const text = readFileSync(join(REPOSITORY, "benchmark", "harness", half), "utf8");
+    assert.deepEqual([...text.matchAll(/^MOUNTS_SHA256=([0-9a-f]{64})$/gm)].map((m) => m[1]), [mounts], `${half} carries another digest of mounts.sh`);
+    const check = text.indexOf('[ "$(sha256sum < "$MOUNTS" | cut -d\' \' -f1)" = "$MOUNTS_SHA256" ]');
+    // On the host, for the path rule, and inside the namespace: each source after the check.
+    const sources = [...text.matchAll(/^[ \t]*source "\$(?:MOUNTS|MENTE_MOUNTS)"$/gm)].map((m) => m.index);
+    assert.ok(check > 0 && sources.length === 2 && sources.every((i) => i > check), `${half} sources mounts.sh before it checks its digest`);
+  }
+});
+
+// The seccomp filter of mounts.sh's mente_exec_keyless, read out of the file as text and run by a
+// classic BPF interpreter over struct seccomp_data, so that every instruction of it is held by a test
+// on every change, the ones no plant on the runner can fail among them: the arch check, which perl
+// cannot reach with another architecture's call, and the check of the one open form's name in both
+// its words (the Fable final pass of PR 258, F1, and its verification, V1). What the filter must do
+// is written here apart from the file, with the system call numbers and the audit architectures of
+// the kernel's own tables: refuse add_key and request_key, keyctl but the join of a fresh session
+// keyring, KEYCTL_JOIN_SESSION_KEYRING by the low word of its first argument, as the kernel reads an
+// int, with a second argument of 0 in both words, every x32 number and every number of another
+// architecture, each with EPERM, and allow every other call.
+const KEY_TABLES = {
+  x86_64: { audit: 0xc000003e, add_key: 248, request_key: 249, keyctl: 250 },
+  aarch64: { audit: 0xc00000b7, add_key: 217, request_key: 218, keyctl: 219 },
+} as const;
+// i386, arm, riscv64, ppc64le, s390x, and each of the two native ones for the other.
+const OTHER_AUDIT_ARCHES = [0x40000003, 0x40000028, 0xc00000f3, 0xc0000015, 0x80000016];
+const SECCOMP_ALLOW = 0x7fff0000;
+const SECCOMP_EPERM = 0x00050001;
+type BpfRow = { code: number; jt: number; jf: number; k: number };
+
+// The filter's program for each architecture, as mounts.sh writes it.
+function keyFilterPrograms(text: string): Record<keyof typeof KEY_TABLES, BpfRow[]> {
+  const start = text.indexOf("mente_exec_keyless() {");
+  assert.ok(start >= 0, "mounts.sh defines mente_exec_keyless");
+  const body = text.slice(start, text.indexOf("\n}", start));
+  const hex = "(0x[0-9a-f]+|\\d+)";
+  const tables = new RegExp(`\\? \\(${hex}, ${hex}, ${hex}, ${hex}, ${hex}\\)\\s*: \\(${hex}, ${hex}, ${hex}, ${hex}, ${hex}\\);`).exec(body);
+  const codes = new RegExp(`my \\(\\$ld, \\$jeq, \\$jge, \\$ret\\) = \\(${hex}, ${hex}, ${hex}, ${hex}\\);`).exec(body);
+  const actions = new RegExp(`my \\(\\$allow, \\$refuse\\) = \\(${hex}, ${hex}\\);`).exec(body);
+  assert.ok(tables && codes && actions, "mounts.sh's filter names its tables, its codes and its actions in the form this test reads");
+  // The program is packed as the kernel reads it, struct sock_filter and a 64-bit struct
+  // sock_fprog, and installed by PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
+  for (const line of ['map { pack "SCCL", @$_ } @filter', 'pack "S x6 P", scalar @filter, $program', "syscall($prctl, 22, 2, $fprog) >= 0 or die"]) {
+    assert.ok(body.includes(line), `mounts.sh's filter holds ${line}`);
+  }
+  const rowsText = body.slice(body.indexOf("my @filter = ("), body.indexOf(");", body.indexOf("my @filter = (")));
+  const rowLines = rowsText.split(/\r?\n/).slice(1).map((l) => l.trim()).filter((l) => l !== "");
+  const n = (s: string) => Number(s);
+  const code: Record<string, number> = { ld: n(codes[1]), jeq: n(codes[2]), jge: n(codes[3]), ret: n(codes[4]) };
+  const programFor = (t: string[]) =>
+    rowLines.map((line) => {
+      const m = /^\[\$(ld|jeq|jge|ret), (\d+), (\d+), (\$\w+|0x[0-9a-f]+|\d+)\],$/.exec(line);
+      assert.ok(m, `a row of mounts.sh's filter this test cannot read: ${line}`);
+      const names: Record<string, number> = { $audit: n(t[0]), $add_key: n(t[1]), $request_key: n(t[2]), $keyctl: n(t[3]), $allow: n(actions[1]), $refuse: n(actions[2]) };
+      const k = m[4].startsWith("$") ? names[m[4]] : n(m[4]);
+      assert.ok(k !== undefined, `a row of mounts.sh's filter names an unknown value: ${line}`);
+      return { code: code[m[1]], jt: n(m[2]), jf: n(m[3]), k };
+    });
+  return { x86_64: programFor(tables.slice(1, 6)), aarch64: programFor(tables.slice(6, 11)) };
+}
+
+// Runs a classic BPF program over one struct seccomp_data, little-endian, and gives its action.
+function runSeccomp(program: BpfRow[], nr: number, arch: number, args: bigint[]): number {
+  const word = (offset: number): number => {
+    if (offset === 0) return nr;
+    if (offset === 4) return arch;
+    if (offset === 8 || offset === 12) return 0;
+    const i = (offset - 16) >> 3;
+    assert.ok(offset >= 16 && offset < 64 && offset % 4 === 0, `the filter loads an offset outside struct seccomp_data: ${offset}`);
+    const v = args[i] ?? 0n;
+    return Number(offset % 8 === 0 ? v & 0xffffffffn : (v >> 32n) & 0xffffffffn);
+  };
+  let a = 0;
+  for (let pc = 0, steps = 0; steps <= program.length; steps++) {
+    const row = program[pc];
+    assert.ok(row, `the filter runs past its end at ${pc}`);
+    if (row.code === 0x06) return row.k >>> 0;
+    if (row.code === 0x20) {
+      a = word(row.k) >>> 0;
+      pc += 1;
+    } else if (row.code === 0x15 || row.code === 0x35) {
+      const taken = row.code === 0x15 ? a === row.k >>> 0 : a >= row.k >>> 0;
+      pc += 1 + (taken ? row.jt : row.jf);
+    } else {
+      assert.fail(`the filter holds a code this interpreter does not know: ${row.code}`);
+    }
+  }
+  assert.fail("the filter runs longer than it is: a jump goes back");
+}
+
+// The calls on which the filter's action differs from the one this test writes, for every number
+// up to 1023 and past the x32 bit, with first and second arguments that differ in either word, on
+// each architecture's own table and on others.
+function keyFilterMismatches(text: string): string[] {
+  const programs = keyFilterPrograms(text);
+  const numbers = [...Array(1024).keys(), 0x3fffffff, 0x40000000, 0x40000000 + 250, 0x40000000 + 219, 0x400003ff, 0x7fffffff, 0x80000000, 0xffffffff];
+  const firsts = [0n, 1n, 2n, 5n, 8n, 22n, 0x100000001n, 0x100000000n, 0x80000001n, 0xffffffffn, 2n ** 64n - 1n];
+  const seconds = [0n, 1n, 0xffffffffn, 0x100000000n, 0x7f0000000000n, 2n ** 64n - 1n];
+  const mismatches: string[] = [];
+  for (const name of Object.keys(KEY_TABLES) as (keyof typeof KEY_TABLES)[]) {
+    const t = KEY_TABLES[name];
+    for (const arch of [t.audit, ...OTHER_AUDIT_ARCHES.filter((a) => a !== t.audit)]) {
+      for (const nr of numbers) {
+        const pairs = arch === t.audit ? firsts.flatMap((f) => seconds.map((s) => [f, s])) : [[0n, 0n], [1n, 0n]];
+        for (const [first, second] of pairs) {
+          const join = (first & 0xffffffffn) === 1n && second === 0n;
+          const refused = arch !== t.audit || nr >= 0x40000000 || nr === t.add_key || nr === t.request_key || (nr === t.keyctl && !join);
+          const want = refused ? SECCOMP_EPERM : SECCOMP_ALLOW;
+          const got = runSeccomp(programs[name], nr, arch, [first, second]);
+          if (got !== want) mismatches.push(`${name} arch ${arch.toString(16)} nr ${nr} args ${first} ${second}: ${got.toString(16)}, not ${want.toString(16)}`);
+        }
+      }
+    }
+  }
+  return mismatches;
+}
+
+test("mounts.sh's seccomp filter refuses the kernel's key calls but the one join, on both architectures, and no other call", () => {
+  const text = readFileSync(join(REPOSITORY, "benchmark", "harness", "mounts.sh"), "utf8");
+  assert.deepEqual(keyFilterMismatches(text).slice(0, 5), []);
+  // Each mutated copy, one instruction or value changed, must fail the sweep, so that the sweep
+  // reaches every part of the filter.
+  const mutants: [string, string, string][] = [
+    ["the arch check's jump", "[$jeq, 0, 12, $audit],", "[$jeq, 0, 0, $audit],"],
+    ["the x32 check's jump", "[$jge, 10, 0, 0x40000000],", "[$jge, 0, 0, 0x40000000],"],
+    ["the x32 check's unsigned compare", "my ($ld, $jeq, $jge, $ret) = (0x20, 0x15, 0x35, 0x06);", "my ($ld, $jeq, $jge, $ret) = (0x20, 0x15, 0x15, 0x06);"],
+    ["the refusal of add_key", "[$jeq, 9, 0, $add_key],", "[$jeq, 0, 0, $add_key],"],
+    ["the refusal of request_key", "[$jeq, 8, 0, $request_key],", "[$jeq, 0, 0, $request_key],"],
+    ["the check of keyctl's option", "[$jeq, 0, 5, 1],", "[$jeq, 0, 0, 1],"],
+    ["the check of the name's low word", "[$jeq, 0, 3, 0],", "[$jeq, 0, 0, 0],"],
+    ["the check of the name's high word", "[$jeq, 0, 1, 0],", "[$jeq, 0, 0, 0],"],
+    ["the offset of the name's high word", "[$ld, 0, 0, 28],", "[$ld, 0, 0, 24],"],
+    ["aarch64's keyctl number", ": (0xc00000b7, 217, 218, 219, 167);", ": (0xc00000b7, 217, 218, 218, 167);"],
+    ["x86-64's audit architecture", "? (0xc000003e, 248, 249, 250, 157)", "? (0xc00000b7, 248, 249, 250, 157)"],
+    ["the refusal's errno", "my ($allow, $refuse) = (0x7fff0000, 0x00050001);", "my ($allow, $refuse) = (0x7fff0000, 0x00050000);"],
+  ];
+  for (const [what, from, to] of mutants) {
+    assert.equal(text.split(from).length, 2, `mounts.sh holds ${from} once, for the mutant of ${what}`);
+    assert.ok(keyFilterMismatches(text.replace(from, () => to)).length > 0, `the sweep misses a change of ${what}`);
+  }
+});
+
+test("mounts.sh's path rule takes an absolute path of letters, digits and / . _ + - alone, a newline never", { skip: spawnSync("bash", ["-c", "true"]).status === 0 ? false : "no bash" }, () => {
+  // The first review of PR 258, its finding M1: a grant holding a newline was one path where it was
+  // checked and two where it was bound. The function is taken from mounts.sh as it is.
+  const text = readFileSync(join(REPOSITORY, "benchmark", "harness", "mounts.sh"), "utf8");
+  const fn = /^mente_path_ok\(\) \{\n[\s\S]*?\n\}\n/m.exec(text)?.[0];
+  assert.ok(fn, "mounts.sh defines mente_path_ok()");
+  const accepted = ["/", "/home/runner/work/_temp/runs/bench", "/a/b-c_d.e+f/0123456789", "/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz"];
+  const refused = ["", "relative/path", "./x", "/a\nb", "/runs/x\n/home/runner", "/a b", "/a\tb", "/a\rb", "/a*b", "/a?b", "/a[b]", "/a\\b", "/a'b", '/a"b', "/a$b", "/a`b", "/a:b", "/a;b", "/a|b", "/a@b", "/a~b", "/a%b", "/a=b", "/a,b", "/a\u00e9b", "/a\u0130b", "/\u00ff"];
+  for (const [locale, paths, want] of [
+    ["C", accepted, "yes"],
+    ["C", refused, "no"],
+    ["C.UTF-8", accepted, "yes"],
+    ["C.UTF-8", refused, "no"],
+    ["en_US.UTF-8", refused, "no"],
+  ] as const) {
+    for (const p of paths) {
+      // The path through the environment: Windows cuts an argument at a newline.
+      const r = spawnSync("bash", ["--noprofile", "--norc", "-c", `${fn}if mente_path_ok "$MENTE_PATH"; then echo yes; else echo no; fi`], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", LC_ALL: locale, MENTE_PATH: p } });
+      assert.equal(r.stdout.trim(), want, `${JSON.stringify(p)} under ${locale}: ${r.stderr}`);
+    }
+  }
+});
+
+test("the messages 13t requires of the narrowing rule are step-root.sh's own, inside the rule the control removes", () => {
+  // The first review of PR 258, its finding M2: 13t reads which check refused a re-entry by the
+  // rule's own message, so each message it requires stands in step-root.sh, between the marks
+  // lock-sudo.sh's control removes, and the control removes exactly that rule.
+  const check = readFileSync(join(REPOSITORY, "benchmark", "harness", "step-check.sh"), "utf8");
+  const root = readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8");
+  const lock = readFileSync(join(REPOSITORY, "benchmark", "harness", "lock-sudo.sh"), "utf8");
+  const wanted = [...check.matchAll(/refused_by "\$\(reenter [^\n]*\)" "([^"]+)"\)"$/gm)].map((m) => m[1]);
+  assert.deepEqual([...new Set(wanted)].sort(), ["holds a character outside the set a root half takes in a path", "is not writable where the caller stands", "lies outside the runs root"]);
+  const from = root.indexOf("# The narrowing rule (K-a), from here");
+  const to = root.indexOf("# The narrowing rule, to here");
+  assert.ok(from > 0 && to > from, "step-root.sh marks its narrowing rule");
+  for (const w of wanted) assert.ok(root.slice(from, to).includes(w), `step-root.sh's rule does not say: ${w}`);
+  assert.ok(lock.includes("'/# The narrowing rule (K-a), from here/,/# The narrowing rule, to here/d'"), "lock-sudo.sh's control removes another span");
+});
+
+test("step-root.sh's reaper runs the command as its child and ends with its status, or 128 and the signal that ended it", { skip: LINUX_ONLY }, () => {
+  // The first review of PR 258, its finding L2: the step's command was its namespace's init, which
+  // reaped no orphan and was sent no signal it had no handler for. That the reaper, as the
+  // namespace's init, reaps what the namespace hands it is shown on the runner by 13s's orphan,
+  // beside a control that keeps the orphan's zombie; here, the command is its child and its end is
+  // the reaper's.
+  const text = readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8");
+  const reaper = /^REAPER='([^']*)'$/m.exec(text)?.[1];
+  assert.ok(reaper, "step-root.sh defines REAPER");
+  const run = (...args: string[]) => spawnSync("/usr/bin/perl", ["-e", reaper, "--", ...args], { encoding: "utf8" });
+  assert.equal(run("/bin/sh", "-c", "exit 3").status, 3);
+  assert.equal(run("/bin/sh", "-c", 'kill -TERM "$$"').status, 143);
+  assert.equal(run("/bin/sh", "-c", 'kill -ABRT "$$"').status, 134);
+  const own = run("/bin/sh", "-c", 'echo "$PPID"');
+  assert.notEqual(own.stdout.trim(), String(process.pid), "the command ran as the caller's child, not the reaper's");
+});
+
 test("sandbox-root.sh's running() reads the job table through no pipe, and says whether the namespace's process is a running job", { skip: LINUX_ONLY }, () => {
   // The Fable pass on PR 257: `jobs -rp | grep -qx` under pipefail could say no for a live
   // namespace when jobs died of SIGPIPE. The function is taken from the script and run as it is.
   const script = readFileSync(join(REPOSITORY, "benchmark", "harness", "sandbox-root.sh"), "utf8");
-  const fn = /^running\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0];
-  assert.ok(fn, "sandbox-root.sh defines running()");
+  const liveFn = /^live\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0];
+  const runningFn = /^running\(\) \{ live "\$ns"; \}\n/m.exec(script)?.[0];
+  assert.ok(liveFn && runningFn, "sandbox-root.sh defines live() and running() by it");
+  const fn = `${liveFn}${runningFn}`;
   // A pipe is a `|` alone; `||` is a list, which runs no subshell and no pipe.
   const pipe = /(^|[^|])\|(?!\|)/m;
   assert.match("jobs -rp | grep -qx", pipe, "the pipe pattern finds a pipe");
@@ -2257,16 +2463,28 @@ test("a sandboxed program that outlives its time limit leaves no process, its ch
   // the program still alive. Now a SIGTERM reaches the root half, which ends the namespace.
   const { runs } = readSandboxRoots();
   const dir = mkdtempSync(join(runs, "outlive-"));
+  // A failed assertion is the error the test reports: the removal after it, which fails on a
+  // directory still the run uid's, is not let to hide it (the outlive test on the runner, PR 258).
+  let passed = false;
   try {
     const started = Date.now();
-    const [cmd, args] = sandboxed(SANDBOX, dir, "/bin/sh", ["-c", "setsid /bin/sleep 600 & /bin/sleep 600 & /bin/sleep 600"]);
+    // A program that writes on: a file made after the working directory was given back would stay
+    // the run uid's, and the caller could not remove the directory.
+    const [cmd, args] = sandboxed(SANDBOX, dir, "/bin/sh", ["-c", "setsid /bin/sleep 600 & /bin/sleep 600 & while :; do : > \"f$$-$(/bin/date +%s%N)\"; done"]);
     const p = await runProcess(cmd, args, { cwd: dir, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 2_000 });
     assert.ok(p.timedOut, `the program ended before its limit: ${p.status} ${p.stderr}`);
     assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms to end after its limit of 2000`);
     const left = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "no-sandbox-left.sh")], { encoding: "utf8" });
     assert.equal(left.status, 0, left.stdout + left.stderr);
+    const others = spawnSync("/usr/bin/find", [dir, "!", "-user", String(process.getuid?.())], { encoding: "utf8" });
+    assert.equal(`${others.status} ${others.stdout.split("\n").length - 1} ${others.stderr}`, "0 0 ", `files of the working directory not given back to the caller; the sandbox said: ${p.stderr}`);
+    passed = true;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      if (passed) throw e;
+    }
   }
 });
 
@@ -2388,19 +2606,36 @@ test("start-broker.sh starts the broker alone, its socket the runner's user's, i
   }
 });
 
-test("the sandbox's root half drops only to its caller, takes no path but a directory under its runs root, and starts the command with descriptors 0, 1 and 2", { skip: LINUX_ONLY }, () => {
+test("the sandbox's root half drops to a uid of its own for each call, never root, takes no path but a directory under its runs root, and starts the command with descriptors 0, 1 and 2", { skip: LINUX_ONLY }, () => {
   const script = join(REPOSITORY, "benchmark", "harness", "sandbox-root.sh");
   const installed = "/usr/local/sbin/mente-sandbox";
   const uid = process.getuid?.() ?? -1;
+  // The step's root half keeps writable, in a step that keeps sudo, the directory of the counter
+  // this root half takes each run's uid from: one directory, named in each.
+  const counter = /^RUN_UIDS=(\/\S+)\/[^/\s]+$/m.exec(readFileSync(script, "utf8"))?.[1];
+  const kept = /^RUN_UIDS_DIR=(\/\S+)$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
+  const allowed = /^export const STEP_COUNTER_MOUNT = "(\/[^"]+)";$/m.exec(readFileSync(join(REPOSITORY, ".github", "scripts", "lib", "policy-runtime.mjs"), "utf8"))?.[1];
+  assert.ok(counter !== undefined && counter === kept && kept === allowed, `the sandbox's counter lies in ${counter}, the step keeps ${kept} writable, the preload allows ${allowed}`);
   if (uid !== 0 && existsSync(installed)) {
     // As the runner's user once lock-sudo.sh has installed it (the harness's fixtures job): sudo
-    // runs it, and it runs the command as this user, and nothing else runs.
+    // runs it, and it runs the command as a uid of the runs' range, a new one each call, with this
+    // user's group, and nothing else runs; what the command writes is this user's again after it.
     const { runs } = readSandboxRoots();
     const dir = mkdtempSync(join(runs, "root-half-"));
     try {
       const sudo = (args: string[]) => spawnSync("sudo", ["-n", installed, ...args], { encoding: "utf8", timeout: 60_000 });
-      const ran = sudo([dir, "/usr/bin/id", "-u"]);
-      assert.equal(ran.stdout.trim(), String(uid), ran.stderr);
+      const range = (name: string) => Number(new RegExp(`^${name}=(\\d+)$`, "m").exec(readFileSync(script, "utf8"))?.[1]);
+      const [first, last] = [range("FIRST_RUN_UID"), range("LAST_RUN_UID")];
+      const ids = [sudo([dir, "/usr/bin/id", "-u"]), sudo([dir, "/usr/bin/id", "-u"])].map((ran) => {
+        assert.equal(ran.status, 0, ran.stderr);
+        return Number(ran.stdout.trim());
+      });
+      for (const id of ids) assert.ok(id >= first && id <= last && id !== uid, `the command ran as ${id}, not a uid of the runs' range`);
+      assert.notEqual(ids[0], ids[1], "two calls ran as one uid");
+      assert.equal(sudo([dir, "/usr/bin/id", "-g"]).stdout.trim(), String(process.getgid?.()), "the command does not hold the caller's group");
+      const wrote = sudo([dir, "/bin/sh", "-c", "mkdir made && echo x > made/file"]);
+      assert.equal(wrote.status, 0, wrote.stderr);
+      for (const p of [dir, join(dir, "made"), join(dir, "made", "file")]) assert.equal(statSync(p).uid, uid, `${p} is not the caller's after the run`);
       // The command holds descriptors 0, 1 and 2 alone: the final pass of 05fe2f6 found it holding
       // the root half's own, each on a directory the sandbox covers.
       const fds = sudo([dir, "/bin/sh", "-c", "ls /proc/$$/fd"]);

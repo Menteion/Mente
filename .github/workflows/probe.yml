@@ -42,12 +42,18 @@ jobs:
         with:
           node-version: 24.22.1
           package-manager-cache: false
-      - name: Take root from the runner's user, but for the sandbox
-        # From here to the job's end sudo runs nothing for the runner's user but the sandbox's
-        # root-owned half, no core dump is written, no process traces another, and no container
-        # daemon listens, so that no process of that user reads the key out of another's memory
-        # (benchmark/harness/lock-sudo.sh; docs/design-review.md, untrusted-test-isolation).
+      - name: Take root from the runner's user, but for the two root halves
+        # From here to the job's end sudo runs nothing for the runner's user but the two root-owned
+        # halves, the sandbox's and a secret step's, no core dump is written, no process traces
+        # another, and no container daemon listens, so that no process of that user reads the key
+        # out of another's memory (benchmark/harness/lock-sudo.sh; docs/design-review.md,
+        # untrusted-test-isolation).
         run: bash benchmark/harness/lock-sudo.sh
+      - name: The root half refuses each route out of a step
+        # Before any line runs through the root half, on this runner: writes outside the grant and
+        # through links, socket binds, /proc roots, inherited descriptors, core dumps, re-entry and
+        # the descriptor rule are each refused, as the kernel holds them (benchmark/harness/step-check.sh).
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/step-check.sh
       - name: The broker, the one process that holds the API key
         # The key reaches the broker on its standard input and in no environment. Under Node's
         # permission model and the flags of benchmark/harness/permission.json it can start no process,
@@ -69,16 +75,28 @@ jobs:
           BUDGET: ${{ inputs.budget }}
         run: |
           status=0
-          /usr/bin/env -i \
+          host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"
+          token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
+          token="${token//[!0-9a-f]/}"
+          echo "::stop-commands::$token"
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/probe"
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --write \
+            "$RUNNER_TEMP/runs/probe" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            HOME=/home/runner GITHUB_SHA="$GITHUB_SHA" \
-            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=probe \
-            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
-            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-write="$GITHUB_WORKSPACE/probe-out/*" \
-            --allow-child-process --disable-warning=PERM0002 --import \
-            ./.github/scripts/policy-preload.mjs benchmark/harness/probe.ts --runs "$RUNS" --budget \
-            "$BUDGET" --out probe-out --broker "$RUNNER_TEMP/broker/socket" || status=$?
+            HOME=/home/runner GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" \
+            MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
+            MENTE_RUNTIME_ENTRY=probe "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
+            --disallow-code-generation-from-strings --permission --allow-worker \
+            --disable-warning=PERM0006 --allow-fs-read="/proc/self/ns/pid" \
+            --allow-fs-read="/proc/self/ns/mnt" --allow-fs-read="/proc/self/ns/net" \
+            --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" \
+            --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" \
+            --allow-fs-read="/proc/sys/kernel/core_pattern" --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-write="$RUNNER_TEMP/runs/probe/*" --allow-child-process \
+            --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
+            benchmark/harness/probe.ts --runs "$RUNS" --budget "$BUDGET" --out \
+            "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket" || status=$?
+          echo "::$token::"
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: No sandboxed process outlived the run
@@ -90,7 +108,7 @@ jobs:
       - name: Copy the harness's own records out of every tree agent code wrote into
         id: records
         if: always() && steps.alone.outcome == 'success'
-        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/copy-records.sh probe probe-out "$RUNNER_TEMP/upload/probe"
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/copy-records.sh probe "$RUNNER_TEMP/runs/probe" "$RUNNER_TEMP/upload/probe"
       - name: Upload only regular files and directories
         # What the copy holds, checked again (uploadProblems in secrets-and-broker.test.mjs).
         id: regular

@@ -9,7 +9,7 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writesOf } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -288,11 +288,17 @@ export const secretModuleProblems = (file, text) => readSecretModule(file, text)
 const SECRET_ENVIRONMENT = "benchmark";
 /// A flag as start-broker.sh writes it: the value of a flag that names the workspace, quoted.
 const quoteFlag = (f) => (f.includes("=$") ? f.replace(/=(.*)$/, '="$1"') : f);
-/// The step that takes root from the runner's user for the rest of a job, but for the sandbox's
-/// root-owned half, before the sandbox runs anything and before the key is in reach: so that no
-/// process of that user, outside the sandbox, reads the key out of the broker's memory or the
-/// runner's (benchmark/harness/lock-sudo.sh; docs/design-review.md, untrusted-test-isolation).
-export const LOCK_STEP = { name: "Take root from the runner's user, but for the sandbox", run: "bash benchmark/harness/lock-sudo.sh" };
+/// The step that takes root from the runner's user for the rest of a job, but for the two
+/// root-owned halves, the sandbox's and a secret step's, before the sandbox runs anything and
+/// before the key is in reach: so that no process of that user, outside the root halves, reads the
+/// key out of the broker's memory or the runner's (benchmark/harness/lock-sudo.sh; docs/design-review.md, untrusted-test-isolation).
+export const LOCK_STEP = { name: "Take root from the runner's user, but for the two root halves", run: "bash benchmark/harness/lock-sudo.sh" };
+/// The step right after LOCK_STEP in each job that starts a line through the root half: it proves
+/// that the root half refuses each route out of a step, as the kernel holds it (writes outside the
+/// grant and through links, socket binds, /proc roots, inherited descriptors, core dumps, re-entry
+/// and the descriptor rule; plants 13o to 13u of benchmark/harness/step-check.sh), before any line
+/// runs through it.
+export const STEP_CHECK_STEP = { name: "The root half refuses each route out of a step", run: "/usr/bin/bash --noprofile --norc -p benchmark/harness/step-check.sh" };
 /// The last step of a secret job: it stops the broker, whatever came before, and checks that root
 /// is still out of the runner's user's reach.
 export const STOP_STEP = { name: "Stop the broker", if: "always()", run: "bash benchmark/harness/stop-broker.sh\nbash benchmark/harness/lock-sudo.sh --check\n" };
@@ -380,13 +386,21 @@ export function brokerProblems(key, job, doc = {}) {
 
 /// What is wrong with a job that runs the benchmark's sandbox: root taken from the runner's user
 /// (LOCK_STEP) before the first step that runs it, and checked out of reach in the job's last step
-/// (STOP_STEP in a secret job, LOCKED_STEP in another).
+/// (STOP_STEP in a secret job, LOCKED_STEP in another); and, in a job that starts a line through
+/// the root half, STEP_CHECK_STEP right after the lock.
 export function sudoLockProblems(key, job) {
   const all = steps(job);
   const first = all.findIndex((s) => /"\$SANDBOX"|benchmark\/harness\/sandbox(-check)?\.(sh|ts)/.test(String(s.run ?? "")));
-  if (first < 0) return [];
   const found = [];
   const locks = all.filter((s) => isStep(s, LOCK_STEP));
+  // A job that starts a line through the root half, whether or not it runs the sandbox, proves the
+  // root half's refusals first, in the step right after the lock, before anything else runs
+  // (STEP_CHECK_STEP, plants 13o to 13u).
+  if (all.some((s) => String(s.run ?? "").includes(STEP_ENTRY))) {
+    const checks = all.filter((s) => isStep(s, STEP_CHECK_STEP));
+    if (checks.length !== 1 || locks.length !== 1 || all.indexOf(checks[0]) !== all.indexOf(locks[0]) + 1) found.push(`${key} starts a line through the root half, but does not run STEP_CHECK_STEP once, right after LOCK_STEP`);
+  }
+  if (first < 0) return found;
   if (locks.length !== 1 || all.indexOf(locks[0]) > first) found.push(`${key} runs the sandbox, but does not take root from the runner's user once, as LOCK_STEP, before it`);
   const last = all.at(-1);
   if (!last || !(isStep(last, STOP_STEP) || isStep(last, LOCKED_STEP))) found.push(`${key} runs the sandbox, but does not check in its last step that root is still out of reach`);
@@ -620,6 +634,22 @@ check("the broker, the one process that holds the key, starts under permission.j
   // Every job that runs the sandbox takes root from the runner's user before it, and checks at its
   // end that it is still out of reach.
   for (const { file, id, job } of allJobs()) assert.deepEqual(sudoLockProblems(`${file}#${id}`, job), []);
+  // Planted, in each job that starts a line through the root half: no step-check, one that runs
+  // after another step, one changed, and two.
+  for (const { file, id, job } of allJobs().filter(({ job }) => steps(job).some((s) => String(s.run ?? "").includes(STEP_ENTRY)))) {
+    const all = steps(job);
+    const at = all.findIndex((s) => isStep(s, STEP_CHECK_STEP));
+    assert.ok(at > 0, `${file}#${id} runs no step-check`);
+    const moved = [...all.slice(0, at), all[at + 1], all[at], ...all.slice(at + 2)];
+    for (const [what, planted] of [
+      ["no step-check", all.filter((_, i) => i !== at)],
+      ["step-check after another step", moved],
+      ["step-check changed", all.map((s, i) => (i === at ? { ...s, run: `${s.run} || true` } : s))],
+      ["step-check twice", [...all.slice(0, at + 1), all[at], ...all.slice(at + 1)]],
+    ]) {
+      assert.ok(sudoLockProblems(`${file}#${id}`, { ...job, steps: planted }).some((p) => p.includes("STEP_CHECK_STEP")), `${file}#${id} with ${what} passes`);
+    }
+  }
   assert.ok(allJobs().some(({ file, id, job }) => !SECRET_JOBS.has(`${file}#${id}`) && sudoLockProblems(`${file}#${id}`, { steps: steps(job).filter((s) => !isStep(s, LOCK_STEP)) }).length > 0), "no job that runs the sandbox outside the secret jobs proves the lock on every change");
   // Planted: each way a secret job's broker could go wrong.
   const job = {
@@ -710,7 +740,8 @@ check("a node line without the flag that refuses code from strings is read as on
 /// it reads) and what the policy derives from the script's imports (the files it loads, their
 /// builtins and the spawners among them), and what it writes, which each of its lines' `--out`
 /// derives (writesOf). Its environment is no key: the job's pinned file, the passed names its scripts
-/// read and the anchors its grants start with give it.
+/// read and the anchors its grants start with give it. A step that runs on the host, outside the
+/// root half, also holds `"host": true` (isHost), which only the harness's job may run.
 const STEP_KEYS = ["builtins", "files", "reads", "script", "spawners", "writes"];
 /// The sandbox's configuration, the one file a step may be granted by its absolute path.
 const SANDBOX_CONF = "/etc/mente-sandbox.conf";
@@ -788,9 +819,19 @@ const covers = (grant, file) => {
 /// given, everywhere for READS_EVERYWHERE's alone, covering every file it loads.
 export function permissionStepProblems(permission, entry) {
   const s = permission.steps?.[entry];
-  const keys = Object.keys(s ?? {}).sort();
+  const keys = Object.keys(s ?? {}).filter((k) => k !== "host").sort();
   if (JSON.stringify(keys) !== JSON.stringify(STEP_KEYS)) return [`permission.json's step ${entry} has the keys ${keys.join(", ")}, not ${STEP_KEYS.join(", ")}`];
+  if (Object.hasOwn(s, "host") && s.host !== true) return [`permission.json's step ${entry} has host ${JSON.stringify(s.host)}, not true or absent`];
   const found = [];
+  // A step through the root half writes only directories below the runs root, each of which the
+  // root half binds; only a host one, which no secret job runs, may write elsewhere.
+  if (s.host !== true) {
+    try {
+      writeDirs(permission, entry);
+    } catch (e) {
+      found.push(e.message);
+    }
+  }
   try {
     runtimeConfig(permission, entry);
   } catch (e) {
@@ -846,6 +887,9 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
 
 /// A logical line that starts node: the word, bare or as the last part of a path, as a command.
 const STARTS_NODE = /(^|[\s;&|(/])node(["\s]|$)/;
+/// The lines of the steps the policy pins whole, each step's run as its constant holds it.
+const pinnedLines = () =>
+  [LOCK_STEP.run, STEP_CHECK_STEP.run, BROKER_STEP.run, HELD_OUT_STEP.run, ALONE_STEP.run, REMOVE_HELD_OUT_STEP.run, ...[...RECORD_SOURCES.keys()].flatMap((k) => [copyRecordsRun(k), regularFilesRun(k)])].flatMap((r) => logicalLines(r).map((x) => x.trim()));
 
 
 /// What is wrong with the node lines of the job `key`: each of its lines that starts node (`all`, a
@@ -859,17 +903,55 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
     .flatMap((s) => logicalLines(s.run).map((l) => [l.trim(), s.run]));
   const scripts = Object.values(permission.steps).map((s) => s.script);
   const starting = held.filter(([l]) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f))));
-  const expected = want.map(([envJob, line]) => [nodeLine(permission, envOf(envJob, line[0]), line), line[0]]);
+  const expected = want.map(([envJob, line]) => [nodeLine(permission, envOf(envJob, line[0]), line), line[0], line[1]]);
   const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
   const found = [];
   for (const [l] of starting) if (!expected.some(([e]) => e === base(l))) found.push(`${key} starts node by a line no entry of permission.json's steps derives: ${l}`);
-  for (const [e, entry] of expected) {
+  // In a secret job every line a run step holds is one the policy derives (a node line, the prelude
+  // and epilogue around it, the sandbox check's plants and their removal, its status's report), a
+  // line of a step the policy pins whole, or one of SECRET_LINES, exactly, whatever it runs: so what
+  // runs on the host, outside the root half, is code the policy pins (the broker under its start,
+  // the lock, the step check, the toolchains' install, the records' copy), and nothing stands at the
+  // broker's place but the broker and the sandbox check's pinned stand-in, by what a line is and not
+  // by how it is spelled (W1 of Step 3b, plant 13x; the first review of PR 258, its finding M3). A
+  // blank line and a comment, which bash does not run, aside.
+  if (all) {
+    const allowed = new Set([
+      ...expected.flatMap(([e, entry, args]) => [
+        e,
+        ...(CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []),
+        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE]),
+        ...(STATUS_REPORTS.has(entry) ? [STATUS_REPORTS.get(entry)] : []),
+      ]),
+      ...pinnedLines(),
+      ...SECRET_LINES,
+    ]);
+    for (const [l] of held) {
+      if (l !== "" && !l.startsWith("#") && !allowed.has(base(l))) found.push(`${key} holds a line that is neither one the policy derives nor one of SECRET_LINES: ${l}`);
+    }
+  }
+  for (const [e, entry, args] of expected) {
     const at = starting.filter(([l]) => base(l) === e);
     if (at.length !== 1) {
       found.push(`${key} runs ${at.length} times, not once, the line ${e}`);
       continue;
     }
     const [[l, run]] = at;
+    const host = isHost(permission, entry);
+    if (host && all) found.push(`${key} runs ${entry} on the host, outside the root half, beside a secret`);
+    // Through the root half: right before the line, the prelude, which reads the host's namespaces,
+    // stops the runner's workflow commands and makes the directories the root half binds; right
+    // after it, the epilogue, which starts them again. Around the sandbox check's line, before and
+    // after those, its plants and their removal. Each such line keeps its status, so that what
+    // follows it runs whatever its status.
+    const canary = CANARY_ENTRIES.has(entry);
+    const before = [...(canary ? canaryPlant(args) : []), ...(host ? [] : entryPrelude(writeDirs(permission, entry)))];
+    const after = [...(host ? [] : [ENTRY_EPILOGUE]), ...(canary ? canaryClean(args) : [])];
+    const lines = logicalLines(run).map((x) => x.trim());
+    const i = lines.indexOf(l);
+    if ((before.length > 0 || after.length > 0) && !l.endsWith(KEEP_STATUS)) found.push(`${key}'s line of ${entry} does not keep its status, so the lines after it would not run`);
+    if (i < before.length || JSON.stringify(lines.slice(i - before.length, i)) !== JSON.stringify(before)) found.push(`${key}'s line of ${entry} is not right after ${JSON.stringify(before)}`);
+    if (JSON.stringify(lines.slice(i + 1, i + 1 + after.length)) !== JSON.stringify(after)) found.push(`${key}'s line of ${entry} is not right before ${JSON.stringify(after)}`);
     const report = STATUS_REPORTS.get(entry);
     if (all && report !== undefined && !(l.endsWith(KEEP_STATUS) && logicalLines(run).some((x) => x.trim() === report) && logicalLines(run).some((x) => x.trim() === 'exit "$status"'))) {
       found.push(`${key}'s line of ${entry} does not keep its status, report it by STATUS_REPORTS' line and end with it`);
@@ -939,6 +1021,56 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   ]) {
     assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true), [], what);
   }
+  // The root half (Step 3b, K1): each part of a line through it, and of the lines around it,
+  // changed, each in the step's text with its folds undone, so that a fold never hides a plant.
+  const unfolded = (from, to) => ({ ...bench, steps: steps(bench).map((s) => (typeof s.run === "string" ? { ...s, run: s.run.replace(/ \\\n[ \t]*/g, " ").split(from).join(to) } : s)) });
+  const benchEntry = `< /dev/null /usr/bin/sudo -n ${STEP_ENTRY} --keep-sudo --write "$RUNNER_TEMP/runs/bench" -- `;
+  assert.ok(steps(bench).some((s) => String(s.run ?? "").replace(/ \\\n[ \t]*/g, " ").includes(benchEntry)), "the bench line does not start through the root half as the plants expect");
+  for (const [what, job] of [
+    ["the bench line outside the root half", unfolded(benchEntry, "")],
+    ["sudo not kept where the sandbox runs", unfolded(benchEntry, benchEntry.replace(" --keep-sudo", ""))],
+    ["sudo kept for the held-out check", unfolded(`${STEP_ENTRY} -- `, `${STEP_ENTRY} --keep-sudo -- `)],
+    ["a directory bound wider than the step's writes", unfolded('--write "$RUNNER_TEMP/runs/bench"', '--write "$RUNNER_TEMP/runs"')],
+    ["a directory bound beside the step's writes", unfolded('--write "$RUNNER_TEMP/runs/bench"', '--write "$RUNNER_TEMP/runs/bench" --write "$RUNNER_TEMP/runs/x"')],
+    ["standard input not /dev/null", unfolded("< /dev/null /usr/bin/sudo", "/usr/bin/sudo")],
+    ["sudo through PATH", unfolded("< /dev/null /usr/bin/sudo", "< /dev/null sudo")],
+    ["the host's namespaces not passed", unfolded(` ${HOST_NS}`, "")],
+    ["the host's namespaces read from another process", unfolded("$(/usr/bin/readlink /proc/self/ns/net)", "$(/usr/bin/readlink /proc/1/ns/net)")],
+    ["workflow commands not stopped", unfolded('echo "::stop-commands::$token"', "true")],
+    ["workflow commands not started again", unfolded('echo "::$token::"', "true")],
+    ["a token not drawn from /dev/urandom", unfolded('token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"', "token=x")],
+    ["the bound directory not made first", unfolded('/usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"', "true")],
+  ]) {
+    assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true), [], what);
+  }
+  // Plant 13x: no line outside the root half, before it or after it, in any form, that the policy
+  // neither derives nor pins, so no other module of the repository and no listener at the broker's
+  // place but the pinned stand-in; the control is the job itself, whose pinned lines pass above.
+  const before = (run) => ({ ...bench, steps: [{ run }, ...steps(bench)] });
+  const after = (run) => ({ ...bench, steps: [...steps(bench), { run }] });
+  for (const [what, job] of [
+    ["a module run by node before the root half", before("node benchmark/harness/sandbox-check.ts")],
+    ["a module run by another runner after it", after("npx tsx benchmark/harness/bench.ts --plan")],
+    ["a module run through bash -c around it", after("/usr/bin/bash -c './benchmark/harness/stub-broker.ts'")],
+    ["a module run as a shebang script", before("./.github/scripts/policy-collect.mjs")],
+    ["a listener at the broker's place in another form", before('socat UNIX-LISTEN:"$RUNNER_TEMP/broker/socket",fork /dev/null &')],
+    ["the stand-in without -k", before('/usr/bin/nc -lU "$RUNNER_TEMP/broker/socket" < /dev/null > /dev/null 2>&1 &')],
+    ["a listener at the broker's place in the workflow's spelling", after('nc -lkU "${{ runner.temp }}/broker/socket" &')],
+    ["a listener at the broker's place in the braced spelling", after('nc -lkU "${RUNNER_TEMP}/broker/socket" &')],
+    // The six forms the first review of PR 258 found the spelling rule let through (its finding M3).
+    ["a module named without its extension", after("npx tsx benchmark/harness/bench --plan")],
+    ["a module run through an npm script", after("npm run test:benchmark")],
+    ["a module run from its directory, without its extension", after("/usr/bin/bash -c 'cd benchmark/harness && npx tsx bench'")],
+    ["a listener at the broker's place with the variable quoted apart", after('nc -lkU "$RUNNER_TEMP"/broker/socket &')],
+    ["a listener at the broker's place by a relative path", after('cd "$RUNNER_TEMP" && nc -lkU broker/socket &')],
+    ["a listener at the broker's place by its literal path", after("nc -lkU /home/runner/work/_temp/broker/socket &")],
+  ]) {
+    assert.ok(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true).some((p) => p.includes("neither one the policy derives nor one of SECRET_LINES") || p.includes("no entry of permission.json's steps derives")), what);
+  }
+  // A host line, which only the harness's job may run, beside a secret.
+  const harnessKey = "harness.yml#fixtures";
+  assert.ok(nodeLineProblems(PERMISSION, harnessKey, jobs.get(harnessKey), HARNESS_NODE_LINES.get(harnessKey), true).some((p) => p.includes("on the host, outside the root half")), "a host line read as fine beside a secret");
+  assert.ok(!keepsSudo("--held-out held-out-set") && keepsSudo('--odin "$ODIN" --sandbox "$SANDBOX" --out x') && !keepsSudo('--sandbox "$SANDBOXES"'));
   // The final pass on 253: a fold of the bench line in each form bash reads otherwise than as a word
   // break. Glued to its word (bash joins two words the policy read apart) or behind a `#` (which may
   // begin a comment), it is refused outright; an escaped backslash ends the line for both readers,
@@ -959,18 +1091,23 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   assert.notDeepEqual(lineEnvProblems(PERMISSION, key, SECRET_NODE_LINES.get(key)[2], PASSED, pinnedText.replace("HOME=/home/runner", 'HOME="$HOME"')), [], "a value the shell expands");
   assert.notDeepEqual(lineEnvProblems(PERMISSION, key, SECRET_NODE_LINES.get(key)[2], new Map([...PASSED].filter(([n]) => n !== "GITHUB_SHA"))), [], "a name read that neither list holds");
   assert.deepEqual(envReads('process.env.A; process.env.B = 1; delete process.env.C; process.env.D == 1; process.env.E ?? ""'), ["A", "D", "E"]);
-  // And the writes, from `--out`: the probe's under HOME, the workspace whole, a directory that
-  // holds what the step loads, and the sandbox check's everywhere for no other step.
+  // And the writes, from `--out` and `--write-probe`: the probe's under HOME, the workspace whole,
+  // a directory that holds what the step loads, outside the runs root, and the sandbox check's
+  // everywhere for no step but its host run.
   const probe = SECRET_NODE_LINES.get("probe.yml#write")[0];
-  assert.deepEqual(writesOf("probe", probe[1]), ["$GITHUB_WORKSPACE/probe-out/*"]);
+  const probeOut = '--out "$RUNNER_TEMP/runs/probe"';
+  assert.deepEqual(writesOf("probe", probe[1]), ["$RUNNER_TEMP/runs/probe/*"]);
   assert.deepEqual(writesOf("check", "--held-out held-out-set"), []);
+  assert.deepEqual(writesOf("sandbox-check", SECRET_NODE_LINES.get("prelim.yml#prelim")[0][1]), ["$RUNNER_TEMP/runs/sandbox-check/*", "$RUNNER_TEMP/runs/write-probe/*"]);
   for (const [what, args] of [
-    ["the probe writing HOME", probe[1].replace("--out probe-out", '--out "$HOME"')],
-    ["the probe writing the workspace", probe[1].replace("--out probe-out", '--out "$GITHUB_WORKSPACE"')],
-    ["the probe writing where it loads", probe[1].replace("--out probe-out", "--out benchmark")],
-    ["the probe writing elsewhere than its entry declares", probe[1].replace("--out probe-out", "--out probe-else")],
-    ["the probe writing nothing its entry declares", probe[1].replace(" --out probe-out", "")],
+    ["the probe writing HOME", probe[1].replace(probeOut, '--out "$HOME"')],
+    ["the probe writing the workspace", probe[1].replace(probeOut, '--out "$GITHUB_WORKSPACE"')],
+    ["the probe writing where it loads", probe[1].replace(probeOut, "--out benchmark")],
+    ["the probe writing elsewhere than its entry declares", probe[1].replace(probeOut, '--out "$RUNNER_TEMP/runs/else"')],
+    ["the probe writing nothing its entry declares", probe[1].replace(` ${probeOut}`, "")],
+    ["the probe writing a probe directory too", probe[1].replace(probeOut, `${probeOut} --write-probe "$RUNNER_TEMP/runs/x"`)],
   ]) {
+    assert.ok(args !== probe[1], what);
     assert.notDeepEqual(lineEnvProblems(PERMISSION, "probe.yml#write", ["probe", args]), [], what);
   }
   assert.deepEqual(planOf(["bench", "--a"]), ["bench", "--a --plan"]);
@@ -1000,9 +1137,17 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["a bang in a grant", plant({ reads: [...s.reads.filter((g) => g !== "$RUNNER_TEMP/*"), "$RUNNER_TEMP/!x/*"] })],
     ["a name of dots in a grant", plant({ writes: ["$RUNNER_TEMP/runs/../*"] })],
     ["an early end", plant({ exit: true })],
+    ["host other than true", plant({ host: "true" })],
+    ["host false", plant({ host: false })],
+    ["a write the root half does not bind, below the runner's temp but outside the runs root", plant({ writes: ["$RUNNER_TEMP/elsewhere/*"] })],
+    ["a write of the runs root whole", plant({ writes: ["$RUNNER_TEMP/runs/*"] })],
+    ["a write everywhere", plant({ writes: ["*"] })],
   ]) {
     assert.notDeepEqual(permissionStepProblems(p, "bench"), [], what);
   }
+  // A host step may write where no root half binds, and no other step is one.
+  assert.deepEqual(permissionStepProblems(PERMISSION, "sandbox-check-host"), []);
+  assert.deepEqual(Object.keys(PERMISSION.steps).filter((e) => isHost(PERMISSION, e)), ["sandbox-check-host"]);
   // The one step that reads everywhere names nothing beside it.
   const sc = PERMISSION.steps["sandbox-check"];
   assert.deepEqual(sc.reads, ["*"]);
