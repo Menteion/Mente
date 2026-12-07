@@ -22,7 +22,7 @@
     "test:site": "node --test site/site.test.mjs",
     "test:guard": "node --test .github/scripts/guard-whole.test.mjs",
     "test:policy": "node .github/scripts/policy-collect.mjs && node .github/scripts/policy-judge.mjs \".github/scripts/policy/*.test.mjs\" .github/scripts/yaml.test.mjs",
-    "test:ci":"node .github/scripts/policy-collect.mjs && node .github/scripts/policy-judge.mjs \".github/scripts/policy/*.test.mjs\" .github/scripts/yaml.test.mjs && node --test .github/scripts/policy-run.test.mjs",
+    "test:ci": "node .github/scripts/policy-collect.mjs && node .github/scripts/policy-judge.mjs \".github/scripts/policy/*.test.mjs\" .github/scripts/yaml.test.mjs && node --test .github/scripts/policy-run.test.mjs",
     "verify:docs": "npm run spec-guard && npm run spec-guard:prove && npm run spec-guard:claims && npm run spec-guard:whole && npm run spec-graph && npm run spec-graph:whole && npm run spec-brief"
   },
   "devDependencies": {

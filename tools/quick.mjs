@@ -6,17 +6,19 @@
 // change calls for is forgotten: on 2026-11-16 a pull request that added conformance programs went
 // out without its golden files and failed CI for it.
 //
-// Three checks a change calls for run only on CI, never here, since the laptop's file system
-// stalled on 2026-12-07 during a run of these checks. The Documentation job of ci.yml, a required
-// check, still runs each on every push. Their times are from 2026-12-07, warm, on this laptop:
+// Two checks a change calls for run on CI alone, never here, each for its own reason; CI's required
+// checks run both on every push. Their times are warm, on this laptop, on 2026-12-07:
+// - the push guard's tests, `node --test tools/push.test.mjs`, 657 s, near ten times any other
+//   check: real pushes to bare remotes and refreshes of the gates killed at each step. The gates
+//   run from a verified copy of main, so a branch's tools/push.mjs changes nothing a push from this
+//   laptop is held by until it reaches main. They run in the Documentation job (x86-64 Linux) and
+//   the Debuggers job (x86-64 Linux, x86-64 Windows, AArch64 Linux), the tests only Windows can run
+//   on its Windows runner, and the file fails if fewer of its tests ran than its platform's floor.
 // - the workflow policy's run tests, `node --test .github/scripts/policy-run.test.mjs`, 58 s: the
-//   part of `npm run test:ci` that starts many bash, git and node processes. Quick runs the rest of
-//   the policy, `npm run test:policy`, and the job runs all of it, in its step "The workflow policy".
-// - the push guard's tests, `node --test tools/push.test.mjs`, 657 s: real pushes to bare remotes
-//   and refreshes of the gates killed at each step. The job runs them in its step "The push guard".
-//   The gates run from a verified copy of main, so no branch's tools/push.mjs changes what a push
-//   from this laptop is held by.
-// - the benchmark's corpus check, `npm run check:benchmark`, 1.2 s, a step of its own in the job.
+//   tests of the scripts CI's own jobs run (its shell guards, its sandbox, the Mutants plan, the
+//   nightly alarm), which start many bash, git and node processes. Quick runs the rest of the
+//   policy, `npm run test:policy`, the first two commands of the Documentation job's first step,
+//   which runs all three (x86-64 Linux).
 //
 // It runs in one of the machine's build slots, and runs each check under the build limits
 // (tools/local-limits.mjs): each process at most 8 GB committed, all of a check's at most 16 GB, a

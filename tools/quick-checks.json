@@ -65,8 +65,9 @@
       "name": "workflow policy",
       "when": "every file",
       "run": ["npm", "run", "test:policy"],
-      "why": "The workflow policy reads files across the whole tree, not the gates alone: every module a job that holds a secret runs, the compiler's sources for its ignored tests, the corpus, the spec and the docs. So any change can fail it, and every change calls for it (PR 161: a change to the benchmark's harness alone failed it in CI, where this map had not run it). It runs the collector and the policy's tests under its runtime, npm run test:ci without the run tests (policy-run.test.mjs), which start many bash, git and node processes and run only on CI, in the Documentation job (the laptop's file system stalled on 2026-12-07 with them running). The policy's check \"tools/quick.mjs runs this policy before a push for a change to any file\" holds this, and that test:ci is exactly this script and then the run tests."
+      "why": "The workflow policy reads files across the whole tree, not the gates alone: every module a job that holds a secret runs, the compiler's sources for its ignored tests, the corpus, the spec and the docs. So any change can fail it, and every change calls for it (PR 161: a change to the benchmark's harness alone failed it in CI, where this map had not run it). It runs the collector and the policy's tests under its runtime, the Documentation job's first step without its run tests (policy-run.test.mjs), which start many bash, git and node processes for a few of its cases and run on CI alone. The policy's check \"tools/quick.mjs runs this policy before a push for a change to any file\" holds this, and that npm run test:policy is that step's first two commands."
     },
+    { "name": "benchmark corpus", "when": "benchmark", "run": ["npm", "run", "check:benchmark"] },
     { "name": "benchmark checker", "when": "benchmark", "run": ["npm", "run", "test:benchmark"] },
     { "name": "benchmark harness", "when": "harness", "run": ["npm", "run", "test:harness"] },
     { "name": "site", "when": "site", "run": ["npm", "run", "test:site"] },

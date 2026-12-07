@@ -25,7 +25,7 @@ export const SANDBOX_SOURCES = [". .github/scripts/limits.sh", ". .github/script
 export const LEFT_OUTSIDE = new Map([
   ["ci.yml#bench", "its tests read the base branch's medians from a file of the runner's and write the job's summary"],
   ["ci.yml#tier1-latency", "its test writes the job's summary"],
-  ["ci.yml#debuggers", "a script of the change drives the debugger over the binary it built"],
+  ["ci.yml#debuggers", "a script of the change drives the debugger over the binary it built, and the push guard's tests run the change's tools and gate entries"],
   ["ci.yml#docs", "it runs the change's own node code: the benchmark's checker and its tests, the harness's tests and the documentation tools"],
   ["smt.yml#z3", "it runs mn by its path, which cargo's runner never sees, and writes outside the workspace"],
   ["fuzz.yml#fuzz", "it runs mn by its path, which cargo's runner never sees, and writes outside the workspace"],

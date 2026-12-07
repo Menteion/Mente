@@ -6,8 +6,11 @@
 // (local-limits.mjs, PASSED), so that each case sets the record it needs.
 //
 //   node --test tools/push.test.mjs
+//
+// CI runs it on every push: in the Documentation job, on x86-64 Linux, and in the Debuggers job, on
+// x86-64 Linux, x86-64 Windows and AArch64 Linux, where the tests only Windows can run do run.
 
-import { test } from "node:test";
+import { after, test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,6 +23,26 @@ import { ENTRIES, GIT_FAILED, INTERFACE, NODE_ENGINES, blobId, bootstrapLine, bo
 import { LOCK_FD_VARIABLE, TREE_RUNNER, lockHolder, takeLock } from "./gate-processes.mjs";
 import { GET_URL_MS, REFRESH_MS, REMEMBER_MS, REMOTE_MS, RETRY_MS, WAIT_MS, WRITE_MS, refresh } from "./gates.mjs";
 import { QUICK, prePush } from "./push.mjs";
+
+/// The tests that run on each platform, at least: every test of this file counts itself when its
+/// body runs, and the file fails when fewer ran than its platform's floor. Windows skips two (a
+/// process group, an executable bit) and every other platform three (a file in use Windows refuses
+/// to replace), so that a skip or a filter can never leave a test run on no platform while CI
+/// passes: only quick ran the Windows ones until it stopped running this file (the first review of
+/// #256).
+const FLOOR = process.platform === "win32" ? 61 : 60;
+let ran = 0;
+/** node's test, counted when its body runs. */
+function test(name, ...rest) {
+  const body = rest.pop();
+  return nodeTest(name, ...rest, (...args) => {
+    ran++;
+    return body(...args);
+  });
+}
+after(() => {
+  assert.ok(ran >= FLOOR, `${ran} of this platform's ${FLOOR} push-guard tests ran: a skip or a filter left the rest out`);
+});
 
 const HOOKS = fileURLToPath(new URL("./git-hooks", import.meta.url));
 const GUARD = fileURLToPath(new URL("./push-guard.mjs", import.meta.url));
@@ -603,7 +626,7 @@ const SET = JSON.parse(fs.readFileSync(new URL("./gate-set.json", import.meta.ur
 const GATES_MODULE = new URL("./gates.mjs", import.meta.url).href;
 const EXECUTABLE = ["tools/git-hooks/pre-push", "tools/gate-entries/hooks/pre-push"];
 const posixOnly = process.platform === "win32" && "Windows keeps no executable bit";
-const windowsOnly = process.platform !== "win32" && "only Windows refuses to replace a file in use: a local proof the quick map runs";
+const windowsOnly = process.platform !== "win32" && "only Windows refuses to replace a file in use: the Windows runner of the Debuggers job runs it";
 
 /** The environment of a fixture's own git commands: git's configuration closed, a fixed author. */
 function fixtureEnv(dir) {
