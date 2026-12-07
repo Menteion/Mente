@@ -160,8 +160,14 @@ jobs:
             "$RUNNER_TEMP/broker/socket" || status=$?
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload only regular files and directories
+        # An agent's program can make a link in its own build folder; nothing that names another
+        # file is uploaded (uploadProblems in secrets-and-broker.test.mjs).
+        id: regular
         if: always()
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/regular-files.sh "$RUNNER_TEMP/runs/prelim"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.regular.outcome == 'success'
         with:
           name: preliminary-run-${{ inputs.tasks }}
           path: ${{ runner.temp }}/runs/prelim

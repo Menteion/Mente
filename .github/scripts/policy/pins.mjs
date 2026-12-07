@@ -39,7 +39,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "4a0cfd0392dcc7d91e401b00c752ba9022c1ced7f8ab2864ad765744ae0af021"],
+  [".github/scripts/policy/modules.json", "445b41bd39777cdae6ea3869512988b906fbb3443a21537aa5a432fad8d1fd71"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -141,9 +141,9 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "484750e75c6f3b037b242ec8a7a556a4f6d22ee67e173783b0851fce2b887852"],
-  ["prelim.yml#prelim", "f90a68cdbeb2c3f1fd93a083b99024f33a4797be732326551018b3c9fbddb83e"],
-  ["probe.yml#write", "528c156669c28e436d2f47208f27b3c6fb26f7684ef080d9bbfb5b9e24848552"],
+  ["benchmark.yml#bench", "dd4d7080164bb502599cbf7e354cebaef22944cfec0c6c27e6b5a61508ccbf73"],
+  ["prelim.yml#prelim", "906019e099adb9ce7a75f86692989e1a92993e6eb06dee84005772d7ee4aecf7"],
+  ["probe.yml#write", "b0dc2008817bff1d6166150eec1ca69d3fc42b135e0cb44b1c08716d865764d0"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag
   // on main first (the review of 7ba7a5c).
   ["pages-publish.yml#build", "576f730be30b3daf87b6eb04b0675d7defc124d744250f0578f5ec7a66445593"],

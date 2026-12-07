@@ -243,6 +243,22 @@ export const HELD_OUT_STEP = {
   run: "home=\"$(/usr/bin/mktemp -d)\"\nprintf '%s\\n' \"$HELD_OUT_TOKEN\" | /usr/bin/env -i PATH=/usr/bin:/bin HOME=\"$home\" HELD_OUT_COMMIT=\"$HELD_OUT_COMMIT\" /usr/bin/bash --noprofile --norc -p benchmark/harness/fetch-held-out.sh\n",
 };
 
+/// The step of a job that checks the held-out set out which removes it, and every record of a
+/// held-out run, from the runner: whatever came before, and before any upload, so that nothing
+/// uploaded can name the set (the verification of step 3b's revision 3, 2026-12-07).
+export const REMOVE_HELD_OUT_STEP = {
+  name: "Remove the held-out set from the runner",
+  if: "always()",
+  run: 'rm -rf held-out-set "$RUNNER_TEMP/runs/bench/held-out"',
+};
+
+/// The script a job that holds a secret runs over exactly the paths of each upload, in a step of
+/// this name before it, which the upload waits on: it refuses anything but regular files and
+/// directories, so that no link an agent's program made is uploaded, whatever
+/// actions/upload-artifact does with one (benchmark/harness/regular-files.sh).
+export const REGULAR_FILES = "benchmark/harness/regular-files.sh";
+export const REGULAR_FILES_STEP = "Upload only regular files and directories";
+
 /// Whether a step is `want` exactly, but for the watch's condition, which a watched job's steps
 /// may carry.
 export const isStep = (s, want) => {

@@ -1999,6 +1999,57 @@ test("every shell script of the harness parses", { skip: spawnSync("bash", ["-c"
   }
 });
 
+test("regular-files.sh passes a tree of regular files and directories alone, and refuses every link, FIFO or unreadable directory without naming it", { skip: LINUX_ONLY }, () => {
+  // The verification of step 3b's revision 3 (2026-12-07): an agent's program can make a link in
+  // its own build folder that names the held-out set, and upload-artifact does not say whether it
+  // follows one. The secret jobs upload a path only once this script has passed over it, as the
+  // steps run it.
+  const dir = mkdtempSync(join(tmpdir(), "mente-regular-"));
+  try {
+    const check = (...paths: string[]) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "regular-files.sh"), ...paths], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+    const tree = (name: string) => {
+      const root = join(dir, name);
+      mkdirSync(join(root, "runs", "task-mente-1"), { recursive: true });
+      writeFileSync(join(root, "results.json"), "{}\n");
+      writeFileSync(join(root, "runs", "task-mente-1", "record.json"), "{}\n");
+      return root;
+    };
+    const secret = join(dir, "held-out-set");
+    mkdirSync(secret);
+    writeFileSync(join(secret, "task.md"), "held out\n");
+    // Passed: a tree of regular files and directories, several of them, and a path that is not there.
+    const clean = tree("clean");
+    for (const args of [[clean], [clean, tree("clean-2")], [join(dir, "absent")], [clean, join(dir, "absent")]]) {
+      const r = check(...args);
+      assert.equal(r.status, 0, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    }
+    // Refused: no path at all, and each entry that is neither a regular file nor a directory.
+    assert.notEqual(check().status, 0, "no path passed");
+    const plants: [string, (root: string) => void][] = [
+      ["a link to the held-out set's file", (root) => symlinkSync(join(secret, "task.md"), join(root, "runs", "task-mente-1", "leaked-name"))],
+      ["a link to the held-out set itself", (root) => symlinkSync(secret, join(root, "runs", "leaked-name"))],
+      ["a dangling link", (root) => symlinkSync(join(dir, "gone"), join(root, "leaked-name"))],
+      ["a FIFO", (root) => assert.equal(spawnSync("mkfifo", [join(root, "runs", "leaked-name")]).status, 0)],
+      ["an unreadable directory", (root) => assert.equal(spawnSync("chmod", ["000", join(root, "runs", "task-mente-1")]).status, 0)],
+    ];
+    for (const [what, plant] of plants) {
+      const root = tree(`plant-${plants.findIndex(([w]) => w === what)}`);
+      plant(root);
+      const r = check(clean, root);
+      assert.notEqual(r.status, 0, `${what} passed`);
+      assert.doesNotMatch(`${r.stdout}${r.stderr}`, /leaked-name|task-mente-1|held-out-set/, `${what}: the refusal names an entry`);
+      spawnSync("chmod", ["-R", "u+rwx", root]);
+    }
+    // The path itself a link, to a tree that is clean: refused, since the action could follow it.
+    const linked = join(dir, "linked");
+    symlinkSync(clean, linked);
+    assert.notEqual(check(linked).status, 0, "a path that is itself a link passed");
+  } finally {
+    spawnSync("chmod", ["-R", "u+rwx", dir]);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("fetch-held-out.sh checks the held-out set out at its commit, into a directory it makes, and prints nothing of it", { skip: spawnSync("bash", ["-c", "true"]).status === 0 ? false : "no bash" }, () => {
   // Run 3 of the plan (2026-11-16): actions/checkout printed the held-out commit's subject into this
   // public repository's log. A repository standing in for the held-out one, reached through a `git`

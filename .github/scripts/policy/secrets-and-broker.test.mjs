@@ -9,7 +9,7 @@ import { JS_MODULE, holds, jsImports, jsTokens } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, secretStepsEnd, writesOf } from "./secrets.mjs";
+import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, secretStepsEnd, writesOf } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -17,7 +17,7 @@ import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJo
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 7;
+const FLOOR = 8;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -411,6 +411,85 @@ export function nodeProblems(jobs) {
   }
   return found;
 }
+
+/// An upload's path as REGULAR_FILES takes it on its step's command line: the runner's temporary
+/// directory by its variable, quoted, or a plain relative path as it is; null for any other form,
+/// which no upload of a secret job may take.
+const regularArg = (p) => {
+  const temp = "${{ runner.temp }}";
+  if (p.startsWith(`${temp}/`) && /^[\w./-]+$/.test(p.slice(temp.length))) return `"$RUNNER_TEMP${p.slice(temp.length)}"`;
+  return /^[\w-][\w./-]*$/.test(p) && !p.split("/").includes("..") ? p : null;
+};
+
+/// What is wrong with how a secret job uploads what its steps wrote (the verification of step 3b's
+/// revision 3, 2026-12-07: an agent's program, in the sandbox, can make a link in its own build
+/// folder that names the held-out set, and actions/upload-artifact does not say whether it follows
+/// one). Each upload runs only once a step before it has passed, REGULAR_FILES over exactly the
+/// upload's paths, so that nothing that names another file is uploaded at all; and in a job that
+/// checks the held-out set out, the set is removed once, as REMOVE_HELD_OUT_STEP, before that step.
+export function uploadProblems(key, job) {
+  const found = [];
+  const all = steps(job);
+  const holdsSet = all.some((s) => isStep(s, HELD_OUT_STEP));
+  const removals = all.filter((s) => isStep(s, REMOVE_HELD_OUT_STEP));
+  if (holdsSet && removals.length !== 1) found.push(`${key} checks the held-out set out, but does not remove it once, as REMOVE_HELD_OUT_STEP`);
+  const removal = removals.length === 1 ? all.indexOf(removals[0]) : -1;
+  for (const [i, s] of all.entries()) {
+    if (!/^actions\/upload-artifact@/.test(String(s.uses ?? ""))) continue;
+    const at = `${key}, the upload ${JSON.stringify(String(s.with?.name ?? ""))}`;
+    const waits = /^always\(\) && steps\.([A-Za-z_][\w-]*)\.outcome == 'success'$/.exec(String(s.if ?? ""));
+    const checkAt = waits ? all.findIndex((x) => x.id === waits[1]) : -1;
+    const args = String(s.with?.path ?? "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "" && !l.startsWith("!"))
+      .map(regularArg);
+    const want = { name: REGULAR_FILES_STEP, id: waits?.[1], if: "always()", run: `/usr/bin/bash --noprofile --norc -p ${REGULAR_FILES} ${args.join(" ")}` };
+    if (args.length === 0 || args.includes(null)) found.push(`${at} takes a path in a form REGULAR_FILES's step cannot name`);
+    else if (checkAt < 0 || checkAt >= i || JSON.stringify(all[checkAt]) !== JSON.stringify(want)) found.push(`${at} does not wait on a step before it that runs ${REGULAR_FILES} over exactly its paths`);
+    if (holdsSet && (removal < 0 || removal > (checkAt < 0 ? i : Math.min(checkAt, i)))) found.push(`${at} comes before the held-out set is removed`);
+  }
+  return found;
+}
+
+check("every upload of a job that holds a secret takes only regular files and directories, after the held-out set is removed", () => {
+  const jobs = new Map(allJobs().map(({ file, id, job }) => [`${file}#${id}`, job]));
+  for (const key of SECRET_JOBS.keys()) {
+    assert.ok(jobs.has(key), `${key} is no job`);
+    assert.deepEqual(uploadProblems(key, jobs.get(key)), []);
+  }
+  // The bench job, the one that checks the held-out set out, planted each way it could go wrong.
+  const key = "benchmark.yml#bench";
+  const all = steps(jobs.get(key));
+  const upload = all.findIndex((s) => /^actions\/upload-artifact@/.test(String(s.uses ?? "")));
+  const regular = all.findIndex((s) => s.id === "regular");
+  const removal = all.findIndex((s) => isStep(s, REMOVE_HELD_OUT_STEP));
+  assert.ok(upload > regular && regular > removal && removal > 0, "the bench job's removal, check and upload are not in that order");
+  const without = (...at) => all.filter((_, i) => !at.includes(i));
+  const swap = (a, b) => all.map((s, i) => (i === a ? all[b] : i === b ? all[a] : s));
+  const at = (i, step) => all.map((s, j) => (j === i ? step : s));
+  for (const [what, planted] of [
+    ["the removal between the check and the upload", [...without(removal).slice(0, upload - 1), all[removal], ...without(removal).slice(upload - 1)]],
+    ["the removal after the upload", [...without(removal), all[removal]]],
+    ["no removal", without(removal)],
+    ["the removal twice", [...all.slice(0, upload), all[removal], ...all.slice(upload)]],
+    ["the removal only on success", at(removal, { ...all[removal], if: undefined })],
+    ["the upload whatever the check says", at(upload, { ...all[upload], if: "always()" })],
+    ["the upload on the check's failure too", at(upload, { ...all[upload], if: "always() && steps.regular.outcome != 'skipped'" })],
+    ["no check", without(regular)],
+    ["the check after the upload", swap(regular, upload)],
+    ["the check over another path", at(regular, { ...all[regular], run: all[regular].run.replace("/runs/bench", "/runs") })],
+    ["the check over no path", at(regular, { ...all[regular], run: `/usr/bin/bash --noprofile --norc -p ${REGULAR_FILES} ` })],
+    ["the check in a bash that is not privileged", at(regular, { ...all[regular], run: all[regular].run.replace(" -p ", " ") })],
+    ["the check only on success", at(regular, { ...all[regular], if: undefined })],
+    ["the check of another script", at(regular, { ...all[regular], run: all[regular].run.replace(REGULAR_FILES, "benchmark/harness/stop-broker.sh") })],
+    ["a second upload of another path, waiting on the same check", [...all.slice(0, upload + 1), { ...all[upload], with: { name: "x", path: "${{ runner.temp }}/runs" } }, ...all.slice(upload + 1)]],
+    ["an upload of a path the check cannot name", at(upload, { ...all[upload], with: { ...all[upload].with, path: "${{ env.OUT }}" } })],
+    ["an upload of a path above the workspace", at(upload, { ...all[upload], with: { ...all[upload].with, path: "../runs" } })],
+  ]) {
+    assert.ok(uploadProblems(key, { steps: planted }).length > 0, `a secret job with ${what} passes`);
+  }
+});
 
 check("the broker, the one process that holds the key, starts under permission.json's flags, root out of every reach, and every job runs its Node", () => {
   // The flags: Node's permission model, no code from strings and no node:sqlite, reads of the
