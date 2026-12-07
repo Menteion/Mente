@@ -6,6 +6,13 @@
 // change calls for is forgotten: on 2026-11-16 a pull request that added conformance programs went
 // out without its golden files and failed CI for it.
 //
+// Two checks a change calls for run only on CI, never here, since the laptop's file system stalled
+// on 2026-12-07 during a run of these checks: the workflow policy's run tests (`node --test
+// .github/scripts/policy-run.test.mjs`, the part of `npm run test:ci` that starts many bash, git and
+// node processes; quick runs the rest of the policy, `npm run test:policy`), and the benchmark's
+// corpus check (`npm run check:benchmark`). The Documentation job, a required check, still runs
+// both on every push.
+//
 // It runs in one of the machine's build slots, and runs each check under the build limits
 // (tools/local-limits.mjs): each process at most 8 GB committed, all of a check's at most 16 GB, a
 // check at most 30 minutes (the reset of 2026-11-22).

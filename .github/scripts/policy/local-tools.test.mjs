@@ -36,9 +36,16 @@ check("tools/quick.mjs runs this policy before a push for a change to any file, 
   // spec and the docs, read on 2026-11-16 as some 2,300 paths in every part of the tree. The one
   // trigger that cannot fall behind what it reads is every path, tracked or new.
   // The map is data, read here and never run (the quick check of d471f7e: imported, it could have
-  // turned this policy's assertions off).
+  // turned this policy's assertions off). Quick runs the policy as npm run test:policy, the collector
+  // and the policy's tests under its runtime; its run tests start many bash, git and node processes
+  // and run only on CI, in the Documentation job (the laptop's file system stalled on 2026-12-07
+  // with them running). test:ci, the policy as that job runs it (POLICY_RUN of toolchain.mjs), is
+  // exactly test:policy and then the run tests, so that what quick runs of it cannot drift.
+  const scripts = JSON.parse(read("package.json")).scripts ?? {};
+  assert.equal(typeof scripts["test:policy"], "string", "package.json defines no script test:policy");
+  assert.equal(scripts["test:ci"], `${scripts["test:policy"]} && node --test .github/scripts/policy-run.test.mjs`, "npm run test:ci is not npm run test:policy and then the run tests");
   const map = JSON.parse(read(QUICK_MAP));
-  const policy = map.checks.filter((c) => Array.isArray(c.run) && c.run.join(" ") === "npm run test:ci");
+  const policy = map.checks.filter((c) => Array.isArray(c.run) && c.run.join(" ") === "npm run test:policy");
   assert.equal(policy.length, 1, `${QUICK_MAP} runs the workflow policy in one check`);
   const source = Object.hasOwn(map.patterns, policy[0].when) ? map.patterns[policy[0].when] : null;
   assert.equal(typeof source, "string", `${QUICK_MAP}: the workflow policy's check names no pattern the map defines`);
