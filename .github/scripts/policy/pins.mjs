@@ -133,6 +133,12 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
   ["benchmark/harness/lock-sudo.sh", "c6562d1115b5561722fc3657860b057cdbf75190c491b46e19b1cf4a6d132cdc"],
   ["benchmark/harness/sandbox-root.sh", "b9a146acea44a04cd25f92234a68c89109371078bb65ec30138f86b7b1e6e83f"],
+  // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
+  // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
+  // check that the copy holds regular files only (PR 257).
+  ["benchmark/harness/no-sandbox-left.sh", "ff45d23b7a4a2a0d5f8c09a5ee6c8be72c3896f110f68b62071b98fe630ab897"],
+  ["benchmark/harness/copy-records.sh", "6223b181d50d8cade012a71a8cca3305be24e8857ce1aefb65034ba06570b1c4"],
+  ["benchmark/harness/regular-files.sh", "0edf0322f3953e99a23429437f9fdbbae08559e2018b44b4d60a547ae3811550"],
   ["benchmark/harness/fetch-held-out.sh", "c16dff5677b17c9d6e9090cf35f93dc9f58782a182b2e417f1d23482fdce9792"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
   ["benchmark/harness/broker.ts", "f89fdc538cef665c012d1a9b916af7fbae89ad6db252a2c3c9d1c019098ddae1"],
