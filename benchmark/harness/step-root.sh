@@ -54,7 +54,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=aa516538cbe68b3d3ab29ed9fcf916933feb02bd1b39ee1bc9ef012d1ee7c42d
+MOUNTS_SHA256=1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d
 # The directory of the sandbox's counter of run uids, RUN_UIDS in sandbox-root.sh (the harness's
 # tests hold the two to one directory).
 RUN_UIDS_DIR=/var/lib/mente

@@ -271,15 +271,20 @@ is "13u control, standard input closed, which sudo fills with a character device
 # fresh uid cannot make under the quota of 1, and the thread, process and persistent keyrings, which
 # escape the quotas. A first run tries each: a key in its user keyring, a change of that keyring's
 # permissions and timeout (measured a channel in probe round 7), the persistent keyring of its uid
-# (KEYCTL_GET_PERSISTENT) and a thread keyring of its own; each must be refused (EPERM). A later run,
-# under another uid, must find no key by request and see no key of a uid of the runs' range in
-# /proc/keys, which shows a reader every key it may view, with its owner and permission word; and
+# (KEYCTL_GET_PERSISTENT), a thread keyring of its own, the link of the one into the other, which
+# would keep the thread keyring past the run, and a permission word any uid may view on it, the
+# whole route F1 named; and a join of a session keyring by a name, given by its address or by one
+# whose low word alone is 0, the forms the filter refuses beside the one it leaves open (V1 of the
+# final pass's verification); each must be refused (EPERM). A later run, under another uid, must find
+# no key by request and see no key of a uid of the runs' range in /proc/keys, which shows a reader
+# every key it may view, with its owner and permission word: without the filter it would see the
+# first run's thread keyring there, kept by the persistent keyring where the kernel has one; and
 # what the first run wrote is the runner's again. The controls, outside the root half: the runner
 # makes a thread keyring past the quota, the route itself, and gives it a permission word any uid
 # may view, and a run, while it lives, sees it in /proc/keys, so that the later run's reading is one
 # that finds a key of another uid; the runner's own user keyring's permissions are set to the ones
 # they are, and the runner's keyring is as it was.
-keys_first="$keys"' open(my $f, ">", "written") or die "write: $!"; close $f; my @r = ($<); push @r, errno(syscall($add, my $type = "user", my $name = "mente-13v", my $payload = "marker", 6, -4)); push @r, errno(syscall($ctl, 5, -4, 0x3f0b0000)); push @r, errno(syscall($ctl, 15, -4, 900)); push @r, errno(syscall($ctl, 22, -1, -3)); push @r, errno(syscall($ctl, 0, -1, 1)); print "@r\n"'
+keys_first="$keys"' open(my $f, ">", "written") or die "write: $!"; close $f; my @r = ($<); push @r, errno(syscall($add, my $type = "user", my $name = "mente-13v", my $payload = "marker", 6, -4)); push @r, errno(syscall($ctl, 5, -4, 0x3f0b0000)); push @r, errno(syscall($ctl, 15, -4, 900)); my $persistent = syscall($ctl, 22, -1, -3); push @r, errno($persistent); push @r, errno(syscall($ctl, 0, -1, 1)); push @r, errno(syscall($ctl, 8, -1, $persistent)); push @r, errno(syscall($ctl, 5, -1, 0x3f010101)); my $keyring = "mente-13v"; push @r, errno(syscall($ctl, 1, $keyring)); push @r, errno(syscall($ctl, 1, 0x100000000)); print "@r\n"'
 # Each line of /proc/keys whose owner, its sixth field, lies in the range of its two arguments, or
 # whose serial, its first, is its one argument.
 keys_seen='my $n = 0; open(my $f, "<", "/proc/keys") or die "keys: $!"; while (<$f>) { my @w = split; if (@ARGV == 1) { $n++ if $w[0] eq $ARGV[0] } elsif ($w[5] >= $ARGV[0] && $w[5] <= $ARGV[1]) { $n++ } } print "$n\n"'
@@ -308,7 +313,7 @@ is "13v control, the runner's own user keyring's permissions set outside" 0 "$co
 read -r route_serial route_seen <<< "$(/usr/bin/perl -e "$keys_route" "$keyrun" "$keys_seen" < /dev/null 2>&1 || true)"
 is "13v control, a thread keyring the runner makes outside, past the quota" yes "$([[ "$route_serial" =~ ^[0-9a-f]{8}$ ]] && echo yes || echo "no: $route_serial")"
 is "13v control, that keyring seen by a run in /proc/keys while it lives" 1 "$route_seen"
-read -r first_uid first_add first_setperm first_timeout first_persistent first_thread <<< "$(sandboxed "$keys_first")"
+read -r first_uid first_add first_setperm first_timeout first_persistent first_thread first_link first_open first_named first_high <<< "$(sandboxed "$keys_first")"
 read -r later_uid later_request later_keyring <<< "$(sandboxed "$keys_later")"
 is "13v, the first run's uid one of the runs' range" yes "$(in_range "$first_uid")"
 is "13v, the later run's uid one of the runs' range" yes "$(in_range "$later_uid")"
@@ -318,6 +323,10 @@ is "13v, the first run's change of its user keyring's permissions (EPERM)" 1 "$f
 is "13v, the first run's change of its user keyring's timeout (EPERM)" 1 "$first_timeout"
 is "13v, the first run's persistent keyring (EPERM)" 1 "$first_persistent"
 is "13v, the first run's thread keyring (EPERM)" 1 "$first_thread"
+is "13v, the first run's link of its thread keyring into its persistent keyring (EPERM)" 1 "$first_link"
+is "13v, the first run's permission word any uid may view, on its thread keyring (EPERM)" 1 "$first_open"
+is "13v, the first run's join of a session keyring by its name (EPERM)" 1 "$first_named"
+is "13v, the first run's join of a session keyring by an address whose low word is 0 (EPERM)" 1 "$first_high"
 is "13v, the later run's request for that key (EPERM)" 1 "$later_request"
 is "13v, the later run's description of its user keyring (EPERM)" error:1 "$later_keyring"
 is "13v, keys of a uid of the runs' range the later run sees in /proc/keys" 0 "$(sandboxed "$keys_seen" "$first_run_uid" "$last_run_uid")"

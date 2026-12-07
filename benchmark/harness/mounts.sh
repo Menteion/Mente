@@ -42,14 +42,19 @@ mente_path_ok() {
 #     which goes with it. The filter refuses every system call of another architecture's numbers
 #     (i386's on x86-64, arm's on aarch64) and every x32 number, so no second table reaches the
 #     facility; it is inherited across fork and every exec, set-user-ID ones included, and no
-#     process can remove it. So no key passes from a run or a step to a later one by any route of
-#     the facility, the thread, process and persistent keyrings, which escape the quotas, among them,
-#     and none is made for /proc/keys to show, whatever the kernel's configuration.
+#     process can remove it. So no key passes from a run or a step to a later one by any of the
+#     three calls, the thread, process and persistent keyrings, which escape the quotas, among them,
+#     and none is made for /proc/keys to show, whatever the kernel's configuration. A key the kernel
+#     itself requests for a process, outside the three calls (a socket option of AF_RXRPC, for one),
+#     is allocated in quota, and the quotas of 1 that lock-sudo.sh sets, the second fence, hold it.
 # keyutils is not on every runner image (measured: absent on one image, present on another), and no
 # helper is compiled: both steps are perl's syscall, and perl-base is Essential on Ubuntu. The
 # filter is classic BPF over struct seccomp_data, little-endian on both architectures: nr at 0,
 # arch at 4, the low and high words of args[0] at 16 and 20, of args[1] at 24 and 28. Root installs
-# it without no_new_privs, which the drop sets after it.
+# it, holding CAP_SYS_ADMIN, without no_new_privs, which the drop sets after it, but in a step that
+# keeps sudo, where no_new_privs is never set and the filter holds sudo and all it starts the same.
+# harness.test.ts interprets these rows, read out of this file, over the calls of both
+# architectures, and mutated copies of them must fail it.
 mente_exec_keyless() {
   exec perl -e '
     use strict;

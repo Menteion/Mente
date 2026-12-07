@@ -2231,6 +2231,138 @@ test("each root half carries mounts.sh's SHA-256 and checks it before it sources
   }
 });
 
+// The seccomp filter of mounts.sh's mente_exec_keyless, read out of the file as text and run by a
+// classic BPF interpreter over struct seccomp_data, so that every instruction of it is held by a test
+// on every change, the ones no plant on the runner can fail among them: the arch check, which perl
+// cannot reach with another architecture's call, and the check of the one open form's name in both
+// its words (the Fable final pass of PR 258, F1, and its verification, V1). What the filter must do
+// is written here apart from the file, with the system call numbers and the audit architectures of
+// the kernel's own tables: refuse add_key and request_key, keyctl but the join of a fresh session
+// keyring, KEYCTL_JOIN_SESSION_KEYRING by the low word of its first argument, as the kernel reads an
+// int, with a second argument of 0 in both words, every x32 number and every number of another
+// architecture, each with EPERM, and allow every other call.
+const KEY_TABLES = {
+  x86_64: { audit: 0xc000003e, add_key: 248, request_key: 249, keyctl: 250 },
+  aarch64: { audit: 0xc00000b7, add_key: 217, request_key: 218, keyctl: 219 },
+} as const;
+// i386, arm, riscv64, ppc64le, s390x, and each of the two native ones for the other.
+const OTHER_AUDIT_ARCHES = [0x40000003, 0x40000028, 0xc00000f3, 0xc0000015, 0x80000016];
+const SECCOMP_ALLOW = 0x7fff0000;
+const SECCOMP_EPERM = 0x00050001;
+type BpfRow = { code: number; jt: number; jf: number; k: number };
+
+// The filter's program for each architecture, as mounts.sh writes it.
+function keyFilterPrograms(text: string): Record<keyof typeof KEY_TABLES, BpfRow[]> {
+  const start = text.indexOf("mente_exec_keyless() {");
+  assert.ok(start >= 0, "mounts.sh defines mente_exec_keyless");
+  const body = text.slice(start, text.indexOf("\n}", start));
+  const hex = "(0x[0-9a-f]+|\\d+)";
+  const tables = new RegExp(`\\? \\(${hex}, ${hex}, ${hex}, ${hex}, ${hex}\\)\\s*: \\(${hex}, ${hex}, ${hex}, ${hex}, ${hex}\\);`).exec(body);
+  const codes = new RegExp(`my \\(\\$ld, \\$jeq, \\$jge, \\$ret\\) = \\(${hex}, ${hex}, ${hex}, ${hex}\\);`).exec(body);
+  const actions = new RegExp(`my \\(\\$allow, \\$refuse\\) = \\(${hex}, ${hex}\\);`).exec(body);
+  assert.ok(tables && codes && actions, "mounts.sh's filter names its tables, its codes and its actions in the form this test reads");
+  // The program is packed as the kernel reads it, struct sock_filter and a 64-bit struct
+  // sock_fprog, and installed by PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
+  for (const line of ['map { pack "SCCL", @$_ } @filter', 'pack "S x6 P", scalar @filter, $program', "syscall($prctl, 22, 2, $fprog) >= 0 or die"]) {
+    assert.ok(body.includes(line), `mounts.sh's filter holds ${line}`);
+  }
+  const rowsText = body.slice(body.indexOf("my @filter = ("), body.indexOf(");", body.indexOf("my @filter = (")));
+  const rowLines = rowsText.split(/\r?\n/).slice(1).map((l) => l.trim()).filter((l) => l !== "");
+  const n = (s: string) => Number(s);
+  const code: Record<string, number> = { ld: n(codes[1]), jeq: n(codes[2]), jge: n(codes[3]), ret: n(codes[4]) };
+  const programFor = (t: string[]) =>
+    rowLines.map((line) => {
+      const m = /^\[\$(ld|jeq|jge|ret), (\d+), (\d+), (\$\w+|0x[0-9a-f]+|\d+)\],$/.exec(line);
+      assert.ok(m, `a row of mounts.sh's filter this test cannot read: ${line}`);
+      const names: Record<string, number> = { $audit: n(t[0]), $add_key: n(t[1]), $request_key: n(t[2]), $keyctl: n(t[3]), $allow: n(actions[1]), $refuse: n(actions[2]) };
+      const k = m[4].startsWith("$") ? names[m[4]] : n(m[4]);
+      assert.ok(k !== undefined, `a row of mounts.sh's filter names an unknown value: ${line}`);
+      return { code: code[m[1]], jt: n(m[2]), jf: n(m[3]), k };
+    });
+  return { x86_64: programFor(tables.slice(1, 6)), aarch64: programFor(tables.slice(6, 11)) };
+}
+
+// Runs a classic BPF program over one struct seccomp_data, little-endian, and gives its action.
+function runSeccomp(program: BpfRow[], nr: number, arch: number, args: bigint[]): number {
+  const word = (offset: number): number => {
+    if (offset === 0) return nr;
+    if (offset === 4) return arch;
+    if (offset === 8 || offset === 12) return 0;
+    const i = (offset - 16) >> 3;
+    assert.ok(offset >= 16 && offset < 64 && offset % 4 === 0, `the filter loads an offset outside struct seccomp_data: ${offset}`);
+    const v = args[i] ?? 0n;
+    return Number(offset % 8 === 0 ? v & 0xffffffffn : (v >> 32n) & 0xffffffffn);
+  };
+  let a = 0;
+  for (let pc = 0, steps = 0; steps <= program.length; steps++) {
+    const row = program[pc];
+    assert.ok(row, `the filter runs past its end at ${pc}`);
+    if (row.code === 0x06) return row.k >>> 0;
+    if (row.code === 0x20) {
+      a = word(row.k) >>> 0;
+      pc += 1;
+    } else if (row.code === 0x15 || row.code === 0x35) {
+      const taken = row.code === 0x15 ? a === row.k >>> 0 : a >= row.k >>> 0;
+      pc += 1 + (taken ? row.jt : row.jf);
+    } else {
+      assert.fail(`the filter holds a code this interpreter does not know: ${row.code}`);
+    }
+  }
+  assert.fail("the filter runs longer than it is: a jump goes back");
+}
+
+// The calls on which the filter's action differs from the one this test writes, for every number
+// up to 1023 and past the x32 bit, with first and second arguments that differ in either word, on
+// each architecture's own table and on others.
+function keyFilterMismatches(text: string): string[] {
+  const programs = keyFilterPrograms(text);
+  const numbers = [...Array(1024).keys(), 0x3fffffff, 0x40000000, 0x40000000 + 250, 0x40000000 + 219, 0x400003ff, 0x7fffffff, 0x80000000, 0xffffffff];
+  const firsts = [0n, 1n, 2n, 5n, 8n, 22n, 0x100000001n, 0x100000000n, 0x80000001n, 0xffffffffn, 2n ** 64n - 1n];
+  const seconds = [0n, 1n, 0xffffffffn, 0x100000000n, 0x7f0000000000n, 2n ** 64n - 1n];
+  const mismatches: string[] = [];
+  for (const name of Object.keys(KEY_TABLES) as (keyof typeof KEY_TABLES)[]) {
+    const t = KEY_TABLES[name];
+    for (const arch of [t.audit, ...OTHER_AUDIT_ARCHES.filter((a) => a !== t.audit)]) {
+      for (const nr of numbers) {
+        const pairs = arch === t.audit ? firsts.flatMap((f) => seconds.map((s) => [f, s])) : [[0n, 0n], [1n, 0n]];
+        for (const [first, second] of pairs) {
+          const join = (first & 0xffffffffn) === 1n && second === 0n;
+          const refused = arch !== t.audit || nr >= 0x40000000 || nr === t.add_key || nr === t.request_key || (nr === t.keyctl && !join);
+          const want = refused ? SECCOMP_EPERM : SECCOMP_ALLOW;
+          const got = runSeccomp(programs[name], nr, arch, [first, second]);
+          if (got !== want) mismatches.push(`${name} arch ${arch.toString(16)} nr ${nr} args ${first} ${second}: ${got.toString(16)}, not ${want.toString(16)}`);
+        }
+      }
+    }
+  }
+  return mismatches;
+}
+
+test("mounts.sh's seccomp filter refuses the kernel's key calls but the one join, on both architectures, and no other call", () => {
+  const text = readFileSync(join(REPOSITORY, "benchmark", "harness", "mounts.sh"), "utf8");
+  assert.deepEqual(keyFilterMismatches(text).slice(0, 5), []);
+  // Each mutated copy, one instruction or value changed, must fail the sweep, so that the sweep
+  // reaches every part of the filter.
+  const mutants: [string, string, string][] = [
+    ["the arch check's jump", "[$jeq, 0, 12, $audit],", "[$jeq, 0, 0, $audit],"],
+    ["the x32 check's jump", "[$jge, 10, 0, 0x40000000],", "[$jge, 0, 0, 0x40000000],"],
+    ["the x32 check's unsigned compare", "my ($ld, $jeq, $jge, $ret) = (0x20, 0x15, 0x35, 0x06);", "my ($ld, $jeq, $jge, $ret) = (0x20, 0x15, 0x15, 0x06);"],
+    ["the refusal of add_key", "[$jeq, 9, 0, $add_key],", "[$jeq, 0, 0, $add_key],"],
+    ["the refusal of request_key", "[$jeq, 8, 0, $request_key],", "[$jeq, 0, 0, $request_key],"],
+    ["the check of keyctl's option", "[$jeq, 0, 5, 1],", "[$jeq, 0, 0, 1],"],
+    ["the check of the name's low word", "[$jeq, 0, 3, 0],", "[$jeq, 0, 0, 0],"],
+    ["the check of the name's high word", "[$jeq, 0, 1, 0],", "[$jeq, 0, 0, 0],"],
+    ["the offset of the name's high word", "[$ld, 0, 0, 28],", "[$ld, 0, 0, 24],"],
+    ["aarch64's keyctl number", ": (0xc00000b7, 217, 218, 219, 167);", ": (0xc00000b7, 217, 218, 218, 167);"],
+    ["x86-64's audit architecture", "? (0xc000003e, 248, 249, 250, 157)", "? (0xc00000b7, 248, 249, 250, 157)"],
+    ["the refusal's errno", "my ($allow, $refuse) = (0x7fff0000, 0x00050001);", "my ($allow, $refuse) = (0x7fff0000, 0x00050000);"],
+  ];
+  for (const [what, from, to] of mutants) {
+    assert.equal(text.split(from).length, 2, `mounts.sh holds ${from} once, for the mutant of ${what}`);
+    assert.ok(keyFilterMismatches(text.replace(from, () => to)).length > 0, `the sweep misses a change of ${what}`);
+  }
+});
+
 test("mounts.sh's path rule takes an absolute path of letters, digits and / . _ + - alone, a newline never", { skip: spawnSync("bash", ["-c", "true"]).status === 0 ? false : "no bash" }, () => {
   // The first review of PR 258, its finding M1: a grant holding a newline was one path where it was
   // checked and two where it was bound. The function is taken from mounts.sh as it is.
