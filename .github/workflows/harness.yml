@@ -336,6 +336,12 @@ jobs:
           git -C "$set" init -q
           git -C "$set" add -A
           git -C "$set" -c user.name=harness -c user.email=harness@localhost commit -q -m "A stand-in for the held-out set"
+          # The check's standard error through a FIFO, which the root half takes, read by a copy this
+          # shell starts and waits for (HELD_OUT_CHECK_FIFO in .github/scripts/policy/secrets.mjs).
+          /usr/bin/rm -f -- "$RUNNER_TEMP/held-out-check.fifo"
+          /usr/bin/mkfifo -m 0600 -- "$RUNNER_TEMP/held-out-check.fifo"
+          /usr/bin/cat -- "$RUNNER_TEMP/held-out-check.fifo" > "$RUNNER_TEMP/held-out-check.err" &
+          reader=$!
           status=0
           host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
@@ -354,9 +360,9 @@ jobs:
             --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" \
             --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-child-process --disable-warning=PERM0002 \
             --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs --held-out \
-            held-out-set 2> >(/usr/bin/cat > "$RUNNER_TEMP/held-out-check.err") || status=$?
+            held-out-set 2> "$RUNNER_TEMP/held-out-check.fifo" || status=$?
           echo "::$token::"
-          wait "$!"
+          wait "$reader"
           want="check:benchmark: corpus.lock names held-out commit $(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock), but $set is at $(git -C "$set" rev-parse HEAD)"
           if [ "$status" = 1 ] && [ "$(cat "$RUNNER_TEMP/held-out-check.err")" = "$want" ]; then status=0; else
             echo "::error::the held-out check of the stand-in ended with status $status, not 1 at its last stage, the commit:"

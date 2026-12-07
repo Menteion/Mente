@@ -297,8 +297,12 @@ export const SECRET_NODE_LINES = new Map([
 ]);
 /// A line of SECRET_NODE_LINES by its job and entry.
 const secretLine = (job, entry) => SECRET_NODE_LINES.get(job).find(([e]) => e === entry);
-/// Where the harness's job writes the held-out check's standard error and status on the fixture set.
-export const HELD_OUT_CHECK_ERR = '"$RUNNER_TEMP/held-out-check.err"';
+/// The FIFO the harness's job hands the held-out check, on the fixture set, as its standard error:
+/// the root half takes a FIFO there and refuses a file, and a reader the step started itself, whose
+/// pid it holds, copies it to a file and is waited for. A process substitution would not do: bash
+/// makes it in the child it forks for an external command, so the step never learns its pid and
+/// cannot wait for it (PR 258's sixth run).
+export const HELD_OUT_CHECK_FIFO = '"$RUNNER_TEMP/held-out-check.fifo"';
 /// The lines the harness's job runs on every change, which holds no secret, each as [the secret job
 /// whose environment it runs in, its line]: the sandbox check for real, through the root half as the
 /// secret jobs run it and once on the host (sandbox-check-host), where its control must reach the
@@ -321,7 +325,7 @@ export const HARNESS_NODE_LINES = new Map([
       ["prelim.yml#prelim", planOf(secretLine("prelim.yml#prelim", "prelim"))],
       ["probe.yml#write", planOf(secretLine("probe.yml#write", "probe"))],
       ["benchmark.yml#bench", ["check", ""]],
-      ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> >(/usr/bin/cat > ${HELD_OUT_CHECK_ERR})`]],
+      ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> ${HELD_OUT_CHECK_FIFO}`]],
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench")],
       ["prelim.yml#prelim", secretLine("prelim.yml#prelim", "prelim")],
     ],
