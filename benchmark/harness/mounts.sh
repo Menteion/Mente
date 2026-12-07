@@ -11,6 +11,24 @@
 # it, as a cover, a new /proc and a private /run do. A path the table escapes past these two forms
 # is no path that exists, and its remount stops the caller.
 
+# Runs its arguments as a command in a fresh anonymous session keyring, joined here as root, so that
+# the command, once dropped to the caller, holds a session keyring root owns, which it cannot
+# change and which goes with the run, never the one the runner's user owns and every later run
+# would inherit (Step 3b, W4). keyutils is not on every runner image (measured: absent on one image,
+# present on another), so the join is the keyctl(2) call itself, KEYCTL_JOIN_SESSION_KEYRING with
+# no name, through perl's syscall: perl-base is Essential on Ubuntu. Measured on the runner: the
+# keyring inside is root's, the caller's setperm of it is refused, and nothing is printed.
+mente_exec_in_fresh_keyring() {
+  exec perl -e '
+    use strict;
+    use Config;
+    my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)/ or die "mente: no keyctl number for $Config{archname}\n";
+    my $keyctl = $arch eq "x86_64" ? 250 : 219;
+    syscall($keyctl, 1, 0) >= 0 or die "mente: cannot join a fresh session keyring: $!\n";
+    exec { $ARGV[0] } @ARGV or die "mente: cannot run $ARGV[0]: $!\n";
+  ' -- "$@"
+}
+
 # The mount table: its targets and their options, in order, as the arrays mente_targets and
 # mente_options.
 mente_table() {

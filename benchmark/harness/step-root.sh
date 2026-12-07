@@ -37,7 +37,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+MOUNTS_SHA256=011e0c8b4902d87fd3553ec1a783a7b4494794bc776f3f88d7a41348a46185a5
 
 refuse() {
   echo "mente-step: $1" >&2
@@ -166,7 +166,7 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
     ulimit -c 0
     drop=(setpriv --reuid "$STEP_UID" --regid "$STEP_GID" --clear-groups)
     if [ "$STEP_KEEP" != true ]; then drop+=(--no-new-privs); fi
-    exec keyctl session - /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- "$@"
+    mente_exec_in_fresh_keyring /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- "$@"
   ' step "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi

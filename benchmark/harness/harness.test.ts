@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -2212,6 +2213,20 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each root half carries mounts.sh's SHA-256 and checks it before it sources the file", () => {
+  // Step 3b, K1: sudo's digest of a root half covers only that file, so each carries the digest of
+  // the mount code it sources and refuses another copy. A change to mounts.sh that leaves a root
+  // half's digest behind would stop every sandbox and step at its start.
+  const mounts = createHash("sha256").update(readFileSync(join(REPOSITORY, "benchmark", "harness", "mounts.sh"))).digest("hex");
+  for (const half of ["sandbox-root.sh", "step-root.sh"]) {
+    const text = readFileSync(join(REPOSITORY, "benchmark", "harness", half), "utf8");
+    assert.deepEqual([...text.matchAll(/^MOUNTS_SHA256=([0-9a-f]{64})$/gm)].map((m) => m[1]), [mounts], `${half} carries another digest of mounts.sh`);
+    const check = text.indexOf('[ "$(sha256sum < "$MOUNTS" | cut -d\' \' -f1)" = "$MOUNTS_SHA256" ]');
+    const source = text.indexOf('source "$MENTE_MOUNTS"');
+    assert.ok(check > 0 && source > check, `${half} sources mounts.sh before it checks its digest`);
   }
 });
 

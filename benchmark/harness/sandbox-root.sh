@@ -39,7 +39,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+MOUNTS_SHA256=011e0c8b4902d87fd3553ec1a783a7b4494794bc776f3f88d7a41348a46185a5
 
 refuse() {
   echo "mente-sandbox: $1" >&2
@@ -226,7 +226,7 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
       n="${f##*/}"
       if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
-    exec keyctl session - setpriv --reuid "$BENCH_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
+    mente_exec_in_fresh_keyring setpriv --reuid "$BENCH_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
   ' bench "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi
