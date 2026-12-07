@@ -543,7 +543,7 @@ jobs:
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/timeout"
           ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write "$RUNNER_TEMP/runs/timeout" -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/bash benchmark/harness/timeout-plant.sh run "$RUNNER_TEMP/runs/timeout" || status=$?
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write "$RUNNER_TEMP/runs/timeout" -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin MENTE_HOST_NS="$host_ns" /usr/bin/bash benchmark/harness/timeout-plant.sh run "$RUNNER_TEMP/runs/timeout" || status=$?
           echo "::$token::"
           kill "$guard" 2> /dev/null || true
           exit "$status"

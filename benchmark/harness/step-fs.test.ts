@@ -61,16 +61,18 @@ test("step-fs makes a directory only fresh, writes only where the step made, and
     // such a directory (the Fable final pass of PR 260, L3).
     assert.throws(() => freshRoot(s), /already holds/, "freshRoot of a step directory");
     assert.throws(() => freshRoot(join(root, "fresh")), /already holds/, "freshRoot under a step directory");
-    mkdirSync(`${root}-exists`);
-    assert.throws(() => freshRoot(`${root}-exists`), /EEXIST/, "freshRoot of an existing path");
-    rmSync(`${root}-exists`, { recursive: true, force: true });
-    const fresh = freshRoot(`${root}-fresh`);
+    // A parent the test's user owns and step-fs does not hold, since the system's temporary
+    // directory, which root owns on Linux, is no parent step-fs takes.
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "mente-step-fs-outside-")));
+    mkdirSync(join(outside, "exists"));
+    assert.throws(() => freshRoot(join(outside, "exists")), /EEXIST/, "freshRoot of an existing path");
+    const fresh = freshRoot(join(outside, "fresh"));
     createFile(join(fresh, "x"), "x");
     assert.equal(kindStep(join(fresh, "x")), "file");
     assert.equal(kindStep(join(fresh, "none")), "none");
     assert.equal(kindStep(fresh), "directory");
     assert.throws(() => readStep(fresh), /no regular file/, "a directory read as a file");
-    rmSync(fresh, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
     assert.equal(realPath(join(root, "no", "such")), join(root, "no", "such"));
   } finally {
     rmSync(root, { recursive: true, force: true });
