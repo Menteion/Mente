@@ -1,9 +1,12 @@
 #!/usr/bin/bash
-# The plants of a secret step's root half (Step 3b, K1: plants 13o to 13u), run in every job that
-# holds a secret right after lock-sudo.sh, before any secret or the held-out set is in reach, and in
-# the harness's job after its own lock-sudo.sh. Each tries one route out of a secret step through
-# the root half, /usr/local/sbin/mente-step (benchmark/harness/step-root.sh), and the job fails
-# unless the kernel refuses it with the error the root half's table gives. Beside a route whose
+# The plants of a secret step's root half (Step 3b, K1: plants 13o to 13u), and of the kernel's
+# keyrings through the sandbox's (13v, row 14), run in every job that holds a secret right after
+# lock-sudo.sh, before any secret or the held-out set is in reach, and in the harness's job after
+# its own lock-sudo.sh. Each of 13o to 13u tries one route out of a secret step through the root
+# half, /usr/local/sbin/mente-step (benchmark/harness/step-root.sh), and the job fails unless the
+# kernel refuses it with the error the root half's table gives; 13v runs two programs one after the
+# other through /usr/local/sbin/mente-sandbox (benchmark/harness/sandbox-root.sh), each as a uid
+# of its own, and fails if the later one finds what the first left. Beside a route whose
 # refusal could be the route's own failure, the same try outside the root half succeeds: the
 # control, which shows the route real.
 #
@@ -135,6 +138,42 @@ is "13t, a file of the re-entries on the host" "" "$(/usr/bin/ls -A "$HOME/step-
 is "13u, standard input a file the runner owns" refused "$(starts --write "$grant" -- /usr/bin/true < "$standin")"
 is "13u, standard output a file the runner owns" refused "$(/usr/bin/sudo -n "$step" --write "$grant" -- /usr/bin/true < /dev/null > "$control" 2> /dev/null && echo accepted || echo refused)"
 is "13u control, standard input /dev/null" accepted "$(starts --write "$grant" -- /usr/bin/true < /dev/null)"
+
+# 13v: the kernel's keyrings, through the sandbox's root half, where agent code runs (row 14). A
+# first run tries to make a key, which the zero quotas refuse, and changes its user keyring's
+# permissions and timeout, which no quota refuses (measured in probe round 7); a later run must find
+# no key and a user keyring of its own, untouched, since each run has a uid of its own; and what the
+# first run wrote is the runner's again. The control, the runner's own user keyring outside: the
+# same change of permissions, to the ones it has, succeeds, and the runner's keyring is as it was.
+keys='use Config; my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)/ or die "no keyctl number for $Config{archname}\n"; my ($add, $req, $ctl) = $arch eq "x86_64" ? (248, 249, 250) : (217, 218, 219); sub errno { $_[0] >= 0 ? 0 : $! + 0 } sub describe { my $b = "\0" x 256; my $n = syscall($ctl, 6, -4, $b, 256); $n >= 0 ? (split /\0/, $b)[0] : "error:" . ($! + 0) }'
+keys_first="$keys"' open(my $f, ">", "written") or die "write: $!"; close $f; my @r = ($<); push @r, errno(syscall($add, "user", "mente-13v", "marker", 6, -4)); push @r, errno(syscall($ctl, 5, -4, 0x3f0b0000)); push @r, errno(syscall($ctl, 15, -4, 900)); print "@r\n"'
+keys_later="$keys"' my @r = ($<); push @r, errno(syscall($req, "user", "mente-13v", 0, 0)); push @r, describe(); print "@r\n"'
+keys_control="$keys"' my $d = describe(); $d =~ /^keyring;\d+;\d+;([0-9a-f]+);/ or die "no user keyring: $d\n"; print errno(syscall($ctl, 5, -4, hex $1)), " ", describe(), "\n"'
+sandboxed() {
+  /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$keyrun" /usr/bin/perl -e "$1" < /dev/null 2>&1 || true
+}
+keyrun="$here/keys"
+/usr/bin/mkdir -p -- "$keyrun"
+runner_uid="$(/usr/bin/id -u)"
+before="$(/usr/bin/perl -e "$keys"' print describe(), "\n"')"
+read -r control_errno control_after <<< "$(/usr/bin/perl -e "$keys_control")"
+is "13v control, the runner's own user keyring's permissions set outside" 0 "$control_errno"
+read -r first_uid first_add first_setperm first_timeout <<< "$(sandboxed "$keys_first")"
+read -r later_uid later_request later_keyring <<< "$(sandboxed "$keys_later")"
+# The runs' range, as the root half names it.
+first_run_uid="$(/usr/bin/sed -n 's/^FIRST_RUN_UID=//p' benchmark/harness/sandbox-root.sh)"
+last_run_uid="$(/usr/bin/sed -n 's/^LAST_RUN_UID=//p' benchmark/harness/sandbox-root.sh)"
+in_range() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge "$first_run_uid" ] && [ "$1" -le "$last_run_uid" ] && [ "$1" != "$runner_uid" ] && echo yes || echo "no: $1"; }
+is "13v, the first run's uid one of the runs' range" yes "$(in_range "$first_uid")"
+is "13v, the later run's uid one of the runs' range" yes "$(in_range "$later_uid")"
+is "13v, the later run's uid not the first's" yes "$([ "$first_uid" != "$later_uid" ] && echo yes || echo no)"
+is "13v, a key made in a run, refused by the zero quotas (EDQUOT)" 122 "$first_add"
+is "13v, the later run's request for that key, which finds none" yes "$([ -n "$later_request" ] && [ "$later_request" != 0 ] && echo yes || echo "no: ${later_request:-nothing}")"
+is "13v, the later run's user keyring its own and untouched" yes "$(case "$later_keyring" in "keyring;$later_uid;"*";3f0b0000;"* | "") echo "no: ${later_keyring:-nothing}" ;; "keyring;$later_uid;"* | error:*) echo yes ;; *) echo "no: $later_keyring" ;; esac)"
+is "13v, the runner's own user keyring as it was" "$before" "$(/usr/bin/perl -e "$keys"' print describe(), "\n"')"
+is "13v, the control's user keyring as it was" "$before" "$control_after"
+is "13v, what the first run wrote, the runner's again" "$runner_uid" "$(/usr/bin/stat -c %u -- "$keyrun/written" 2> /dev/null || echo missing)"
+echo "     13v, the first run's own keyring calls: setperm $first_setperm, set_timeout $first_timeout"
 
 /usr/bin/rm -rf -- "$here" "$other" "$standin" "$control"
 if [ "$fail" -ne 0 ]; then

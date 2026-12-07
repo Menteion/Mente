@@ -2399,19 +2399,30 @@ test("start-broker.sh starts the broker alone, its socket the runner's user's, i
   }
 });
 
-test("the sandbox's root half drops only to its caller, takes no path but a directory under its runs root, and starts the command with descriptors 0, 1 and 2", { skip: LINUX_ONLY }, () => {
+test("the sandbox's root half drops to a uid of its own for each call, never root, takes no path but a directory under its runs root, and starts the command with descriptors 0, 1 and 2", { skip: LINUX_ONLY }, () => {
   const script = join(REPOSITORY, "benchmark", "harness", "sandbox-root.sh");
   const installed = "/usr/local/sbin/mente-sandbox";
   const uid = process.getuid?.() ?? -1;
   if (uid !== 0 && existsSync(installed)) {
     // As the runner's user once lock-sudo.sh has installed it (the harness's fixtures job): sudo
-    // runs it, and it runs the command as this user, and nothing else runs.
+    // runs it, and it runs the command as a uid of the runs' range, a new one each call, with this
+    // user's group, and nothing else runs; what the command writes is this user's again after it.
     const { runs } = readSandboxRoots();
     const dir = mkdtempSync(join(runs, "root-half-"));
     try {
       const sudo = (args: string[]) => spawnSync("sudo", ["-n", installed, ...args], { encoding: "utf8", timeout: 60_000 });
-      const ran = sudo([dir, "/usr/bin/id", "-u"]);
-      assert.equal(ran.stdout.trim(), String(uid), ran.stderr);
+      const range = (name: string) => Number(new RegExp(`^${name}=(\\d+)$`, "m").exec(readFileSync(script, "utf8"))?.[1]);
+      const [first, last] = [range("FIRST_RUN_UID"), range("LAST_RUN_UID")];
+      const ids = [sudo([dir, "/usr/bin/id", "-u"]), sudo([dir, "/usr/bin/id", "-u"])].map((ran) => {
+        assert.equal(ran.status, 0, ran.stderr);
+        return Number(ran.stdout.trim());
+      });
+      for (const id of ids) assert.ok(id >= first && id <= last && id !== uid, `the command ran as ${id}, not a uid of the runs' range`);
+      assert.notEqual(ids[0], ids[1], "two calls ran as one uid");
+      assert.equal(sudo([dir, "/usr/bin/id", "-g"]).stdout.trim(), String(process.getgid?.()), "the command does not hold the caller's group");
+      const wrote = sudo([dir, "/bin/sh", "-c", "mkdir made && echo x > made/file"]);
+      assert.equal(wrote.status, 0, wrote.stderr);
+      for (const p of [dir, join(dir, "made"), join(dir, "made", "file")]) assert.equal(statSync(p).uid, uid, `${p} is not the caller's after the run`);
       // The command holds descriptors 0, 1 and 2 alone: the final pass of 05fe2f6 found it holding
       // the root half's own, each on a directory the sandbox covers.
       const fds = sudo([dir, "/bin/sh", "-c", "ls /proc/$$/fd"]);

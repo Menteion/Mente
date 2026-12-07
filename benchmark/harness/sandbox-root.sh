@@ -6,8 +6,13 @@
 # /usr/local/sbin/mente-sandbox, the one command sudo still runs for the runner's user once a job
 # is set up (docs/design-review.md, untrusted-test-isolation). So it takes nothing from its caller
 # that would let the caller act as root:
-#   - the user it drops to is the one sudo names as the caller (SUDO_UID, SUDO_GID), never root,
-#     and the home whose credential directories it masks is that user's in the password database;
+#   - the caller is the one sudo names (SUDO_UID, SUDO_GID), never root, and the home whose
+#     credential directories it masks is that user's in the password database; the command runs
+#     not as the caller but as a uid of its own, the next of the runs' range, which no user of the
+#     password database holds and which no other call of the job is given, with the caller's group,
+#     so that no state the kernel keeps per uid, the user keyrings first, passes from one run to a
+#     later one (Step 3b, row 14: the user keyring, measured a channel in probe round 7); the
+#     working directory is that uid's for the run, and the caller's again once the run has ended;
 #   - what it covers comes from /etc/mente-sandbox.conf alone, which the lock writes and only root
 #     can change: the directories it hides, and the runs root, under which every working directory
 #     lies and which it covers but for that directory; it takes no option and no other path;
@@ -40,6 +45,11 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
 MOUNTS_SHA256=011e0c8b4902d87fd3553ec1a783a7b4494794bc776f3f88d7a41348a46185a5
+# The runs' uids, one for each call, never one twice in a job: the next is in RUN_UIDS, root's,
+# which lock-sudo.sh writes with the first. lock-sudo.sh reads the range from these two lines.
+RUN_UIDS=/var/lib/mente/next-run-uid
+FIRST_RUN_UID=1900000000
+LAST_RUN_UID=1900999999
 
 refuse() {
   echo "mente-sandbox: $1" >&2
@@ -121,6 +131,19 @@ for h in "${hidden[@]:-}"; do
 done
 [ -n "$parent" ] || refuse "the working directory $workdir lies in no covered directory"
 
+# The run's own uid: the next of the range, taken under a lock on the counter, which then names the
+# one after it, so that two calls, at once or one after the other, never share one. The range
+# spent, the sandbox stops.
+[ -f "$RUN_UIDS" ] && [ "$(stat -c %u:%a -- "$RUN_UIDS")" = "0:600" ] || refuse "$RUN_UIDS is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
+exec 9<> "$RUN_UIDS"
+flock 9
+next=""
+read -r next <&9 || true
+[[ "$next" =~ ^[0-9]+$ ]] && [ "$next" -ge "$FIRST_RUN_UID" ] && [ "$next" -le "$LAST_RUN_UID" ] || refuse "the runs' uids are spent, or $RUN_UIDS names none of them"
+run_uid="$next"
+printf '%s\n' "$((next + 1))" > "$RUN_UIDS"
+exec 9>&-
+
 # No process of the command outlives its run (the first review of PR 257). The caller's time
 # limit kills sudo, which relays a SIGTERM to this script but cannot relay a SIGKILL, and the
 # runner's user cannot signal a process of root's; and unshare's --kill-child is no stop either,
@@ -162,7 +185,7 @@ set +e
 # command, running as the caller, sees of the caller's own files, and nothing on the host.
 unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
   /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
-  "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" \
+  "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" "BENCH_RUN_UID=$run_uid" \
   "BENCH_WORKDIR=$workdir" "BENCH_PARENT=$parent" \
   "BENCH_REL=${workdir#"$parent"/}" "BENCH_HIDDEN=$(printf '%s\n' "${hidden[@]:-}")" \
   /bin/bash -c '
@@ -211,14 +234,18 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
     mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
     if $runtime; then
       mkdir -m 0755 /run/user
-      mkdir -m 0700 "/run/user/$BENCH_UID"
-      chown "$BENCH_UID:$BENCH_GID" "/run/user/$BENCH_UID"
+      mkdir -m 0700 "/run/user/$BENCH_RUN_UID"
+      chown "$BENCH_RUN_UID:$BENCH_GID" "/run/user/$BENCH_RUN_UID"
     fi
     keep="$(printf "%s\n" "$BENCH_WORKDIR" /tmp /dev/shm /dev/mqueue /run)"
     # Every other reachable mount read-only, and then shown read-only by the table read afresh, or
     # the sandbox stops (mounts.sh).
     mente_readonly_pass "$keep"
     mente_readonly_check "$keep"
+    # The working directory given to the run uid: what the caller owns in it, following no link, and
+    # only now, when every mount but the private ones and the working directory is read-only, so
+    # that no file outside it, through a link or a parent swapped meanwhile, changes owner.
+    chown -R -P -h --from="$BENCH_UID" "$BENCH_RUN_UID" -- "$BENCH_WORKDIR"
     cd "$BENCH_WORKDIR"
     # The command starts with descriptors 0, 1 and 2 alone: every other this shell holds, whatever
     # opened it, is closed here, last.
@@ -226,7 +253,7 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
       n="${f##*/}"
       if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
-    mente_exec_in_fresh_keyring setpriv --reuid "$BENCH_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
+    mente_exec_in_fresh_keyring setpriv --reuid "$BENCH_RUN_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
   ' bench "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi
@@ -243,5 +270,11 @@ while :; do
   running || break
 done
 wait "$timer" 2> /dev/null
+# The working directory the caller's again, of what the run uid owns in it, following no link. The
+# namespace has ended, and with it every process of that uid, which no other call is given.
+if ! chown -R -P -h --from="$run_uid" "$uid" -- "$workdir"; then
+  echo "mente-sandbox: the working directory $workdir could not be given back to its caller" >&2
+  if [ "$status" = 0 ]; then status=2; fi
+fi
 if $stopped; then exit 137; fi
 exit "$status"

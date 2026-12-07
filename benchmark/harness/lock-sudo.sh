@@ -18,6 +18,9 @@
 #     /usr/local/lib/mente/mounts.sh, whose SHA-256 each root half carries (Step 3b, K1);
 #   - lets no process of the runner's user make a kernel key or keyring from then on: the quotas
 #     of every user but root, kernel.keys.maxkeys and maxbytes, set to 0 (Step 3b, row 14);
+#   - writes the counter of the runs' uids, from which the sandbox's root half gives each call a uid
+#     of its own that no user of the password database or of the subordinate ranges holds, so that
+#     no per-user state of the kernel passes from one run to a later one (row 14's decision);
 #   - leaves sudo two rules for the runner's user, the two root halves by their SHA-256, so that
 #     sudo itself refuses a changed file, with its environment reset and its path fixed, and takes
 #     every other rule.
@@ -43,6 +46,10 @@ NETWORK_CAPS=" cap_net_raw cap_net_admin cap_net_bind_service "
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 digest="$(sha256sum "$here/sandbox-root.sh" | cut -d' ' -f1)"
 step_digest="$(sha256sum "$here/step-root.sh" | cut -d' ' -f1)"
+# The runs' uids, as the root half names them, read from it so that the range is written once.
+RUN_UIDS="$(sed -n 's/^RUN_UIDS=//p' "$here/sandbox-root.sh")"
+FIRST_RUN_UID="$(sed -n 's/^FIRST_RUN_UID=//p' "$here/sandbox-root.sh")"
+LAST_RUN_UID="$(sed -n 's/^LAST_RUN_UID=//p' "$here/sandbox-root.sh")"
 
 fail() {
   echo "::error::$1"
@@ -71,7 +78,7 @@ problems() {
   # runners), so it is read through sudo -l above; sudo itself refuses a rules file that is not
   # root's alone.
   local p d
-  for p in "$ENTRY" "$STEP" "$MOUNTS" "$CONF" /etc/sudoers "$(dirname "$RULE")" ${SECURE_PATH//:/ }; do
+  for p in "$ENTRY" "$STEP" "$MOUNTS" "$CONF" "$RUN_UIDS" /etc/sudoers "$(dirname "$RULE")" ${SECURE_PATH//:/ }; do
     d="$p"
     while :; do
       local mode
@@ -89,6 +96,17 @@ problems() {
   if [ "$(stat -c %u:%g:%a "$STEP" 2> /dev/null)" != "0:0:755" ] || ! cmp -s "$STEP" "$here/step-root.sh"; then echo "$STEP is not root's copy of step-root.sh"; fi
   if [ "$(stat -c %u:%g:%a "$MOUNTS" 2> /dev/null)" != "0:0:644" ] || ! cmp -s "$MOUNTS" "$here/mounts.sh"; then echo "$MOUNTS is not root's copy of mounts.sh"; fi
   if [ "$(stat -c %u:%a "$CONF" 2> /dev/null)" != "0:644" ]; then echo "$CONF is not root's alone"; fi
+  if [ "$(stat -c %u:%a "$RUN_UIDS" 2> /dev/null)" != "0:600" ]; then echo "$RUN_UIDS, the counter of the runs' uids, is not root's alone"; fi
+  # No user of the password database, and no subordinate range, holds a uid of the runs' range.
+  if ! [[ "$FIRST_RUN_UID" =~ ^[0-9]+$ && "$LAST_RUN_UID" =~ ^[0-9]+$ ]] || [ "$FIRST_RUN_UID" -gt "$LAST_RUN_UID" ]; then
+    echo "sandbox-root.sh names no range of the runs' uids"
+  else
+    local held
+    held="$(getent passwd | awk -F: -v a="$FIRST_RUN_UID" -v b="$LAST_RUN_UID" '$3 >= a && $3 <= b { printf "%s ", $1 }')"
+    if [ -n "$held" ]; then echo "users of the password database hold uids of the runs' range: $held"; fi
+    held="$(cat /etc/subuid /etc/subgid 2> /dev/null | awk -F: -v a="$FIRST_RUN_UID" -v b="$LAST_RUN_UID" 'NF == 3 && $2 <= b && $2 + $3 - 1 >= a { printf "%s ", $1 }')"
+    if [ -n "$held" ]; then echo "subordinate ranges overlap the runs' uids: $held"; fi
+  fi
   local k
   for k in maxkeys maxbytes; do
     if [ "$(cat "/proc/sys/kernel/keys/$k" 2> /dev/null)" != 0 ]; then echo "kernel.keys.$k is not 0, so a process of the user could make a kernel key another run reads"; fi
@@ -160,6 +178,11 @@ lock() {
   sudo -n install -o root -g root -m 0755 "$here/step-root.sh" "$STEP"
   sudo -n install -d -o root -g root -m 0755 "$(dirname "$MOUNTS")"
   sudo -n install -o root -g root -m 0644 "$here/mounts.sh" "$MOUNTS"
+  # The counter of the runs' uids, at the first of the range, before the root half is first called.
+  sudo -n install -d -o root -g root -m 0755 "$(dirname "$RUN_UIDS")"
+  echo "$FIRST_RUN_UID" | sudo -n tee "$RUN_UIDS" > /dev/null
+  sudo -n chown root:root "$RUN_UIDS"
+  sudo -n chmod 0600 "$RUN_UIDS"
   mkdir -p "$RUNNER_TEMP/runs"
   {
     printf 'hide %s\n' "$(realpath -e "$GITHUB_WORKSPACE")" "$(realpath -m "$RUNNER_TEMP/broker")"
