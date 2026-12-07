@@ -2407,6 +2407,11 @@ test("the sandbox's root half drops to a uid of its own for each call, never roo
   const script = join(REPOSITORY, "benchmark", "harness", "sandbox-root.sh");
   const installed = "/usr/local/sbin/mente-sandbox";
   const uid = process.getuid?.() ?? -1;
+  // The step's root half keeps writable, in a step that keeps sudo, the directory of the counter
+  // this root half takes each run's uid from: one directory, named in each.
+  const counter = /^RUN_UIDS=(\/\S+)\/[^/\s]+$/m.exec(readFileSync(script, "utf8"))?.[1];
+  const kept = /^RUN_UIDS_DIR=(\/\S+)$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
+  assert.ok(counter !== undefined && counter === kept, `the sandbox's counter lies in ${counter}, the step keeps ${kept} writable`);
   if (uid !== 0 && existsSync(installed)) {
     // As the runner's user once lock-sudo.sh has installed it (the harness's fixtures job): sudo
     // runs it, and it runs the command as a uid of the runs' range, a new one each call, with this

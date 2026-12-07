@@ -40,6 +40,9 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
 MOUNTS_SHA256=011e0c8b4902d87fd3553ec1a783a7b4494794bc776f3f88d7a41348a46185a5
+# The directory of the sandbox's counter of run uids, RUN_UIDS in sandbox-root.sh (the harness's
+# tests hold the two to one directory).
+RUN_UIDS_DIR=/var/lib/mente
 
 refuse() {
   echo "mente-step: $1" >&2
@@ -139,7 +142,7 @@ set +e
 
 unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
   /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
-  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" \
+  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "RUN_UIDS_DIR=$RUN_UIDS_DIR" \
   /bin/bash -c '
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh
@@ -156,6 +159,13 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
     mount -t mqueue -o nosuid,nodev,noexec mqueue /dev/mqueue
     if [ -e /dev/fuse ]; then mount --bind /dev/null /dev/fuse; fi
     private="$(printf "%s\n" /tmp /run /dev/shm /dev/mqueue)"
+    # A step that keeps sudo may call the sandbox, whose root half takes each run'"'"'s uid from the
+    # counter in RUN_UIDS_DIR, root'"'"'s alone: that directory stays writable here, for root only, so
+    # that one counter serves every step of the job and no two runs share a uid (row 14).
+    if [ "$STEP_KEEP" = true ]; then
+      mount --bind -- "$RUN_UIDS_DIR" "$RUN_UIDS_DIR"
+      private="$(printf "%s\n" "$private" "$RUN_UIDS_DIR")"
+    fi
     mente_readonly_pass "$(printf "%s\n" "$grants" "$private")"
     while IFS= read -r g; do [ -z "$g" ] || mount -o remount,bind,nosymfollow -- "$g"; done <<< "$grants"
     mente_readonly_check "$private" "$grants"
