@@ -174,7 +174,43 @@ stop() {
     kill -KILL "$ns" 2> /dev/null || true
   fi
 }
+# Whatever ends this script once the namespace may have started, the run's end, a stop, a refusal or
+# an error among them, ends the namespace and gives the working directory back: an EXIT trap, so
+# that no path out of the script is left to skip it (the outlive test on the runner, PR 258: an
+# error after a stop ended the script before it gave the directory back).
+give_back() {
+  local code=$?
+  trap - EXIT
+  if running; then
+    stop
+    wait "$ns" 2> /dev/null
+  fi
+  if [ -n "${timer:-}" ]; then kill "$timer" 2> /dev/null; fi
+  # The working directory the caller's again, of what the run uid owns in it, following no link,
+  # once no process of that uid, which no other call is given, is left to write in it. unshare has
+  # ended, but after a stop the kernel ends the namespace's processes on its own time: a program
+  # still alive then could make a file the run uid's after the chown had passed, and leave the
+  # caller a working directory it cannot remove.
+  local left=true
+  for _ in $(seq 100); do
+    if ! pgrep -u "$run_uid" > /dev/null && ! pgrep -U "$run_uid" > /dev/null; then
+      left=false
+      break
+    fi
+    sleep 0.1
+  done
+  if $left; then
+    echo "mente-sandbox: a process of the run's uid outlived its namespace" >&2
+    if [ "$code" = 0 ]; then code=2; fi
+  fi
+  if ! chown -R -P -h --from="$run_uid" "$uid" -- "$workdir"; then
+    echo "mente-sandbox: the working directory $workdir could not be given back to its caller" >&2
+    if [ "$code" = 0 ]; then code=2; fi
+  fi
+  exit "$code"
+}
 trap stop TERM INT HUP
+trap give_back EXIT
 set +e
 
 # Enter fresh namespaces; arrange the mounts, still as root, by looking paths up and opening none;
@@ -261,8 +297,9 @@ sleep "$LIMIT" < /dev/null > /dev/null 2>&1 &
 timer=$!
 ended=""
 wait -n -p ended "$ns" "$timer"
-if [ "$ended" != "$ns" ]; then stop; fi
-if [ "$ended" != "$timer" ]; then kill "$timer" 2> /dev/null; fi
+# A trap that interrupts wait leaves ended unset, not empty.
+if [ "${ended:-}" != "$ns" ]; then stop; fi
+if [ "${ended:-}" != "$timer" ]; then kill "$timer" 2> /dev/null; fi
 status=0
 while :; do
   wait "$ns"
@@ -270,26 +307,5 @@ while :; do
   running || break
 done
 wait "$timer" 2> /dev/null
-# The working directory the caller's again, of what the run uid owns in it, following no link, once
-# no process of that uid, which no other call is given, is left to write in it. unshare has ended,
-# but after a stop the kernel ends the namespace's processes on its own time: a program still alive
-# then could make a file the run uid's after the chown had passed, and leave the caller a working
-# directory it cannot remove (the outlive test on the runner, PR 258).
-left=true
-for _ in $(seq 100); do
-  if ! pgrep -u "$run_uid" > /dev/null && ! pgrep -U "$run_uid" > /dev/null; then
-    left=false
-    break
-  fi
-  sleep 0.1
-done
-if $left; then
-  echo "mente-sandbox: a process of the run's uid outlived its namespace" >&2
-  if [ "$status" = 0 ]; then status=2; fi
-fi
-if ! chown -R -P -h --from="$run_uid" "$uid" -- "$workdir"; then
-  echo "mente-sandbox: the working directory $workdir could not be given back to its caller" >&2
-  if [ "$status" = 0 ]; then status=2; fi
-fi
 if $stopped; then exit 137; fi
 exit "$status"
