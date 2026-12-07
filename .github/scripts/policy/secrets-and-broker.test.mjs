@@ -477,8 +477,12 @@ export function uploadProblems(key, job) {
     if (typeof copy?.id !== "string" || JSON.stringify(copy) !== JSON.stringify(wantCopy)) found.push(`${at} does not take its path from the step two before it, which copies the harness's records as COPY_RECORDS does, once no process of the sandbox is left${holdsSet ? " and the held-out set is removed" : ""}`);
     if (typeof check?.id !== "string" || JSON.stringify(check) !== JSON.stringify(wantCheck)) found.push(`${at} does not come right after a step that runs ${REGULAR_FILES} over exactly its path, once the copy has passed`);
     if (s.if !== `always() && steps.${check?.id}.outcome == 'success'`) found.push(`${at} does not wait on the check right before it`);
-    if (alone < 0 || alone > i - 2) found.push(`${at} is copied before it is checked that no process of the sandbox is left`);
-    if (holdsSet && (removal < 0 || removal > i - 2)) found.push(`${at} is copied before the held-out set is removed`);
+    // The steps before the upload stand contiguous, each at its one offset from it: the check that no
+    // process is left, the removal where the job holds the set, the copy and its check. Order alone
+    // would let a step in between start a process, or make a link, once the check has passed.
+    const aloneAt = i - (holdsSet ? 4 : 3);
+    if (alone !== aloneAt) found.push(`${at} is not copied right after the check that no process of the sandbox is left${holdsSet ? " and the held-out set's removal" : ""}, with no step in between`);
+    if (holdsSet && removal !== i - 3) found.push(`${at} is not copied right after the held-out set's removal, which comes right after the check that no process is left`);
   }
   return found;
 }
@@ -509,7 +513,7 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
   const records = all.findIndex((s) => s.id === "records");
   const removal = all.findIndex((s) => isStep(s, REMOVE_HELD_OUT_STEP));
   const alone = all.findIndex((s) => isStep(s, ALONE_STEP));
-  assert.ok(upload === regular + 1 && regular === records + 1 && records > removal && removal > alone && alone > 0, "the bench job's check that no process is left, removal, copy, check and upload are not in that order");
+  assert.ok(upload === regular + 1 && regular === records + 1 && records === removal + 1 && removal === alone + 1 && alone > 0, "the bench job's check that no process is left, removal, copy, check and upload do not stand in that order, one after another");
   const without = (...at) => all.filter((_, i) => !at.includes(i));
   const swap = (a, b) => all.map((s, i) => (i === a ? all[b] : i === b ? all[a] : s));
   const at = (i, step) => all.map((s, j) => (j === i ? step : s));
@@ -537,6 +541,8 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
     ["no check", without(regular)],
     ["the check after the upload", swap(regular, upload)],
     ["a step between the check and the upload", before(upload, { name: "Plant", if: "always()", run: 'ln -s / "$RUNNER_TEMP/upload/bench/root"' })],
+    ["a step between the check that no process is left and the removal", before(removal, { name: "Plant", if: "always()", run: "bash $SANDBOX runs/x sh -c 'sleep 30; ln -s / root' &" })],
+    ["a step between the removal and the copy", before(records, { name: "Plant", if: "always()", run: "bash $SANDBOX runs/x sh -c 'sleep 30; ln -s / root' &" })],
     ["the check over another path", at(regular, { ...all[regular], run: all[regular].run.replace("/upload/bench", "/upload") })],
     ["the check in a bash that is not privileged", at(regular, { ...all[regular], run: all[regular].run.replace(" -p ", " ") })],
     ["the check whatever the copy says", at(regular, { ...all[regular], if: "always()" })],
@@ -553,6 +559,22 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
   }
   // An exclusion in the one form both readings share stays an exclusion.
   assert.deepEqual(uploadProblems(key, { steps: path("${{ runner.temp }}/upload/bench\n!${{ runner.temp }}/upload/bench/x") }), []);
+  // The prelim job, which holds no held-out set: its check that no process is left stands right
+  // before its copy, and nothing may come between them.
+  const pkey = "prelim.yml#prelim";
+  const p = steps(jobs.get(pkey));
+  const pAlone = p.findIndex((s) => isStep(s, ALONE_STEP));
+  const pRecords = p.findIndex((s) => s.id === "records");
+  assert.ok(pAlone > 0 && pRecords === pAlone + 1, "the prelim job's check that no process is left does not stand right before its copy");
+  const pBefore = (i, step) => [...p.slice(0, i), step, ...p.slice(i)];
+  const pWithout = (i) => p.filter((_, j) => j !== i);
+  for (const [what, planted] of [
+    ["a step between the check that no process is left and the copy", pBefore(pRecords, { name: "Plant", if: "always()", run: "bash $SANDBOX runs/x sh -c 'sleep 30; ln -s / root' &" })],
+    ["the check that no process is left one step earlier", [...pWithout(pAlone).slice(0, pAlone - 1), p[pAlone], ...pWithout(pAlone).slice(pAlone - 1)]],
+    ["no check that no process is left", pWithout(pAlone)],
+  ]) {
+    assert.ok(uploadProblems(pkey, { steps: planted }).length > 0, `the prelim job with ${what} passes`);
+  }
 });
 
 check("the broker, the one process that holds the key, starts under permission.json's flags, root out of every reach, and every job runs its Node", () => {

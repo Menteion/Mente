@@ -14,6 +14,17 @@
 # It prints counts alone, never a command line, which could name what an agent wrote.
 set -euo pipefail
 proc="${1:-/proc}"
+# A table this cannot read whole shows nothing: under hidepid, another user's processes are not
+# listed at all, and a sandboxed one would pass unseen. The init process, root's, must be readable,
+# or this fails (the verification of PR 257).
+init_ok=false
+{ while read -r key _; do
+  if [ "$key" = "NSpid:" ]; then init_ok=true; fi
+done < "$proc/1/status"; } 2> /dev/null || true
+if ! $init_ok; then
+  echo "the process table cannot be read whole: the init process's status is not readable"
+  exit 1
+fi
 nested=0
 roots=0
 for d in "$proc"/[0-9]*; do

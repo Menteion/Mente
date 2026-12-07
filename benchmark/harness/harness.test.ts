@@ -2074,6 +2074,13 @@ test("copy-records.sh copies a harness script's own records alone, never a tree 
     for (const rel of ["runs/r-1/0/solution.mn", "runs/r-1/0/record.json", "runs/r-1/0/results.json", "explain/x.reply.md", "held-out/results.json", "held-out/r-2/record.json", "runs/r-1/notes.txt"]) put(bench, rel);
     symlinkSync(secret, join(bench, "runs", "r-1", "0", "leaked-name"));
     assert.equal(spawnSync("mkfifo", [join(bench, "runs", "r-1", "0", "pipe")]).status, 0);
+    // The verification of PR 257: a directory an agent made unreadable, inside a build directory
+    // and in a shared one, and a build directory made unreadable whole, leave the copy intact, since
+    // it opens no directory but the harness's own.
+    for (const rel of ["runs/r-1/0/locked", "explain/locked", "runs/r-1/1"]) {
+      mkdirSync(join(bench, rel), { recursive: true });
+      assert.equal(spawnSync("chmod", ["000", join(bench, rel)]).status, 0);
+    }
     const benchCopy = join(dir, "upload", "bench");
     const b = copy("bench", bench, benchCopy);
     assert.equal(b.status, 0, b.stdout + b.stderr);
@@ -2086,6 +2093,9 @@ test("copy-records.sh copies a harness script's own records alone, never a tree 
     symlinkSync(secret, join(prelim, "leaked-name.mn"));
     assert.equal(spawnSync("mkfifo", [join(prelim, "leaked-pipe.reply.md")]).status, 0);
     mkdirSync(join(prelim, "leaked-dir.mn"));
+    mkdirSync(join(prelim, "work", "locked"), { recursive: true });
+    assert.equal(spawnSync("chmod", ["000", join(prelim, "work", "locked")]).status, 0);
+    assert.equal(spawnSync("chmod", ["000", join(prelim, "work")]).status, 0);
     const prelimCopy = join(dir, "upload", "prelim");
     const p = copy("prelim", prelim, prelimCopy);
     assert.equal(p.status, 0, p.stdout + p.stderr);
@@ -2112,8 +2122,14 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
   const dir = mkdtempSync(join(tmpdir(), "mente-alone-"));
   try {
     const check = (proc?: string) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "no-sandbox-left.sh"), ...(proc ? [proc] : [])], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
-    const table = (name: string, procs: [string, string][]) => {
+    // Each table holds the init process, as /proc does wherever it can be read whole.
+    const table = (name: string, procs: [string, string][], init = true) => {
       const root = join(dir, name);
+      if (init) {
+        mkdirSync(join(root, "1"), { recursive: true });
+        writeFileSync(join(root, "1", "status"), "Name:\tsystemd\nNSpid:\t1\nUid:\t0\n");
+        writeFileSync(join(root, "1", "cmdline"), "/sbin/init\0");
+      }
       for (const [i, [nspid, cmdline]] of procs.entries()) {
         mkdirSync(join(root, String(100 + i)), { recursive: true });
         writeFileSync(join(root, String(100 + i), "status"), `Name:\tx\nNSpid:\t${nspid}\nUid:\t1001\n`);
@@ -2132,6 +2148,11 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
       assert.notEqual(r.status, 0, `${what} passed`);
       assert.doesNotMatch(r.stdout + r.stderr, /secret-arg|agent|sleep/, `${what}: the refusal names a command`);
     }
+    // A table that shows no init process, as /proc mounted with hidepid shows another user's
+    // processes, is no table that can be read whole: it fails, even with nothing else in it.
+    const hidden = check(table("hidepid", [plain], false));
+    assert.notEqual(hidden.status, 0, "a table with no readable init process passed");
+    assert.doesNotMatch(hidden.stdout + hidden.stderr, /secret-arg/, "the refusal names a command");
     // And on a runner the sandbox is installed on, now: no sandbox runs while the harness's tests do,
     // and lock-sudo.sh has stopped every container service.
     if (existsSync("/usr/local/sbin/mente-sandbox")) {
