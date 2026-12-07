@@ -108,8 +108,8 @@ const GLOBAL_NAMES = new Set(["globalThis", "global"]);
 /// load code that a reading of its imports does not see, or a way to reach one: eval and Function,
 /// the loaders and their hooks, the native loaders, workers, WebAssembly, and the objects that
 /// reach any global by a computed name. Like PROCESS_MEMBERS, these narrow what a module can spell
-/// and hold nothing at run time; they stay so that this reading admits nothing main's did, until
-/// the runtime holds each route (step 3b).
+/// and hold nothing at run time; they stay so that this reading refuses every route main's refused,
+/// until the runtime holds each route (step 3b).
 const REFUSED_NAMES = new Set([
   "eval",
   "Function",
@@ -1141,7 +1141,7 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
   // preload's hooks load only the step's closure and builtins, and no code is generated from strings.
   for (const [file, text] of [
     // Main's plants of the names, the constructor and the computed members, kept (the first review
-    // of PR 254, its finding 1: this reading admits nothing main's refused).
+    // of PR 254, its finding 1: this reading refuses every route main's refused).
     ["benchmark/harness/api.ts", 'register("../../docs/hooks.mjs", import.meta.url);'],
     ["benchmark/harness/api.ts", "Function(code)();"],
     ["benchmark/harness/api.ts", "(0, eval)(code);"],
@@ -1177,6 +1177,10 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["benchmark/harness/api.ts", "const f = o?.for[k];"],
     ["benchmark/harness/api.ts", "class A {\n  m() { return this.constructor; }\n}"],
     ["benchmark/harness/api.ts", "class A {\n  constructor() {}\n}\nconst F = A.constructor;"],
+    // A refused name as a private name, as main refused it (the verification of PR 254).
+    ["benchmark/harness/api.ts", "class A {\n  #eval = 1;\n}"],
+    ["benchmark/harness/api.ts", "class A {\n  #prototype() {}\n  m() { return this.#prototype; }\n}"],
+    ["benchmark/harness/api.ts", "class A {\n  #arguments = 2;\n}"],
     // The first review of PR 254, its finding 1, as it was written: process as the receiver of a
     // getter on Object.prototype, which this PR's first head admitted.
     ["benchmark/harness/report.ts", 'Object.defineProperty(Object.prototype, "zz", { get() { return this; }, configurable: true });\nconst p = zz.process;\np._getActiveHandles();'],

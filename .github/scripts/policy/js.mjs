@@ -10,8 +10,8 @@ import { parse } from "../vendor/acorn.mjs";
 export const JS_MODULE = /\.(mjs|cjs|js|ts|mts|cts|jsx|tsx)$/;
 
 /// A module read whole: its syntax tree, as an ES module of the latest edition acorn knows, and its
-/// tokens, collected as the parser reads them. A token is `{ t, v, line }`: `t` is `id` (a name or a
-/// keyword), `str`, `tpl` (a template's text between its interpolations), `re`, `num` or `punct`
+/// tokens, collected as the parser reads them. A token is `{ t, v, line }`: `t` is `id` (a name, a
+/// private name without its `#`, or a keyword), `str`, `tpl` (a template's text between its interpolations), `re`, `num` or `punct`
 /// (each punctuator or operator whole, `===` one token); `v` is a string's or a template part's value,
 /// its escapes decoded, and every other token's source text. Comments are no tokens. A text that does
 /// not parse is refused, naming the file and acorn's reason, so that no rule reads a module two ways.
@@ -26,9 +26,10 @@ export function readModule(file, text) {
       allowHashBang: true,
       onToken: (tok) => {
         const label = tok.type.label;
-        const t = tok.type.keyword !== undefined || label === "name" ? "id" : label === "string" ? "str" : label === "template" ? "tpl" : label === "regexp" ? "re" : label === "num" ? "num" : "punct";
+        const t = tok.type.keyword !== undefined || label === "name" || label === "privateId" ? "id" : label === "string" ? "str" : label === "template" ? "tpl" : label === "regexp" ? "re" : label === "num" ? "num" : "punct";
         if (label === "eof") return;
-        const v = t === "str" || t === "tpl" ? String(tok.value ?? "") : text.slice(tok.start, tok.end);
+        // A private name (`#eval`) is a name, its source text after the `#`, as main's reading took it.
+        const v = t === "str" || t === "tpl" ? String(tok.value ?? "") : text.slice(label === "privateId" ? tok.start + 1 : tok.start, tok.end);
         toks.push({ t, v, line: tok.loc.start.line });
       },
     });

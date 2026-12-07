@@ -250,7 +250,7 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/.github/gate-commands.txt", "/.github/instrument-paths.txt", "/.github/required-checks.txt"], why: "a list the policy and the Rust gates hold against the workflows" },
   { patterns: ["/.github/scripts/fixtures/"], extensions: [".json", ".diff", ".log"], why: "data the run tests and the policy read, what each expects of it held in that test" },
   { patterns: ["/.github/scripts/policy/README.md"], why: "describes the policy, and nothing reads it" },
-  { patterns: ["/.cargo/mutants.toml"], why: "cargo-mutants' options: the Mutants job of a pull request runs under the base branch's copy (mutants.yml), so a change to them takes effect only once merged, and mutation.test.mjs reads them in the few forms it takes" },
+  { patterns: ["/.cargo/mutants.toml"], why: "cargo-mutants' options: the Mutants job's listing of every mutant reads the base branch's copy (mutants.yml), and its shards read the pull request's own, which mutation.test.mjs holds to the keys of MUTANTS_KEYS, read in the few forms it takes" },
   { patterns: ["/.claude/agents/"], extensions: [".md"], why: "the instructions of the agents that review, which no job reads" },
   { patterns: ["/.claude/settings.json"], why: "the laptop's hooks for a session, which no job reads" },
   { patterns: ["/.config/"], extensions: [".txt", ".toml"], why: "lists and limits the Rust gates and nextest read, each held by its gate's test" },
