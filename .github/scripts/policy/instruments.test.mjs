@@ -7,14 +7,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
-import { ROOT, filesUnder, read, tracked, workspace } from "./repo.mjs";
-import { REPORT_FORMS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isReport, needsOf, normalize, repoPaths, requiredChecks, requiredJobs, scriptTexts, steps } from "./workflows.mjs";
+import { isReference, nodes, readModule } from "./js.mjs";
+import { ROOT, filesUnder, moduleSource, read, tracked, workspace } from "./repo.mjs";
+import { REPORT_FORMS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isReport, logicalLines, needsOf, nodeStarts, normalize, repoPaths, requiredChecks, requiredJobs, scriptTexts, shellWords, steps } from "./workflows.mjs";
+import { PRELOAD } from "./secrets.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 9;
+const FLOOR = 10;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -258,17 +260,150 @@ check("the crates and paths a job uses are read from its scripts", () => {
   assert.ok(![...named].some((f) => f.startsWith("perf/")), "a comment names nothing");
 });
 
-check("no script a required job runs can skip its own main", () => {
-  const guard = /process\.argv\[1\][^\n]*import\.meta\.url|import\.meta\.url[^\n]*process\.argv\[1\]/;
-  const scripts = new Set([".github/scripts/watch.mjs", ".github/scripts/commits.mjs", ".github/scripts/mutants-floor.mjs"]);
-  for (const { doc, job } of requiredJobs()) {
-    for (const f of repoPaths(scriptTexts(doc, job))) if (/\.(mjs|cjs|js|ts)$/.test(f) && !f.endsWith(".test.mjs")) scripts.add(f);
+/// What a module could compare to skip its main: the path it was started by. Read on its syntax
+/// tree (js.mjs), default-deny on the sources of that path a script spells: `process.argv` only as
+/// `process.argv.slice(2)`, the arguments after it; `process` only as `process.<name>`, by name, and
+/// never `process.mainModule`; neither `require.main` nor `globalThis` or `global`, which reach
+/// `process` by another name; and `import.meta` only as `.url`, `.dirname`, `.filename`, a call of
+/// `.resolve`, or `.main` as the whole test of an `if` at the module's top level, which node sets
+/// from the module it loaded as the entry, comparing no spelling of a path. A reading aid, not the
+/// guard: `process.report` and the file system (/proc/self/cmdline) hold the command line too, and
+/// a reading cannot list every way to it. The guard is the run test that starts each CLI the
+/// required jobs name by its path and through a link, as its job starts it (policy-run.test.mjs).
+export function launchPathProblems(file, text) {
+  let ast;
+  try {
+    ({ ast } = readModule(file, text));
+  } catch (e) {
+    return [e.message];
   }
-  for (const f of scripts) assert.doesNotMatch(read(f), guard, `${f} runs main() only when the path it was started by matches its own`);
-  for (const cli of [".github/scripts/watch.mjs", ".github/scripts/commits.mjs", ".github/scripts/mutants-floor.mjs", ".github/scripts/test-list.mjs", ".github/scripts/action-pins.mjs", ".github/scripts/build-time-code.mjs", "perf/run.mjs"]) {
-    assert.match(read(cli), /^\s*(?!\/\/).*\bmain\(/m, `${cli} does not call main() at its top level`);
+  const all = [...nodes(ast)];
+  const up = new Map(all.map((n) => [n.node, n]));
+  const problems = [];
+  const at = (node) => `${file}:${node.loc.start.line}`;
+  for (const n of all) {
+    const { node, parent, key } = n;
+    const named = (p) => (p?.type === "MemberExpression" && !p.computed && p.property.type === "Identifier" ? p.property.name : null);
+    if (node.type === "Identifier" && isReference(n)) {
+      if (node.name === "globalThis" || node.name === "global") problems.push(`${at(node)}: ${node.name}, which reaches process by another name`);
+      if (node.name === "require" && key === "object" && named(parent) === "main") problems.push(`${at(node)}: require.main, which names the module node started`);
+      if (node.name !== "process") continue;
+      const member = key === "object" ? named(parent) : null;
+      if (member === null || member === "mainModule") problems.push(`${at(node)}: process other than as process.<name>, or as process.mainModule`);
+      else if (member === "argv") {
+        const call = up.get(parent);
+        const sliced = named(call?.parent) === "slice" && call.key === "object" && up.get(call.parent)?.key === "callee";
+        const args = sliced ? up.get(call.parent).parent.arguments : null;
+        if (!(args?.length === 1 && args[0].type === "Literal" && args[0].value === 2 && args[0].raw === "2")) problems.push(`${at(node)}: process.argv other than as process.argv.slice(2), the arguments after the script's path`);
+      }
+    }
+    if (node.type === "MetaProperty" && node.meta.name === "import") {
+      const member = key === "object" ? named(parent) : null;
+      const caller = member === "resolve" ? up.get(parent) : null;
+      const test = member === "main" ? up.get(parent) : null;
+      const ok =
+        member === "url" ||
+        member === "dirname" ||
+        member === "filename" ||
+        (member === "resolve" && caller.parent?.type === "CallExpression" && caller.key === "callee") ||
+        (member === "main" && test.parent?.type === "IfStatement" && test.key === "test" && up.get(test.parent)?.parent?.type === "Program");
+      if (!ok) problems.push(`${at(node)}: import.meta other than as .url, .dirname, .filename, .resolve(...), or .main as the test of an if at the top level`);
+    }
   }
-  assert.ok(scripts.has("benchmark/check.mjs") && scripts.has("perf/lib.mjs") && scripts.has(".github/scripts/lib/test-list.mjs"), "the scripts of the required jobs are read");
+  return problems;
+}
+
+/// The scripts a required job runs that launchPathProblems does not read, each with its reason.
+const LAUNCH_PATH_READ_ELSEWHERE = new Map([
+  [".github/scripts/policy-preload.mjs", "the runtime itself, loaded by --import before any script: it redefines members of process, passing process to Object.defineProperty, and runs no main of its own; its files are pinned whole"],
+]);
+
+check("no script a required job runs reads the path it was started by", () => {
+  const scripts = new Set();
+  for (const { doc, job } of requiredJobs()) for (const f of repoPaths(scriptTexts(doc, job))) if (/\.(mjs|cjs|js|ts)$/.test(f)) scripts.add(f);
+  assert.ok(["benchmark/check.mjs", "perf/lib.mjs", ".github/scripts/lib/test-list.mjs", "benchmark/harness/broker.ts", "tools/gates.mjs"].every((f) => scripts.has(f)), "the scripts of the required jobs are read");
+  for (const f of LAUNCH_PATH_READ_ELSEWHERE.keys()) assert.ok(scripts.has(f) && launchPathProblems(f, moduleSource(f)).length > 0, `${f} is read elsewhere, but no required job runs it or this reading passes it`);
+  assert.deepEqual([...scripts].filter((f) => !LAUNCH_PATH_READ_ELSEWHERE.has(f)).sort().flatMap((f) => launchPathProblems(f, moduleSource(f))), []);
+  // The T3 hunt, its finding 10, and each other source of the launch path, refused; the forms that
+  // name no launch path, read.
+  for (const text of [
+    "if (process.argv[1] === import.meta.filename) main(process.argv.slice(2));",
+    "if (process.argv[1] === fileURLToPath(import.meta.url)) main();",
+    "const [, self] = process.argv;",
+    "const { argv } = process;",
+    "const a = process.argv.slice(1);",
+    "const a = process.argv.slice(2, 3);",
+    "const a = process.argv.at(1);",
+    "const a = process.argv.includes(\"--plan\");",
+    'const a = process["argv"];',
+    "f(process);",
+    "const m = process.mainModule;",
+    "const m = require.main;",
+    "const p = globalThis.process.argv;",
+    "const g = global;",
+    "export const main = import.meta.main;",
+    "if (!import.meta.main) process.exit(0);",
+    "function f() {\n  if (import.meta.main) run();\n}",
+    "if (import.meta.main && process.env.X) run();",
+    "const m = import.meta;",
+  ]) {
+    assert.ok(launchPathProblems("x.mjs", text).length > 0, `read as no launch path: ${text}`);
+  }
+  assert.deepEqual(
+    launchPathProblems("x.mjs", 'const args = process.argv.slice(2);\nconst d = import.meta.dirname, u = new URL(".", import.meta.url), f = import.meta.filename;\nconst r = import.meta.resolve("./a.mjs");\nif (process.platform === "win32") process.exitCode = 1;\nconst e = process.env.X;\nif (import.meta.main) {\n  main(args);\n}'),
+    [],
+  );
+});
+
+/// The options a required job may start a script with, past none: the secret steps' runtime, whose
+/// line the policy derives whole (secrets-and-broker.test.mjs, SECRET_NODE_LINES and
+/// HARNESS_NODE_LINES), and the stub broker's flag. A script started otherwise (as `--import`'s value,
+/// through `-e`, or under options no list names) may run with its main skipped, since node's
+/// import.meta.main is then false (the design review of step 3, its finding 6); the link test starts
+/// each as its job does (policy-run.test.mjs).
+export function startProblems(key, line, isTracked) {
+  const problems = [];
+  const words = shellWords(line);
+  const starts = nodeStarts(line);
+  const fileOf = (w) => w.replace(/^\.\//, "").replace(/^\$GITHUB_WORKSPACE\//, "");
+  const runtime = (s) => s.options.includes("--import") && s.options[s.options.indexOf("--import") + 1] === `./${PRELOAD}`;
+  for (const s of starts) {
+    if (s.script === null) problems.push(`${key}: starts node on code of its options, not a script: ${line.trim()}`);
+    else if (!(s.options.length === 0 || s.options.join(" ") === "--test" || s.options.join(" ") === "--disallow-code-generation-from-strings" || runtime(s))) {
+      problems.push(`${key}: starts ${fileOf(s.script)} under options no list names: ${s.options.join(" ")}`);
+    }
+  }
+  words.forEach((w, i) => {
+    const f = fileOf(w);
+    if (!isTracked(f) || !/\.(mjs|cjs|js|ts)$/.test(f)) return;
+    // A test file may also stand as an argument, of `node --test` or of the policy's launcher, which
+    // runs it through node:test: its tests are counted, not its main.
+    const started = starts.some((s) => s.script === w || (/\.test\.(mjs|ts)$/.test(f) && s.args.includes(w)));
+    const preload = words[i - 1] === "--import" && f === PRELOAD;
+    const killed = words[i - 1] === "-f" && words[i - 2] === "pkill";
+    if (!started && !preload && !killed) problems.push(`${key}: names ${f} other than as the script node starts: ${line.trim()}`);
+  });
+  return problems;
+}
+
+check("every script a required job names, it starts as node's script, under options the link test takes", () => {
+  const isTracked = (f) => tracked().has(f);
+  const problems = [];
+  for (const { file, id, doc, job } of requiredJobs()) {
+    for (const text of scriptTexts(doc, job)) for (const line of logicalLines(String(text))) if (!/^\s*#/.test(line)) problems.push(...startProblems(`${file}#${id}`, line, isTracked));
+  }
+  assert.deepEqual(problems, []);
+  // The forms with which a script's main could be skipped, refused: as `--import`'s value, by an
+  // import in code of `-e`, under a loader, and a mention that starts nothing; the forms jobs use,
+  // read.
+  const cli = ".github/scripts/watch.mjs";
+  for (const line of [`node --import ./${cli} other.mjs`, `node -e 'import("./${cli}")'`, `node --input-type=module -e x ${cli}`, `node --loader ./x.mjs ${cli} a`, `cat ${cli}`, `node --test-only ${cli}`]) {
+    assert.ok(startProblems("k", line, (f) => f === cli || f === PRELOAD).length > 0, `read as a plain start: ${line}`);
+  }
+  for (const line of [`node ${cli} fuzz.yml`, `x=$(node ${cli} a b)`, `npm run -s x | node ./${cli}`, `node --test ${cli} tools/a.test.mjs`, `pkill -f ${cli} || true`, `/usr/bin/env -i A=1 "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --permission --import ./${PRELOAD} ${cli} --out x || status=$?`]) {
+    assert.deepEqual(startProblems("k", line, (f) => f === cli || f === PRELOAD), [], line);
+  }
+  assert.deepEqual(nodeStarts(`A=1 B="x" node --import ./p.mjs ${cli} --a "b" > out 2>&1 &`), [{ binary: "node", env: ["A=1", "B=x"], options: ["--import", "./p.mjs"], script: cli, args: ["--a", "b"] }]);
 });
 
 check("the watch reads globs as GitHub's paths filters do", () => {

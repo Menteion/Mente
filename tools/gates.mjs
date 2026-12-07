@@ -467,7 +467,7 @@ async function command() {
     say(`tools/gates.mjs needs node ${NODE_ENGINES}, not ${process.versions.node}`);
     return 2;
   }
-  if (process.argv.length > 2) {
+  if (process.argv.slice(2).length > 0) {
     say(`tools/gates.mjs takes no argument, and refuses ${JSON.stringify(process.argv.slice(2))}`);
     return 2;
   }

@@ -732,6 +732,10 @@ async function loadTasks(dir, set) {
 
 async function main() {
   const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    if (own(argv, i) === "--held-out") i++;
+    else if (own(argv, i) !== "--bless") throw new Error(`usage: node benchmark/check.mjs [--held-out <dir>] [--bless]; ${own(argv, i)} is none of them`);
+  }
   const bless = argv.includes("--bless");
   const hi = argv.indexOf("--held-out");
   const heldOutDir = hi >= 0 ? path.resolve(own(argv, hi + 1) ?? "") : null;

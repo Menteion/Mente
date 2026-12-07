@@ -23,6 +23,7 @@ export const GATE_FILES = [
   "/perf/run.mjs",
   "/perf/lib.mjs",
   "/benchmark/check.mjs",
+  "/benchmark/check.test.mjs",
   "/benchmark/corpus.lock",
   "/benchmark/reference.mjs",
   "/benchmark/own.mjs",

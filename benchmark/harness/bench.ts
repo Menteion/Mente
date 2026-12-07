@@ -74,9 +74,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const MAX_REPAIRS = 10;
 const DOCUMENTS: Partial<Record<Lang, string>> = { mente: "docs/language-card.md", odin: "benchmark/control/odin.md" };
 
+/** The arguments after the script's path: the one read of the command line (the workflow policy holds it). */
+const ARGS = process.argv.slice(2);
+
 function option(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  return at > 0 && at + 1 < process.argv.length ? own(process.argv, at + 1) : fallback;
+  const at = ARGS.indexOf(`--${name}`);
+  return at >= 0 && at + 1 < ARGS.length ? own(ARGS, at + 1) : fallback;
 }
 
 function readTasks(dir: string): Task[] {
@@ -261,11 +264,11 @@ async function main(): Promise<void> {
   const which = option("tasks", "all");
   const heldOutDir = option("held-out", "");
   const out = option("out", "bench-out");
-  const plan = process.argv.includes("--plan");
+  const plan = ARGS.includes("--plan");
   const pins = JSON.parse(readFileSync(join(here, "toolchains.json"), "utf8"));
   const tools: Tools = {
     mn: option("mn", "target/release/mn"),
-    native: process.argv.includes("--native"),
+    native: ARGS.includes("--native"),
     rustc: option("rustc", "rustc"),
     rustToolchain: option("rust-toolchain", pins.rust.toolchain),
     odin: option("odin", "odin"),

@@ -1408,7 +1408,7 @@ test("the node versions package.json declares are the ones the refresher require
   const cases = { "22.17.1": false, "22.18.0": true, "22.23.2": true, "23.11.0": false, "24.1.0": false, "24.2.0": true, "24.22.1": true, "26.7.0": true, "20.19.0": false };
   for (const [version, meets] of Object.entries(cases)) assert.equal(nodeMeetsFloor(version), meets, version);
   assert.ok(nodeMeetsFloor(process.versions.node), `this node, ${process.versions.node}, is outside ${NODE_ENGINES}`);
-  assert.equal(typeof import.meta.main, "boolean", "this node has no import.meta.main");
+  assert.equal(execFileSync(process.execPath, ["--input-type=module", "-e", "process.stdout.write(typeof import.meta.main)"], { encoding: "utf8" }), "boolean", "this node has no import.meta.main");
 });
 
 // The first review of #218.

@@ -606,10 +606,13 @@ export function httpPost(fetchWith: typeof fetch = fetch): Post {
 /** The key, once read, so that even an error on the way out never prints it. */
 let held = "";
 
+/** The arguments after the script's path: the one read of the command line (the workflow policy holds it). */
+const ARGS = process.argv.slice(2);
+
 /** The value of `--<name>`, or "". */
 function option(name: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  return at > 0 ? (process.argv.at(at + 1) ?? "") : "";
+  const at = ARGS.indexOf(`--${name}`);
+  return at >= 0 ? (ARGS.at(at + 1) ?? "") : "";
 }
 
 /**

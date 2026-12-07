@@ -35,9 +35,12 @@ const MODEL = "claude-sonnet-5-5";
 // MODEL's prices, in US dollars per million tokens, from broker-limits.json (api.ts).
 const PRICES = own(KNOWN_MODELS, MODEL);
 
+/** The arguments after the script's path: the one read of the command line (the workflow policy holds it). */
+const ARGS = process.argv.slice(2);
+
 function option(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  return at > 0 && at + 1 < process.argv.length ? own(process.argv, at + 1) : fallback;
+  const at = ARGS.indexOf(`--${name}`);
+  return at >= 0 && at + 1 < ARGS.length ? own(ARGS, at + 1) : fallback;
 }
 
 /** The public M1 solve tasks, in the order of their ids. */
@@ -79,7 +82,7 @@ async function main(): Promise<void> {
   const runs = Number(option("runs", "3"));
   const budget = Number(option("budget", "5"));
   const out = option("out", "probe-out");
-  const plan = process.argv.includes("--plan");
+  const plan = ARGS.includes("--plan");
   // The broker holds the key; this process holds none.
   if (process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is set: the harness holds no key, the broker does (benchmark/harness/broker.ts)");
   const brokerAt = option("broker", "");
