@@ -29,7 +29,6 @@
 // `held-out/` under the output directory, which the workflow never uploads, and the log names a
 // held-out task only by its place in the set, so that its results leave the runner only as totals.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -46,13 +45,13 @@ import {
   type Post,
   type Reply,
 } from "./api.ts";
-import { connectBroker } from "./brokered.ts";
+import { adoptRoot, childDir, createFile, existsStep, listStep, readStep, removeTree, replaceFile, stepDir } from "./step-fs.ts";
+import { connectBroker } from "./step-net.ts";
 import {
   BUILD_MODES,
   buildProgram,
   checkUnderRuns,
   childEnv,
-  dropExecutable,
   failureClass,
   insideAny,
   readSandboxRoots,
@@ -85,16 +84,16 @@ function option(name: string, fallback: string): string {
 }
 
 function readTasks(dir: string): Task[] {
-  return readdirSync(dir)
+  return listStep(dir)
     .filter((f) => f.endsWith(".md"))
     .sort()
-    .map((f) => parseTask(readFileSync(join(dir, f), "utf8")));
+    .map((f) => parseTask(readStep(join(dir, f))));
 }
 
 /** The held-out set's tasks of a milestone, each file read through the boundary and named by its place. */
 function readHeldOut(dir: string, milestone: string): Task[] {
-  const files = heldOut("the held-out set could not be listed", () => readdirSync(dir).filter((f) => f.endsWith(".md")).sort());
-  const tasks = files.map((f, k) => heldOut(`held-out file ${k + 1} could not be read`, () => parseTask(readFileSync(join(dir, f), "utf8"))));
+  const files = heldOut("the held-out set could not be listed", () => listStep(dir).filter((f) => f.endsWith(".md")).sort());
+  const tasks = files.map((f, k) => heldOut(`held-out file ${k + 1} could not be read`, () => parseTask(readStep(join(dir, f)))));
   return heldOut("the held-out set could not be chosen from", () => heldOutTasks(tasks, milestone));
 }
 
@@ -119,6 +118,7 @@ interface Context {
   budget: Budget;
   systems: Partial<Record<Lang, string>>;
   tools: Tools;
+  /** The adopted output root (benchmark/harness/step-fs.ts), whose `runs` and `held-out` are step directories. */
   out: string;
 }
 
@@ -145,10 +145,12 @@ interface Detailed extends RunRecord {
 /** One run of one task in one language with one model, or null when the budget stopped it. */
 async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
   const system = own(ctx.systems, spec.lang) ?? "";
-  const dir = join(ctx.out, spec.set === "public" ? "runs" : "held-out", spec.name);
-  mkdirSync(dir, { recursive: true });
+  // The run's records go into a step directory of their own, which no child is given; each build
+  // runs in a fresh child directory of the step directory `work`, removed after its last child
+  // (S1 in the gate classes' design).
+  const dir = stepDir(join(ctx.out, spec.set === "public" ? "runs" : "held-out"), spec.name);
   const messages: Message[] = [{ role: "user", content: userPromptFor(spec.task, spec.lang) }];
-  writeFileSync(join(dir, "prompt.md"), String(own(messages, 0).content));
+  createFile(join(dir, "prompt.md"), String(own(messages, 0).content));
   const solve = spec.task.kind === "solve";
   const attempts: object[] = [];
   const programs: { classes: string[] }[] = [];
@@ -169,15 +171,15 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
     const carried = thinkingCarried(messages, reply);
     // The reply goes back unchanged, so the transcript stays append-only.
     messages.push({ role: "assistant", content: reply.content });
-    writeFileSync(join(dir, `${attempt}.reply.md`), reply.text);
+    createFile(join(dir, `${attempt}.reply.md`), reply.text);
     program = extractProgram(reply.text);
     refused = reply.stop_reason === "refusal";
     let build: Build | null = null;
     let results: CaseResult[] = [];
     if (!refused) {
-      build = await buildProgram(spec.lang, join(dir, String(attempt)), program, spec.sig, solve ? spec.examples : [], ctx.tools);
+      build = await buildProgram(spec.lang, childDir(ctx.tools.work, `${spec.name}-${attempt}`), program, spec.sig, solve ? spec.examples : [], ctx.tools);
       if (build.ok && solve) results = await runCases(build, spec.sig, spec.examples, ctx.tools);
-      dropExecutable(build);
+      removeTree(build.dir);
     }
     finished = refused || (build !== null && build.ok && results.every((r) => r.pass));
     const classes = build ? await classesOf(spec.lang, build, results, ctx.tools) : ["refusal"];
@@ -204,18 +206,18 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
   if (refused) {
     if (solve) solved = false;
   } else if (solve) {
-    const scoring = await buildProgram(spec.lang, join(dir, "scored"), program, spec.sig, spec.scored, ctx.tools);
+    const scoring = await buildProgram(spec.lang, childDir(ctx.tools.work, `${spec.name}-scored`), program, spec.sig, spec.scored, ctx.tools);
     const results = scoring.ok ? await runCases(scoring, spec.sig, spec.scored, ctx.tools) : [];
-    dropExecutable(scoring);
+    removeTree(scoring.dir);
     const todo = hasTodoIn(spec.lang, program);
     solved = scoring.ok && !todo && results.every((r) => r.pass);
     failed = results.filter((r) => !r.pass);
     const classes = await classesOf(spec.lang, scoring, results, ctx.tools);
     setOwn(programs, programs.length - 1, { classes: todo && classes.length === 0 ? ["todo"] : classes });
   } else {
-    const probing = await buildProgram(spec.lang, join(dir, "probe"), program, spec.sig, spec.probe, ctx.tools);
+    const probing = await buildProgram(spec.lang, childDir(ctx.tools.work, `${spec.name}-probe`), program, spec.sig, spec.probe, ctx.tools);
     const results = probing.ok ? await runCases(probing, spec.sig, spec.probe, ctx.tools) : [];
-    dropExecutable(probing);
+    removeTree(probing.dir);
     verdict = verdictOf(probing.ok, results);
     failed = results;
   }
@@ -267,7 +269,7 @@ async function main(): Promise<void> {
   const heldOutDir = option("held-out", "");
   const out = option("out", "bench-out");
   const plan = ARGS.includes("--plan");
-  const pins = JSON.parse(readFileSync(join(here, "toolchains.json"), "utf8"));
+  const pins = JSON.parse(readStep(join(here, "toolchains.json")));
   const tools: Tools = {
     mn: option("mn", "target/release/mn"),
     native: ARGS.includes("--native"),
@@ -279,6 +281,8 @@ async function main(): Promise<void> {
     // directory, so no build reads another run's folder: a public program never sees a held-out
     // run's prompts, programs or records.
     out: resolve(out),
+    // Set once the output root is adopted, before the first child.
+    work: "",
   };
   if (tools.sandbox) {
     const roots = readSandboxRoots();
@@ -295,17 +299,23 @@ async function main(): Promise<void> {
   // every build ran unconfined.
   if (!plan && !tools.sandbox) throw new Error("pass --sandbox: the agents' programs run on the machine whose broker holds the API key");
 
+  // The output root, adopted before the first child, and the step directory `work` in which every
+  // child runs, each in a fresh child directory (benchmark/harness/step-fs.ts); a plan makes none.
+  const root = plan ? resolve(out) : adoptRoot(out);
+  if (!plan) tools.work = stepDir(root, "work");
+
   // The toolchains, checked against their pins and recorded; a plan starts none.
   const versions: Partial<Record<Lang, string>> = {};
   if (!plan && languages.includes("mente")) versions.mente = `mn at ${process.env.GITHUB_SHA ?? "a local build"}`;
   if (!plan && languages.includes("rust")) {
-    tools.rustc = await rustcInSysroot(tools.rustc, tools.rustToolchain);
+    const probeDir = childDir(tools.work, "version-rustc");
+    tools.rustc = await rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
     const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
-    versions.rust = (await runProcess(tools.rustc, ["--version"], { env, timeoutMs: 60_000 })).stdout.trim();
+    versions.rust = (await runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 })).stdout.trim();
     if (!versions.rust.startsWith(`rustc ${pins.rust.toolchain} `)) throw new Error(`rustc is ${versions.rust}, not ${pins.rust.toolchain}`);
   }
   if (!plan && languages.includes("odin")) {
-    versions.odin = (await runProcess(tools.odin, ["version"], { timeoutMs: 60_000 })).stdout.trim();
+    versions.odin = (await runProcess(tools.odin, ["version"], { cwd: childDir(tools.work, "version-odin"), timeoutMs: 60_000 })).stdout.trim();
     if (!versions.odin.includes(pins.odin.release)) throw new Error(`odin is ${versions.odin}, not ${pins.odin.release}`);
   }
 
@@ -314,10 +324,11 @@ async function main(): Promise<void> {
   const documents: Record<string, { path: string; sha256: string; characters: number } | null> = {};
   for (const lang of languages) {
     const path = own(DOCUMENTS, lang);
-    if (path && !existsSync(path)) throw new Error(`the ${lang} agent's document ${path} is missing`);
-    const doc = path ? withoutFrontMatter(readFileSync(path, "utf8")) : "";
+    if (path && !existsStep(path)) throw new Error(`the ${lang} agent's document ${path} is missing`);
+    const text = path ? readStep(path) : "";
+    const doc = path ? withoutFrontMatter(text) : "";
     setOwn(systems, lang, systemPromptFor(lang, doc, { rust: pins.rust.toolchain, odin: pins.odin.release }));
-    setOwn(documents, lang, path ? { path, sha256: sha256(readFileSync(path, "utf8")), characters: doc.length } : null);
+    setOwn(documents, lang, path ? { path, sha256: sha256(text), characters: doc.length } : null);
   }
 
   // The tasks: the milestone's public solve and adversarial tasks, then its held-out solve tasks.
@@ -378,11 +389,11 @@ async function main(): Promise<void> {
   }
 
   // The runs' folders exist before the first build, so that the sandbox has them to cover.
-  mkdirSync(join(out, "runs"), { recursive: true });
-  mkdirSync(join(out, "held-out"), { recursive: true });
+  stepDir(root, "runs");
+  const heldDir = stepDir(root, "held-out");
   const budget: Budget = { limit: Number(budgetText), spent: 0, reserved: 0, stopped: false };
   const broker = await connectBroker(brokerAt);
-  const ctx: Context = { post: (body) => broker.post(body), budget, systems, tools, out };
+  const ctx: Context = { post: (body) => broker.post(body), budget, systems, tools, out: root };
   const done: Detailed[] = [];
   let failure = "";
   let written = 0;
@@ -419,11 +430,8 @@ async function main(): Promise<void> {
       summary: summarize(done, runs),
       runs: done.filter((r) => r.set === "public"),
     };
-    writeFileSync(join(out, "results.json"), JSON.stringify(record, null, 2));
-    if (heldTasks.length > 0) {
-      mkdirSync(join(out, "held-out"), { recursive: true });
-      writeFileSync(join(out, "held-out", "results.json"), JSON.stringify(done.filter((r) => r.set === "held-out"), null, 2));
-    }
+    replaceFile(join(root, "results.json"), JSON.stringify(record, null, 2));
+    if (heldTasks.length > 0) replaceFile(join(heldDir, "results.json"), JSON.stringify(done.filter((r) => r.set === "held-out"), null, 2));
   };
   console.log(`${specs.length} runs planned: ${publicTasks.length} public and ${heldTasks.length} held-out tasks, ${languages.length} languages, ${models.length} models, ${runs} runs each; budget $${budget.limit}`);
   let next = 0;
@@ -436,7 +444,7 @@ async function main(): Promise<void> {
         const record = spec.set === "public" ? await runOne(ctx, spec) : await heldOutAsync("a held-out run failed", () => runOne(ctx, spec));
         if (!record) break;
         done.push(record);
-        writeFileSync(join(out, spec.set === "public" ? "runs" : "held-out", spec.name, "record.json"), JSON.stringify(record, null, 2));
+        createFile(join(root, spec.set === "public" ? "runs" : "held-out", spec.name, "record.json"), JSON.stringify(record, null, 2));
         write(false);
         const outcome = record.kind === "solve" ? (record.solved ? "solved" : "unsolved") : (record.verdict ?? "refused");
         if (spec.set === "public") {
@@ -452,6 +460,8 @@ async function main(): Promise<void> {
   };
   await Promise.all(Array.from({ length: Math.max(concurrency, 1) }, worker));
   broker.close();
+  // Every child directory goes before the upload, so the uploaded tree holds only what the step wrote.
+  removeTree(tools.work);
   write(true);
   console.log(
     `${done.length} of ${specs.length} runs, $${budget.spent.toFixed(2)} of $${budget.limit}` +

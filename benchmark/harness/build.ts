@@ -10,7 +10,7 @@
 // longer than the time limit.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { childDir, createFile, readStep, realPath, seal } from "./step-fs.ts";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { odinProgram, parseSignature, rustProgram, type Lang, type Signature } from "./languages.ts";
@@ -56,6 +56,11 @@ export interface Tools {
    * can read another run's folder, a held-out run's prompts, programs and records among them.
    */
   out: string;
+  /**
+   * The step directory (benchmark/harness/step-fs.ts) in which the helpers here make the child
+   * directories of their own runs: `mn explain`'s, one per code, and rustc's sysroot probe.
+   */
+  work: string;
 }
 
 /** The sandbox's configuration, which benchmark/harness/lock-sudo.sh writes as root. */
@@ -83,7 +88,7 @@ export function sandboxRoots(text: string): { hide: string[]; runs: string } {
 export function readSandboxRoots(): { hide: string[]; runs: string } {
   let text = "";
   try {
-    text = readFileSync(SANDBOX_CONF, "utf8");
+    text = readStep(SANDBOX_CONF);
   } catch {
     throw new Error(`no ${SANDBOX_CONF}: the sandbox is not set up; benchmark/harness/lock-sudo.sh sets it up`);
   }
@@ -106,30 +111,14 @@ export function sandboxed(sandbox: string, workdir: string, cmd: string, args: s
 }
 
 /**
- * A path as the file system resolves it, links and all, or as written when it is not there yet.
- * Any other failure throws: under the permission model a read refused is no missing file, and
- * reading it as one would compare a path as written where its links decide (the gate classes'
- * design, page A).
- */
-function real(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return resolve(path);
-    throw e;
-  }
-}
-
-/**
  * Whether `path` is one of `roots` or lies inside one, each as the file system resolves it: a link
  * inside a root that points out of it lies outside (the review of aafe59b: a held-out-set link to
  * $RUNNER_TEMP passed for the hidden workspace).
  */
 export function insideAny(path: string, roots: string[]): boolean {
-  const p = real(path);
+  const p = realPath(path);
   return roots.some((r) => {
-    const root = real(r);
+    const root = realPath(r);
     return p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
   });
 }
@@ -147,9 +136,9 @@ export function checkUnderRuns(out: string, roots: { runs: string }): void {
  * The toolchain's own rustc, from its sysroot, so the rustup proxy, which may want to write to
  * RUSTUP_HOME, never runs under the sandbox's read-only root. Falls back to `rustc` as given.
  */
-export async function rustcInSysroot(rustc: string, toolchain: string): Promise<string> {
+export async function rustcInSysroot(rustc: string, toolchain: string, cwd: string): Promise<string> {
   const env = childEnv(toolchain ? { RUSTUP_TOOLCHAIN: toolchain } : {});
-  const p = await runProcess(rustc, ["--print", "sysroot"], { env, timeoutMs: 60_000 });
+  const p = await runProcess(rustc, ["--print", "sysroot"], { cwd, env, timeoutMs: 60_000 });
   const sysroot = p.stdout.trim();
   if (p.status !== 0 || sysroot === "") return rustc;
   return join(sysroot, "bin", process.platform === "win32" ? "rustc.exe" : "rustc");
@@ -266,10 +255,19 @@ const secretAtLoad = secretInReach();
 export function runProcess(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number },
+  opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number },
 ): Promise<Proc> {
   if ((secretAtLoad || secretInReach()) && !namedCommand(cmd, args)) {
     return Promise.reject(new Error(`${cmd} is no command the harness starts beside a secret: only the benchmark's sandbox and the toolchains' probes are`));
+  }
+  // Every child starts in a child directory the step made, sealed first, so that the step writes
+  // nothing more into a directory the child may have planted a link in (S1, T2). A call with no
+  // cwd, or one not made by benchmark/harness/step-fs.ts, is refused; nothing skips the seal.
+  try {
+    if (typeof opts.cwd !== "string") throw new Error(`${cmd} was given no directory to start in: every child starts in a child directory of benchmark/harness/step-fs.ts`);
+    seal(opts.cwd);
+  } catch (e) {
+    return Promise.reject(e);
   }
   const env = Object.fromEntries(Object.entries(opts.env ?? childEnv()).filter(([name]) => !SECRET_NAME.test(name)));
   return new Promise((done) => {
@@ -401,14 +399,13 @@ export async function buildProgram(
   tools: Tools,
 ): Promise<Build> {
   // Absolute, since each process starts in this directory: the source and executable paths the
-  // commands are given must not depend on where they start.
+  // commands are given must not depend on where they start. It is a fresh child directory the
+  // caller made (benchmark/harness/step-fs.ts, childDir), open until the first child seals it.
   const dir = resolve(where);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
   const exe = join(dir, process.platform === "win32" ? "main.exe" : "main");
   if (lang === "mente") {
     const file = join(dir, "solution.mn");
-    writeFileSync(file, `module bench\n\n${program}`);
+    createFile(file, `module bench\n\n${program}`);
     const [c, a] = sandboxed(tools.sandbox, dir, tools.mn, ["check", "--json", file]);
     const p = await runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
     let diagnostics: MenteDiagnostic[];
@@ -431,8 +428,8 @@ export async function buildProgram(
   }
   if (lang === "rust") {
     const file = join(dir, "solution.rs");
-    writeFileSync(file, program);
-    writeFileSync(join(dir, "main.rs"), rustProgram(sig, cases));
+    createFile(file, program);
+    createFile(join(dir, "main.rs"), rustProgram(sig, cases));
     const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
     const [c, a] = sandboxed(tools.sandbox, dir, tools.rustc, [...RUST_FLAGS, "-o", exe, "main.rs"]);
     const p = await runProcess(c, a, { cwd: dir, env, timeoutMs: BUILD_TIMEOUT_MS });
@@ -440,8 +437,8 @@ export async function buildProgram(
     return { lang, ok, diagnostics: ok ? [] : cleanOutput(p.stderr || p.stdout, dir), codes: [], file, dir, exe };
   }
   const file = join(dir, "solution.odin");
-  writeFileSync(file, `package main\n\n${program}`);
-  writeFileSync(join(dir, "harness.odin"), odinProgram(sig, cases));
+  createFile(file, `package main\n\n${program}`);
+  createFile(join(dir, "harness.odin"), odinProgram(sig, cases));
   const exeName = process.platform === "win32" ? "main.exe" : "main";
   const [c, a] = sandboxed(tools.sandbox, dir, tools.odin, ["build", ".", `-out:${exeName}`]);
   const p = await runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
@@ -480,25 +477,18 @@ export function verdictOf(built: boolean, probe: CaseResult[]): Verdict {
   return probe.some((r) => r.fault === "wrong result" || r.pass) ? "missed" : "caught at run time";
 }
 
-/** Removes a build's executable, which a record has no use for. */
-export function dropExecutable(build: Build): void {
-  if (build.exe) {
-    for (const f of [build.exe, build.exe.replace(/\.exe$/, ".pdb")]) rmSync(f, { force: true });
-  }
-}
-
 /**
  * The failure class `mn explain` gives each code, asked once per code: through the sandbox, as
  * every other run of `mn`, which is code of the branch and runs beside the process that holds the
- * key (the final review of PR 137 found this one run directly), in an empty directory of its own
- * in the output directory. With no sandbox it refuses to run.
+ * key (the final review of PR 137 found this one run directly), in a fresh child directory of its
+ * own for each code, `explain-<code>` in the step directory `tools.work`. With no sandbox it
+ * refuses to run.
  */
 const classes = new Map<string, Promise<string>>();
 export function failureClass(tools: Tools, code: string): Promise<string> {
   if (!tools.sandbox) return Promise.reject(new Error("mn explain would run outside the sandbox"));
   if (!classes.has(code)) {
-    const dir = resolve(tools.out || ".", "explain");
-    mkdirSync(dir, { recursive: true });
+    const dir = childDir(tools.work, `explain-${code}`);
     const [c, a] = sandboxed(tools.sandbox, dir, tools.mn, ["explain", code]);
     classes.set(
       code,

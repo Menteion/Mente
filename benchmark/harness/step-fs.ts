@@ -1,0 +1,227 @@
+// The one door to the file system for every module of a secret step (Step 3b, S1, in the gate
+// classes' design; T1): the runtime's hook resolves `node:fs` for this file alone (`fsFiles` in
+// benchmark/harness/permission.json), so every read and write the step's modules make by design
+// goes through the functions below, each with its options fixed here and no parameter for a flag,
+// a mode or an encoding. Since revision 7 the boundary that holds every write of a secret step is
+// the kernel (K1, benchmark/harness/step-root.sh); this is its defence in depth.
+//
+// The root cause it removes: a child process is outside node's permission model, and inside a
+// directory it was given writable it can make a link under any name, so a write by the step into
+// that directory afterwards, under a name the child chose to plant, goes wherever the link points.
+// So the step never writes into a directory a child was given:
+//   - a registry of directories, each a step directory, which no child is ever given, or a child
+//     directory, open until the child that uses it starts and sealed from then on;
+//   - every directory the step makes is made without `recursive`, so it fails on any existing
+//     name, link or not, and every directory a child is given is fresh;
+//   - every write is `wx`, or a `wx` temporary file and a rename, and lands only in a directory the
+//     step made: its parent must be exactly a registered step directory or an open child
+//     directory, never merely under one;
+//   - every read reads only the regular file that stood at its name, never one a link there leads
+//     to; a read in a child directory goes through `readChild` alone.
+//
+// A read holds that on every platform by one path (T3): an `lstat` of the name must show a
+// regular file, the open adds O_NOFOLLOW where `fs.constants.O_NOFOLLOW` is a number, and an
+// `fstat` of the descriptor must show that same file, by its device and inode read as bigints.
+// On Windows the constant is undefined (measured), so there the comparison alone refuses a link
+// put at the name, before the open or between the two calls: the descriptor would then name the
+// link's target, another file. The secret steps run only on Linux; the comparison is what lets the
+// corpus check and the harness's tests run on a Windows laptop, where tools/quick.mjs runs them.
+
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+
+/** The most a step reads of one file. */
+export const READ_CAP = 64 * 1024 * 1024;
+
+type Entry = { kind: "step" } | { kind: "child"; sealed: boolean };
+const registry = new Map<string, Entry>();
+let counter = 0;
+
+/** The flags of every open for a read: O_NOFOLLOW where the platform has it (T3). */
+const READ_FLAGS: number = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+
+/** Whether `path` lies strictly under `dir`. */
+function under(dir: string, path: string): boolean {
+  const rel = relative(dir, path);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+/** A directory the step may adopt or make a root in: a real directory the step's user owns, named as its real path. */
+function checkDirectory(path: string, what: string): void {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined) throw new Error(`step-fs: ${what} ${path} does not exist`);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`step-fs: ${what} ${path} is a link or no directory`);
+  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error(`step-fs: ${what} ${path} is not the step's user's`);
+  if (realpathSync(path) !== path) throw new Error(`step-fs: ${what} ${path} is not its real path: a directory above it is a link`);
+}
+
+/** One component of a path: no separator, and neither empty, `.` nor `..`. */
+function component(name: string): string {
+  if (name === "" || name === "." || name === ".." || /[\\/\0]/.test(name)) throw new Error(`step-fs: ${JSON.stringify(name)} is not one component of a path`);
+  return name;
+}
+
+/**
+ * Registers an output root as a step directory, and gives its resolved path. The workflow's shell
+ * makes the root before the step; outside a workflow it is made here, without `recursive`, under a
+ * parent that passes the same checks. A root that is a link, no directory, not the step's user's,
+ * or not its own real path is refused.
+ */
+export function adoptRoot(path: string): string {
+  const root = resolve(path);
+  if (lstatSync(root, { throwIfNoEntry: false }) === undefined) {
+    checkDirectory(dirname(root), "the parent of the root");
+    mkdirSync(root);
+  }
+  checkDirectory(root, "the root");
+  registry.set(root, { kind: "step" });
+  return root;
+}
+
+/** As `adoptRoot`, but the root must not exist yet. */
+export function freshRoot(path: string): string {
+  const root = resolve(path);
+  checkDirectory(dirname(root), "the parent of the root");
+  mkdirSync(root);
+  checkDirectory(root, "the root");
+  registry.set(root, { kind: "step" });
+  return root;
+}
+
+function made(parent: string, name: string, entry: Entry): string {
+  const p = resolve(parent);
+  if (registry.get(p)?.kind !== "step") throw new Error(`step-fs: ${p} is no step directory, so the step makes no directory in it`);
+  const dir = join(p, component(name));
+  mkdirSync(dir);
+  registry.set(dir, entry);
+  return dir;
+}
+
+/** A new step directory `name` in the step directory `parent`: it fails if the name exists, link or not. */
+export function stepDir(parent: string, name: string): string {
+  return made(parent, name, { kind: "step" });
+}
+
+/** A new child directory `name` in the step directory `parent`, open until `seal`: it fails if the name exists, link or not. */
+export function childDir(parent: string, name: string): string {
+  return made(parent, name, { kind: "child", sealed: false });
+}
+
+/**
+ * Seals a child directory before a child starts in it, so that the step writes there no more. It
+ * may be sealed again: a sealed directory may host further children, such as a build's case runs.
+ */
+export function seal(dir: string): string {
+  const d = resolve(dir);
+  if (registry.get(d)?.kind !== "child") throw new Error(`step-fs: ${d} is no child directory, so no child is given it`);
+  registry.set(d, { kind: "child", sealed: true });
+  return d;
+}
+
+/** The path of a file the step writes, whose directory is exactly a step directory or an open child directory. */
+function writable(path: string): string {
+  const p = resolve(path);
+  const entry = registry.get(dirname(p));
+  if (entry === undefined || (entry.kind === "child" && entry.sealed)) throw new Error(`step-fs: ${dirname(p)} is no step directory or open child directory, so the step writes nothing in it`);
+  return p;
+}
+
+/** Writes a new file; it fails if the name exists, link or not. */
+export function createFile(path: string, data: string): void {
+  writeFileSync(writable(path), data, { flag: "wx" });
+}
+
+/** Writes a file whole, by a new temporary file renamed onto it: a link at the name is replaced, never followed. */
+export function replaceFile(path: string, data: string): void {
+  const p = writable(path);
+  const temp = join(dirname(p), `.${basename(p)}.tmp-${counter++}`);
+  writeFileSync(temp, data, { flag: "wx" });
+  renameSync(temp, p);
+}
+
+/** The child directory `path` is or lies under, if any. */
+function childAbove(path: string): string | undefined {
+  for (const [dir, entry] of registry) if (entry.kind === "child" && (dir === path || under(dir, path))) return dir;
+  return undefined;
+}
+
+/**
+ * Reads the regular file at `path`, as UTF-8, and refuses one a link at its name would lead to:
+ * the file the descriptor names must be the one `lstat` showed at the name, a regular file (T3).
+ */
+function readNoFollow(path: string): string {
+  const seen = lstatSync(path, { bigint: true });
+  if (!seen.isFile()) throw new Error(`step-fs: ${path} is a link or no regular file`);
+  const fd = openSync(path, READ_FLAGS);
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.dev !== seen.dev || stat.ino !== seen.ino) throw new Error(`step-fs: ${path} changed while it was opened, or was reached through a link`);
+    if (stat.size > BigInt(READ_CAP)) throw new Error(`step-fs: ${path} is larger than ${READ_CAP} bytes`);
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Reads a regular file the step may read, as UTF-8: never one in a child directory, and never through a link at its name. */
+export function readStep(path: string): string {
+  const p = resolve(path);
+  const child = childAbove(p);
+  if (child !== undefined) throw new Error(`step-fs: ${p} lies in the child directory ${child}, which only readChild reads`);
+  return readNoFollow(p);
+}
+
+/** Reads a regular file directly in a child directory, as UTF-8, never through a link at its name. */
+export function readChild(path: string): string {
+  const p = resolve(path);
+  if (registry.get(dirname(p))?.kind !== "child") throw new Error(`step-fs: ${dirname(p)} is no child directory`);
+  return readNoFollow(p);
+}
+
+/** The names in a directory `readStep` could read in. */
+export function listStep(dir: string): string[] {
+  const d = resolve(dir);
+  const child = childAbove(d);
+  if (child !== undefined) throw new Error(`step-fs: ${d} lies in the child directory ${child}`);
+  return readdirSync(d);
+}
+
+/** Whether a name exists, its last component never followed. */
+export function existsStep(path: string): boolean {
+  return lstatSync(resolve(path), { throwIfNoEntry: false }) !== undefined;
+}
+
+/** What a name is, its last component never followed. */
+export function kindStep(path: string): "file" | "directory" | "socket" | "link" | "other" | "none" {
+  const stat = lstatSync(resolve(path), { throwIfNoEntry: false });
+  if (stat === undefined) return "none";
+  if (stat.isSymbolicLink()) return "link";
+  if (stat.isFile()) return "file";
+  if (stat.isDirectory()) return "directory";
+  if (stat.isSocket()) return "socket";
+  return "other";
+}
+
+/** Removes a registered directory and all it holds, never following a link inside it, and forgets it and every directory under it. */
+export function removeTree(dir: string): void {
+  const d = resolve(dir);
+  if (!registry.has(d)) throw new Error(`step-fs: ${d} is no directory the step made or adopted`);
+  rmSync(d, { recursive: true, force: true });
+  for (const key of [...registry.keys()]) if (key === d || under(d, key)) registry.delete(key);
+}
+
+/**
+ * A path as the file system resolves it, links and all, or as written when it is not there yet.
+ * Any other failure throws: under the permission model a read refused is no missing file, and
+ * reading it as one would compare a path as written where its links decide (the gate classes'
+ * design, page A). It reads no file, so it acts on every platform.
+ */
+export function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return resolve(path);
+    throw e;
+  }
+}

@@ -17,6 +17,9 @@ function copy() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mente-benchmark-"));
   for (const f of ["README.md", "check.mjs", "own.mjs", "reference.mjs", "corpus.lock"]) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
   fs.cpSync(path.join(HERE, "tasks"), path.join(dir, "tasks"), { recursive: true });
+  // check.mjs reads and writes through the step's one door to the file system.
+  fs.mkdirSync(path.join(dir, "harness"));
+  fs.copyFileSync(path.join(HERE, "harness", "step-fs.ts"), path.join(dir, "harness", "step-fs.ts"));
   return dir;
 }
 

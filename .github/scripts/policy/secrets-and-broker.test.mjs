@@ -101,7 +101,7 @@ const SECRET_MODULE = /\.(mjs|js|ts)$/;
 /// route is the runtime's, by design and not yet built: an allowlist over `process`'s members in
 /// the preload, and `--frozen-intrinsics` (step 3b, F2). Until it lands, the known-limit plant
 /// below shows the route admitted.
-const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "platform"]);
+const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "getuid", "platform"]);
 /// The names by which a module reaches the global object, and through it `process`.
 const GLOBAL_NAMES = new Set(["globalThis", "global"]);
 /// The names a module of a secret job may not use, as a name or a string, each a way to run or
@@ -586,16 +586,20 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
 
 check("the broker, the one process that holds the key, starts under permission.json's flags, root out of every reach, and every job runs its Node", () => {
   // The flags: Node's permission model, no code from strings and no node:sqlite, reads of the
-  // broker and its limits alone, and none of the flags that would let it start, load or write
+  // broker, its pure rules and its limits alone, and none of the flags that would let it start, load or write
   // anything. What the broker's own code imports or calls guarantees nothing, since
   // process.getBuiltinModule reaches any built-in; the flags do, and the shape of what it sends.
   const flags = PERMISSION.broker.flags;
   for (const f of ["--permission", "--disallow-code-generation-from-strings", "--no-experimental-sqlite"]) assert.ok(flags.includes(f), `the broker's flags lose ${f}`);
-  assert.deepEqual(flags.filter((f) => f.startsWith("--allow-")).sort(), ["--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker-limits.json", "--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker.ts"]);
+  assert.deepEqual(flags.filter((f) => f.startsWith("--allow-")).sort(), ["--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker-limits.json", "--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker-rules.ts", "--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker.ts"]);
   for (const r of PERMISSION.refused) assert.ok(!flags.some((f) => f.startsWith(r)), `the broker's flags hold ${r}`);
   assert.match(PERMISSION.node, /^\d+\.\d+\.\d+$/);
-  // A relative import would fail as the broker ran, since its flags let it read no other file.
-  assert.deepEqual(readSecretModule(PERMISSION.broker.script, moduleSource(PERMISSION.broker.script)).imports, [], "the broker imports a file, which its flags do not let it read");
+  // Any other relative import would fail as the broker ran, since its flags let it read no other
+  // file: it imports its pure rules alone (benchmark/harness/broker-rules.ts), which import nothing.
+  const RULES = "benchmark/harness/broker-rules.ts";
+  assert.deepEqual([...new Set(readSecretModule(PERMISSION.broker.script, moduleSource(PERMISSION.broker.script)).imports)], [RULES], "the broker imports a file beyond its rules, which its flags do not let it read");
+  const rules = readSecretModule(RULES, moduleSource(RULES));
+  assert.deepEqual([rules.imports, rules.builtins], [[], []], "the broker's rules import a file or a builtin");
   // start-broker.sh starts it so, and nothing else.
   const script = read("benchmark/harness/start-broker.sh");
   assert.deepEqual(startBrokerProblems(script), []);
@@ -742,7 +746,79 @@ check("a node line without the flag that refuses code from strings is read as on
 /// derives (writesOf). Its environment is no key: the job's pinned file, the passed names its scripts
 /// read and the anchors its grants start with give it. A step that runs on the host, outside the
 /// root half, also holds `"host": true` (isHost), which only the harness's job may run.
-const STEP_KEYS = ["builtins", "files", "reads", "script", "spawners", "writes"];
+const STEP_KEYS = ["builtins", "files", "fsFiles", "netFiles", "reads", "script", "spawners", "writes"];
+/// The one module of a secret step that may load node:fs, and the one that may load node:net, as
+/// each step's `fsFiles` and `netFiles` name them (S1, T1 and T4, in the gate classes' design); and
+/// the broker, which no secret step loads, since its pure rules moved to broker-rules.ts.
+const STEP_FS = "benchmark/harness/step-fs.ts";
+const STEP_NET = "benchmark/harness/step-net.ts";
+const BROKER_MODULE = "benchmark/harness/broker.ts";
+
+/// The write grants each step through a root half may hold, and no other (R1 in the gate classes'
+/// design): its `--out` subtree under the runs root, and for sandbox-check its write probe, the
+/// directory outside the canary's own that the sandbox must keep unwritten. Default-deny: a step
+/// this map does not name may write nothing.
+export const WRITE_ALLOWLIST = new Map([
+  ["sandbox-check", ["$RUNNER_TEMP/runs/sandbox-check/*", "$RUNNER_TEMP/runs/write-probe/*"]],
+  ["check", []],
+  ["bench", ["$RUNNER_TEMP/runs/bench/*"]],
+  ["prelim", ["$RUNNER_TEMP/runs/prelim/*"]],
+  ["probe", ["$RUNNER_TEMP/runs/probe/*"]],
+]);
+
+/// The places a later process of a secret job runs from, or reads as configuration, which no write
+/// grant of a step through a root half may cover or lie inside (R1, row 13), each with its reason;
+/// and every directory on the PATH of a secret job's pinned environment (noWritePlaces).
+const NO_WRITE_PLACES = new Map([
+  ["$GITHUB_WORKSPACE", "the repository, whose start-broker.sh, broker.ts, sandbox.sh and canary source later steps run"],
+  ["$RUNNER_TOOL_CACHE", "the tool cache, whose node the broker runs on"],
+  ["$HOME", "the runner's home, CARGO_HOME and its bin, first on the steps' PATH, among it"],
+  ["/home/runner", "the runner's home, as a path"],
+  ["$RUNNER_TEMP/_runner_file_commands", "GITHUB_ENV and GITHUB_PATH, which set the environment of every later step"],
+  ["$RUNNER_TEMP/rustup", "RUSTUP_HOME, whose toolchain rustc runs from"],
+  ["$RUNNER_TEMP/odin", "the --odin binary's directory"],
+  ["$RUNNER_TEMP/canary", "the --canary directory"],
+  ["$RUNNER_TEMP/broker", "the broker's directory, whose pid file stop-broker.sh reads"],
+  ["/usr/bin", "a directory on an unconfined form's PATH"],
+  ["/bin", "a directory on an unconfined form's PATH"],
+]);
+
+/// NO_WRITE_PLACES, and each directory on the PATH of each pinned environment of a secret job
+/// (.github/tool-env), which a later step's command is looked up in.
+export function noWritePlaces() {
+  const places = new Map(NO_WRITE_PLACES);
+  for (const file of [...tracked()].filter((t) => /^\.github\/tool-env\/.+\.env$/.test(t)).sort()) {
+    const line = read(file).split("\n").find((l) => l.startsWith("PATH="));
+    for (const d of (line ?? "").slice("PATH=".length).split(":").filter((x) => x !== "")) if (!places.has(d)) places.set(d, `a directory on the PATH of ${file}`);
+  }
+  return places;
+}
+
+/// Whether a write grant covers `place` (the place is its path, or lies under a grant ending in
+/// `/*`; `*` covers everything) or lies inside it, comparing the paths as written, by their names.
+export function writeTouches(grant, place) {
+  if (grant === "*") return true;
+  const wildcard = grant.endsWith("/*");
+  const names = (p) => p.split("/").filter((x) => x !== "");
+  const g = names(wildcard ? grant.slice(0, -2) : grant);
+  const p = names(place);
+  const prefix = (a, b) => a.length <= b.length && a.every((x, i) => x === b[i]);
+  return (prefix(g, p) && (wildcard || g.length === p.length)) || prefix(p, g);
+}
+
+/// What is wrong with the write grants of the step `entry` through a root half (R1): each must be
+/// one of its WRITE_ALLOWLIST's, and none may cover or lie inside a place of noWritePlaces, so that
+/// the list stays disjoint from every grant even as the allowlist grows.
+export function writeGrantProblems(entry, writes, places = noWritePlaces()) {
+  const found = [];
+  const allowed = WRITE_ALLOWLIST.get(entry);
+  if (allowed === undefined && writes.length > 0) found.push(`permission.json's step ${entry} writes, and WRITE_ALLOWLIST names no grant for it`);
+  for (const w of writes) {
+    if (allowed !== undefined && !allowed.includes(w)) found.push(`permission.json's step ${entry} writes ${w}, which is none of its grants in WRITE_ALLOWLIST`);
+    for (const [place, why] of places) if (writeTouches(w, place)) found.push(`permission.json's step ${entry} writes ${w}, which covers or lies inside ${place}: ${why}`);
+  }
+  return found;
+}
 /// The sandbox's configuration, the one file a step may be granted by its absolute path.
 const SANDBOX_CONF = "/etc/mente-sandbox.conf";
 /// Whether `grant` is a place a step may read, each as its line writes it, its form read by
@@ -831,6 +907,7 @@ export function permissionStepProblems(permission, entry) {
     } catch (e) {
       found.push(e.message);
     }
+    if (Array.isArray(s.writes) && s.writes.every((x) => typeof x === "string")) found.push(...writeGrantProblems(entry, s.writes));
   }
   try {
     runtimeConfig(permission, entry);
@@ -841,6 +918,19 @@ export function permissionStepProblems(permission, entry) {
   const derived = closureOf(s.script);
   for (const k of ["files", "builtins", "spawners"]) {
     if (JSON.stringify(s[k]) !== JSON.stringify(derived[k])) found.push(`permission.json's step ${entry}: its ${k} is not what ${s.script}'s imports derive, ${JSON.stringify(derived[k])}`);
+  }
+  // One door each for files and sockets (S1, T1 and T4): fsFiles is exactly step-fs.ts, netFiles
+  // exactly step-net.ts where the step reaches the broker and nothing otherwise, no other module
+  // of the step imports node:fs or node:net, which the runtime's hooks refuse as it runs too, and
+  // no secret step loads the broker.
+  if (JSON.stringify(s.fsFiles) !== JSON.stringify([STEP_FS])) found.push(`permission.json's step ${entry}: its fsFiles is not exactly ${STEP_FS}`);
+  const net = derived.builtins.includes("net");
+  if (JSON.stringify(s.netFiles) !== JSON.stringify(net ? [STEP_NET] : [])) found.push(`permission.json's step ${entry}: its netFiles is not ${net ? `exactly ${STEP_NET}` : "empty, since no module of it imports node:net"}`);
+  if (derived.files.includes(BROKER_MODULE)) found.push(`permission.json's step ${entry} loads ${BROKER_MODULE}, the one process that holds the key: its pure rules are broker-rules.ts`);
+  for (const file of derived.files.filter((x) => tracked().has(x))) {
+    const { builtins } = readSecretModule(file, moduleSource(file));
+    if (file !== STEP_FS && builtins.some((b) => b === "fs" || b.startsWith("fs/"))) found.push(`permission.json's step ${entry}: ${file} imports node:fs, which ${STEP_FS} alone may`);
+    if (file !== STEP_NET && builtins.includes("net")) found.push(`permission.json's step ${entry}: ${file} imports node:net, which ${STEP_NET} alone may`);
   }
   for (const k of ["reads", "writes"]) {
     if (!(Array.isArray(s[k]) && s[k].every((x) => typeof x === "string") && new Set(s[k]).size === s[k].length)) found.push(`permission.json's step ${entry}: its ${k} is no list of distinct strings`);
@@ -1142,9 +1232,30 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["a write the root half does not bind, below the runner's temp but outside the runs root", plant({ writes: ["$RUNNER_TEMP/elsewhere/*"] })],
     ["a write of the runs root whole", plant({ writes: ["$RUNNER_TEMP/runs/*"] })],
     ["a write everywhere", plant({ writes: ["*"] })],
+    ["no fsFiles", plant({ fsFiles: undefined })],
+    ["fsFiles of another module", plant({ fsFiles: ["benchmark/harness/bench.ts"] })],
+    ["fsFiles of two modules", plant({ fsFiles: [STEP_FS, "benchmark/harness/bench.ts"] })],
+    ["no netFiles", plant({ netFiles: undefined })],
+    ["netFiles empty where the step reaches the broker", plant({ netFiles: [] })],
+    ["netFiles of another module", plant({ netFiles: ["benchmark/harness/brokered.ts"] })],
+    ["the broker among its files", plant({ files: [...s.files, BROKER_MODULE].sort() })],
   ]) {
     assert.notDeepEqual(permissionStepProblems(p, "bench"), [], what);
   }
+  // R1: each planted grant is refused by the rule itself, for every step through a root half; the
+  // last, which touches no place of the list, by the allowlist alone. The control: every entry's
+  // own grants pass.
+  for (const grant of ["*", "$HOME/*", "$HOME/.cargo/bin/*", "$GITHUB_WORKSPACE/*", "$GITHUB_WORKSPACE/benchmark/*", "$RUNNER_TEMP/*", "$RUNNER_TEMP/_runner_file_commands/*", "$RUNNER_TOOL_CACHE/*", "$RUNNER_TEMP/rustup/*", "$RUNNER_TEMP/canary/*", "/usr/*"]) {
+    for (const entry of WRITE_ALLOWLIST.keys()) {
+      const found = writeGrantProblems(entry, [grant]);
+      assert.ok(found.some((x) => x.includes("covers or lies inside")), `${entry} may be granted ${grant}: ${found.join("; ")}`);
+    }
+  }
+  assert.deepEqual(writeGrantProblems("bench", ["$RUNNER_TEMP/runs/other/*"]), ["permission.json's step bench writes $RUNNER_TEMP/runs/other/*, which is none of its grants in WRITE_ALLOWLIST"]);
+  assert.ok(writeGrantProblems("bench", ["$RUNNER_TEMP/runs/*"]).some((x) => x.includes("none of its grants")), "the runs root whole");
+  assert.ok(writeGrantProblems("unlisted", ["$RUNNER_TEMP/runs/unlisted/*"]).length > 0, "a step the allowlist does not name writes");
+  assert.ok(noWritePlaces().has("/home/runner/.cargo/bin"), "the pinned PATH's first directory is no place of the rule");
+  for (const [entry, step] of Object.entries(PERMISSION.steps)) if (!isHost(PERMISSION, entry)) assert.deepEqual(writeGrantProblems(entry, step.writes), [], entry);
   // A host step may write where no root half binds, and no other step is one.
   assert.deepEqual(permissionStepProblems(PERMISSION, "sandbox-check-host"), []);
   assert.deepEqual(Object.keys(PERMISSION.steps).filter((e) => isHost(PERMISSION, e)), ["sandbox-check-host"]);

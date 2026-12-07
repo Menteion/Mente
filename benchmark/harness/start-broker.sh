@@ -25,7 +25,7 @@ dir="$RUNNER_TEMP/broker"
 ulimit -c 0
 umask 0177
 /usr/bin/mkdir -m 0700 "$dir"
-printf '%s\n' "$ANTHROPIC_API_KEY" | /usr/bin/env -i PATH="$PATH" "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings --no-experimental-sqlite --permission --allow-fs-read="$GITHUB_WORKSPACE/benchmark/harness/broker.ts" --allow-fs-read="$GITHUB_WORKSPACE/benchmark/harness/broker-limits.json" "$GITHUB_WORKSPACE/benchmark/harness/broker.ts" --socket "$dir/socket" --budget "$BUDGET" > "$dir/log" 2>&1 &
+printf '%s\n' "$ANTHROPIC_API_KEY" | /usr/bin/env -i PATH="$PATH" "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings --no-experimental-sqlite --permission --allow-fs-read="$GITHUB_WORKSPACE/benchmark/harness/broker.ts" --allow-fs-read="$GITHUB_WORKSPACE/benchmark/harness/broker-rules.ts" --allow-fs-read="$GITHUB_WORKSPACE/benchmark/harness/broker-limits.json" "$GITHUB_WORKSPACE/benchmark/harness/broker.ts" --socket "$dir/socket" --budget "$BUDGET" > "$dir/log" 2>&1 &
 echo "$!" > "$dir/pid"
 for _ in $(/usr/bin/seq 100); do
   if [ -S "$dir/socket" ]; then break; fi

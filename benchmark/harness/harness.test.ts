@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -14,7 +14,9 @@ import { test } from "node:test";
 import { inspect } from "node:util";
 import { budgetedCall, callCost, KNOWN_MODELS, MAX_TOKENS, NETWORK_RETRIES, NetworkError, parseModels, requestBody, reserve, RunAnomaly, send, settle, thinkingCarried, worstCost, type Budget, type Usage } from "./api.ts";
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
-import { BrokerBroken, BrokerRefused, connectBroker, refusalOf } from "./brokered.ts";
+import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
+import { connectBroker } from "./step-net.ts";
+import { adoptRoot, childDir } from "./step-fs.ts";
 import {
   BASH,
   REPOSITORY,
@@ -689,6 +691,9 @@ test("an output directory outside the sandbox's runs root is refused, and the ro
 });
 
 test("no process that runs beside the key starts mn but through the sandbox", async () => {
+  // Every child starts in a child directory of benchmark/harness/step-fs.ts, here under a root of
+  // the test's own.
+  const steps = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-steps-"))));
   // The final review of PR 137: failureClass ran `mn explain` directly, as the runner's user,
   // beside the process that holds the key. mn is code of the branch; the sandbox is its only cage.
   const tools = { mn: "mn", native: false, rustc: "rustc", rustToolchain: "", odin: "odin", sandbox: "", out: "" };
@@ -733,7 +738,7 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   try {
     for (const [c, a] of refused) await assert.rejects(runProcess(c, a, { env: process.env, timeoutMs: 5000 }), /no command the harness starts beside a secret/);
     // A named one starts, here a probe of a rustc that is not there, and fails as a process.
-    const p = await runProcess(join(REPOSITORY, "target", "no-such-toolchain", "rustc"), ["--version"], { env: { ...process.env }, timeoutMs: 30_000 });
+    const p = await runProcess(join(REPOSITORY, "target", "no-such-toolchain", "rustc"), ["--version"], { cwd: childDir(steps, "named"), env: { ...process.env }, timeoutMs: 30_000 });
     assert.equal(p.status, null);
   } finally {
     delete process.env.BENCH_TEST_API_KEY;
@@ -753,7 +758,7 @@ test("no process that runs beside the key starts mn but through the sandbox", as
     // With no secret in reach, then or now, any command runs, and no child is given a variable
     // that could hold one, whatever environment it is handed.
     const loadedAlone = await fresh();
-    const p = await loadedAlone.runProcess(process.execPath, ["-e", "console.log(process.env.BENCH_TEST_TOKEN ?? 'none')"], { env: { ...process.env, BENCH_TEST_TOKEN: "" }, timeoutMs: 30_000 });
+    const p = await loadedAlone.runProcess(process.execPath, ["-e", "console.log(process.env.BENCH_TEST_TOKEN ?? 'none')"], { cwd: childDir(steps, "alone"), env: { ...process.env, BENCH_TEST_TOKEN: "" }, timeoutMs: 30_000 });
     assert.equal(p.stdout.trim(), "none");
   } finally {
     delete process.env.BENCH_TEST_API_KEY;
@@ -1720,7 +1725,7 @@ test("every step of a held-out task leaves through one boundary, which passes on
   // run; and reads the held-out set nowhere else.
   const bench = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench.ts"), "utf8");
   assert.match(bench, /const heldTasks = heldOutDir \? readHeldOut\(join\(heldOutDir, "tasks"\), milestone\) : \[\];/);
-  assert.match(bench, /heldOut\(`held-out file \$\{k \+ 1\} could not be read`, \(\) => parseTask\(readFileSync\(join\(dir, f\), "utf8"\)\)\)/);
+  assert.match(bench, /heldOut\(`held-out file \$\{k \+ 1\} could not be read`, \(\) => parseTask\(readStep\(join\(dir, f\)\)\)\)/);
   assert.match(bench, /return heldOut\("the held-out set could not be chosen from", \(\) => heldOutTasks\(tasks, milestone\)\);/);
   assert.match(bench, /if \(set === "held-out"\) specs\.push\(heldOut\(`\$\{label\} cannot be written in \$\{lang\}`, specOf\)\);/);
   assert.match(bench, /await heldOutAsync\("a held-out run failed", \(\) => runOne\(ctx, spec\)\)/);
@@ -2690,7 +2695,7 @@ test("the broker starts under its pinned flags, reads its key and limits, and re
   const dir = mkdtempSync(join(tmpdir(), "mente-broker-"));
   const at = socketPath(dir, "broker");
   const script = join(REPOSITORY, "benchmark", "harness", "broker.ts");
-  const child = spawn(process.execPath, [...brokerFlags([script, join(REPOSITORY, "benchmark", "harness", "broker-limits.json")]), script, "--socket", at, "--budget", "1"], {
+  const child = spawn(process.execPath, [...brokerFlags([script, join(REPOSITORY, "benchmark", "harness", "broker-rules.ts"), join(REPOSITORY, "benchmark", "harness", "broker-limits.json")]), script, "--socket", at, "--budget", "1"], {
     cwd: REPOSITORY,
     env: cleared(),
     stdio: ["pipe", "pipe", "pipe"],

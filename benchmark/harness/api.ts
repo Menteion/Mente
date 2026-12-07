@@ -11,8 +11,9 @@
 // run of a language, so each later call reads it from the cache. Caching changes what a call
 // costs, never what the model is shown.
 
-import { readFileSync } from "node:fs";
-import { anomalyWords, readLimits, thinkingBlocks, usageCost, worstCost as worstOfBody, type Anomaly, type Answer } from "./broker.ts";
+import { fileURLToPath } from "node:url";
+import { readStep } from "./step-fs.ts";
+import { anomalyWords, readLimits, thinkingBlocks, usageCost, worstCost as worstOfBody, type Anomaly, type Answer } from "./broker-rules.ts";
 import { BrokerRefused } from "./brokered.ts";
 import { own } from "../own.mjs";
 
@@ -22,7 +23,7 @@ import { own } from "../own.mjs";
  * from the same file, through the broker's own reader, so that the harness's budget and the
  * broker's cannot drift apart.
  */
-const LIMITS = readLimits(readFileSync(new URL("./broker-limits.json", import.meta.url), "utf8"));
+const LIMITS = readLimits(readStep(fileURLToPath(new URL("./broker-limits.json", import.meta.url))));
 export const API_VERSION: string = LIMITS.version;
 export const MAX_TOKENS: number = LIMITS.maxTokens;
 /** The most requests the broker sends at once: a run's concurrency may not pass it. */

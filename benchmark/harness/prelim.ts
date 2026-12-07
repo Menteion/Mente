@@ -20,7 +20,6 @@
 // Each turn sends the conversation so far as it was, the model's earlier replies unchanged, and the run stops
 // before a call that could take its spending past the budget, in US dollars.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   REPOSITORY,
@@ -47,8 +46,9 @@ import {
   type CaseResult,
   type Task,
 } from "./tasks.ts";
-import { API_VERSION, budgetedCall, KNOWN_MODELS, MAX_TOKENS, thinkingCarried, type Budget, type Message, type Post } from "./api.ts";
-import { connectBroker } from "./brokered.ts";
+import { API_VERSION, budgetedCall, KNOWN_MODELS, MAX_TOKENS, thinkingCarried, type Budget, type Message, type Model, type Post } from "./api.ts";
+import { adoptRoot, childDir, createFile, listStep, readStep, removeTree, replaceFile, seal, stepDir } from "./step-fs.ts";
+import { connectBroker } from "./step-net.ts";
 import { own } from "../own.mjs";
 
 const MAX_REPAIRS = 10;
@@ -66,10 +66,10 @@ function option(name: string, fallback: string): string {
 
 /** The public tasks of `dir`, in the order of their ids. */
 function readTasks(dir: string): Task[] {
-  return readdirSync(dir)
+  return listStep(dir)
     .filter((f) => f.endsWith(".md"))
     .sort()
-    .map((f) => parseTask(readFileSync(join(dir, f), "utf8")));
+    .map((f) => parseTask(readStep(join(dir, f))));
 }
 
 interface Reported {
@@ -77,28 +77,34 @@ interface Reported {
   line: string;
 }
 
-/**
- * The sandbox every `mn` call runs through, set once by main(). Each call runs in a directory of
- * its own under `<out>/work`, made fresh for its attempt, never in `<out>` itself, where the records
- * lie: a program `mn` runs may write anything into its working directory, and a file it wrote under
- * a record's name would be uploaded as one (the verification of PR 257).
- */
-const confined = { sandbox: "" };
+/** How a child starts: node's own in a run, a stand-in in plant 13j of the gate classes' design. */
+export type Spawn = (cmd: string, args: string[], options: { encoding: "utf8"; cwd: string; env: NodeJS.ProcessEnv; timeout?: number }) => { status: number | null; stdout: string; stderr: string };
+
+/** What starts `mn`: its path, the sandbox every call runs through, and how a child starts. */
+export interface Confined {
+  mn: string;
+  sandbox: string;
+  spawn: Spawn;
+}
 
 /**
  * Runs `mn` on an agent's program: through the benchmark's own sandbox, the one command this
- * process starts beside the key (`namedCommand`), with no secret in its environment.
+ * process starts beside the key (`namedCommand`), with no secret in its environment. Its working
+ * directory is a child directory of the attempt (benchmark/harness/step-fs.ts), sealed first in
+ * every call, so that the step writes nothing more where a program `mn` runs may have planted a
+ * link (S1, T2); a directory the step did not make so is refused.
  */
-function mnSync(mn: string, workdir: string, args: string[], timeout?: number) {
+function mnSync(confined: Confined, workdir: string, args: string[], timeout?: number) {
+  seal(workdir);
   if (!confined.sandbox) throw new Error("an agent's program would run outside the sandbox");
-  const [cmd, argv] = sandboxed(confined.sandbox, workdir, mn, args);
+  const [cmd, argv] = sandboxed(confined.sandbox, workdir, confined.mn, args);
   if (!namedCommand(cmd, argv)) throw new Error(`${confined.sandbox} is not the benchmark's sandbox, benchmark/harness/sandbox.sh`);
-  return spawnSync(cmd, argv, { encoding: "utf8", cwd: workdir, env: childEnv(), ...(timeout ? { timeout } : {}) });
+  return confined.spawn(cmd, argv, { encoding: "utf8", cwd: workdir, env: childEnv(), ...(timeout ? { timeout } : {}) });
 }
 
 /** What `mn check --json` reports for a module: each diagnostic's code, and its line with its fixes. */
-function check(mn: string, file: string): Reported[] {
-  const run = mnSync(mn, dirname(file), ["check", "--json", file]);
+function check(confined: Confined, file: string): Reported[] {
+  const run = mnSync(confined, dirname(file), ["check", "--json", file]);
   const doc = JSON.parse(run.stdout);
   return doc.diagnostics.map(
     (d: {
@@ -116,22 +122,173 @@ function check(mn: string, file: string): Reported[] {
 }
 
 /** Runs each case on the reference interpreter. */
-function runCases(mn: string, file: string, cases: Case[]): CaseResult[] {
+function runCases(confined: Confined, file: string, cases: Case[]): CaseResult[] {
   return cases.map((c) => {
-    const run = mnSync(mn, dirname(file), ["run", file, "--call", c.call], 60_000);
+    const run = mnSync(confined, dirname(file), ["run", file, "--call", c.call], 60_000);
     const got = outcome(c, run.status, run.stdout ?? "", run.stderr ?? "");
     return { ...c, got, pass: got === c.expected };
   });
 }
 
-/** The failure class `mn explain` gives a code. */
+/** The failure class `mn explain` gives a code, asked once per code, in the attempt's own directory. */
 const classes = new Map<string, string>();
-function failureClass(mn: string, workdir: string, code: string): string {
+function failureClass(confined: Confined, workdir: string, code: string): string {
   if (!classes.has(code)) {
-    const text = mnSync(mn, workdir, ["explain", code]).stdout ?? "";
+    const text = mnSync(confined, workdir, ["explain", code]).stdout ?? "";
     classes.set(code, own(/Failure class: ([^.]+)\./.exec(text), 1) ?? "unknown");
   }
   return classes.get(code) ?? "unknown";
+}
+
+/** What a preliminary run is given: the step's directories, adopted and made, and what it asks. */
+export interface PrelimRun {
+  post: Post;
+  confined: Confined;
+  /** The adopted output root, a step directory: the records go here and nowhere else. */
+  out: string;
+  /** The step directory `<out>/work`, in which each attempt and each scoring has a fresh child directory. */
+  work: string;
+  models: Model[];
+  tasks: Task[];
+  runs: number;
+  budget: number;
+  which: string;
+  system: string;
+}
+
+/**
+ * The preliminary run's attempts and scoring, and its record, `results.json`. Each attempt's
+ * program is written into a fresh child directory of `work`, in which every `mn` call of the
+ * attempt runs, removed after its last; the step's own copy and the reply go into `out`, which no
+ * child is given. Exported for plant 13j of the gate classes' design, which runs it with a
+ * stand-in `post` and a stand-in `mn` that plants links named like the step's next writes.
+ * Returns the failure that ended it, or "".
+ */
+export async function prelimRun(r: PrelimRun): Promise<string> {
+  const { confined, out, work } = r;
+  /** A fresh child directory of `work` holding the program alone, as `mn` reads it. */
+  const fresh = (dir: string, name: string, text: string) => {
+    const at = join(childDir(work, dir), `${name}.mn`);
+    createFile(at, text);
+    return at;
+  };
+  const record = {
+    models: r.models,
+    api_version: API_VERSION,
+    max_tokens: MAX_TOKENS,
+    max_repairs: MAX_REPAIRS,
+    thinking: "adaptive, each model's default; display omitted",
+    sampling: "the defaults; API version 2026-10-21 accepts no temperature",
+    commit: process.env.GITHUB_SHA ?? "local",
+    budget: r.budget,
+    tasks: r.which,
+    system_prompt: r.system,
+    runs: [] as object[],
+    spent: 0,
+    stopped_early: false,
+    failure: "",
+  };
+  const spending: Budget = { limit: r.budget, spent: 0, reserved: 0, stopped: false };
+  let failure = "";
+  try {
+    outer: for (const model of r.models) {
+      for (const task of r.tasks) {
+        const examples = task.examples.map(parseCase).filter((c): c is Case => c !== null);
+        const hidden = task.hidden.map(parseCase).filter((c): c is Case => c !== null);
+        for (let run = 1; run <= r.runs; run++) {
+          const messages: Message[] = [{ role: "user", content: userPrompt(task) }];
+          const attempts: object[] = [];
+          let spent = 0;
+          let program = "";
+          let source = "";
+          let last = "";
+          let finished = false;
+          for (let attempt = 0; attempt <= MAX_REPAIRS && !finished; attempt++) {
+            const answered = await budgetedCall(r.post, spending, { model: model.id, max_tokens: MAX_TOKENS, system: r.system, messages }, model);
+            if (!answered) {
+              record.stopped_early = true;
+              break outer;
+            }
+            const { reply, cost } = answered;
+            record.spent = spending.spent;
+            spent += cost;
+            // The thinking blocks the request carried back and the reply holds, read before the reply
+            // joins the transcript.
+            const carried = thinkingCarried(messages, reply);
+            // The reply goes back unchanged, so the transcript stays append-only.
+            messages.push({ role: "assistant", content: reply.content });
+            const name = `${model.id}-${task.id}-${run}-${attempt}`;
+            program = extractProgram(reply.text);
+            source = `module prelim\n\n${program}`;
+            last = name;
+            createFile(join(out, `${name}.mn`), source);
+            const file = fresh(name, name, source);
+            createFile(join(out, `${name}.reply.md`), reply.text);
+            const refused = reply.stop_reason === "refusal";
+            const reported = refused ? [] : check(confined, file);
+            const results = refused || reported.length > 0 ? [] : runCases(confined, file, examples);
+            finished = refused || (reported.length === 0 && results.every((x) => x.pass));
+            const named = reported.map((d) => failureClass(confined, dirname(file), d.code));
+            // The attempt's last `mn` call is behind it.
+            removeTree(dirname(file));
+            attempts.push({
+              attempt,
+              answered_by: reply.model,
+              stop_reason: reply.stop_reason,
+              usage: reply.usage,
+              thinking_blocks: carried,
+              cost,
+              file: `${name}.mn`,
+              diagnostics: recordedDiagnostics(reported.map((d) => d.line)),
+              classes: named,
+              examples: recordedCases(results),
+            });
+            if (!finished && attempt < MAX_REPAIRS) {
+              messages.push({
+                role: "user",
+                content: feedbackPrompt(
+                  reported.map((d) => d.line),
+                  results,
+                ),
+              });
+            }
+          }
+          // Scored afresh from the program the step kept, in a child directory of its own, never
+          // from a file an attempt's runs could have changed.
+          const final = last === "" ? "" : fresh(`${last}-scored`, last, source);
+          const builds = final !== "" && check(confined, final).length === 0;
+          const scored = builds ? runCases(confined, final, [...examples, ...hidden]) : [];
+          if (final !== "") removeTree(dirname(final));
+          const solved = builds && !hasTodo(program) && scored.every((x) => x.pass);
+          record.runs.push({
+            model: model.id,
+            task: task.id,
+            run,
+            solved,
+            repairs: Math.max(attempts.length - 1, 0),
+            builds,
+            failed_cases: recordedCases(scored.filter((x) => !x.pass)),
+            cost: spent,
+            attempts,
+          });
+          console.log(
+            `${model.id} ${task.id}-${run}: ${solved ? "solved" : "unsolved"} after ${Math.max(attempts.length - 1, 0)} repairs, $${spent.toFixed(4)}`,
+          );
+        }
+      }
+    }
+  } catch (e) {
+    // A failed call, an answer the broker refused as another model's among them, ends the run, and
+    // its record says so: no result stands for a model that did not write it.
+    failure = (e as Error).message;
+  }
+  record.spent = spending.spent;
+  record.failure = failure;
+  replaceFile(join(out, "results.json"), JSON.stringify(record, null, 2));
+  console.log(
+    `${record.runs.length} runs, $${record.spent.toFixed(2)} of $${r.budget}${failure ? `; stopped by an error: ${failure}` : record.stopped_early ? ", stopped at the budget" : ""}`,
+  );
+  return failure;
 }
 
 async function main(): Promise<void> {
@@ -153,9 +310,8 @@ async function main(): Promise<void> {
     const roots = readSandboxRoots();
     checkUnderRuns(out, roots);
     if (insideAny(mn, [REPOSITORY, ...roots.hide, roots.runs])) throw new Error(`--mn must lie outside ${[...roots.hide, roots.runs].join(" and ")}, which the sandbox covers`);
-    confined.sandbox = sandbox;
   }
-  const card = readFileSync("docs/language-card.md", "utf8").replace(/^---\n[\s\S]*?\n---\n/, "");
+  const card = readStep("docs/language-card.md").replace(/^---\n[\s\S]*?\n---\n/, "");
   const system = systemPrompt(card);
   const tasks = preliminaryTasks(readTasks("benchmark/tasks"), which);
   // A plan: the tasks and runs a run would make, chosen as a run chooses them, then printed, with no
@@ -168,136 +324,15 @@ async function main(): Promise<void> {
     return;
   }
   const broker = await connectBroker(brokerAt);
-  const post: Post = (body) => broker.post(body);
-  mkdirSync(out, { recursive: true });
-  // The directories `mn` runs in: under `<out>/work`, which holds no record, one made fresh per
-  // attempt and per scoring, and one for `mn explain`. Records go only into `<out>` itself.
-  const work = join(out, "work");
-  rmSync(work, { recursive: true, force: true });
-  mkdirSync(work);
-  const explained = join(work, "explain");
-  mkdirSync(explained);
-  /** A fresh directory under `work` holding the program alone, as `mn` reads it. */
-  const fresh = (dir: string, name: string, text: string) => {
-    mkdirSync(join(work, dir));
-    const at = join(work, dir, `${name}.mn`);
-    writeFileSync(at, text);
-    return at;
-  };
-  const record = {
-    models: MODELS,
-    api_version: API_VERSION,
-    max_tokens: MAX_TOKENS,
-    max_repairs: MAX_REPAIRS,
-    thinking: "adaptive, each model's default; display omitted",
-    sampling: "the defaults; API version 2026-10-21 accepts no temperature",
-    commit: process.env.GITHUB_SHA ?? "local",
-    budget,
-    tasks: which,
-    system_prompt: system,
-    runs: [] as object[],
-    spent: 0,
-    stopped_early: false,
-    failure: "",
-  };
-  const spending: Budget = { limit: budget, spent: 0, reserved: 0, stopped: false };
-  let failure = "";
-  try {
-    outer: for (const model of MODELS) {
-      for (const task of tasks) {
-        const examples = task.examples.map(parseCase).filter((c): c is Case => c !== null);
-        const hidden = task.hidden.map(parseCase).filter((c): c is Case => c !== null);
-        for (let run = 1; run <= runs; run++) {
-          const messages: Message[] = [{ role: "user", content: userPrompt(task) }];
-          const attempts: object[] = [];
-          let spent = 0;
-          let program = "";
-          let source = "";
-          let last = "";
-          let finished = false;
-          for (let attempt = 0; attempt <= MAX_REPAIRS && !finished; attempt++) {
-            const answered = await budgetedCall(post, spending, { model: model.id, max_tokens: MAX_TOKENS, system, messages }, model);
-            if (!answered) {
-              record.stopped_early = true;
-              break outer;
-            }
-            const { reply, cost } = answered;
-            record.spent = spending.spent;
-            spent += cost;
-            // The thinking blocks the request carried back and the reply holds, read before the reply
-            // joins the transcript.
-            const carried = thinkingCarried(messages, reply);
-            // The reply goes back unchanged, so the transcript stays append-only.
-            messages.push({ role: "assistant", content: reply.content });
-            const name = `${model.id}-${task.id}-${run}-${attempt}`;
-            program = extractProgram(reply.text);
-            source = `module prelim\n\n${program}`;
-            last = name;
-            writeFileSync(join(out, `${name}.mn`), source);
-            const file = fresh(name, name, source);
-            writeFileSync(join(out, `${name}.reply.md`), reply.text);
-            const refused = reply.stop_reason === "refusal";
-            const reported = refused ? [] : check(mn, file);
-            const results = refused || reported.length > 0 ? [] : runCases(mn, file, examples);
-            finished = refused || (reported.length === 0 && results.every((r) => r.pass));
-            attempts.push({
-              attempt,
-              answered_by: reply.model,
-              stop_reason: reply.stop_reason,
-              usage: reply.usage,
-              thinking_blocks: carried,
-              cost,
-              file: `${name}.mn`,
-              diagnostics: recordedDiagnostics(reported.map((d) => d.line)),
-              classes: reported.map((d) => failureClass(mn, explained, d.code)),
-              examples: recordedCases(results),
-            });
-            if (!finished && attempt < MAX_REPAIRS) {
-              messages.push({
-                role: "user",
-                content: feedbackPrompt(
-                  reported.map((d) => d.line),
-                  results,
-                ),
-              });
-            }
-          }
-          // Scored afresh from the program the step kept, in a directory of its own, never from a
-          // file an attempt's runs could have changed.
-          const final = last === "" ? "" : fresh(`${last}-scored`, last, source);
-          const builds = final !== "" && check(mn, final).length === 0;
-          const scored = builds ? runCases(mn, final, [...examples, ...hidden]) : [];
-          const solved = builds && !hasTodo(program) && scored.every((r) => r.pass);
-          record.runs.push({
-            model: model.id,
-            task: task.id,
-            run,
-            solved,
-            repairs: Math.max(attempts.length - 1, 0),
-            builds,
-            failed_cases: recordedCases(scored.filter((r) => !r.pass)),
-            cost: spent,
-            attempts,
-          });
-          console.log(
-            `${model.id} ${task.id}-${run}: ${solved ? "solved" : "unsolved"} after ${Math.max(attempts.length - 1, 0)} repairs, $${spent.toFixed(4)}`,
-          );
-        }
-      }
-    }
-  } catch (e) {
-    // A failed call, an answer the broker refused as another model's among them, ends the run, and
-    // its record says so: no result stands for a model that did not write it.
-    failure = (e as Error).message;
-  }
+  // The records go only into the adopted root; every `mn` call runs in a fresh child directory of
+  // the step directory `work` (benchmark/harness/step-fs.ts).
+  const root = adoptRoot(out);
+  const work = stepDir(root, "work");
+  const failure = await prelimRun({ post: (body) => broker.post(body), confined: { mn, sandbox, spawn: (cmd, args, options) => spawnSync(cmd, args, options) }, out: root, work, models: MODELS, tasks, runs, budget, which, system });
   broker.close();
-  record.spent = spending.spent;
-  record.failure = failure;
-  writeFileSync(join(out, "results.json"), JSON.stringify(record, null, 2));
-  console.log(
-    `${record.runs.length} runs, $${record.spent.toFixed(2)} of $${budget}${failure ? `; stopped by an error: ${failure}` : record.stopped_early ? ", stopped at the budget" : ""}`,
-  );
+  removeTree(work);
   if (failure) process.exit(1);
 }
 
-await main();
+// Run as the step's entry; imported, by plant 13j, it runs nothing.
+if (import.meta.main) await main();

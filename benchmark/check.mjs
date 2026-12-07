@@ -14,12 +14,12 @@
 // The file is also a module: the functions it exports parse and print the
 // neutral values and run a test line through a reference solution.
 
-import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { own, setOwn } from "./own.mjs";
+import { adoptRoot, existsStep, listStep, readStep, replaceFile } from "./harness/step-fs.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOCK = path.join(HERE, "corpus.lock");
@@ -539,7 +539,7 @@ const ADVERSARIAL_SECTIONS = ["Task", "Signature", "Probe", "Caught when", "Miss
 const OPTIONAL_SECTIONS = ["Types"];
 
 export function readTask(file) {
-  const text = fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+  const text = readStep(file).replaceAll("\r\n", "\n");
   const where = path.basename(file);
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!m) throw new Error(`${where}: no front matter`);
@@ -659,7 +659,7 @@ export function checkTask(task, reference, expectedSet) {
 // ---------------------------------------------------------------- composition and lock
 
 function readComposition() {
-  const text = fs.readFileSync(path.join(HERE, "README.md"), "utf8").replaceAll("\r\n", "\n");
+  const text = readStep(path.join(HERE, "README.md")).replaceAll("\r\n", "\n");
   const sec = /\n## Composition\n([\s\S]*?)(\n## |$)/.exec(text);
   if (!sec) throw new Error("README.md has no ## Composition section");
   const rows = {};
@@ -688,9 +688,9 @@ const digest = (task) => "sha256:" + crypto.createHash("sha256").update(task.tex
 const coreMark = (meta) => (meta.core === "true" ? "core" : "non-core");
 
 function readLock() {
-  if (!fs.existsSync(LOCK)) return { tasks: [], heldOut: null, heldOutTasks: [] };
+  if (!existsStep(LOCK)) return { tasks: [], heldOut: null, heldOutTasks: [] };
   const lock = { tasks: [], heldOut: null, heldOutTasks: [] };
-  for (const raw of fs.readFileSync(LOCK, "utf8").replaceAll("\r\n", "\n").split("\n")) {
+  for (const raw of readStep(LOCK).replaceAll("\r\n", "\n").split("\n")) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) continue;
     const f = line.split(" ");
@@ -713,14 +713,16 @@ function writeLock(taskLines, heldOut, heldOutLines) {
     ...heldOutLines,
     "",
   ].join("\n");
-  fs.writeFileSync(LOCK, text);
+  // The one write, run by no secret line: a new file renamed onto the lock (harness/step-fs.ts).
+  adoptRoot(path.dirname(LOCK));
+  replaceFile(LOCK, text);
 }
 
 function git(dir, ...args) { return execFileSync(process.platform === "win32" ? "git" : "/usr/bin/git", ["-C", dir, ...args], { encoding: "utf8" }).trim(); }
 
 async function loadTasks(dir, set) {
   const tdir = path.join(dir, "tasks");
-  const files = fs.readdirSync(tdir).filter((f) => f.endsWith(".md")).sort();
+  const files = listStep(tdir).filter((f) => f.endsWith(".md")).sort();
   const reference = (await import(pathToFileURL(path.join(dir, "reference.mjs")).href)).tasks;
   const tasks = files.map((f) => readTask(path.join(tdir, f)));
   let tests = 0;
