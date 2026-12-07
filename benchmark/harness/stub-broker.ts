@@ -15,9 +15,12 @@ import { readFileSync } from "node:fs";
 /** The word the broker takes for its key: no key at all. */
 const NO_KEY = "the-stub-broker-holds-no-key";
 
+/** The arguments after the script's path: the one read of the command line (the workflow policy holds it). */
+const ARGS = process.argv.slice(2);
+
 function option(name: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  return at > 0 && at + 1 < process.argv.length ? (process.argv[at + 1] ?? "") : "";
+  const at = ARGS.indexOf(`--${name}`);
+  return at >= 0 && at + 1 < ARGS.length ? (ARGS[at + 1] ?? "") : "";
 }
 
 /** The one reply: text with no program in it, which every run then builds, fails and asks again about, by the model the request names. */

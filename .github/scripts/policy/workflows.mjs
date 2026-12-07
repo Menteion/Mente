@@ -5,8 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
-import { JS_MODULE, jsImports, jsTokens } from "./js.mjs";
-import { ROOT, filesUnder, read, tracked } from "./repo.mjs";
+import { JS_MODULE, jsImports, readModule } from "./js.mjs";
+import { ROOT, filesUnder, moduleSource, read, tracked } from "./repo.mjs";
 export const WORKFLOWS = ".github/workflows";
 export const REQUIRED_FILE = ".github/required-checks.txt";
 export const WATCH = "steps.watch.outputs.run != 'false'";
@@ -292,9 +292,10 @@ export function repoPaths(texts) {
     if (out.has(file)) return;
     out.add(file);
     if (!imported && !JS_MODULE.test(file)) return;
-    // Read from its tokens, so that no spacing or comment hides an import from the closure (the
-    // review of b2be87b: `import"../../docs/leak2.mjs"` was past the regular expression before).
-    for (const { v } of jsImports(jsTokens(read(file))).specifiers.filter((s) => /^\.{1,2}\//.test(s.v))) {
+    // Read from its syntax tree, so that no spacing, comment or misread `/` hides an import from
+    // the closure (the review of b2be87b: `import"../../docs/leak2.mjs"` was past the regular
+    // expression before; the T3 hunt, finding 1). A module that does not parse is refused.
+    for (const { v } of jsImports(readModule(file, moduleSource(file)).ast).specifiers.filter((s) => /^\.{1,2}\//.test(s.v))) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), v));
       if (files.has(target)) addScript(target, true);
     }
@@ -312,10 +313,89 @@ export function repoPaths(texts) {
         // A glob names paths only with a directory in it: a bare `*)` is a shell case's default.
         if (!/[\w.-]\//.test(token)) continue;
         const re = globToRegExp(token);
-        [...files].filter((f) => re.test(f)).forEach(addScript);
+        for (const f of [...files].filter((g) => re.test(g))) addScript(f);
       } else if (files.has(token)) addScript(token);
-      else filesUnder(token).forEach(addScript);
+      else for (const f of filesUnder(token)) addScript(f);
     }
+  }
+  return out;
+}
+
+/// The options of node that take the next word as their value.
+const NODE_VALUE_OPTIONS = new Set(["--import", "-r", "--require", "--loader", "--experimental-loader", "--input-type", "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--conditions", "-C"]);
+/// The options of node whose value is code, not a script.
+const NODE_EVAL_OPTIONS = new Set(["-e", "--eval", "-p", "--print"]);
+/// The words that end a command: an operator, or a redirection.
+const OPERATOR = /^(\||;|&&|\|\||\)|\$\(|\(|[0-9]*>>?|[0-9]*>&[0-9]+|<|&)$/;
+
+/// The words of a logical line of a script, each with its quotes taken off: split at blanks
+/// outside quotes, and at the shell's operators that start or end a command (`|`, `;`, `&&`,
+/// `||`, `&`, `$(`, `(`, `)`), which stand as words of their own, so that a quoted string is
+/// one word, a path inside it none. A reading aid for where node starts what, not a parser of the
+/// shell: a backslash escapes the next character, and nothing else is expanded.
+export function shellWords(line) {
+  const words = [];
+  let word = null;
+  let quote = null;
+  const text = String(line);
+  const end = () => {
+    if (word !== null) words.push(word);
+    word = null;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote !== null) {
+      if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"' && i + 1 < text.length) word += text[++i];
+      else word += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      word ??= "";
+    } else if (c === "\\" && i + 1 < text.length) word = (word ?? "") + text[++i];
+    else if (c === " " || c === "\t") end();
+    else if (c === "$" && text[i + 1] === "(") {
+      end();
+      words.push("$(");
+      i++;
+    } else if ((c === "|" || c === "&") && text[i + 1] === c) {
+      end();
+      words.push(c + c);
+      i++;
+    } else if ("|;()&".includes(c)) {
+      end();
+      words.push(c);
+    } else word = (word ?? "") + c;
+  }
+  end();
+  return words;
+}
+
+/// Each start of node in a logical line: the words of its environment (the `NAME=value` words
+/// right before it), its options, the script it runs, the first word after its options, or null
+/// where it runs code from its options (`-e`, `-p`) or nothing, and the script's arguments, up to
+/// the command's end. A start is a word that is `node` or ends in `/bin/node`. Each word is as
+/// written, its quotes taken off, variables and all.
+export function nodeStarts(line) {
+  const words = shellWords(line);
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    if (!(words[i] === "node" || words[i].endsWith("/bin/node"))) continue;
+    const env = [];
+    for (let j = i - 1; j >= 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[j]); j--) env.unshift(words[j]);
+    const options = [];
+    let k = i + 1;
+    let evaluated = false;
+    while (k < words.length && words[k].startsWith("-") && !OPERATOR.test(words[k])) {
+      if (NODE_EVAL_OPTIONS.has(words[k])) evaluated = true;
+      if (NODE_VALUE_OPTIONS.has(words[k]) || NODE_EVAL_OPTIONS.has(words[k])) {
+        options.push(words[k], words[k + 1] ?? "");
+        k += 2;
+      } else options.push(words[k++]);
+    }
+    const script = evaluated || k >= words.length || OPERATOR.test(words[k]) ? null : words[k];
+    let end = k + 1;
+    while (script !== null && end < words.length && !OPERATOR.test(words[end])) end++;
+    out.push({ binary: words[i], env, options, script, args: script === null ? [] : words.slice(k + 1, end) });
   }
   return out;
 }

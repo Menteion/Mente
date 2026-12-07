@@ -1230,7 +1230,7 @@ test("the harness stops at its budget before the broker refuses, and as at its b
   // the broker's, by bytes, puts beyond it: with a budget of 1.6 calls at their most, and answers
   // billed at their most but for the cache write, one call fits and the second does not.
   const sonnet = own(KNOWN_MODELS, "claude-sonnet-5-5");
-  const bodyOf = (k: number) => requestBody("claude-sonnet-5-5", "é".repeat(30000), [{ role: "user", content: `call ${k}` }]);
+  const bodyOf = (k: number) => requestBody("claude-sonnet-5-5", "\u00e9".repeat(30000), [{ role: "user", content: `call ${k}` }]);
   const limit = 1.6 * brokerWorst(JSON.stringify(bodyOf(0)), MAX_TOKENS, sonnet, readLimits(LIMITS_TEXT), 0);
   const most = (body: string) => ({ status: 200, retryAfter: "", text: asAsked(body, { content: [], usage: { input_tokens: new TextEncoder().encode(body).length, output_tokens: MAX_TOKENS } }) });
   const { broker } = fakeBroker(limit, most);

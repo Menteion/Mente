@@ -7,9 +7,16 @@
 //   node .github/scripts/policy-collect.mjs
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GIT_ISOLATION, gitEnv } from "./lib/git-isolation.mjs";
+
+// It takes no arguments, and refuses one before it reads anything.
+if (process.argv.slice(2).length > 0) {
+  console.error("usage: node .github/scripts/policy-collect.mjs, which takes no arguments");
+  process.exit(2);
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 /// git isolated from every program the repository's configuration names and from any fetch
@@ -47,6 +54,20 @@ const facts = {
   // The blob as stored: cat-file runs no textconv filter, which `git show` may.
   baseRoadmap: git(["cat-file", "blob", `${base}:ROADMAP.md`]),
 };
+// Each tracked TypeScript file as node runs it, its types stripped to blanks that keep every line and
+// column, which the policy's reading of modules (policy/js.mjs) parses: the policy runs under hooks
+// that refuse node:module. A file the stripper refuses is null, which the policy refuses in turn.
+facts.stripped = Object.fromEntries(
+  facts.tracked
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => {
+      try {
+        return [f, stripTypeScriptTypes(fs.readFileSync(path.join(ROOT, f), "utf8"), { mode: "strip" })];
+      } catch {
+        return [f, null];
+      }
+    }),
+);
 fs.mkdirSync(path.join(ROOT, "target"), { recursive: true });
 fs.writeFileSync(path.join(ROOT, "target", "policy-facts.json"), JSON.stringify(facts));
 console.log(`the workflow policy's facts: ${facts.tracked.length} tracked files at ${facts.head.slice(0, 12)}, base ${base.slice(0, 12)}`);

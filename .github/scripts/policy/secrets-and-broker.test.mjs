@@ -5,9 +5,9 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
-import { JS_MODULE, holds, jsImports, jsTokens } from "./js.mjs";
+import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
-import { digest, read, tracked } from "./repo.mjs";
+import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
 import { BROKER_STEP, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, secretStepsEnd, writesOf } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
@@ -84,10 +84,32 @@ const SPAWNERS = new Map([
     },
   ],
 ]);
-/// The names a module of a secret job may not use, each a way to run or load code that a reading
-/// of its imports does not see, or a way to reach one: eval and Function, the loaders and their
-/// hooks, the native loaders, workers, WebAssembly, and the objects that reach any global by a
-/// computed name.
+/// The modules a secret job may run or import: ES modules alone, which the root package.json's
+/// `"type": "module"` makes of `.js` and `.ts` as of `.mjs`.
+const SECRET_MODULE = /\.(mjs|js|ts)$/;
+/// The members of `process` a module of a secret job may name, each only as `process.<member>`:
+/// its arguments, its environment, its end and its platform. The rest of `process` reaches past
+/// the runtime each secret step starts under: `_getActiveHandles` hands any module the child
+/// process a spawner started, whose class starts another (the design review of step 3, its finding
+/// 1), `_debugProcess` opens another process's inspector, and `execPath` can be rewritten. So
+/// `process` stands only as the object of one of these members, by name: no alias, no
+/// destructuring, no computed key, no `process` passed as a value; and `globalThis` and `global`,
+/// which reach it by another name, not at all.
+/// This is a reading aid, and it does not hold `process`: a module reaches the object without
+/// naming it, as the receiver of a getter it defines on Object.prototype, which node's own
+/// internals also hand `process` (the first review of PR 254, its finding 1). The guard of that
+/// route is the runtime's, by design and not yet built: an allowlist over `process`'s members in
+/// the preload, and `--frozen-intrinsics` (step 3b, F2). Until it lands, the known-limit plant
+/// below shows the route admitted.
+const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "platform"]);
+/// The names by which a module reaches the global object, and through it `process`.
+const GLOBAL_NAMES = new Set(["globalThis", "global"]);
+/// The names a module of a secret job may not use, as a name or a string, each a way to run or
+/// load code that a reading of its imports does not see, or a way to reach one: eval and Function,
+/// the loaders and their hooks, the native loaders, workers, WebAssembly, and the objects that
+/// reach any global by a computed name. Like PROCESS_MEMBERS, these narrow what a module can spell
+/// and hold nothing at run time; they stay so that this reading refuses every route main's refused,
+/// until the runtime holds each route (step 3b).
 const REFUSED_NAMES = new Set([
   "eval",
   "Function",
@@ -116,15 +138,6 @@ const REFUSED_NAMES = new Set([
   "module",
   "exports",
 ]);
-/// The modules a secret job may run or import: ES modules alone, which the root package.json's
-/// `"type": "module"` makes of `.js` and `.ts` as of `.mjs`.
-const SECRET_MODULE = /\.(mjs|js|ts)$/;
-/// The members of `process` a module of a secret job may name, each only as `process.<member>`:
-/// its arguments, its environment, its end and its platform. The rest of `process` loads or runs
-/// code a reading of the module does not see (`getBuiltinModule`, `binding`, `dlopen`, `execve`,
-/// the review of 41a54b6), and `process` by any other spelling, an alias or a computed member,
-/// would reach them.
-const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "platform"]);
 /// The one module through which the modules of a secret job read or write a member by a computed
 /// key, by its text: it reads only an object's own property and defines only an own property, so
 /// that no key, however it is made, reaches what a prototype holds (`constructor`, and through it
@@ -155,67 +168,31 @@ const OWN_TEXT = [
   "}",
   "",
 ].join("\n");
-/// The keywords after which `[` opens an array or a pattern, not a computed member.
-const KEYWORDS = /^(return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await|extends|const|let|var)$/;
-/// Whether the `[` at `i` reads a member by a computed key, or names one: after a name, a
-/// literal, a call, a parenthesized expression, another member, `?.`, a block's or an object's
-/// `}`, or an expression's non-null `!`; after a keyword that is a property's name (`Array.of[k]`,
-/// `m.delete[k]`) or a method's (`o.catch(x)[k]`); and as the computed key of an object, a
-/// pattern or a class (`{ [k]: v }`, `const { [k]: f } = x`, `[k]() {}`), which a `]` followed by
-/// `:` or `(` shows. Not after a keyword, an operator or `(`, where it opens an array or a
-/// pattern, nor right after the condition of `if`, `while`, `for`, `switch`, `catch` or
-/// `with`, where it starts a statement. A reading of tokens, this narrows what can be spelled and
-/// stays a reading aid: no reading decides what arbitrary code does.
-export function computedAccessAt(toks, i) {
-  const t = toks[i];
-  if (!(t?.t === "punct" && t.v === "[") || toks[i + 1]?.v === "]") return false;
-  const p = toks[i - 1];
-  if (!p) return false;
-  const afterDot = (j) => toks[j - 1]?.t === "punct" && toks[j - 1].v === ".";
-  const endsExpression = (x, j) => x && ((x.t === "id" && (!KEYWORDS.test(x.v) || afterDot(j))) || x.t === "str" || x.t === "num" || (x.t === "tpl" && !x.open) || (x.t === "punct" && /^[)\]]$/.test(x.v)));
-  // A computed key: `[...]` followed by `:` (a property or a pattern's) or `(` (a method's).
-  let close = i + 1;
-  for (let depth = 0; close < toks.length; close++) {
-    if (toks[close].t === "punct" && /^[[({]$/.test(toks[close].v)) depth++;
-    if (toks[close].t === "punct" && /^[\])}]$/.test(toks[close].v) && depth-- === 0) break;
-  }
-  if (toks[close + 1]?.t === "punct" && /^[:(]$/.test(toks[close + 1].v) && p.t === "punct" && /^[{,;}]$/.test(p.v)) return true;
-  if (p.t === "id") return !KEYWORDS.test(p.v) || afterDot(i - 1);
-  if (p.t === "str" || p.t === "num" || p.t === "re" || (p.t === "tpl" && !p.open)) return true;
-  if (p.t !== "punct") return false;
-  if (p.v === "]" || p.v === "}") return true;
-  if (p.v === "." && toks[i - 2]?.v === "?") return true;
-  if (p.v === "!") return endsExpression(toks[i - 2], i - 2);
-  if (p.v === ")") {
-    let depth = 0;
-    for (let j = i - 1; j >= 0; j--) {
-      if (toks[j].t === "punct" && toks[j].v === ")") depth++;
-      if (toks[j].t === "punct" && toks[j].v === "(" && --depth === 0) {
-        const q = toks[j - 1];
-        const control = q?.t === "id" && /^(if|while|for|switch|catch|with)$/.test(q.v) && !afterDot(j - 1);
-        return !control;
-      }
-    }
-  }
-  return false;
-}
+/// The nodes that read or name a member by a computed key: `o[k]`, `o?.[k]`, `{ [k]: v }`,
+/// `const { [k]: f } = o`, and a class's `[k]() {}` or `[k] = v`.
+const COMPUTED = new Set(["MemberExpression", "Property", "MethodDefinition", "PropertyDefinition"]);
 
-/// A module of a secret job, read as an allowlist over its tokens. Its imports are static, each of
-/// a relative literal that is a file of the repository or of NODE_MODULES (child_process only in
-/// SPAWNERS, used as named there); it uses none of REFUSED_NAMES, as a name or a string,
-/// `constructor` only to define a class's, `process` only as `process.<member>` of
-/// PROCESS_MEMBERS, and no computed member access, which only OWN_FILE makes; every literal and
-/// comment closes, and nothing outside printable ASCII, tab and LF, and no backslash outside a
-/// literal (an escaped name), appears. The one computed load allowed is COMPUTED_LOADS's line.
-/// Returns the problems, the files its relative imports name, and the builtins it imports but
-/// child_process, by name after `node:`. These rules narrow what such a
-/// module can spell; they cannot decide what arbitrary code does, so the code owner's review holds
-/// what they do not list (docs/design-review.md, trust-from-structure), and each node of a secret
-/// job runs with code generation from strings disallowed, which no spelling gets past.
+/// A module of a secret job, read on its syntax tree (js.mjs, acorn): an ES module whose imports
+/// are static, each of a relative literal that is a file of the repository or of NODE_MODULES
+/// (child_process only in SPAWNERS, used as named there), and which names `process` only as
+/// `process.<member>` of PROCESS_MEMBERS, and neither `globalThis` nor `global`; it uses none of
+/// REFUSED_NAMES, as a name or a string, `constructor` only to define a class's, no escaped name,
+/// and no computed member access, which only OWN_FILE makes; and it holds nothing outside printable
+/// ASCII, tab and LF. The one computed load allowed is COMPUTED_LOADS's line. Returns the problems,
+/// the files its relative imports name, and the builtins it imports but child_process, by name
+/// after `node:`.
+/// These rules are a reading aid: they narrow what a module can spell, and cannot decide what
+/// arbitrary code does. They do not hold `process`, which a module reaches without naming it (see
+/// PROCESS_MEMBERS). What the module loads and runs past its imports is the runtime's to hold: each
+/// secret step starts under the policy's preload, whose hooks load only the step's closure and
+/// builtins, with code generation from strings disallowed and five members of `process` removed
+/// (lib/policy-runtime.mjs), a denylist that step 3b replaces with an allowlist. The code owner's
+/// review holds the rest (docs/design-review.md, trust-from-structure).
 export function readSecretModule(file, text) {
   // OWN_FILE is held by its whole text, which no rule below need read.
   if (file === OWN_FILE) return { problems: text === OWN_TEXT ? [] : [`${file}: its text is not the one the policy holds (OWN_TEXT)`], imports: [], builtins: [] };
   const problems = [];
+  if (/[^\t\n -~]/.test(text)) problems.push(`${file}: a character outside printable ASCII, tab and LF`);
   // An ES module alone: `.cjs` and `.cts` are CommonJS, whose `arguments`, `require` and
   // `module` load any module by a computed name (the re-check of da58409).
   if (!SECRET_MODULE.test(file)) problems.push(`${file}: no .mjs, .js or .ts module, which the package's "type": "module" makes ES modules`);
@@ -224,29 +201,47 @@ export function readSecretModule(file, text) {
   const lines = text.split("\n");
   const named = COMPUTED_LOADS.get(file);
   if (named && lines.filter((l) => l === named.line).length !== 1) problems.push(`${file}: its named load is not the one line \`${named.line.trim()}\`, once`);
-  if (/[^\t\n -~]/.test(text)) problems.push(`${file}: a character outside printable ASCII, tab and LF`);
   // The named load's line is read as blank, keeping every other line's number.
-  const toks = jsTokens(named ? lines.map((l) => (l === named.line ? "" : l)).join("\n") : text);
-  const where = (t) => `${file}:${t.line}`;
-  const prior = (i) => toks[i - 1] ?? { t: "start", v: "" };
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i];
-    if (t.bad) problems.push(`${where(t)}: a literal or a comment that does not close`);
-    if (t.t === "punct" && t.v === "\\") problems.push(`${where(t)}: a backslash outside a literal, as in an escaped name`);
-    if ((t.t === "id" || t.t === "str" || t.t === "tpl") && REFUSED_NAMES.has(t.v)) problems.push(`${where(t)}: ${t.v}, a way to run or load code that a reading of its imports does not see`);
-    if ((t.t === "str" || t.t === "tpl") && t.v === "constructor") problems.push(`${where(t)}: "constructor", the way to Function`);
-    if (t.t === "id" && t.v === "constructor" && !(toks[i + 1]?.v === "(" && /^[{};]$/.test(prior(i).v) && prior(i).t === "punct")) problems.push(`${where(t)}: constructor, other than defining a class's, the way to Function`);
-    if (t.t === "id" && t.v === "process" && prior(i).v !== "." && !(toks[i + 1]?.v === "." && toks[i + 2]?.t === "id" && PROCESS_MEMBERS.has(toks[i + 2].v))) {
-      problems.push(`${where(t)}: process other than as process.${[...PROCESS_MEMBERS].join(", process.")}`);
-    }
-    // Every computed member access, whatever its key: OWN_FILE's `own` and `setOwn` read and
-    // write only own properties (the review of 41a54b6: `(() => 0)["constr" + "uctor"]` and
-    // `p["getBuilt" + "inModule"]` after `const p = process`).
-    if (computedAccessAt(toks, i)) problems.push(`${where(t)}: a member read by a computed key, which only ${OWN_FILE}'s own() and setOwn() do`);
+  let read;
+  try {
+    read = readModule(file, named ? lines.map((l) => (l === named.line ? "" : l)).join("\n") : text);
+  } catch (e) {
+    return { problems: [...problems, e.message], imports, builtins };
   }
-  const read = jsImports(toks);
-  for (const line of read.unreadable) problems.push(`${file}:${line}: an import the policy cannot read as a static import of a literal`);
-  for (const s of read.specifiers) {
+  const { ast, toks } = read;
+  const refs = [...nodes(ast)].filter((n) => n.node.type === "Identifier" && isReference(n));
+  for (const n of refs) {
+    const at = `${file}:${n.node.loc.start.line}`;
+    if (GLOBAL_NAMES.has(n.node.name)) problems.push(`${at}: ${n.node.name}, which reaches process and every global by another name`);
+    if (n.node.name !== "process") continue;
+    const p = n.parent;
+    const member = p?.type === "MemberExpression" && n.key === "object" && !p.computed && !p.optional && p.property.type === "Identifier" ? p.property.name : null;
+    if (member === null || !PROCESS_MEMBERS.has(member)) problems.push(`${at}: process other than as process.${[...PROCESS_MEMBERS].join(", process.")}`);
+  }
+  // Main's rules over the tokens, kept beside the tree's: each refused name as a name or a
+  // string, `constructor` but as the name of a class's constructor, and a name written with an
+  // escape, whose token is its source text and so would be no refused name.
+  const definitions = new Map();
+  for (const { node } of nodes(ast)) {
+    if (node.type === "MethodDefinition" && node.kind === "constructor" && !node.computed && node.key.type === "Identifier") definitions.set(node.key.loc.start.line, (definitions.get(node.key.loc.start.line) ?? 0) + 1);
+    if (COMPUTED.has(node.type) && node.computed) {
+      problems.push(`${file}:${node.loc.start.line}: a member read or named by a computed key, which only ${OWN_FILE}'s own() and setOwn() do`);
+    }
+  }
+  for (const t of toks) {
+    const at = `${file}:${t.line}`;
+    if ((t.t === "id" || t.t === "str" || t.t === "tpl") && REFUSED_NAMES.has(t.v)) problems.push(`${at}: ${t.v}, a way to run or load code that a reading of its imports does not see`);
+    if ((t.t === "str" || t.t === "tpl") && t.v === "constructor") problems.push(`${at}: "constructor", the way to Function`);
+    if (t.t === "id" && t.v.includes("\\")) problems.push(`${at}: a name written with an escape, ${t.v}`);
+    if (t.t === "id" && t.v === "constructor") {
+      const left = definitions.get(t.line) ?? 0;
+      if (left > 0) definitions.set(t.line, left - 1);
+      else problems.push(`${at}: constructor, other than defining a class's, the way to Function`);
+    }
+  }
+  const found = jsImports(ast);
+  for (const line of found.unreadable) problems.push(`${file}:${line}: an import the policy cannot read as a static import of a literal`);
+  for (const s of found.specifiers) {
     if (s.dynamic) problems.push(`${file}:${s.line}: import("${s.v}"), a load at run time, not a static import`);
     else if (/^\.{1,2}\//.test(s.v)) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), s.v));
@@ -259,30 +254,28 @@ export function readSecretModule(file, text) {
     else builtins.push(s.v.slice("node:".length));
   }
   const spawner = SPAWNERS.get(file);
-  // No module but SPAWNERS names child_process at all, in any form the reading does not take for
-  // an import of it.
-  // Read as the rest is read, decoded: the text, and every literal's value, an escape in it spelled
-  // out (the review of 75e5eeb: a second import of `"node:child_process"` counted as none in
-  // the text).
+  // No module but SPAWNERS names child_process at all: in its text, comments included, or in the
+  // value of any string or template, its escapes decoded (the review of 75e5eeb: a second import of
+  // `"node:child_process"` counted as none in the text).
   const naming = toks.filter((x) => (x.t === "str" || x.t === "tpl") && x.v.includes("child_process"));
   if (!spawner && (text.includes("child_process") || naming.length > 0)) problems.push(`${file}: names child_process, which only the modules of SPAWNERS may`);
   if (spawner) {
     const lineNo = (line) => lines.flatMap((l, k) => (l === line ? [k + 1] : []));
     const importAt = lineNo(spawner.line);
-    const imported = read.specifiers.filter((s) => s.v === "node:child_process");
+    const imported = found.specifiers.filter((s) => s.v === "node:child_process");
     const alone = importAt.length === 1 && imported.length === 1 && imported[0].line === importAt[0] && naming.length === 1 && (text.match(/child_process/g) ?? []).length === 1;
     if (!alone) problems.push(`${file}: its import of child_process is not \`${spawner.line}\` alone, once, decoded`);
-    // Every use of a name is the import (or the function's definition), and each call where it is
-    // named or as many as counted, each a call.
+    // Every reference to a name is the import (or the function's definition), and each other one a
+    // call, on a line named or as many as counted.
     const uses = (word, definedAt, calls) => {
-      const found = toks.filter((t) => t.t === "id" && t.v === word && prior(toks.indexOf(t)).v !== ".");
-      const rest = found.filter((t) => !definedAt.includes(t.line));
+      const all = refs.filter((n) => n.node.name === word);
+      const rest = all.filter((n) => !definedAt.includes(n.node.loc.start.line));
       const callAt = typeof calls === "number" ? null : calls.map(lineNo);
-      const isCall = (t) => toks[toks.indexOf(t) + 1]?.v === "(";
+      const isCall = (n) => n.parent?.type === "CallExpression" && n.key === "callee";
       const ok =
-        found.length - rest.length === definedAt.length &&
+        all.length - rest.length === definedAt.length &&
         rest.every(isCall) &&
-        (callAt === null ? rest.length === calls : callAt.every((at) => at.length === 1) && rest.length === callAt.length && rest.every((t) => callAt.some((at) => at[0] === t.line)));
+        (callAt === null ? rest.length === calls : callAt.every((at) => at.length === 1) && rest.length === callAt.length && rest.every((n) => callAt.some((at) => at[0] === n.node.loc.start.line)));
       if (!ok) problems.push(`${file}: its uses of ${word} are not ${typeof calls === "number" ? `its import and ${calls} call` : `its import and the named calls: ${calls.map((l) => l.trim()).join(" ")}`}`);
     };
     uses(spawner.word, importAt, spawner.calls);
@@ -423,7 +416,7 @@ check("the broker, the one process that holds the key, starts under permission.j
   for (const r of PERMISSION.refused) assert.ok(!flags.some((f) => f.startsWith(r)), `the broker's flags hold ${r}`);
   assert.match(PERMISSION.node, /^\d+\.\d+\.\d+$/);
   // A relative import would fail as the broker ran, since its flags let it read no other file.
-  assert.deepEqual(readSecretModule(PERMISSION.broker.script, read(PERMISSION.broker.script)).imports, [], "the broker imports a file, which its flags do not let it read");
+  assert.deepEqual(readSecretModule(PERMISSION.broker.script, moduleSource(PERMISSION.broker.script)).imports, [], "the broker imports a file, which its flags do not let it read");
   // start-broker.sh starts it so, and nothing else.
   const script = read("benchmark/harness/start-broker.sh");
   assert.deepEqual(startBrokerProblems(script), []);
@@ -592,7 +585,7 @@ export function closureOf(script) {
     const f = pending.pop();
     if (files.has(f) || !tracked().has(f)) continue;
     files.add(f);
-    const text = read(f);
+    const text = moduleSource(f);
     const r = readSecretModule(f, text);
     pending.push(...r.imports, ...(COMPUTED_LOADS.get(f)?.loads ?? []));
     for (const b of r.builtins) builtins.add(b);
@@ -951,7 +944,12 @@ check("every job that holds a secret names the environment benchmark, for main a
 /// It is read from build.ts's tokens, so that a comment or a string naming it is none, and it must
 /// be defined there exactly once, as `const SECRET_NAME = /.../i;`.
 export function secretNameOf(text) {
-  const toks = jsTokens(text);
+  let toks;
+  try {
+    ({ toks } = readModule("benchmark/harness/build.ts", text));
+  } catch {
+    return null;
+  }
   const found = toks.flatMap((x, i) =>
     x.t === "id" && x.v === "const" && toks[i + 1]?.v === "SECRET_NAME" && toks[i + 2]?.v === "=" && toks[i + 3]?.t === "re" && toks[i + 4]?.v === ";" ? [toks[i + 3].v] : [],
   );
@@ -961,7 +959,7 @@ export function secretNameOf(text) {
   return m ? new RegExp(m[1], "i") : null;
 }
 const SECRET_NAME = (() => {
-  const name = secretNameOf(read("benchmark/harness/build.ts"));
+  const name = secretNameOf(moduleSource("benchmark/harness/build.ts"));
   assert.ok(name, "benchmark/harness/build.ts does not define SECRET_NAME exactly once, as a case-blind regular expression");
   return name;
 })();
@@ -1100,7 +1098,7 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     // The runtime each node step starts under, the preload and its library, is no module of the
     // step: it runs before the step's first module, and its files are pinned whole.
     const modules = runs.filter((f) => !RUNTIME_READS.includes(f));
-    assert.deepEqual(modules.filter((f) => JS_MODULE.test(f) || modules.some((g) => JS_MODULE.test(g) && readSecretModule(g, read(g)).imports.includes(f))).flatMap((f) => secretModuleProblems(f, read(f))), [], `${key} holds a secret, and a module it runs loads code or starts a process the policy cannot read`);
+    assert.deepEqual(modules.filter((f) => JS_MODULE.test(f) || modules.some((g) => JS_MODULE.test(g) && readSecretModule(g, moduleSource(g)).imports.includes(f))).flatMap((f) => secretModuleProblems(f, moduleSource(f))), [], `${key} holds a secret, and a module it runs loads code or starts a process the policy cannot read`);
     // And every node it starts generates no code from strings, which no spelling of a module gets
     // past: eval, Function and its kin, reached by any route, throw.
     for (const s of all.filter((x) => typeof x.run === "string")) {
@@ -1136,55 +1134,25 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
   for (const held of ["${{\tsecrets.ANTHROPIC_API_KEY }}", "${{\n  secrets.ANTHROPIC_API_KEY\n}}", "${{ SECRETS.A }}", "${{ Secrets['A'] }}", { steps: [{ env: { K: "${{\tsecrets.K }}" } }] }]) {
     assert.ok(holdsSecret(held), `a secret read as none: ${JSON.stringify(held)}`);
   }
-  // And the modules: a load the policy cannot follow, or a process started outside SPAWNERS.
+  // And the modules: a load the policy cannot follow, a process started outside SPAWNERS, process
+  // past its members, and a text that does not parse. The routes that load or run code by a name
+  // (eval, Function and its kin, createRequire, register, Worker, a computed member, an escaped
+  // name) are refused here as on main, and each under the runtime in policy-run.test.mjs: the
+  // preload's hooks load only the step's closure and builtins, and no code is generated from strings.
   for (const [file, text] of [
-    ["benchmark/harness/api.ts", 'const m = await import(new URL("../" + "reference.mjs", import.meta.url));'],
-    ["benchmark/harness/api.ts", "const r = createRequire(import.meta.url);"],
-    ["benchmark/harness/tasks.ts", 'import { execSync as sh } from "child_process";\nsh(`${mn} explain ${code}`);'],
-    ["benchmark/harness/tasks.ts", 'const cp = await import("node:child_process");'],
-    ["benchmark/harness/build.ts", 'import { spawn, execSync } from "node:child_process";\nspawn(c, a);'],
-    ["benchmark/harness/build.ts", 'import { spawn } from "node:child_process";\nspawn(c, a);\nspawn(mn, b);'],
-    ["benchmark/check.mjs", 'import { execFileSync } from "node:child_process";\nexecFileSync("node", ["x.mjs"]);'],
-    ["benchmark/harness/report.ts", "new Worker(file);"],
-    ["benchmark/harness/report.ts", "eval(code);"],
-    // The review of b2be87b, run and on paper: a loader's hook, a computed import behind a
-    // comment, a built-in module by a computed name, Function and eval by other routes, an import
-    // with no space, the loader's internals, a worker by another name, a native binding, and
-    // specifiers neither relative nor of NODE_MODULES.
-    ["benchmark/harness/api.ts", 'import { register } from "node:module";\nregister("../../docs/hooks.mjs", import.meta.url);'],
+    // Main's plants of the names, the constructor and the computed members, kept (the first review
+    // of PR 254, its finding 1: this reading refuses every route main's refused).
     ["benchmark/harness/api.ts", 'register("../../docs/hooks.mjs", import.meta.url);'],
-    ["benchmark/harness/api.ts", "const m = await import/**/(process.env.X);"],
-    ["benchmark/harness/api.ts", 'process.getBuiltinModule("child_" + "process").spawnSync(mn, ["test"], { env: process.env });'],
     ["benchmark/harness/api.ts", "Function(code)();"],
     ["benchmark/harness/api.ts", "(0, eval)(code);"],
-    ["benchmark/harness/api.ts", 'import"../../docs/leak2.mjs";'],
-    ["benchmark/harness/api.ts", 'import { x } from"../../docs/leak2.mjs";'],
     ["benchmark/harness/api.ts", "M._load(path, null, false);"],
-    ["benchmark/harness/api.ts", "const vm = await import(`node:vm`);"],
-    ["benchmark/harness/api.ts", 'import { Worker as W } from "node:worker_threads";\nnew W(code, { eval: true });'],
-    ["benchmark/harness/api.ts", 'process.binding("spawn_sync");'],
-    ["benchmark/harness/api.ts", 'import { x } from "/home/runner/x.mjs";'],
-    ["benchmark/harness/api.ts", 'import { x } from "file:///home/runner/x.mjs";'],
-    ["benchmark/harness/api.ts", 'import { runInThisContext } from"node:vm";'],
-    ["benchmark/harness/api.ts", 'import * as fs from "fs";'],
-    // And the routes to Function and to a computed global that a name alone does not show.
     ["benchmark/harness/api.ts", 'const f = (() => {})["constr" + "uctor"];'],
     ["benchmark/harness/api.ts", "const f = (() => {}).constructor;"],
     ["benchmark/harness/api.ts", "const { constructor: F } = Object.getPrototypeOf(async () => {});"],
-    ["benchmark/harness/api.ts", 'const g = process["getBuiltinModule"];'],
-    ["benchmark/harness/api.ts", 'const g = process[name];'],
     ["benchmark/harness/api.ts", "\\u0065val(code);"],
+    ["benchmark/harness/api.ts", "const p = pro\\u0063ess;"],
     ["benchmark/harness/api.ts", 'const e = "ev\\x61l";'],
     ["benchmark/harness/api.ts", `const e = "${String.fromCharCode(0x435)}val";`],
-    ["benchmark/harness/api.ts", "const s = 'unclosed;\nimport(x);"],
-    ["benchmark/harness/api.ts", 'const y = await import("./y.ts");'],
-    // The review of 41a54b6: process past its allowed members, aliased or destructured, and a
-    // member by any computed key, a plain one included.
-    ["benchmark/harness/api.ts", 'process.execve("/bin/sh", ["sh", "-c", "id"], process.env);'],
-    ["benchmark/harness/api.ts", 'const p = process;\np["getBuilt" + "inModule"]("node:child_" + "process");'],
-    ["benchmark/harness/api.ts", "const { [k]: g } = process;"],
-    ["benchmark/harness/api.ts", "const { env, getBuiltinModule: g } = process;"],
-    ["benchmark/harness/api.ts", "f(process);"],
     ["benchmark/harness/api.ts", "process?.env;"],
     ["benchmark/harness/api.ts", '(() => 0)["constr" + "uctor"]("return 1")();'],
     ["benchmark/harness/api.ts", "const v = xs[i];"],
@@ -1193,35 +1161,85 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["benchmark/harness/api.ts", 'const v = "abc"[k];'],
     ["benchmark/harness/api.ts", "const v = (a || b)[k];"],
     ["benchmark/harness/api.ts", "obj[k] = v;"],
-    ["benchmark/harness/api.ts", "Object.defineProperty(Object.prototype, \"shell\", { value: \"/bin/sh\" });"],
-    ["benchmark/own.mjs", 'export const own = (o, k) => o[k];\n'],
-    // The re-check of da58409: a module of another kind, imported or run, and CommonJS's names.
-    ["benchmark/harness/api.ts", 'import { x } from "./tasks.cts";'],
-    ["benchmark/harness/api.ts", 'import { x } from "../reference.cjs";'],
-    ["benchmark/harness/api.ts", 'import data from "./pins.json" with { type: "json" };'],
-    ["benchmark/harness/leak.cjs", "const [, r] = arguments;\nr(\"node:child_\" + \"process\");"],
-    ["benchmark/harness/leak.cts", "export const x = 1;"],
+    ["benchmark/harness/api.ts", 'Object.defineProperty(Object.prototype, "shell", { value: "/bin/sh" });'],
+    ["benchmark/own.mjs", "export const own = (o, k) => o[k];\n"],
     ["benchmark/harness/api.ts", "const [, r] = arguments;"],
     ["benchmark/harness/api.ts", "module.require(name);"],
     ["benchmark/harness/api.ts", "exports.x = 1;"],
+    ["benchmark/harness/api.ts", "const { [k]: F } = Array.of;"],
+    ["benchmark/harness/api.ts", "const o = { [k]: 1 };"],
+    ["benchmark/harness/api.ts", "const o = { a: 1, [k]: 2 };"],
+    ["benchmark/harness/api.ts", "class A {\n  x = 1;\n  [k]() {}\n}"],
+    ["benchmark/harness/api.ts", "class A {\n  [k] = 1;\n}"],
+    ["benchmark/harness/api.ts", "const f = Array.of[k];"],
+    ["benchmark/harness/api.ts", "const f = m.delete[k];"],
+    ["benchmark/harness/api.ts", "const f = o.catch(x)[k];"],
+    ["benchmark/harness/api.ts", "const f = o?.for[k];"],
+    ["benchmark/harness/api.ts", "class A {\n  m() { return this.constructor; }\n}"],
+    ["benchmark/harness/api.ts", "class A {\n  constructor() {}\n}\nconst F = A.constructor;"],
+    // A refused name as a private name, as main refused it (the verification of PR 254).
+    ["benchmark/harness/api.ts", "class A {\n  #eval = 1;\n}"],
+    ["benchmark/harness/api.ts", "class A {\n  #prototype() {}\n  m() { return this.#prototype; }\n}"],
+    ["benchmark/harness/api.ts", "class A {\n  #arguments = 2;\n}"],
+    // The first review of PR 254, its finding 1, as it was written: process as the receiver of a
+    // getter on Object.prototype, which this PR's first head admitted.
+    ["benchmark/harness/report.ts", 'Object.defineProperty(Object.prototype, "zz", { get() { return this; }, configurable: true });\nconst p = zz.process;\np._getActiveHandles();'],
+    ["benchmark/harness/api.ts", 'const m = await import(new URL("../" + "reference.mjs", import.meta.url));'],
+    ["benchmark/harness/tasks.ts", 'import { execSync as sh } from "child_process";\nsh(`${mn} explain ${code}`);'],
+    ["benchmark/harness/tasks.ts", 'const cp = await import("node:child_process");'],
+    ["benchmark/harness/build.ts", 'import { spawn, execSync } from "node:child_process";\nspawn(c, a);'],
+    ["benchmark/harness/build.ts", 'import { spawn } from "node:child_process";\nspawn(c, a);\nspawn(mn, b);'],
+    ["benchmark/check.mjs", 'import { execFileSync } from "node:child_process";\nexecFileSync("node", ["x.mjs"]);'],
+    // The review of b2be87b: a loader's hook imported, a computed import behind a comment, an import
+    // with no space, and specifiers neither relative nor of NODE_MODULES.
+    ["benchmark/harness/api.ts", 'import { register } from "node:module";\nregister("../../docs/hooks.mjs", import.meta.url);'],
+    ["benchmark/harness/api.ts", "const m = await import/**/(process.env.X);"],
+    ["benchmark/harness/api.ts", 'import"../../docs/leak2.mjs";'],
+    ["benchmark/harness/api.ts", 'import { x } from"../../docs/leak2.mjs";'],
+    ["benchmark/harness/api.ts", "const vm = await import(`node:vm`);"],
+    ["benchmark/harness/api.ts", 'import { Worker as W } from "node:worker_threads";\nnew W(code, { eval: true });'],
+    ["benchmark/harness/api.ts", 'import { x } from "/home/runner/x.mjs";'],
+    ["benchmark/harness/api.ts", 'import { x } from "file:///home/runner/x.mjs";'],
+    ["benchmark/harness/api.ts", 'import { runInThisContext } from"node:vm";'],
+    ["benchmark/harness/api.ts", 'import * as fs from "fs";'],
+    ["benchmark/harness/api.ts", "const s = 'unclosed;\nimport(x);"],
+    ["benchmark/harness/api.ts", 'const y = await import("./y.ts");'],
+    // The T3 hunt, finding 1: an import a misread `/` hid from a reading of tokens.
+    ["benchmark/harness/api.ts", 'const o = { return: 4 };\nconst q = o.return / 2; await import("./payload.mjs"); const r = 1 / 1;'],
+    ["benchmark/harness/api.ts", 'let a = 1;\nconst q = a++ / 2; await import("\\x2e\\x2fpayload.mjs"); const r = 1 / 1;'],
+    ["benchmark/harness/api.ts", 'export default /x/; await import("./payload.mjs"); /y/;'],
+    // The review of 41a54b6 and the design review of step 3, its finding 1: process past its
+    // allowed members, aliased, destructured, by a computed key or passed as a value, and the
+    // global object by either name.
+    ["benchmark/harness/api.ts", 'process.getBuiltinModule("child_" + "process").spawnSync(mn, ["test"], { env: process.env });'],
+    ["benchmark/harness/api.ts", 'process.binding("spawn_sync");'],
+    ["benchmark/harness/api.ts", 'process.execve("/bin/sh", ["sh", "-c", "id"], process.env);'],
+    ["benchmark/harness/api.ts", "const [h] = process._getActiveHandles();\nnew h.constructor().spawn({ file: \"/bin/sh\", args: [\"sh\"], stdio: [] });"],
+    ["benchmark/harness/api.ts", "process._debugProcess(pid);"],
+    ["benchmark/harness/api.ts", 'process.execPath = "/bin/sh";'],
+    ["benchmark/harness/api.ts", 'const g = process["getBuiltinModule"];'],
+    ["benchmark/harness/api.ts", "const g = process[name];"],
+    ["benchmark/harness/api.ts", 'const p = process;\np["getBuilt" + "inModule"]("node:child_" + "process");'],
+    ["benchmark/harness/api.ts", "const { [k]: g } = process;"],
+    ["benchmark/harness/api.ts", "const { env, getBuiltinModule: g } = process;"],
+    ["benchmark/harness/api.ts", "f(process);"],
+    ["benchmark/harness/api.ts", "const o = { process };"],
+    ["benchmark/harness/api.ts", "globalThis.process.binding(\"spawn_sync\");"],
+    ["benchmark/harness/api.ts", "const g = global;"],
+    ["benchmark/harness/api.ts", "const { process: p } = globalThis;"],
+    // The re-check of da58409: a module of another kind, imported or run.
+    ["benchmark/harness/api.ts", 'import { x } from "./tasks.cts";'],
+    ["benchmark/harness/api.ts", 'import { x } from "../reference.cjs";'],
+    ["benchmark/harness/api.ts", 'import data from "./pins.json" with { type: "json" };'],
+    ["benchmark/harness/leak.cjs", "export const x = 1;"],
+    ["benchmark/harness/leak.cts", "export const x = 1;"],
     // The review of 75e5eeb: a second import of child_process with an escape in its path.
-    ["benchmark/harness/build.ts", `${read("benchmark/harness/build.ts")}\nimport { execSync } from "node:child\\u005fprocess";\nexport const sh = (c) => execSync(c);\n`],
+    ["benchmark/harness/build.ts", `${moduleSource("benchmark/harness/build.ts")}\nimport { execSync } from "node:child\\u005fprocess";\nexport const sh = (c) => execSync(c);\n`],
     ["benchmark/harness/api.ts", 'const m = "node:child\\u005fprocess";'],
     // The final pass of ad38011: a name written as a string in an export's list.
     ["benchmark/harness/api.ts", 'export { default as z, "q" as w } from "node:child_process";'],
     ["benchmark/harness/api.ts", 'export { "x" as y } from "../../docs/leak.mjs";'],
     ["benchmark/harness/api.ts", 'const m = "child_process";'],
-    // And the computed accesses the reading missed: a computed key in a pattern, an object or a
-    // class, a keyword as a property's or a method's name, and an expression's non-null `!`.
-    ["benchmark/harness/api.ts", "const { [k]: F } = Array.of;"],
-    ["benchmark/harness/api.ts", "const o = { [k]: 1 };"],
-    ["benchmark/harness/api.ts", "const o = { a: 1, [k]: 2 };"],
-    ["benchmark/harness/api.ts", "class A {\n  x = 1;\n  [k]() {}\n}"],
-    ["benchmark/harness/api.ts", "const f = Array.of[k];"],
-    ["benchmark/harness/api.ts", "const f = m.delete[k];"],
-    ["benchmark/harness/api.ts", "const f = o.catch(x)[k];"],
-    ["benchmark/harness/api.ts", "const f = o?.for[k];"],
-    ["benchmark/harness/api.ts", "const f = g![k];"],
     // A spawner past its named uses: an alias of what it imports, or the checker's git with other
     // arguments, or by another name.
     ["benchmark/harness/build.ts", 'import { spawn } from "node:child_process";\nconst s = spawn;\ns(mn, b);'],
@@ -1231,11 +1249,21 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
   }
   // The reading follows an import however it is spaced, and a comment or a string holds none.
   assert.deepEqual(
-    jsImports(jsTokens('import"./a.mjs";import{b}from"./b.mjs";export*from"./c.mjs";// import "./d.mjs"\nconst s = "import \'./e.mjs\'";')).specifiers.map((s) => s.v),
-    ["./a.mjs", "./b.mjs", "./c.mjs"],
+    jsImports(readModule("x.mjs", 'import"./a.mjs";import{b}from"./b.mjs";export*from"./c.mjs";// import "./d.mjs"\nconst s = "import \'./e.mjs\'";\nconst q = 4 / 2; import("./f.mjs"); /re/.test(s);').ast).specifiers.map((s) => s.v),
+    ["./a.mjs", "./b.mjs", "./c.mjs", "./f.mjs"],
   );
-  assert.deepEqual(secretModuleProblems("benchmark/harness/api.ts", 'import { x } from "./tasks.ts";\nimport fs from "node:fs";\n// eval(code)\nconst s = "rpn-eval";\nclass A {\n  constructor(t) { this.t = t; }\n}\nconst v = own(xs, i) + own(m, "k") + process.env.HOME + process.argv.length;\nconst [a, b] = xs;\nlet [c] = ys;\nfor (const [k, w] of zs) if (k) [a, b] = [b, a];\nconst t: string[] = [];\nf(a, [b, c]);\nconst n = ![x].length;\nconst o = { a: [1, 2], b };\nx = 1;\n[a, b] = [b, a];'), []);
-  assert.deepEqual(secretModuleProblems("benchmark/own.mjs", read("benchmark/own.mjs")), [], "benchmark/own.mjs is not the text the policy holds");
+  assert.deepEqual(secretModuleProblems("benchmark/harness/api.ts", 'import { x } from "./tasks.ts";\nimport fs from "node:fs";\n// eval(code)\nconst s = "rpn-eval";\nclass A {\n  constructor(t) { this.t = t; }\n}\nconst v = own(xs, i) + own(m, "k") + process.env.HOME + process.argv.length;\nconst [a, b] = xs;\nlet [c] = ys;\nfor (const [k, w] of zs) if (k) [a, b] = [b, a];\nf(a, [b, c]);\nconst n = ![x].length;\nconst o = { a: [1, 2], b, process: 1 };\no.process = 2;\nx = 1;\n[a, b] = [b, a];\nif (process.platform === "linux") process.exit(1);'), []);
+  // A known limit, not a refusal: the first review of PR 254, its finding 1, in the spelling main's
+  // reading also admits. A module reaches Object.prototype through descriptors, defines a getter on
+  // it with no refused name, and reads `process` as that getter's receiver; then a member past
+  // PROCESS_MEMBERS on an alias. No reading of names closes this, since node's own internals hand
+  // `process` to such a getter. Its guard is the runtime's, by design and not yet built: the
+  // preload's allowlist over `process`'s members and --frozen-intrinsics (step 3b, F2), whose pull
+  // request flips this plant to one refused at run time.
+  const knownLimit =
+    'const op = Object.values(Object.getOwnPropertyDescriptors(Object)).find((d) => typeof d.value === "object" && d.value !== null && Object.hasOwn(d.value, "hasOwnProperty")).value;\n' +
+    'op.__defineGetter__("zz", function () { return this; });\nconst p = zz.process;\np.execPath = "/bin/sh";\np._debugProcess(1);\n';
+  assert.deepEqual(secretModuleProblems("benchmark/harness/report.ts", knownLimit), [], "the known limit of step 3b is refused by the reading: move its plant to the runtime's");
   // The review of b2be87b: a `}}` inside a quoted string of the expression, and the named load of
   // check.mjs moved or joined by another.
   for (const held of ["${{ '}}' && secrets.ANTHROPIC_API_KEY }}", "${{ format('{0}}}', secrets.ANTHROPIC_API_KEY) }}", "${{ secrets.A != '' }} ${{ secrets.B }}"]) {
