@@ -190,7 +190,7 @@ is "13u control, standard input /dev/null" accepted "$(starts --write "$grant" -
 is "13u control, standard input closed, which sudo fills with a character device" accepted "$(starts --write "$grant" -- /usr/bin/true <&-)"
 
 # 13v: the kernel's keyrings, through the sandbox's root half, where agent code runs (row 14). A
-# first run tries to make a key, which the zero quotas refuse, and changes its user keyring's
+# first run makes a key in its user keyring, if its quota of 1 lets it, and changes that keyring's
 # permissions and timeout, which no quota refuses (measured in probe round 7); a later run must find
 # no key and a user keyring of its own, untouched, since each run has a uid of its own; and what the
 # first run wrote is the runner's again. The control, the runner's own user keyring outside: the
@@ -216,13 +216,13 @@ in_range() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge "$first_run_uid" ] && [ "$1" -
 is "13v, the first run's uid one of the runs' range" yes "$(in_range "$first_uid")"
 is "13v, the later run's uid one of the runs' range" yes "$(in_range "$later_uid")"
 is "13v, the later run's uid not the first's" yes "$([ "$first_uid" != "$later_uid" ] && echo yes || echo no)"
-is "13v, a key made in a run, refused by the zero quotas (EDQUOT)" 122 "$first_add"
+is "13v, a key the runner's user makes outside, over the least quota (EDQUOT)" 122 "$(/usr/bin/perl -e "$keys"' print errno(syscall($add, "user", "mente-13v-runner", "marker", 6, -4)), "\n"')"
 is "13v, the later run's request for that key, which finds none" yes "$([ -n "$later_request" ] && [ "$later_request" != 0 ] && echo yes || echo "no: ${later_request:-nothing}")"
 is "13v, the later run's user keyring its own and untouched" yes "$(case "$later_keyring" in "keyring;$later_uid;"*";3f0b0000;"* | "") echo "no: ${later_keyring:-nothing}" ;; "keyring;$later_uid;"* | error:*) echo yes ;; *) echo "no: $later_keyring" ;; esac)"
 is "13v, the runner's own user keyring as it was" "$before" "$(/usr/bin/perl -e "$keys"' print describe(), "\n"')"
 is "13v, the control's user keyring as it was" "$before" "$control_after"
 is "13v, what the first run wrote, the runner's again" "$runner_uid" "$(/usr/bin/stat -c %u -- "$keyrun/written" 2> /dev/null || echo missing)"
-echo "     13v, the first run's own keyring calls: setperm $first_setperm, set_timeout $first_timeout"
+echo "     13v, the first run's own keyring calls: add_key $first_add, setperm $first_setperm, set_timeout $first_timeout"
 # And the sandbox from inside a step that keeps sudo, as the measured run calls it (probe M5): it
 # runs, as a run uid of its own, which takes the counter the step keeps writable for root.
 /usr/bin/mkdir -p -- "$grant/sandboxed"

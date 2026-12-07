@@ -142,7 +142,7 @@ set +e
 
 unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
   /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
-  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "RUN_UIDS_DIR=$RUN_UIDS_DIR" \
+  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "RUN_UIDS_DIR=$RUN_UIDS_DIR" "STEP_CWD=$PWD" \
   /bin/bash -c '
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh
@@ -177,7 +177,10 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
     ulimit -c 0
     drop=(setpriv --reuid "$STEP_UID" --regid "$STEP_GID" --clear-groups)
     if [ "$STEP_KEEP" != true ]; then drop+=(--no-new-privs); fi
-    mente_exec_in_fresh_keyring /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- "$@"
+    # The command starts in the caller'"'"'s working directory, where its line names the runtime and
+    # its script by relative paths (PR 258'"'"'s first run: from / none was found). The change is made
+    # after the drop, as the caller, so that root enters no directory the caller names.
+    mente_exec_in_fresh_keyring /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- "$@"
   ' step "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi
