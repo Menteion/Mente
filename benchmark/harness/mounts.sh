@@ -4,12 +4,31 @@
 # /usr/local/sbin/mente-step). benchmark/harness/lock-sudo.sh installs a root-owned copy at
 # /usr/local/lib/mente/mounts.sh; each root half carries this file's SHA-256 in its own text and
 # refuses to source a copy whose digest differs, so sudo's digest of a root half covers this file
-# too (Step 3b, K1). It is sourced, as root, inside the new mount namespace, never run.
+# too (Step 3b, K1). It is sourced, as root, by each root half before it reads a path it is handed,
+# and inside the new mount namespace; it is never run.
 #
 # The table is read whole, so that a table it cannot read stops the caller, in the order the mounts
 # were made: a mount is reachable by its path unless a later one lies on that path or on one above
 # it, as a cover, a new /proc and a private /run do. A path the table escapes past these two forms
 # is no path that exists, and its remount stops the caller.
+
+# Whether $1 is a path a root half takes: absolute, and every character one of the letters, the
+# digits and / . _ + - (the first review of PR 258, its finding M1). The lists of paths a root half
+# hands on are text, one path a line, read again line by line where they are used, so a path that
+# held a newline would be one path where it is checked and two where it is bound or exempted: with
+# this rule, applied to every path before any other check of it, each path is one line by
+# construction, and no other byte that a later reader could split or escape gets in either. The
+# characters are listed one by one, never as a range, so that no locale widens the set.
+mente_path_ok() {
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-]*) return 1 ;;
+  esac
+  return 0
+}
 
 # Runs its arguments as a command in a fresh anonymous session keyring, joined here as root, so that
 # the command, once dropped to the caller, holds a session keyring root owns, which it cannot
@@ -60,15 +79,30 @@ mente_reachable() {
 }
 
 # Every reachable mount read-only but those listed, one a line, in $1: each one the table lists, so
-# that one the caller does not know of, a new shared mount among them, is read-only too. A remount
-# that fails stops the caller.
+# that one the caller does not know of, a new shared mount among them, is read-only too, and given
+# the further options $2 names, if any, such as nosuid. A remount that fails stops the caller.
 mente_readonly_pass() {
   local i t
   mente_table
   for i in "${!mente_targets[@]}"; do
     t="${mente_targets[$i]}"
     if grep -qxF -- "$t" <<< "$1" || ! mente_reachable "$i"; then continue; fi
-    mount -o remount,bind,ro -- "$t"
+    mount -o "remount,bind,ro${2:+,$2}" -- "$t"
+  done
+}
+
+# Every reachable mount honours no set-user-ID bit, as the table read afresh says, but the one
+# mount named in $1, if any, or the caller stops.
+mente_nosuid_check() {
+  local i t
+  mente_table
+  for i in "${!mente_targets[@]}"; do
+    t="${mente_targets[$i]}"
+    if ! mente_reachable "$i" || [ "$t" = "${1:-}" ]; then continue; fi
+    if [[ ",${mente_options[$i]}," != *,nosuid,* ]]; then
+      echo "mente: $t honours a set-user-ID bit: ${mente_options[$i]}" >&2
+      exit 2
+    fi
   done
 }
 

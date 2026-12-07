@@ -9,7 +9,7 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -887,12 +887,9 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
 
 /// A logical line that starts node: the word, bare or as the last part of a path, as a command.
 const STARTS_NODE = /(^|[\s;&|(/])node(["\s]|$)/;
-/// A logical line that names a module of a kind node, or a runner of TypeScript, loads: a word
-/// ending in one of their extensions, whatever starts it.
-const NAMES_MODULE = /\.(?:mjs|cjs|js|mts|cts|ts|tsx|jsx)(?=$|["'\s;&|)<>])/;
-/// A logical line that names the broker's directory under the runner's temporary directory, in
-/// any of the shell's or the workflow's spellings of it.
-const NAMES_BROKER = /(?:\$RUNNER_TEMP|\$\{RUNNER_TEMP\}|runner\.temp\s*\}\})\/broker\b/;
+/// The lines of the steps the policy pins whole, each step's run as its constant holds it.
+const pinnedLines = () =>
+  [LOCK_STEP.run, STEP_CHECK_STEP.run, BROKER_STEP.run, HELD_OUT_STEP.run, ALONE_STEP.run, REMOVE_HELD_OUT_STEP.run, ...[...RECORD_SOURCES.keys()].flatMap((k) => [copyRecordsRun(k), regularFilesRun(k)])].flatMap((r) => logicalLines(r).map((x) => x.trim()));
 
 
 /// What is wrong with the node lines of the job `key`: each of its lines that starts node (`all`, a
@@ -910,14 +907,26 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
   const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
   const found = [];
   for (const [l] of starting) if (!expected.some(([e]) => e === base(l))) found.push(`${key} starts node by a line no entry of permission.json's steps derives: ${l}`);
-  // In a secret job no module of the repository runs outside the root half, in whatever form, and
-  // nothing stands at the broker's place but the broker and the sandbox check's pinned stand-in
-  // (W1 of Step 3b, plant 13x): a line that names a module, or the broker's directory, is a line
-  // derived here, or one of the sandbox check's plants or their removal.
+  // In a secret job every line a run step holds is one the policy derives (a node line, the prelude
+  // and epilogue around it, the sandbox check's plants and their removal, its status's report), a
+  // line of a step the policy pins whole, or one of SECRET_LINES, exactly, whatever it runs: so no
+  // module of the repository runs outside the root half, and nothing stands at the broker's place
+  // but the broker and the sandbox check's pinned stand-in, by what a line is and not by how it is
+  // spelled (W1 of Step 3b, plant 13x; the first review of PR 258, its finding M3). A blank line and
+  // a comment, which bash does not run, aside.
   if (all) {
-    const allowed = new Set([...expected.map(([e]) => e), ...expected.flatMap(([, entry, args]) => (CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []))]);
+    const allowed = new Set([
+      ...expected.flatMap(([e, entry, args]) => [
+        e,
+        ...(CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []),
+        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE]),
+        ...(STATUS_REPORTS.has(entry) ? [STATUS_REPORTS.get(entry)] : []),
+      ]),
+      ...pinnedLines(),
+      ...SECRET_LINES,
+    ]);
     for (const [l] of held) {
-      if ((NAMES_MODULE.test(l) || NAMES_BROKER.test(l)) && !allowed.has(base(l))) found.push(`${key} names a module of the repository, or the broker's directory, outside the root half's lines: ${l}`);
+      if (l !== "" && !l.startsWith("#") && !allowed.has(base(l))) found.push(`${key} holds a line that is neither one the policy derives nor one of SECRET_LINES: ${l}`);
     }
   }
   for (const [e, entry, args] of expected) {
@@ -1047,8 +1056,15 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["the stand-in without -k", before('/usr/bin/nc -lU "$RUNNER_TEMP/broker/socket" < /dev/null > /dev/null 2>&1 &')],
     ["a listener at the broker's place in the workflow's spelling", after('nc -lkU "${{ runner.temp }}/broker/socket" &')],
     ["a listener at the broker's place in the braced spelling", after('nc -lkU "${RUNNER_TEMP}/broker/socket" &')],
+    // The six forms the first review of PR 258 found the spelling rule let through (its finding M3).
+    ["a module named without its extension", after("npx tsx benchmark/harness/bench --plan")],
+    ["a module run through an npm script", after("npm run test:benchmark")],
+    ["a module run from its directory, without its extension", after("/usr/bin/bash -c 'cd benchmark/harness && npx tsx bench'")],
+    ["a listener at the broker's place with the variable quoted apart", after('nc -lkU "$RUNNER_TEMP"/broker/socket &')],
+    ["a listener at the broker's place by a relative path", after('cd "$RUNNER_TEMP" && nc -lkU broker/socket &')],
+    ["a listener at the broker's place by its literal path", after("nc -lkU /home/runner/work/_temp/broker/socket &")],
   ]) {
-    assert.ok(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true).some((p) => p.includes("outside the root half's lines") || p.includes("no entry of permission.json's steps derives")), what);
+    assert.ok(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true).some((p) => p.includes("neither one the policy derives nor one of SECRET_LINES") || p.includes("no entry of permission.json's steps derives")), what);
   }
   // A host line, which only the harness's job may run, beside a secret.
   const harnessKey = "harness.yml#fixtures";

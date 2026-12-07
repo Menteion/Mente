@@ -131,15 +131,15 @@ export const PINNED_FILES = new Map([
   // start-broker.sh's shape).
   ["benchmark/harness/start-broker.sh", "9d3255c058d22c79fb2816413eb066d761ccd022a13eebe96c78f1946055853b"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
-  ["benchmark/harness/lock-sudo.sh", "567ae8268df6b7d2a177ed67ecccd22f3e4d0e91d43faa2cf4b4ae8052fb5558"],
-  ["benchmark/harness/sandbox-root.sh", "e8fd1362df1e82a9525357fb1681930ed1bc93569e35edfe0c74497f73496647"],
+  ["benchmark/harness/lock-sudo.sh", "693f2f5fe03aea95a836fa21c4bccaaf0275b6eb43faff21350a24f88674089b"],
+  ["benchmark/harness/sandbox-root.sh", "5f2876633bc9dc6b0a65b64f612d79c9ff4ee71fd206cbc9c28daa28e892226c"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
-  ["benchmark/harness/step-root.sh", "59d0fbebc7564d37c78b7bfceecf88b6456db2cd2b72caa58750f1cb387fd6d9"],
-  ["benchmark/harness/mounts.sh", "011e0c8b4902d87fd3553ec1a783a7b4494794bc776f3f88d7a41348a46185a5"],
+  ["benchmark/harness/step-root.sh", "a03ddcf55def366eb8be0cf7069fe9b0c27f26ca88e415907339b45474d6cc0c"],
+  ["benchmark/harness/mounts.sh", "d57a2c469b31649db7320ed5a822dc0e6851ba31c038e4238e139f0c3ba689a9"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
-  ["benchmark/harness/step-check.sh", "251da489102510308a5d83bb1a3fe0beecd119bd3defd3c9670d168b40d1281c"],
+  ["benchmark/harness/step-check.sh", "fafa3e46ae5a25769891f33e5cd57a5a06144a44d3f20c3103c5e41acbd3664e"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
@@ -180,7 +180,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/bench.ts", "f6cfd3da2320f38e301c902ce73672370404c1882426941950e5f66c7912a20f"],
   ["benchmark/harness/brokered.ts", "89672555bfc8dd7410f24b7b9bafd4b0b91f30152b8b997c841d591e3e8a4061"],
   ["benchmark/harness/fixtures.ts", "13a4ad515c31aea37534f3271d9d10555de27d95e2ce89158175d8d50e1ced70"],
-  ["benchmark/harness/harness.test.ts", "f334832c19b75e63051a5f6328c126bcfa0bfecd8bf52f0c0472f95c709fef0a"],
+  ["benchmark/harness/harness.test.ts", "84eb2b1d660be1c6e8f7ee63df4f6ffb8122673c5ea607b640982f8a01ca8d21"],
   ["benchmark/harness/prelim.ts", "8f638293fc292525cccf12ef2b69eb29821b51556570335b9a92e00b2111498e"],
   ["benchmark/harness/probe.ts", "67c03c7cb01fb009009d9f86feb663d356d2480df65b2de5e5e0fea16249b36b"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

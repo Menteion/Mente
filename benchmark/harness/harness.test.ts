@@ -2225,17 +2225,75 @@ test("each root half carries mounts.sh's SHA-256 and checks it before it sources
     const text = readFileSync(join(REPOSITORY, "benchmark", "harness", half), "utf8");
     assert.deepEqual([...text.matchAll(/^MOUNTS_SHA256=([0-9a-f]{64})$/gm)].map((m) => m[1]), [mounts], `${half} carries another digest of mounts.sh`);
     const check = text.indexOf('[ "$(sha256sum < "$MOUNTS" | cut -d\' \' -f1)" = "$MOUNTS_SHA256" ]');
-    const source = text.indexOf('source "$MENTE_MOUNTS"');
-    assert.ok(check > 0 && source > check, `${half} sources mounts.sh before it checks its digest`);
+    // On the host, for the path rule, and inside the namespace: each source after the check.
+    const sources = [...text.matchAll(/^[ \t]*source "\$(?:MOUNTS|MENTE_MOUNTS)"$/gm)].map((m) => m.index);
+    assert.ok(check > 0 && sources.length === 2 && sources.every((i) => i > check), `${half} sources mounts.sh before it checks its digest`);
   }
+});
+
+test("mounts.sh's path rule takes an absolute path of letters, digits and / . _ + - alone, a newline never", { skip: spawnSync("bash", ["-c", "true"]).status === 0 ? false : "no bash" }, () => {
+  // The first review of PR 258, its finding M1: a grant holding a newline was one path where it was
+  // checked and two where it was bound. The function is taken from mounts.sh as it is.
+  const text = readFileSync(join(REPOSITORY, "benchmark", "harness", "mounts.sh"), "utf8");
+  const fn = /^mente_path_ok\(\) \{\n[\s\S]*?\n\}\n/m.exec(text)?.[0];
+  assert.ok(fn, "mounts.sh defines mente_path_ok()");
+  const accepted = ["/", "/home/runner/work/_temp/runs/bench", "/a/b-c_d.e+f/0123456789", "/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz"];
+  const refused = ["", "relative/path", "./x", "/a\nb", "/runs/x\n/home/runner", "/a b", "/a\tb", "/a\rb", "/a*b", "/a?b", "/a[b]", "/a\\b", "/a'b", '/a"b', "/a$b", "/a`b", "/a:b", "/a;b", "/a|b", "/a@b", "/a~b", "/a%b", "/a=b", "/a,b", "/a\u00e9b", "/a\u0130b", "/\u00ff"];
+  for (const [locale, paths, want] of [
+    ["C", accepted, "yes"],
+    ["C", refused, "no"],
+    ["C.UTF-8", accepted, "yes"],
+    ["C.UTF-8", refused, "no"],
+    ["en_US.UTF-8", refused, "no"],
+  ] as const) {
+    for (const p of paths) {
+      // The path through the environment: Windows cuts an argument at a newline.
+      const r = spawnSync("bash", ["--noprofile", "--norc", "-c", `${fn}if mente_path_ok "$MENTE_PATH"; then echo yes; else echo no; fi`], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", LC_ALL: locale, MENTE_PATH: p } });
+      assert.equal(r.stdout.trim(), want, `${JSON.stringify(p)} under ${locale}: ${r.stderr}`);
+    }
+  }
+});
+
+test("the messages 13t requires of the narrowing rule are step-root.sh's own, inside the rule the control removes", () => {
+  // The first review of PR 258, its finding M2: 13t reads which check refused a re-entry by the
+  // rule's own message, so each message it requires stands in step-root.sh, between the marks
+  // lock-sudo.sh's control removes, and the control removes exactly that rule.
+  const check = readFileSync(join(REPOSITORY, "benchmark", "harness", "step-check.sh"), "utf8");
+  const root = readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8");
+  const lock = readFileSync(join(REPOSITORY, "benchmark", "harness", "lock-sudo.sh"), "utf8");
+  const wanted = [...check.matchAll(/refused_by "\$\(reenter [^\n]*\)" "([^"]+)"\)"$/gm)].map((m) => m[1]);
+  assert.deepEqual([...new Set(wanted)].sort(), ["holds a character outside the set a root half takes in a path", "is not writable where the caller stands", "lies outside the runs root"]);
+  const from = root.indexOf("# The narrowing rule (K-a), from here");
+  const to = root.indexOf("# The narrowing rule, to here");
+  assert.ok(from > 0 && to > from, "step-root.sh marks its narrowing rule");
+  for (const w of wanted) assert.ok(root.slice(from, to).includes(w), `step-root.sh's rule does not say: ${w}`);
+  assert.ok(lock.includes("'/# The narrowing rule (K-a), from here/,/# The narrowing rule, to here/d'"), "lock-sudo.sh's control removes another span");
+});
+
+test("step-root.sh's reaper runs the command as its child and ends with its status, or 128 and the signal that ended it", { skip: LINUX_ONLY }, () => {
+  // The first review of PR 258, its finding L2: the step's command was its namespace's init, which
+  // reaped no orphan and was sent no signal it had no handler for. That the reaper, as the
+  // namespace's init, reaps what the namespace hands it is shown on the runner, where 13s's abort
+  // ends its program by the signal; here, the command is its child and its end is the reaper's.
+  const text = readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8");
+  const reaper = /^REAPER='([^']*)'$/m.exec(text)?.[1];
+  assert.ok(reaper, "step-root.sh defines REAPER");
+  const run = (...args: string[]) => spawnSync("/usr/bin/perl", ["-e", reaper, "--", ...args], { encoding: "utf8" });
+  assert.equal(run("/bin/sh", "-c", "exit 3").status, 3);
+  assert.equal(run("/bin/sh", "-c", 'kill -TERM "$$"').status, 143);
+  assert.equal(run("/bin/sh", "-c", 'kill -ABRT "$$"').status, 134);
+  const own = run("/bin/sh", "-c", 'echo "$PPID"');
+  assert.notEqual(own.stdout.trim(), String(process.pid), "the command ran as the caller's child, not the reaper's");
 });
 
 test("sandbox-root.sh's running() reads the job table through no pipe, and says whether the namespace's process is a running job", { skip: LINUX_ONLY }, () => {
   // The Fable pass on PR 257: `jobs -rp | grep -qx` under pipefail could say no for a live
   // namespace when jobs died of SIGPIPE. The function is taken from the script and run as it is.
   const script = readFileSync(join(REPOSITORY, "benchmark", "harness", "sandbox-root.sh"), "utf8");
-  const fn = /^running\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0];
-  assert.ok(fn, "sandbox-root.sh defines running()");
+  const liveFn = /^live\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0];
+  const runningFn = /^running\(\) \{ live "\$ns"; \}\n/m.exec(script)?.[0];
+  assert.ok(liveFn && runningFn, "sandbox-root.sh defines live() and running() by it");
+  const fn = `${liveFn}${runningFn}`;
   // A pipe is a `|` alone; `||` is a list, which runs no subshell and no pipe.
   const pipe = /(^|[^|])\|(?!\|)/m;
   assert.match("jobs -rp | grep -qx", pipe, "the pipe pattern finds a pipe");

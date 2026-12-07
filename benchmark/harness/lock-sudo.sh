@@ -40,6 +40,8 @@ set -euo pipefail
 
 ENTRY=/usr/local/sbin/mente-sandbox
 STEP=/usr/local/sbin/mente-step
+# 13t's control, installed only while the lock shows it, before sudo is locked, and removed.
+CONTROL=/usr/local/sbin/mente-step-control
 MOUNTS=/usr/local/lib/mente/mounts.sh
 CONF=/etc/mente-sandbox.conf
 RULE=/etc/sudoers.d/00-mente-sandbox
@@ -65,6 +67,7 @@ fail() {
 problems() {
   if sudo -n true 2> /dev/null; then echo "sudo -n true still runs as root"; fi
   if sudo -n cat /etc/shadow > /dev/null 2>&1; then echo "sudo -n cat still reads what only root reads"; fi
+  if [ -e "$CONTROL" ] || [ -L "$CONTROL" ]; then echo "$CONTROL, 13t's control, is still installed"; fi
   # The two rules sudo lists for this user are the root halves, each by its digest; and the last of
   # the defaults it lists, which win, reset the environment, keep none of it, let no caller set it
   # and fix the path, on which the root half's own shell relies.
@@ -213,6 +216,30 @@ lock() {
     "$GITHUB_WORKSPACE" "$RUNNER_TEMP/runs" "$CONF" "$STEP" "$probe" < /dev/null | tr '\n' ' ')"
   rmdir "$probe"
   [ "$fds" = "0 1 2 " ] || fail "the step's root half started its command with descriptors it was handed: $fds"
+  # 13t's control (the first review of PR 258, its finding M2): a copy of the step's root half
+  # without its narrowing rule and with its grants remounted rw, installed under another name for
+  # this alone, run from inside a step that keeps sudo as 13t's re-entries are, must write a file of
+  # the host's home, which the real entry refuses by the rule's own message (step-check.sh, 13t). So
+  # the route 13t closes is shown live in the same table, and the rule, not the layer behind it, is
+  # what 13t reads. It runs while sudo still runs anything for this user, and is removed before the
+  # lock; --check finds it gone.
+  local control_text control_probe
+  control_text="$(sed -e '/# The narrowing rule (K-a), from here/,/# The narrowing rule, to here/d' -e 's/mount -o remount,bind,nosymfollow,nosuid/mount -o remount,bind,rw,nosymfollow,nosuid/' "$here/step-root.sh")"
+  if [ "$(grep -c 'lies outside the runs root' <<< "$control_text")" != 0 ] || [ "$(grep -c 'mount -o remount,bind,rw,nosymfollow,nosuid' <<< "$control_text")" != 1 ]; then
+    fail "13t's control was not built: step-root.sh's narrowing rule or its grants' remount is not where the control looks"
+  fi
+  printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+  control_probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
+  rm -f "$HOME/mente-13t-control"
+  sudo -n "$STEP" --keep-sudo --write "$control_probe" -- /usr/bin/env -i PATH=/usr/bin:/bin \
+    /usr/bin/sudo -n "$CONTROL" --write "$HOME" -- /usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or die "write: $!\n"' "$HOME/mente-13t-control" < /dev/null > /dev/null 2>&1 || true
+  sudo -n rm -f "$CONTROL"
+  rmdir "$control_probe"
+  [ -f "$HOME/mente-13t-control" ] || fail "13t's control wrote no file of the host's home: an entry without the narrowing rule and with an rw remount should, so 13t's refusals would show nothing"
+  rm -f "$HOME/mente-13t-control"
+  echo "13t control: an entry without the narrowing rule, from inside a step that keeps sudo, wrote the host's home"
   # The least the kernel takes: it refuses 0 for either (measured on the runner, PR 258).
   sudo -n sysctl -q -w kernel.keys.maxkeys=1 kernel.keys.maxbytes=1
   sudo -n sysctl -q -w user.max_user_namespaces=0

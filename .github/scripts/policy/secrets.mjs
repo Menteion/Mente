@@ -295,6 +295,28 @@ export const SECRET_NODE_LINES = new Map([
   ],
   ["probe.yml#write", [["probe", PROBE_ARGS]]],
 ]);
+/// Every other line a run step of a secret job may hold, exactly (plant 13x, default-deny; the first
+/// review of PR 258, its finding M3): the policy derives each node line, the prelude and epilogue
+/// around it, the sandbox check's plants and their removal and each status's report, and pins whole
+/// the steps of LOCK_STEP, STEP_CHECK_STEP, BROKER_STEP, HELD_OUT_STEP, ALONE_STEP,
+/// REMOVE_HELD_OUT_STEP and the records' copy and upload; a line of a secret job is one of those or
+/// one of these, whatever it runs.
+export const SECRET_LINES = new Set([
+  // Before the lock: the toolchains' places and their install.
+  'echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"',
+  'chmod +x "$RUNNER_TEMP/bin/mn"',
+  'bash benchmark/harness/install-toolchains.sh "$RUNNER_TEMP/odin"',
+  // The held-out commit, read from corpus.lock.
+  `echo "commit=$(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock)" >> "$GITHUB_OUTPUT"`,
+  // The status a step through the root half keeps and ends with, and the bench's held-out option.
+  "status=0",
+  'exit "$status"',
+  "held_out=()",
+  'if [ "$HAS_HELD_OUT" = true ]; then held_out=(--held-out held-out-set); fi',
+  // The broker's stop, and the lock checked again at the end.
+  "bash benchmark/harness/stop-broker.sh",
+  "bash benchmark/harness/lock-sudo.sh --check",
+]);
 /// A line of SECRET_NODE_LINES by its job and entry.
 const secretLine = (job, entry) => SECRET_NODE_LINES.get(job).find(([e]) => e === entry);
 /// The FIFO the harness's job hands the held-out check, on the fixture set, as its standard error:
@@ -311,7 +333,7 @@ export const HELD_OUT_CHECK_FIFO = '"$RUNNER_TEMP/held-out-check.fifo"';
 /// arguments of its run; the benchmark and the preliminary run by their secret lines, against the
 /// stub broker (benchmark/harness/stub-broker.ts), with one task and one run; and the corpus checker
 /// on the public corpus and on a fixture set of the held-out set's shape, whose standard error the
-/// job compares through a process substitution, a pipe, since the root half takes no regular file as
+/// job compares through a FIFO, since the root half takes no regular file as
 /// a descriptor, and which the step waits for before it reads the file. So every
 /// grant, the preload and each derived configuration load, spawn and write on every pull request;
 /// what no pull request reaches is named in the register (policy-runtime-judge).
