@@ -165,6 +165,47 @@ export interface Proc {
 
 const OUTPUT_CAP = 1_000_000;
 
+/**
+ * The most characters a record keeps of one case's `got`, and of one attempt's diagnostics in all.
+ * Both come from what agent code printed or made a compiler print, up to OUTPUT_CAP a process, and
+ * a record that kept them whole could pass the 16 MB that copy-records.sh copies of one file: a
+ * bench job's results.json holds every public run's attempts, two models by five runs by every
+ * task and language, each with up to eleven attempts (the Fable pass on PR 257, its finding 1). The
+ * agent is still shown the whole of them; only the record is capped, after every comparison.
+ */
+export const RECORDED_GOT = 200;
+export const RECORDED_DIAGNOSTICS = 2_000;
+
+/** `text` cut to at most `max` characters, with what was left out counted, never split in a pair. */
+export function recordedText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}... (${text.length - end} more characters left out)`;
+}
+
+/** Cases as a record keeps them: each `got` cut to RECORDED_GOT characters. */
+export function recordedCases<T extends { got: string }>(cases: T[]): T[] {
+  return cases.map((c) => ({ ...c, got: recordedText(c.got, RECORDED_GOT) }));
+}
+
+/** Diagnostics as a record keeps them: lines up to RECORDED_DIAGNOSTICS characters in all. */
+export function recordedDiagnostics(lines: string[]): string[] {
+  const kept: string[] = [];
+  let left = RECORDED_DIAGNOSTICS;
+  for (const line of lines) {
+    if (left <= 0) {
+      kept.push(`... (${lines.length - kept.length} more lines left out)`);
+      break;
+    }
+    const cut = recordedText(line, left);
+    kept.push(cut);
+    left -= Math.min(line.length, left);
+  }
+  return kept;
+}
+
 /** A variable's name that could hold a secret: no process the harness starts is given one. */
 const SECRET_NAME = /key|token|secret|password|credential/i;
 

@@ -56,6 +56,8 @@ import {
   failureClass,
   insideAny,
   readSandboxRoots,
+  recordedCases,
+  recordedDiagnostics,
   runCases,
   runProcess,
   rustcInSysroot,
@@ -188,9 +190,9 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
       thinking_blocks: carried,
       cost: answered.cost,
       builds: build?.ok ?? false,
-      diagnostics: build?.diagnostics ?? [],
+      diagnostics: recordedDiagnostics(build?.diagnostics ?? []),
       classes,
-      examples: results,
+      examples: recordedCases(results),
     });
     if (!finished && attempt < MAX_REPAIRS) {
       messages.push({ role: "user", content: feedbackFor(spec.lang, spec.sig, build?.diagnostics ?? [], results) });
@@ -232,7 +234,7 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
     tokens,
     cost,
     programs,
-    failed_cases: failed,
+    failed_cases: recordedCases(failed),
     attempts,
   };
 }

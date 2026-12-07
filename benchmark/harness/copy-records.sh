@@ -17,9 +17,11 @@
 # directory, and for bench runs/ and each runs/<run>/. It never opens any other directory, so no
 # directory an agent made, unreadable or not, stands in its way (the verification of PR 257: a
 # `chmod 000` directory inside a build made a walk of the whole tree fail, and nothing uploaded).
-# It copies only regular files of at most 16 MB, looked at without following a link, and leaves
-# out whatever else stands at a record's place, a link or a FIFO an agent made there among them.
-# It fails if <to> is there already, so that it never writes into a tree anything else made, and if
+# It copies only regular files of at most 16 MB, looked at without following a link. Whatever else
+# stands at a record's place, a link, a FIFO or a file past the limit, is left out, and the copy then
+# fails after copying the rest, so that no record is dropped from a green job: a results.json past
+# 16 MB, left out, once uploaded a summary-less artifact from a job that passed (the Fable pass on
+# PR 257, its finding 1). It fails if <to> is there already, so that it never writes into a tree anything else made, and if
 # it cannot list one of the directories it lists; it prints counts alone, never a name.
 set -euo pipefail
 shopt -s nullglob dotglob
@@ -102,3 +104,7 @@ for f in "${found[@]}"; do
   fi
 done
 echo "records copied: $copied; left out, not a regular file of at most 16 MB: $skipped"
+if [ "$skipped" -ne 0 ]; then
+  echo "copy-records.sh: a record is left out, so the records are not uploaded" >&2
+  exit 1
+fi

@@ -22,7 +22,17 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { REPOSITORY, checkUnderRuns, childEnv, insideAny, namedCommand, readSandboxRoots, sandboxed } from "./build.ts";
+import {
+  REPOSITORY,
+  checkUnderRuns,
+  childEnv,
+  insideAny,
+  namedCommand,
+  readSandboxRoots,
+  recordedCases,
+  recordedDiagnostics,
+  sandboxed,
+} from "./build.ts";
 import {
   extractProgram,
   feedbackPrompt,
@@ -238,9 +248,9 @@ async function main(): Promise<void> {
               thinking_blocks: carried,
               cost,
               file: `${name}.mn`,
-              diagnostics: reported.map((d) => d.line),
+              diagnostics: recordedDiagnostics(reported.map((d) => d.line)),
               classes: reported.map((d) => failureClass(mn, explained, d.code)),
-              examples: results,
+              examples: recordedCases(results),
             });
             if (!finished && attempt < MAX_REPAIRS) {
               messages.push({
@@ -265,7 +275,7 @@ async function main(): Promise<void> {
             solved,
             repairs: Math.max(attempts.length - 1, 0),
             builds,
-            failed_cases: scored.filter((r) => !r.pass),
+            failed_cases: recordedCases(scored.filter((r) => !r.pass)),
             cost: spent,
             attempts,
           });

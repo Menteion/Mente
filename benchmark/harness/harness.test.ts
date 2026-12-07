@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -30,6 +30,11 @@ import {
   menteCaseResult,
   namedCommand,
   printedOutcome,
+  RECORDED_DIAGNOSTICS,
+  RECORDED_GOT,
+  recordedCases,
+  recordedDiagnostics,
+  recordedText,
   runProcess,
   sandboxed,
   trapText,
@@ -576,6 +581,27 @@ test("every public M1 task is written and its program built in every language, e
 // Running a case, and what the agent is told
 
 const proc = (p: Partial<Proc>): Proc => ({ status: 0, signal: null, stdout: "", stderr: "", timedOut: false, ...p });
+
+test("a record keeps a case's got and an attempt's diagnostics only to their limits, and counts the rest", () => {
+  // The Fable pass on PR 257: agent output kept whole could take results.json past what the copy
+  // takes. Text within its limit is kept as it is; text past it is cut there, the rest counted.
+  assert.equal(recordedText("abc", 3), "abc");
+  assert.equal(recordedText("abcd", 3), "abc... (1 more characters left out)");
+  // A cut never splits a surrogate pair: the pair goes whole into what is left out.
+  assert.equal(recordedText("ab\u{1F600}", 3), "ab... (2 more characters left out)");
+  const long = "x".repeat(RECORDED_GOT + 5);
+  const [kept, within] = recordedCases([{ call: "f(1)", expected: "1", got: long, pass: false }, { call: "f(2)", expected: "2", got: "2", pass: true }]);
+  assert.equal(kept?.got, `${"x".repeat(RECORDED_GOT)}... (5 more characters left out)`);
+  assert.equal(kept?.call, "f(1)");
+  assert.equal(within?.got, "2");
+  // Diagnostics: lines kept whole while they fit, the line that passes the limit cut to it, and the
+  // lines after it counted, never kept.
+  const half = "d".repeat(RECORDED_DIAGNOSTICS / 2);
+  assert.deepEqual(recordedDiagnostics(["a", "b"]), ["a", "b"]);
+  assert.deepEqual(recordedDiagnostics([half, half]), [half, half]);
+  assert.deepEqual(recordedDiagnostics([half, `${half}e`, "f", "g"]), [half, `${half}... (1 more characters left out)`, "... (2 more lines left out)"]);
+  assert.ok(recordedDiagnostics(Array.from({ length: 10_000 }, () => "line")).join("").length < RECORDED_DIAGNOSTICS + 100);
+});
 
 test("a run's output is read back in the case's form, a line the agent printed aside", () => {
   const value = { call: "f(1)", expected: "7", value: true, leaves: false };
@@ -2050,7 +2076,7 @@ test("regular-files.sh passes a tree of regular files and directories alone, and
   }
 });
 
-test("copy-records.sh copies a harness script's own records alone, never a tree agent code wrote into nor what an agent left at a record's place, and names none", { skip: LINUX_ONLY }, () => {
+test("copy-records.sh copies a harness script's own records alone, never a tree agent code wrote into nor what stands at a record's place but a regular file within its limit, fails then, and names none", { skip: LINUX_ONLY }, () => {
   // The first review of PR 257: upload-artifact follows links, and an agent program could outlive
   // its run and make one after the check. A secret job uploads only this copy.
   const dir = mkdtempSync(join(tmpdir(), "mente-records-"));
@@ -2086,8 +2112,8 @@ test("copy-records.sh copies a harness script's own records alone, never a tree 
     assert.equal(b.status, 0, b.stdout + b.stderr);
     assert.deepEqual(files(benchCopy), ["results.json", "runs/r-1/0.reply.md", "runs/r-1/1.reply.md", "runs/r-1/prompt.md", "runs/r-1/record.json"]);
     assert.match(b.stdout, /records copied: 5; left out, not a regular file of at most 16 MB: 0/);
-    // The preliminary run's tree is mn's working directory: at a record's place an agent could
-    // leave a link, a FIFO or a directory, each left out and counted, never followed or named.
+    // At a record's place a link, a FIFO or a directory is left out and counted, never followed or
+    // named, and the copy then fails, after copying the rest: no record is dropped from a green job.
     const prelim = join(dir, "prelim");
     for (const rel of ["results.json", "m-t-1-0.mn", "m-t-1-0.reply.md", "sub/m-t-1-1.mn", "notes.txt"]) put(prelim, rel);
     symlinkSync(secret, join(prelim, "leaked-name.mn"));
@@ -2098,9 +2124,21 @@ test("copy-records.sh copies a harness script's own records alone, never a tree 
     assert.equal(spawnSync("chmod", ["000", join(prelim, "work")]).status, 0);
     const prelimCopy = join(dir, "upload", "prelim");
     const p = copy("prelim", prelim, prelimCopy);
-    assert.equal(p.status, 0, p.stdout + p.stderr);
+    assert.equal(p.status, 1, p.stdout + p.stderr);
+    assert.match(p.stderr, /a record is left out/);
     assert.deepEqual(files(prelimCopy), ["m-t-1-0.mn", "m-t-1-0.reply.md", "results.json"]);
     assert.match(p.stdout, /records copied: 3; left out, not a regular file of at most 16 MB: 3/);
+    // The Fable pass on PR 257: a results.json past 16 MB was left out and the copy passed, so the
+    // job uploaded no summary and stayed green. One of exactly 16 MB is copied; one byte more fails.
+    for (const [size, status] of [[16 * 1024 * 1024, 0], [16 * 1024 * 1024 + 1, 1]] as [number, number][]) {
+      const big = join(dir, `big-${size}`);
+      for (const rel of ["results.json", "runs/r-1/record.json"]) put(big, rel);
+      truncateSync(join(big, "results.json"), size);
+      const bigCopy = join(dir, "upload", `big-${size}`);
+      const r = copy("bench", big, bigCopy);
+      assert.equal(r.status, status, `a results.json of ${size} bytes: ${r.stdout}${r.stderr}`);
+      assert.deepEqual(files(bigCopy), status === 0 ? ["results.json", "runs/r-1/record.json"] : ["runs/r-1/record.json"]);
+    }
     for (const r of [b, p]) assert.doesNotMatch(r.stdout + r.stderr, /leaked|secret|r-1|m-t-1/, "the copy names an entry");
     // Refused: a destination that is there already, one that is relative, a kind it does not know,
     // an output directory that is a link, and a tree it cannot read whole.
@@ -2118,10 +2156,10 @@ test("copy-records.sh copies a harness script's own records alone, never a tree 
   }
 });
 
-test("no-sandbox-left.sh passes a table with no process in a nested PID namespace and no root half, and refuses either, by counts alone", { skip: LINUX_ONLY }, () => {
+test("no-sandbox-left.sh passes a table with no process in a nested PID namespace and no root half, waits for either up to its limit, and refuses either then, by counts alone", { skip: LINUX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), "mente-alone-"));
   try {
-    const check = (proc?: string) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "no-sandbox-left.sh"), ...(proc ? [proc] : [])], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+    const check = (proc?: string, seconds = "0") => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", join(REPOSITORY, "benchmark", "harness", "no-sandbox-left.sh"), ...(proc ? [proc, seconds] : [])], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
     // Each table holds the init process, as /proc does wherever it can be read whole.
     const table = (name: string, procs: [string, string][], init = true) => {
       const root = join(dir, name);
@@ -2148,6 +2186,19 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
       assert.notEqual(r.status, 0, `${what} passed`);
       assert.doesNotMatch(r.stdout + r.stderr, /secret-arg|agent|sleep/, `${what}: the refusal names a command`);
     }
+    // The Fable pass on PR 257: a root half the harness left, after a timeout or a crash, ends at
+    // its own limit, so the check waits for it, up to [seconds], rather than drop the run's records.
+    // One that ends within the wait passes; one that does not fails once the wait is over.
+    const ending = table("ending", [plain, ["132", "/bin/bash /usr/local/sbin/mente-sandbox /runs/x /bin/sleep 600"]]);
+    const remover = spawn("/bin/sh", ["-c", `sleep 1; rm -rf "${join(ending, "101")}"`], { stdio: "ignore" });
+    const waited = check(ending, "30");
+    remover.kill();
+    assert.equal(waited.status, 0, waited.stdout + waited.stderr);
+    const started = Date.now();
+    const stays = check(table("stays", [plain, ["133\t1", "/tmp/agent"]]), "2");
+    assert.notEqual(stays.status, 0, "a process that stayed past the wait passed");
+    assert.ok(Date.now() - started >= 2000, "the check judged before its wait was over");
+    assert.notEqual(check(table("bad-wait", [plain]), "x").status, 0, "a wait that is no number passed");
     // A table that shows no init process, as /proc mounted with hidepid shows another user's
     // processes, is no table that can be read whole: it fails, even with nothing else in it.
     const hidden = check(table("hidepid", [plain], false));
@@ -2162,6 +2213,38 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("sandbox-root.sh's running() reads the job table through no pipe, and says whether the namespace's process is a running job", { skip: LINUX_ONLY }, () => {
+  // The Fable pass on PR 257: `jobs -rp | grep -qx` under pipefail could say no for a live
+  // namespace when jobs died of SIGPIPE. The function is taken from the script and run as it is.
+  const script = readFileSync(join(REPOSITORY, "benchmark", "harness", "sandbox-root.sh"), "utf8");
+  const fn = /^running\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0];
+  assert.ok(fn, "sandbox-root.sh defines running()");
+  assert.doesNotMatch(fn.replace(/^\s*#.*$/gm, ""), /\|/, "running() holds a pipe");
+  const r = spawnSync(
+    "/usr/bin/bash",
+    [
+      "--noprofile",
+      "--norc",
+      "-c",
+      `set -euo pipefail
+${fn}ns=""
+if running; then echo "empty: yes"; else echo "empty: no"; fi
+for i in $(seq 1 40); do sleep 30 > /dev/null & done
+sleep 30 > /dev/null &
+ns=$!
+for i in $(seq 1 40); do sleep 30 > /dev/null & done
+if running; then echo "live: yes"; else echo "live: no"; fi
+kill "$ns"; wait "$ns" 2> /dev/null || true
+if running; then echo "ended: yes"; else echo "ended: no"; fi
+ns="\${ns}0"
+if running; then echo "other: yes"; else echo "other: no"; fi
+kill $(jobs -p)`,
+    ],
+    { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
+  );
+  assert.equal(r.stdout, "empty: no\nlive: yes\nended: no\nother: no\n", r.stderr);
 });
 
 test("a sandboxed program that outlives its time limit leaves no process, its children's sessions included, and its run ends promptly", { skip: LINUX_ONLY || (existsSync("/usr/local/sbin/mente-sandbox") && process.getuid?.() !== 0 ? false : "the sandbox is not installed: lock-sudo.sh installs it") }, async () => {

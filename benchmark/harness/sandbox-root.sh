@@ -124,7 +124,17 @@ done
 LIMIT=240
 ns=""
 stopped=false
-running() { [ -n "$ns" ] && jobs -rp | grep -qx -- "$ns"; }
+# Whether the namespace's first process is still a running job of this script. The job table, not
+# kill -0, since once bash has reaped it its PID can name another process; and read whole through a
+# command substitution, never a pipe, since under pipefail a grep that stopped reading early could
+# make jobs die of SIGPIPE and this say no for a live namespace, which stop() would then leave
+# running past LIMIT (the Fable pass on PR 257, its finding 3).
+running() {
+  [ -n "$ns" ] || return 1
+  local live
+  live="$(jobs -rp)"
+  [[ $'\n'"$live"$'\n' == *$'\n'"$ns"$'\n'* ]]
+}
 stop() {
   stopped=true
   if running; then
