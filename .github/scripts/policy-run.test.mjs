@@ -564,7 +564,12 @@ check("acorn parses a tracked module exactly when V8 does, finds the static impo
 /// its output. The line is a refusal of the argument, a usage line, or an error that names what
 /// the run lacks (an option it requires, a variable of GitHub's, a report on standard input), so
 /// that a start which skipped its main, or failed for another reason, fails the test. The keys
-/// are held equal to the starts the required jobs make, so a new one fails until listed.
+/// are held equal to the starts the required jobs make, so a new one fails until listed. A start
+/// through a secret step's root half (its line passes MENTE_HOST_NS) runs here outside it, with a
+/// claimed host value of the right form (CLAIMED_HOST_NS): it must be refused at its start, by the
+/// namespace reading, by its path as through a link (prefix: the refusal's line starts so), since
+/// no test runs inside a root half; the harness's job runs each of those lines through it.
+const CLAIMED_HOST_NS = "pid:[1],mnt:[1],net:[1],ipc:[1]";
 const LINK_RUNS = new Map([
   [".github/scripts/action-pins.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/action-pins.mjs, which takes no arguments" }],
   [".github/scripts/build-time-code.mjs", { args: ["--no-such-option"], status: 2, says: "::error::usage: node .github/scripts/build-time-code.mjs [--before-toolchain]" }],
@@ -579,12 +584,13 @@ const LINK_RUNS = new Map([
   [".github/scripts/test-times.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/test-times.mjs, which reads nextest's JUnit report of the ci profile" }],
   [".github/scripts/watch.mjs", { args: ["--no-such-option"], status: 1, says: "error: GITHUB_OUTPUT is not set, so the decision would be lost" }],
   ["benchmark/check.mjs", { args: ["--no-such-option"], status: 1, says: "check:benchmark: usage: node benchmark/check.mjs [--held-out <dir>] [--bless]; --no-such-option is none of them" }],
-  ["benchmark/check.mjs under the runtime", { args: ["--no-such-option"], status: 1, says: "check:benchmark: usage: node benchmark/check.mjs [--held-out <dir>] [--bless]; --no-such-option is none of them" }],
-  ["benchmark/harness/bench.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: --budget <dollars> is required" }],
+  ["benchmark/check.mjs under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
+  ["benchmark/harness/bench.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/fixtures.ts", { args: ["--no-such-option"], status: 1, says: "Error: usage: node benchmark/harness/fixtures.ts [--<name> <value>]..., each name one of languages, out, check, mn, rustc, rust-toolchain, odin, sandbox; not --no-such-option" }],
-  ["benchmark/harness/prelim.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: pass --broker <socket>: the broker sends the calls, with the key" }],
-  ["benchmark/harness/probe.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: pass --broker <socket>: the broker sends the calls, with the key" }],
+  ["benchmark/harness/prelim.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
+  ["benchmark/harness/probe.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/sandbox-check.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: no --sandbox: in CI the sandbox must be proven, not skipped" }],
+  ["benchmark/harness/sandbox-check.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/stub-broker.ts under --disallow-code-generation-from-strings", { args: ["--no-such-option"], status: 1, says: "the stub broker stops: Error: no socket: pass --socket <path>" }],
   ["perf/run.mjs", { args: ["--no-such-option"], status: 2, says: "error: unknown argument --no-such-option" }],
   ["site/build.mjs", { args: ["--no-such-option"], status: 1, says: "site/build.mjs: unknown option --no-such-option" }],
@@ -609,7 +615,8 @@ function linkStarts(lines) {
     for (const s of nodeStarts(line)) {
       if (s.script === null || s.options.join(" ") === "--test") continue;
       const file = s.script.replace(/^\$GITHUB_WORKSPACE\//, "").replace(/^\.\//, "");
-      const form = s.options.length === 0 ? "" : s.options.includes("--import") ? " under the runtime" : ` under ${s.options.join(" ")}`;
+      const inside = s.env.some((w) => w.startsWith("MENTE_HOST_NS="));
+      const form = s.options.length === 0 ? "" : s.options.includes("--import") ? ` under the runtime${inside ? ", through the root half" : ""}` : ` under ${s.options.join(" ")}`;
       const key = `${file}${form}`;
       const all = out.get(key) ?? [];
       const same = (x) => JSON.stringify([x.script, x.options, x.env]) === JSON.stringify([s.script, s.options, s.env]);
@@ -636,7 +643,7 @@ const requiredLines = () => requiredJobs().flatMap(({ doc, job }) => scriptTexts
 /// that a stack names, written <WS>.
 function linkRun(start, args, ws, temp) {
   const known = (word) => {
-    const put = word.replaceAll("$GITHUB_WORKSPACE", ws).replaceAll("$RUNNER_TEMP", temp);
+    const put = word.replaceAll("$GITHUB_WORKSPACE", ws).replaceAll("$RUNNER_TEMP", temp).replaceAll("$host_ns", CLAIMED_HOST_NS);
     assert.ok(!put.includes("$"), `${start.file}: the link test does not know the variable in ${word}`);
     return put;
   };
@@ -667,7 +674,8 @@ function linkProblems(key, expect, direct, linked, runtime) {
   const problems = [];
   const said = (r) => `${r.stdout}${r.stderr}`.split(/\r?\n/);
   const shown = (r) => `status ${r.status} and ${JSON.stringify(`${r.stdout}${r.stderr}`.slice(0, 200))}`;
-  if (!(direct.status === expect.status && said(direct).includes(expect.says))) problems.push(`${key}, by its path: ${shown(direct)}, not status ${expect.status} with the line ${JSON.stringify(expect.says)}`);
+  const says = (r) => (expect.prefix ? said(r).some((l) => l.startsWith(expect.says)) : said(r).includes(expect.says));
+  if (!(direct.status === expect.status && says(direct))) problems.push(`${key}, by its path: ${shown(direct)}, not status ${expect.status} with the line ${JSON.stringify(expect.says)}`);
   const same = direct.status === linked.status && direct.stdout === linked.stdout && direct.stderr === linked.stderr;
   const refused = runtime && LINK_REFUSALS.some(([status, line]) => linked.status === status && said(linked).includes(line));
   if (!same && !refused) problems.push(`${key}: through a link gives ${shown(linked)}, by its path ${shown(direct)}${runtime ? ", and none of the runtime's refusals" : ""}`);
@@ -710,8 +718,16 @@ check("every script a required job starts runs its main through a link to the wo
     assert.equal(linkProblems("quiet.mjs", usage, linkRun(quiet, [], plant, temp), linkRun(quiet, [], plantLink, temp), false).length, 1, "a CLI that says nothing passed");
     // And a start under the runtime: through a link, a failure that is none of its refusals, or a
     // run of the step that differs, fails; one of its refusals passes, and so does the same run.
-    const bench = LINK_RUNS.get("benchmark/harness/bench.ts under the runtime");
+    const bench = LINK_RUNS.get("benchmark/harness/sandbox-check.ts under the runtime");
     const ran = { status: 1, stdout: "", stderr: `${bench.says}\n` };
+    // A start through the root half, run outside it: refused at its start by the namespace
+    // reading, or it fails, whatever else it says or however else it ends.
+    const inside = LINK_RUNS.get("benchmark/harness/bench.ts under the runtime, through the root half");
+    const outside = { status: 96, stdout: "", stderr: `${inside.says}the step's network namespace lists more than lo\n` };
+    assert.deepEqual(linkProblems("bench.ts through the root half", inside, outside, outside, true), []);
+    for (const direct of [ran, { status: 96, stdout: "", stderr: "the runtime may not start: the step's options are not its line's\n" }, { ...outside, status: 1 }]) {
+      assert.equal(linkProblems("bench.ts through the root half", inside, direct, direct, true).length, 1, `a start through the root half passed outside it with ${JSON.stringify(direct)}`);
+    }
     for (const linked of [{ status: 1, stdout: "", stderr: "Error: another failure\n" }, { status: 0, stdout: "ran\n", stderr: "" }]) {
       assert.equal(linkProblems("bench.ts under the runtime", bench, ran, linked, true).length, 1, `a start under the runtime passed through a link with ${JSON.stringify(linked)}`);
     }
@@ -2107,7 +2123,10 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     const stepConfig = (s) => fs.writeFileSync(path.join(root, "steps.json"), JSON.stringify({ steps: { s } }));
     // The step's grants are absolute, so its options name no anchor; its line is exactly the
     // options stepOptions builds, run from the root, where the preload's relative import resolves.
-    const good = { script: "via-spawner.mjs", reads: [`${root}${path.sep}*`], writes: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"] };
+    // It is a host step (`"host": true`), as the harness's sandbox-check-host is, since no test runs
+    // inside a secret step's root half: the start check's namespace readings have their own check,
+    // and the same step without `host` is refused at its start below.
+    const good = { script: "via-spawner.mjs", reads: [`${root}${path.sep}*`], writes: [], files: stepFiles, builtins: [], spawners: ["spawner.ts"], host: true };
     const noAnchor = (name) => {
       throw new Error(`the test's step names no anchor, yet $${name} was asked`);
     };
@@ -2123,6 +2142,16 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     assert.deepEqual([allowed.status, allowed.stdout], [1, "child"], `a spawner of the step's configuration could not start its child, or its early end did not fail the run:\n${allowed.stderr}`);
     const refused = step("via-plain.mjs");
     assert.ok(refused.status === REFUSED_STATUS && refused.stderr.includes("node:child_process, loaded by") && refused.stderr.includes("plain-spawn.mjs"), `a module outside the step's spawners loaded node:child_process:\n${refused.stderr}`);
+    // The same step through no root half, outside its namespaces: refused at its start, before its
+    // script, whatever host namespaces its line claims (Step 3b, K-b); the control is the host step
+    // above, which differs from it by `host` alone.
+    const { host: _, ...inside } = good;
+    stepConfig(inside);
+    for (const claimed of [undefined, "pid:[1],mnt:[1],net:[1],ipc:[1]"]) {
+      const outside = step("via-spawner.mjs", goodOptions, claimed === undefined ? stepEnv : { ...stepEnv, MENTE_HOST_NS: claimed });
+      assert.ok(outside.status === START_REFUSED_STATUS && outside.stdout === "" && outside.stderr.includes("the runtime may not start"), `a step started outside its root half, claiming ${claimed}:\n${outside.stderr}`);
+    }
+    stepConfig(good);
     // A configuration of another shape grants nothing: the preload refuses to start. So does a
     // grant of no form a grant takes: a relative path, an anchor the preload does not know, or one
     // that runs into a longer name.
@@ -2136,6 +2165,8 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       { ...good, reads: ["root/*"] },
       { ...good, writes: ["$OTHER/runs/*"] },
       { ...good, writes: ["$RUNNER_TEMPX/runs/*"] },
+      { ...good, host: false },
+      { ...good, host: "true" },
     ]) {
       stepConfig(bad);
       const r = step("via-spawner.mjs");

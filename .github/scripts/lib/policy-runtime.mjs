@@ -302,8 +302,10 @@ export function realPath(url) {
 }
 
 /// The keys a configuration of the runtime may hold: what the preload reads, and, in an entry of
-/// benchmark/harness/permission.json's `steps`, the step's script and reads, which its line holds.
-const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "script", "reads", "writes"]);
+/// benchmark/harness/permission.json's `steps`, the step's script and reads, which its line holds,
+/// and `host`, true for a step that runs outside the root half, which the policy lets only the
+/// harness's job, which holds no secret, run.
+const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "script", "reads", "writes", "host"]);
 
 /// What a run of the runtime may load, as the preload reads it from MENTE_RUNTIME (a JSON file) and
 /// MENTE_RUNTIME_ENTRY (a key of its `steps`, if given): `files`, paths relative to the repository
@@ -333,6 +335,7 @@ export function runtimeConfig(json, entry) {
     const bad = [...config.reads, ...config.writes].filter((g) => !grantForm(g));
     if (bad.length > 0) throw new Error(`the runtime's configuration${name} grants places of no form a grant takes: ${bad.join(", ")}`);
   }
+  if (Object.hasOwn(config, "host") && (entry === undefined || config.host !== true)) throw new Error(`the runtime's configuration${name} holds host, which only a step may hold, and only as true`);
   return config;
 }
 

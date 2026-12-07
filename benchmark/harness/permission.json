@@ -26,6 +26,31 @@
         "*"
       ],
       "writes": [
+        "$RUNNER_TEMP/runs/sandbox-check/*",
+        "$RUNNER_TEMP/runs/write-probe/*"
+      ],
+      "files": [
+        "benchmark/harness/build.ts",
+        "benchmark/harness/languages.ts",
+        "benchmark/harness/sandbox-check.ts",
+        "benchmark/harness/tasks.ts",
+        "benchmark/own.mjs"
+      ],
+      "builtins": [
+        "fs",
+        "path",
+        "url"
+      ],
+      "spawners": [
+        "benchmark/harness/build.ts"
+      ]
+    },
+    "sandbox-check-host": {
+      "script": "benchmark/harness/sandbox-check.ts",
+      "reads": [
+        "*"
+      ],
+      "writes": [
         "*"
       ],
       "files": [
@@ -37,13 +62,13 @@
       ],
       "builtins": [
         "fs",
-        "net",
         "path",
         "url"
       ],
       "spawners": [
         "benchmark/harness/build.ts"
-      ]
+      ],
+      "host": true
     },
     "check": {
       "script": "benchmark/check.mjs",
@@ -138,7 +163,7 @@
         "$GITHUB_WORKSPACE/*"
       ],
       "writes": [
-        "$GITHUB_WORKSPACE/probe-out/*"
+        "$RUNNER_TEMP/runs/probe/*"
       ],
       "files": [
         "benchmark/harness/api.ts",

@@ -53,6 +53,9 @@ const anchor = (name) => {
 // A secret step runs inside its root half's namespaces (Step 3b, K1 and K-b): what the kernel
 // reports of this process, read through the reads every step's options grant (STEP_PROC_READS).
 // Each write grant is the directory the root half bound for it: `<dir>/*` or `<dir>`, never `*`.
+// Each refusal names itself as one of this reading (OUTSIDE_ROOT_HALF), a /proc it cannot read
+// among them, as on a system that has none.
+const OUTSIDE_ROOT_HALF = "the step runs outside its root half";
 const inNamespaces = () => {
   const writes = config.writes.map((g) => {
     const parts = parseGrant(g);
@@ -60,16 +63,19 @@ const inNamespaces = () => {
     const base = parts.anchor === null ? parts.root : anchor(parts.anchor);
     return path.posix.join(base, ...parts.names);
   });
-  const ownNs = Object.fromEntries(["pid", "mnt", "net", "ipc"].map((ns) => [ns, fs.readlinkSync(`/proc/self/ns/${ns}`)]));
-  return namespaceProblems({
-    hostNs: process.env.MENTE_HOST_NS,
-    ownNs,
-    netDev: fs.readFileSync("/proc/self/net/dev", "utf8"),
-    mountinfo: fs.readFileSync("/proc/self/mountinfo", "utf8"),
-    limits: fs.readFileSync("/proc/self/limits", "utf8"),
-    corePattern: fs.readFileSync("/proc/sys/kernel/core_pattern", "utf8"),
-    writes,
-  });
+  let readings;
+  try {
+    readings = {
+      ownNs: Object.fromEntries(["pid", "mnt", "net", "ipc"].map((ns) => [ns, fs.readlinkSync(`/proc/self/ns/${ns}`)])),
+      netDev: fs.readFileSync("/proc/self/net/dev", "utf8"),
+      mountinfo: fs.readFileSync("/proc/self/mountinfo", "utf8"),
+      limits: fs.readFileSync("/proc/self/limits", "utf8"),
+      corePattern: fs.readFileSync("/proc/sys/kernel/core_pattern", "utf8"),
+    };
+  } catch (e) {
+    return [`${OUTSIDE_ROOT_HALF}: what the kernel reports of it could not be read (${e.message})`];
+  }
+  return namespaceProblems({ hostNs: process.env.MENTE_HOST_NS, writes, ...readings }).map((p) => `${OUTSIDE_ROOT_HALF}: ${p}`);
 };
 
 const problems = (() => {
@@ -83,7 +89,9 @@ const problems = (() => {
       child: config.spawners.length > 0,
       step: entry === undefined ? null : stepOptions(config, anchor),
     });
-    return entry === undefined || start.length > 0 ? start : inNamespaces();
+    // A host step (`"host": true`), which the policy lets only the harness's job run, runs outside
+    // the root half, so its namespaces are the host's.
+    return entry === undefined || config.host === true || start.length > 0 ? start : inNamespaces();
   } catch (e) {
     return [e.message];
   }
