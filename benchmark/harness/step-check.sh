@@ -230,7 +230,9 @@ echo "     13v, the first run's own keyring calls: add_key $first_add, setperm $
 # And the sandbox from inside a step that keeps sudo, as the measured run calls it (probe M5): it
 # runs, as a run uid of its own, which takes the counter the step keeps writable for root.
 /usr/bin/mkdir -p -- "$grant/sandboxed"
-nested="$(inside_kept /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$grant/sandboxed" /usr/bin/id -u 2>&1 || true)"
+# Its standard output alone: sudo inside a step, which has no network, warns on stderr that it
+# cannot resolve the host (probe N3).
+nested="$(inside_kept /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$grant/sandboxed" /usr/bin/id -u 2> /dev/null || true)"
 is "13v, the sandbox run from inside a step that keeps sudo" yes "$(in_range "$nested")"
 is "13v, that run's uid not the earlier runs'" yes "$([ "$nested" != "$first_uid" ] && [ "$nested" != "$later_uid" ] && echo yes || echo no)"
 
