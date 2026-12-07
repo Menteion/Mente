@@ -344,7 +344,7 @@ const TIMEOUTS = new Map([
   ["ci.yml#rust", 45],
   ["ci.yml#bench", 30],
   ["ci.yml#execution-paths", 45],
-  ["ci.yml#debuggers", 20],
+  ["ci.yml#debuggers", 35],
   ["ci.yml#tier1-latency", 30],
   ["ci.yml#docs", 20],
   ["commits.yml#commits", 10],

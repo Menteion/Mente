@@ -6,8 +6,11 @@
 // (local-limits.mjs, PASSED), so that each case sets the record it needs.
 //
 //   node --test tools/push.test.mjs
+//
+// CI runs it on every push: in the Documentation job, on x86-64 Linux, and in the Debuggers job, on
+// x86-64 Linux, x86-64 Windows and AArch64 Linux, where the tests only Windows can run do run.
 
-import { test } from "node:test";
+import { after, test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,6 +23,34 @@ import { ENTRIES, GIT_FAILED, INTERFACE, NODE_ENGINES, blobId, bootstrapLine, bo
 import { LOCK_FD_VARIABLE, TREE_RUNNER, lockHolder, takeLock } from "./gate-processes.mjs";
 import { GET_URL_MS, REFRESH_MS, REMEMBER_MS, REMOTE_MS, RETRY_MS, WAIT_MS, WRITE_MS, refresh } from "./gates.mjs";
 import { QUICK, prePush } from "./push.mjs";
+
+/// The tests that run on each platform, at least: every test of this file counts itself when its
+/// body runs, and the file fails when fewer ran than its platform's floor. Windows skips two (a
+/// process group, an executable bit) and every other platform three (a file in use Windows refuses
+/// to replace), so that a skip or a filter can never leave a test run on no platform while CI
+/// passes: only quick ran the Windows ones until it stopped running this file (the first review of
+/// #256).
+const FLOOR = process.platform === "win32" ? 61 : 60;
+let ran = 0;
+/** node's test, counted when its body runs. */
+function test(name, ...rest) {
+  const body = rest.pop();
+  return nodeTest(name, ...rest, (...args) => {
+    ran++;
+    return body(...args);
+  });
+}
+after(() => {
+  assert.ok(ran >= FLOOR, `${ran} of this platform's ${FLOOR} push-guard tests ran: a skip or a filter left the rest out`);
+});
+
+/// The directory every fixture of this file is made in: the system's temporary directory by its
+/// final name. A Windows runner's TEMP names it by an alias, its 8.3 short form (C:\Users\RUNNER~1),
+/// as a TEMP through a junction would, which git and the tools print resolved
+/// (C:\Users\runneradmin), so a path the test wrote would differ from the one they print, and the
+/// gates would take a runner line written through the alias for another place's (the first run of
+/// push.test.mjs on CI's Windows runner, #256; reproduced here with TEMP through a junction).
+const TMP = fs.realpathSync.native(os.tmpdir());
 
 const HOOKS = fileURLToPath(new URL("./git-hooks", import.meta.url));
 const GUARD = fileURLToPath(new URL("./push-guard.mjs", import.meta.url));
@@ -36,7 +67,7 @@ function shell() {
  * to it while the hooks were off, and removes them after.
  */
 function withRemote(body) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "push-"));
+  const dir = fs.mkdtempSync(path.join(TMP, "push-"));
   try {
     const empty = path.join(dir, "no-config");
     fs.writeFileSync(empty, "");
@@ -245,7 +276,7 @@ test("the hook asks the remote git pushes to, never one an insteadOf rewrites to
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   // A repository of its own, removed only after the check below, so that a surviving process,
   // which would hold it, fails the check and not the removal.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stalled-"));
+  const dir = fs.mkdtempSync(path.join(TMP, "stalled-"));
   try {
     const empty = path.join(dir, "no-config");
     fs.writeFileSync(empty, "");
@@ -295,7 +326,7 @@ test("the hook asks the remote git pushes to, never one an insteadOf rewrites to
 
 test("on posix the runner kills the command's group at its time even after the command has exited, a child of it holding the pipe", { skip: process.platform === "win32" && "on Windows the job object, not a process group, ends the tree" }, () => {
   // A stand-in for git that starts a sleeper holding its output, as a transport would, and exits.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orphan-"));
+  const dir = fs.mkdtempSync(path.join(TMP, "orphan-"));
   const sleeper = path.join(dir, "sleeper.pid");
   // The sleeper carries a marker of this run in its command line, so that it is told apart from any
   // process that later takes its id (the eleventh review).
@@ -387,7 +418,7 @@ test("a merge in progress refuses, and each worktree is held to its own record",
 
 /** The settings' hook's answer to `command`, given as `tool` gives it. */
 function guard(command, tool = "Bash") {
-  const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command, cwd: os.tmpdir() } }), encoding: "utf8" });
+  const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command, cwd: TMP } }), encoding: "utf8" });
   return { status: r.status, words: r.stderr.trim() };
 }
 
@@ -447,7 +478,7 @@ test("the settings refuse the ways around the hook, and only those", () => {
 const LIMITS = new URL("./gate-processes.mjs", import.meta.url).href;
 
 test("the gates' environment drops git's, node's and the certificate variables, and closes the system and user configuration", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-env-"));
+  const dir = fs.mkdtempSync(path.join(TMP, "gate-env-"));
   try {
     const rewrite = '[url "https://elsewhere.invalid/"]\n\tinsteadOf = https://example.invalid/\n';
     fs.writeFileSync(path.join(dir, "global"), rewrite);
@@ -485,7 +516,7 @@ test("git is looked for by absolute path in a fixed list, never on PATH", () => 
 });
 
 test("a blob's id is git's, for any bytes, line ends kept as they are", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "blob-"));
+  const dir = fs.mkdtempSync(path.join(TMP, "blob-"));
   try {
     for (const bytes of [Buffer.from(""), Buffer.from("a\r\nb\r\n"), Buffer.from([0, 255, 13, 10, 13])]) {
       const file = path.join(dir, "f");
@@ -520,7 +551,7 @@ const firstLine = (child) =>
 const ended = (child) => new Promise((resolve) => (child.exitCode !== null || child.signalCode !== null ? resolve() : child.on("exit", resolve)));
 
 test("the lock is released when its holder is killed, and waits only its bound while held", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lock-"));
+  const dir = fs.mkdtempSync(path.join(TMP, "lock-"));
   const file = path.join(dir, "lock");
   const holder = program(`await L.takeLock(${JSON.stringify(file)}, { waitMs: 5000, label: "holder" }); console.log("held"); setInterval(() => {}, 1000);`);
   try {
@@ -541,7 +572,7 @@ test("the lock is released when its holder is killed, and waits only its bound w
 });
 
 test("a lock handed down stays held after the hander ends, and a claim without it is not the lock", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lock-"));
+  const dir = fs.mkdtempSync(path.join(TMP, "lock-"));
   const file = path.join(dir, "lock");
   const other = path.join(dir, "other");
   fs.writeFileSync(other, "");
@@ -603,7 +634,7 @@ const SET = JSON.parse(fs.readFileSync(new URL("./gate-set.json", import.meta.ur
 const GATES_MODULE = new URL("./gates.mjs", import.meta.url).href;
 const EXECUTABLE = ["tools/git-hooks/pre-push", "tools/gate-entries/hooks/pre-push"];
 const posixOnly = process.platform === "win32" && "Windows keeps no executable bit";
-const windowsOnly = process.platform !== "win32" && "only Windows refuses to replace a file in use: a local proof the quick map runs";
+const windowsOnly = process.platform !== "win32" && "only Windows refuses to replace a file in use: the Windows runner of the Debuggers job runs it";
 
 /** The environment of a fixture's own git commands: git's configuration closed, a fixed author. */
 function fixtureEnv(dir) {
@@ -626,7 +657,7 @@ function fixtureEnv(dir) {
  * or null to remove }), commits it, and unless `push` is false pushes main and fetches it.
  */
 async function withGates(body, { patched = false } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gates-"));
+  const dir = fs.mkdtempSync(path.join(TMP, "gates-"));
   try {
     const env = fixtureEnv(dir);
     const run = (cwd, args, extra = {}) => spawnSync("git", args, { cwd, env: { ...env, ...extra }, encoding: "utf8" });
@@ -788,7 +819,7 @@ test("a refresher run by hand installs nothing", async () => {
     const second = await import(pathToFileURL(path.join(dir, "second", "tools", "gates.mjs")).href);
     await assert.rejects(second.refresh({ repo: gitDir, policy: { allowLocal: true } }), /every worktree of it counts as its own/);
     // A refresher copied outside any repository.
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outside-"));
+    const outside = fs.mkdtempSync(path.join(TMP, "outside-"));
     try {
       for (const rel of ["tools/gates.mjs", "tools/gate-processes.mjs", "tools/local-limits.mjs", "tools/store-apps.mjs", "tools/capped.ps1", "tools/gate-entries/verify.mjs"]) {
         fs.mkdirSync(path.dirname(path.join(outside, rel)), { recursive: true });
@@ -928,7 +959,7 @@ test("git replace of the confirmed commit changes nothing the gates install or c
 });
 
 /// The main checkout and the gates of a repository no test makes: words alone are built of them.
-const WORDS_ROOT = path.join(os.tmpdir(), "forms");
+const WORDS_ROOT = path.join(TMP, "forms");
 const WORDS_MAIN = path.join(WORDS_ROOT, "work");
 const WORDS_GATES = path.join(WORDS_MAIN, ".git", "mente-gates");
 
@@ -938,7 +969,7 @@ test("each form of the words the refusals share is held by facts written out in 
   assert.equal(mainCheckoutWords(path.join(WORDS_ROOT, "bare.git", "mente-gates")), "the main checkout");
   assert.equal(mainCheckoutWords(null), "the main checkout");
   // The bootstrap line: with the URL a gate set declares, and with none.
-  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "forms-checkout-"));
+  const checkout = fs.mkdtempSync(path.join(TMP, "forms-checkout-"));
   try {
     fs.mkdirSync(path.join(checkout, "tools"));
     fs.writeFileSync(path.join(checkout, "tools", "gate-set.json"), JSON.stringify({ url: "https://example.invalid/forms.git" }));
@@ -1065,7 +1096,7 @@ test("the set is its own load closure, of files of mode 100644 or 100755, and a 
     if (fs.statSync(path.join(TREE, file)).isFile()) assert.ok(SET.set.includes(file), `${file} is not in the set`);
   }
   // Plants: a module that imports a file outside the set, and one that loads one by path.
-  const planted = fs.mkdtempSync(path.join(os.tmpdir(), "closure-"));
+  const planted = fs.mkdtempSync(path.join(TMP, "closure-"));
   try {
     for (const rel of SET.set) {
       fs.mkdirSync(path.dirname(path.join(planted, rel)), { recursive: true });
