@@ -2467,7 +2467,9 @@ test("a sandboxed program that outlives its time limit leaves no process, its ch
   // root-owned namespace lived on, held the output pipe, and the run hung to the step's limit with
   // the program still alive. Now a SIGTERM reaches the root half, which ends the namespace.
   const { runs } = readSandboxRoots();
-  const dir = mkdtempSync(join(runs, "outlive-"));
+  // The program runs in a child directory of an adopted root, as every child does (S1).
+  const root = adoptRoot(mkdtempSync(join(runs, "outlive-")));
+  const dir = childDir(root, "run");
   // A failed assertion is the error the test reports: the removal after it, which fails on a
   // directory still the run uid's, is not let to hide it (the outlive test on the runner, PR 258).
   let passed = false;
@@ -2486,7 +2488,7 @@ test("a sandboxed program that outlives its time limit leaves no process, its ch
     passed = true;
   } finally {
     try {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     } catch (e) {
       if (passed) throw e;
     }
