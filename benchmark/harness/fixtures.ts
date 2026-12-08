@@ -16,8 +16,10 @@
 // sandbox as the measured run (benchmark/harness/sandbox.sh), and --out lies outside the workspace,
 // which the sandbox hides.
 //
-// It runs in the workflow "Harness", which installs the toolchains toolchains.json pins; the Rust
-// toolchain defaults to that pin, and `--rust-toolchain ""` takes `rustc` as it is.
+// It runs in the workflow "Harness", which installs the toolchains toolchains.json pins. With no
+// --rustc it builds with the pinned toolchain's own rustc under RUSTUP_HOME where it is installed;
+// otherwise with --rustc, or the rustup proxy, given RUSTUP_TOOLCHAIN, by default the pin, and
+// `--rust-toolchain ""` takes `rustc` as it is.
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -28,7 +30,7 @@ import {
   readSandboxRoots,
   runCases,
   runProcess,
-  rustcInSysroot,
+  rustVersion,
   sandboxed,
   verdictOf,
   type Tools,
@@ -71,7 +73,7 @@ async function main(): Promise<void> {
   const tools: Tools = {
     mn: option("mn", ""),
     native: false,
-    rustc: option("rustc", "rustc"),
+    rustc: option("rustc", ""),
     rustToolchain: option("rust-toolchain", pins.rust.toolchain),
     odin: option("odin", "odin"),
     sandbox: option("sandbox", ""),
@@ -90,10 +92,7 @@ async function main(): Promise<void> {
   tools.work = work;
   if (fixtures && languages.includes("mente") && !tools.mn) throw new Error("the Mente fixtures need --mn");
   if (fixtures && languages.includes("rust")) {
-    const probeDir = childDir(work, "version-rustc");
-    tools.rustc = rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
-    const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
-    console.log(`${runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 }).stdout.trim()} at ${tools.rustc}`);
+    console.log(rustVersion(tools, childDir(work, "version-rustc")));
   }
   if (document || languages.includes("odin")) {
     console.log(runProcess(tools.odin, ["version"], { cwd: childDir(work, "version-odin"), timeoutMs: 60_000 }).stdout.trim());

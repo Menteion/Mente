@@ -97,7 +97,7 @@ export interface Confined {
 function mnSync(confined: Confined, workdir: string, args: string[], timeout?: number) {
   if (!confined.sandbox) throw new Error("an agent's program would run outside the sandbox");
   const [cmd, argv] = sandboxed(confined.sandbox, workdir, confined.mn, args);
-  if (!namedCommand(cmd, argv)) throw new Error(`${confined.sandbox} is not the benchmark's sandbox, benchmark/harness/sandbox.sh`);
+  if (namedCommand(cmd, argv) !== "sandbox") throw new Error(`${confined.sandbox} is not the benchmark's sandbox, benchmark/harness/sandbox.sh`);
   return confined.spawn(cmd, argv, { encoding: "utf8", cwd: workdir, env: childEnv(), ...(timeout ? { timeout } : {}) });
 }
 

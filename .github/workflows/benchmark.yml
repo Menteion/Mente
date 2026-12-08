@@ -139,8 +139,8 @@ jobs:
         run: |
           status=0
           if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker exists: the sandbox check runs before the broker starts"; exit 1; fi
-          /usr/bin/rm -rf -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe"
-          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check/held-out/held-out-1-rust-model-1" "$RUNNER_TEMP/runs/write-probe" "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"
+          /usr/bin/rm -rf -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe" "$RUNNER_TEMP/runs/canary"
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check/held-out/held-out-1-rust-model-1" "$RUNNER_TEMP/runs/write-probe" "$RUNNER_TEMP/runs/canary" "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"
           for f in "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks/held-out-task.md" "$RUNNER_TEMP/runs/sandbox-check/held-out/held-out-1-rust-model-1/record.json"; do echo BENCH-DRIVER-MARKER-7f3a91c2 > "$f"; done
           /usr/bin/awk 'NR > 1 && substr($8, 1, 1) == "/" { print $8 }' /proc/net/unix > "$RUNNER_TEMP/runs/sandbox-check/host-sockets.txt"
           /usr/bin/mkdir -m 0755 -- "$RUNNER_TEMP/broker"
@@ -153,10 +153,10 @@ jobs:
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
-          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe"
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe" "$RUNNER_TEMP/runs/canary"
           ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
-            "$RUNNER_TEMP/runs/sandbox-check" --write "$RUNNER_TEMP/runs/write-probe" -- \
+            "$RUNNER_TEMP/runs/sandbox-check" --write "$RUNNER_TEMP/runs/write-probe" --write "$RUNNER_TEMP/runs/canary" -- \
             /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
@@ -173,13 +173,13 @@ jobs:
             --allow-fs-write="$RUNNER_TEMP/runs/write-probe/*" --allow-child-process \
             --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
             benchmark/harness/sandbox-check.ts --odin "$ODIN" --sandbox "$SANDBOX" --out \
-            "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" \
+            "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" --canary "$RUNNER_TEMP/runs/canary" \
             || status=$?
           echo "::$token::"
           kill "$guard" 2> /dev/null || true
           kill "$listener" 2> /dev/null || true
           wait "$listener" 2> /dev/null || true
-          /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe"
+          /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe" "$RUNNER_TEMP/runs/canary"
           if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker is still there"; exit 1; fi
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"

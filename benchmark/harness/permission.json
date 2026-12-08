@@ -30,6 +30,9 @@
         "$RUNNER_TEMP/runs/sandbox-check/*",
         "$RUNNER_TEMP/runs/write-probe/*"
       ],
+      "childWrites": [
+        "$RUNNER_TEMP/runs/canary/*"
+      ],
       "files": [
         "benchmark/harness/build.ts",
         "benchmark/harness/languages.ts",

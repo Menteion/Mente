@@ -2184,6 +2184,41 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       }
       stepConfig(good);
     }
+    // Plant 2a of the gate classes' design (V1 (i)): under each secret step's configuration, its
+    // entry of permission.json with the real build.ts and every module it loads copied under the
+    // test's root, a module of the step starts a shell that writes a marker through runProcess,
+    // with no variable named like a secret anywhere in its environment: refused before it starts,
+    // since the run is under the runtime, and no marker. The control is the same module run bare,
+    // with no runtime, where the shell runs and writes it. On Linux, where /bin/sh is.
+    if (process.platform !== "win32") {
+      const permission = JSON.parse(fs.readFileSync(path.join(ROOT, "benchmark", "harness", "permission.json"), "utf8"));
+      for (const file of new Set([...Object.values(permission.steps).flatMap((s) => s.files), "benchmark/harness/toolchains.json"])) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.copyFileSync(path.join(ROOT, file), path.join(root, file));
+      }
+      const marker = path.join(temp, "marker-2a");
+      fs.writeFileSync(
+        path.join(root, "plant-2a.mjs"),
+        'import { runProcess } from "./benchmark/harness/build.ts";\nimport { adoptRoot, childDir } from "./benchmark/harness/step-fs.ts";\nconst [where] = process.argv.slice(2);\nconst dir = where === "." ? "." : childDir(adoptRoot(where), "sh");\nconst p = runProcess("/bin/sh", ["-c", ' +
+          JSON.stringify("echo > " + marker) +
+          '], { cwd: dir, timeoutMs: 10000 });\nprocess.stdout.write(String(p.status));\n',
+      );
+      const noSecret = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !/key|token|secret|password|credential/i.test(name)));
+      const rel = (x) => path.relative(root, x).split(path.sep).join("/");
+      const spawning = Object.entries(permission.steps).filter(([, s]) => s.spawners.includes("benchmark/harness/build.ts"));
+      assert.deepEqual(spawning.map(([e]) => e).sort(), ["bench", "probe", "prelim", "sandbox-check", "sandbox-check-host"].sort(), "the steps that start a process through build.ts");
+      for (const [entry, s] of spawning) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const cfg = { ...rest, script: "plant-2a.mjs", files: [...copy.own.map(rel), ...s.files, "plant-2a.mjs"], reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-2a.mjs", "."], { cwd: root, env: noSecret(stepEnv), encoding: "utf8" });
+        assert.ok(under.status !== 0 && under.stderr.includes("no named form of a run under the runtime") && !fs.existsSync(marker), `plant 2a started its shell under ${entry}'s configuration:\n${under.stdout}${under.stderr}`);
+      }
+      const bare = spawnSync(process.execPath, ["plant-2a.mjs", fs.mkdtempSync(path.join(temp, "steps-2a-"))], { cwd: root, env: noSecret(bareEnv()), encoding: "utf8" });
+      assert.ok(bare.status === 0 && bare.stdout === "0" && fs.existsSync(marker), `bare, plant 2a's shell did not run, so the plant proves nothing:\n${bare.stdout}${bare.stderr}`);
+      fs.rmSync(marker, { force: true });
+      stepConfig(good);
+    }
     // Plants 13k to 13n of the gate classes' design (S1, T1 and T4), on Linux, where a link is made
     // as a step meets one: a module of the step other than its fsFiles' that imports node:fs, by any
     // form, or other than its netFiles' that imports node:net, is refused with the hooks' status,

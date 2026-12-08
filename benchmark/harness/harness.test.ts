@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { basename, delimiter, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { inspect } from "node:util";
@@ -22,7 +22,9 @@ import { HELD_OUT_LEFT_STEP, RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../
 import { adoptRoot, childDir, createFile, kindStep, listStep, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
 import {
   BASH,
+  CANARY_SHELL,
   REPOSITORY,
+  RUST_FLAGS,
   SANDBOX,
   SANDBOX_CONF,
   caseResult,
@@ -30,6 +32,7 @@ import {
   childEnv,
   cleanOutput,
   failureClass,
+  formOf,
   readSandboxRoots,
   sandboxRoots,
   insideAny,
@@ -43,8 +46,10 @@ import {
   recordedText,
   runProcess,
   sandboxed,
+  toolchainRustc,
   trapText,
   verdictOf,
+  type Fixed,
   type Proc,
 } from "./build.ts";
 import {
@@ -722,9 +727,10 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   for (const plant of ['runProcess(mn, ["explain", code])', 'spawnSync(tools.mn, ["check"])', "spawn( mn, args)"]) assert.match(plant, direct, plant);
   // And by what runs, not how it is spelled (the review of 35bbe0f: `const c = tools.mn` and an
   // environment of `process.env` got past the spelling): runProcess, the harness's one way to
-  // start a process, starts only a named command while a secret is in reach, the benchmark's
-  // sandbox or a toolchain's probe; and the review of b2be87b: a shell running mn, a copy of mn
-  // under another name, and another script given to bash got past a refusal of mn by its name.
+  // start a process, starts only a named form in every run under the runtime (V1 (i) of the design
+  // of step 3b), a closed table, each form a command by its path and its arguments exactly. The
+  // review of b2be87b: a shell running mn, a copy of mn under another name, and another script
+  // given to bash got past a refusal of mn by its name. None of these is a form.
   const refused: [string, string[]][] = [
     [tools.mn, ["explain", "E0001"]],
     [join("target", "release", "mn.exe"), []],
@@ -735,50 +741,122 @@ test("no process that runs beside the key starts mn but through the sandbox", as
     ["bash", [SANDBOX, ".", tools.mn, "explain", "E0001"]],
     [process.execPath, ["-e", "console.log(1)"]],
     [join("bin", "rustc"), ["-o", "x", "main.rs"]],
-    [join("bin", "rustc"), ["--version", "--print", "sysroot"]],
-    [join("copy", "rustc"), ["--print", "cfg"]],
-    ["odin", ["run", "."]],
-  ];
-  for (const [c, a] of refused) assert.ok(!namedCommand(c, a), `${c} ${a.join(" ")} is taken for a named command`);
-  const wrapRoot = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-named-"))));
-  const named: [string, string[]][] = [
-    sandboxed(SANDBOX, childDir(wrapRoot, "mn"), tools.mn, ["explain", "E0001"]),
-    sandboxed(join("benchmark", "harness", "sandbox.sh"), childDir(wrapRoot, "rustc"), "rustc", ["-o", "main", "main.rs"]),
-    [join("toolchain", "bin", "rustc"), ["--version"]],
+    [join("bin", "rustc"), ["--version"]],
     [join("toolchain", "bin", "rustc.exe"), ["--print", "sysroot"]],
     ["odin", ["version"]],
+    ["odin", ["run", "."]],
+    // Plant 2a of the design: a shell that writes, with no variable named like a secret anywhere.
+    ["/bin/sh", ["-c", "echo > marker"]],
   ];
-  for (const [c, a] of named) assert.ok(namedCommand(c, a), `${c} ${a.join(" ")} is not taken for a named command`);
-  rmSync(wrapRoot, { recursive: true, force: true });
-  process.env.BENCH_TEST_API_KEY = "secret";
-  try {
-    for (const [c, a] of refused) assert.throws(() => runProcess(c, a, { env: process.env, timeoutMs: 5000 }), /no command the harness starts beside a secret/);
-    // A named one starts, here a probe of a rustc that is not there, and fails as a process.
-    const p = await runProcess(join(REPOSITORY, "target", "no-such-toolchain", "rustc"), ["--version"], { cwd: childDir(steps, "named"), env: { ...process.env }, timeoutMs: 30_000 });
-    assert.equal(p.status, null);
-  } finally {
-    delete process.env.BENCH_TEST_API_KEY;
+  for (const [c, a] of refused) assert.equal(namedCommand(c, a), "", `${c} ${a.join(" ")} is taken for a named form`);
+  const wrapRoot = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-named-"))));
+  for (const [c, a] of [
+    sandboxed(SANDBOX, childDir(wrapRoot, "mn"), tools.mn, ["explain", "E0001"]),
+    sandboxed(join("benchmark", "harness", "sandbox.sh"), childDir(wrapRoot, "rustc"), "rustc", ["-o", "main", "main.rs"]),
+  ]) {
+    assert.equal(namedCommand(c, a), "sandbox", `${c} ${a.join(" ")} is not taken for the sandbox's form`);
   }
-  // A copy of build.ts loaded afresh, which records whether a secret was in reach as it loaded.
+  // Plant 2b: each form, by values fixed as a line fixes them, is its form, and with any one word
+  // changed, or one more, it is none; a form whose fixed value the run lacks is none.
+  const canaryDir = join(REPOSITORY, "target", "canary");
+  const fixed: Fixed = {
+    rustc: join(REPOSITORY, "target", "rustup", "toolchains", "1.97.1-x86_64-unknown-linux-gnu", "bin", "rustc"),
+    odin: join(REPOSITORY, "target", "odin", "odin"),
+    bash: BASH,
+    sandbox: SANDBOX,
+    repository: REPOSITORY,
+    canarySrc: join(REPOSITORY, "benchmark", "harness", "fixtures", "canary", "leak.rs"),
+    canaryExe: join(canaryDir, "leak"),
+    odinLoadFixture: join(REPOSITORY, "benchmark", "harness", "fixtures", "canary", "load-readme.odin"),
+    odinLoadOut: join(canaryDir, "load-readme"),
+    configDir: join(REPOSITORY, "target", "home", ".config"),
+    brokerDir: join(REPOSITORY, "target", "temp", "broker"),
+    canaryTargets: ["credential", "workspace", "held-out", "write-probe", "record", "socket"].map((n) => join(REPOSITORY, "target", "places", n)),
+  };
+  const shellHead = ["-c", CANARY_SHELL, "bash", REPOSITORY, fixed.configDir, fixed.brokerDir];
+  const forms: [string, string, string[]][] = [
+    ["rustc version", fixed.rustc, ["--version"]],
+    ["odin version", fixed.odin, ["version"]],
+    ["canary build", fixed.rustc, [...RUST_FLAGS, "-o", fixed.canaryExe, fixed.canarySrc]],
+    ["odin load control", fixed.odin, ["build", fixed.odinLoadFixture, "-file", `-out:${fixed.odinLoadOut}`]],
+    ["canary run", BASH, [...shellHead, fixed.canaryExe, ...fixed.canaryTargets, "control-1"]],
+  ];
+  for (const [name, c, a] of forms) {
+    assert.equal(formOf(c, a, fixed), name, `${c} ${a.join(" ")} is not the ${name} form`);
+    assert.equal(formOf(join(REPOSITORY, "target", "planted", "rustc"), a, fixed), "", `the ${name} form took a planted command`);
+    for (const i of a.keys()) {
+      const changed = a.map((w, j) => (j === i ? `${w}x` : w));
+      assert.equal(formOf(c, changed, fixed), "", `the ${name} form took its word ${i} changed`);
+    }
+    assert.equal(formOf(c, [...a, "x"], fixed), "", `the ${name} form took one more word`);
+  }
+  const lacking: Fixed = { ...fixed, canaryExe: "", odinLoadOut: "", configDir: "", brokerDir: "", canaryTargets: [] };
+  assert.equal(formOf(fixed.rustc, [...RUST_FLAGS, "-o", "", fixed.canarySrc], lacking), "", "a canary build with no --canary is a form");
+  assert.equal(formOf(fixed.odin, ["build", fixed.odinLoadFixture, "-file", "-out:"], lacking), "", "an Odin load control with no --canary is a form");
+  assert.equal(formOf(BASH, ["-c", CANARY_SHELL, "bash", REPOSITORY, "", "", "", "control-1"], lacking), "", "a canary run with no places is a form");
+  assert.equal(formOf("odin", ["version"], { ...fixed, odin: "odin" }), "", "an odin found on PATH is a form");
+  assert.equal(formOf("", ["--version"], { ...fixed, rustc: "" }), "", "a run with no toolchain rustc starts one by an empty path");
+  // The confined canary runs through the sandbox, whatever it runs there, and only so.
+  const confinedRun = [...shellHead, ...sandboxed(SANDBOX, childDir(wrapRoot, "canary"), "leak", [...fixed.canaryTargets, "confined-2"]).flat()];
+  assert.equal(formOf(BASH, confinedRun, fixed), "canary run", "the confined canary's run is not a form");
+  assert.equal(formOf(BASH, [...shellHead, "/usr/bin/env", "leak", ...fixed.canaryTargets, "confined-2"], fixed), "", "the canary's shell took another command");
+  rmSync(wrapRoot, { recursive: true, force: true });
+  // toolchainRustc: the toolchain's own binary, by the host's table, and none for another host, a
+  // RUSTUP_HOME that is not absolute or a toolchain that is no release.
+  assert.equal(toolchainRustc(join(REPOSITORY, "r"), "1.97.1", "linux", "arm64"), join(REPOSITORY, "r", "toolchains", "1.97.1-aarch64-unknown-linux-gnu", "bin", "rustc"));
+  assert.equal(toolchainRustc(join(REPOSITORY, "r"), "1.97.1", "win32", "x64"), join(REPOSITORY, "r", "toolchains", "1.97.1-x86_64-pc-windows-msvc", "bin", "rustc.exe"));
+  for (const [home, pin, platform, arch] of [
+    [join(REPOSITORY, "r"), "1.97.1", "darwin", "arm64"],
+    ["r", "1.97.1", "linux", "x64"],
+    ["", "1.97.1", "linux", "x64"],
+    [join(REPOSITORY, "r"), "stable", "linux", "x64"],
+    [join(REPOSITORY, "r"), "../1.97.1", "linux", "x64"],
+  ]) {
+    assert.equal(toolchainRustc(home, pin, platform, arch), "", `a toolchain rustc for ${home} ${pin} ${platform} ${arch}`);
+  }
+  // A copy of build.ts loaded afresh, which reads whether the run is under the runtime as it loads.
   let loads = 0;
   const fresh = async () => (await import(`./build.ts?load=${++loads}`)) as typeof import("./build.ts");
+  const saved = { MENTE_RUNTIME: process.env.MENTE_RUNTIME, RUSTUP_HOME: process.env.RUSTUP_HOME };
   const held = Object.entries(process.env).filter(([name]) => /key|token|secret|password|credential/i.test(name));
   for (const [name] of held) delete process.env[name];
+  // On Linux a stand-in rustc at the pinned toolchain's own path under a RUSTUP_HOME of the test's,
+  // which prints the PATH and HOME it was given: under the runtime the toolchain probe starts it,
+  // with SYSTEM_PATH alone; with no runtime the same call passes the process's PATH.
+  const rustupHome = realpathSync(mkdtempSync(join(tmpdir(), "mente-rustup-")));
+  const standIn = toolchainRustc(rustupHome, JSON.parse(readFileSync(join(REPOSITORY, "benchmark", "harness", "toolchains.json"), "utf8")).rust.toolchain, process.platform, process.arch);
+  if (process.platform !== "win32" && standIn !== "") {
+    mkdirSync(dirname(standIn), { recursive: true });
+    writeFileSync(standIn, '#!/bin/sh\necho "$PATH|${HOME-unset}"\n', { mode: 0o755 });
+  }
   try {
-    // A secret in reach as the module loaded binds it after the secret leaves the environment,
-    // where it stays in memory (the review of 41a54b6: `delete process.env.ANTHROPIC_API_KEY`).
-    process.env.BENCH_TEST_API_KEY = "secret";
-    const loadedBeside = await fresh();
-    delete process.env.BENCH_TEST_API_KEY;
-    assert.throws(() => loadedBeside.runProcess(process.execPath, ["-e", "1"], { timeoutMs: 5000 }), /no command the harness starts beside a secret/);
-    // With no secret in reach, then or now, any command runs, and no child is given a variable
-    // that could hold one, whatever environment it is handed.
-    const loadedAlone = await fresh();
-    const p = await loadedAlone.runProcess(process.execPath, ["-e", "console.log(process.env.BENCH_TEST_TOKEN ?? 'none')"], { cwd: childDir(steps, "alone"), env: { ...process.env, BENCH_TEST_TOKEN: "" }, timeoutMs: 30_000 });
+    // Plant 2a: under the runtime, with no variable named like a secret in reach, then or now,
+    // each command that is no form is refused before it starts.
+    process.env.MENTE_RUNTIME = "benchmark/harness/permission.json";
+    process.env.RUSTUP_HOME = rustupHome;
+    const under = await fresh();
+    for (const [c, a] of refused) assert.throws(() => under.runProcess(c, a, { cwd: ".", env: process.env, timeoutMs: 5000 }), /no named form of a run under the runtime/);
+    if (process.platform !== "win32" && standIn !== "") {
+      const probe = under.rustVersion({ ...tools, rustc: join("planted", "rustc") }, childDir(steps, "probe-under"));
+      assert.equal(probe, "/usr/bin:/bin|unset", "under the runtime the toolchain's probe did not start the toolchain's own rustc with SYSTEM_PATH alone");
+    }
+    delete process.env.MENTE_RUNTIME;
+    // With no runtime any command runs, and no child is given a variable that could hold a secret,
+    // whatever environment it is handed.
+    const alone = await fresh();
+    const p = alone.runProcess(process.execPath, ["-e", "console.log(process.env.BENCH_TEST_TOKEN ?? 'none')"], { cwd: childDir(steps, "alone"), env: { ...process.env, BENCH_TEST_TOKEN: "" }, timeoutMs: 30_000 });
     assert.equal(p.stdout.trim(), "none");
+    if (process.platform !== "win32" && standIn !== "") {
+      const probe = alone.rustVersion({ ...tools, rustc: "" }, childDir(steps, "probe-alone"));
+      assert.equal(probe, `${process.env.PATH ?? ""}|${process.env.HOME ?? "unset"}`, "with no runtime the probe did not pass the process's PATH, so the plant proves nothing");
+    }
   } finally {
-    delete process.env.BENCH_TEST_API_KEY;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     for (const [name, value] of held) process.env[name] = value;
+    rmSync(rustupHome, { recursive: true, force: true });
   }
 });
 

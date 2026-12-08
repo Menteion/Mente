@@ -52,12 +52,13 @@ const anchor = (name) => {
 
 // A secret step runs inside its root half's namespaces (Step 3b, K1 and K-b): what the kernel
 // reports of this process, read through the reads every step's options grant (STEP_PROC_READS).
-// Each write grant is the directory the root half bound for it: `<dir>/*` or `<dir>`, never `*`.
+// Each write grant, and each of the children's writes, which node is granted no write of, is the
+// directory the root half bound for it: `<dir>/*` or `<dir>`, never `*`.
 // Each refusal names itself as one of this reading (OUTSIDE_ROOT_HALF), a /proc it cannot read
 // among them, as on a system that has none.
 const OUTSIDE_ROOT_HALF = "the step runs outside its root half";
 const inNamespaces = () => {
-  const writes = config.writes.map((g) => {
+  const writes = [...config.writes, ...(config.childWrites ?? [])].map((g) => {
     const parts = parseGrant(g);
     if (parts === null || parts.everywhere) throw new Error("the step writes everywhere, which no root half grants");
     const base = parts.anchor === null ? parts.root : anchor(parts.anchor);

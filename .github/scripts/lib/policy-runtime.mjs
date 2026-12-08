@@ -332,8 +332,10 @@ export function realPath(url) {
 /// The keys a configuration of the runtime may hold: what the preload reads, and, in an entry of
 /// benchmark/harness/permission.json's `steps`, the step's script and reads, which its line holds,
 /// and `host`, true for a step that runs outside the root half, which the policy lets only the
-/// harness's job, which holds no secret, run.
-const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "fsFiles", "netFiles", "script", "reads", "writes", "host", "env"]);
+/// harness's job, which holds no secret, run; and `childWrites`, the directories its root half binds
+/// writable for its children alone, which its line grants node no write of (V1 (i) of the design
+/// of step 3b: the sandbox check's --canary).
+const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "fsFiles", "netFiles", "script", "reads", "writes", "childWrites", "host", "env"]);
 
 /// The names and values an entry's `env` may hold: literals its line passes to node as they stand,
 /// so they need no quoting, and no name the runtime reads or a secret's name could take (S2 of the
@@ -373,9 +375,11 @@ export function runtimeConfig(json, entry) {
     const unloaded = [...config.fsFiles, ...config.netFiles].filter((f) => !config.files.includes(f));
     if (unloaded.length > 0) throw new Error(`the runtime's configuration${name} names fsFiles or netFiles it does not load: ${unloaded.join(", ")}`);
     if (!strings(config.reads) || !strings(config.writes)) throw new Error(`the runtime's configuration${name} does not name its reads and writes`);
-    const bad = [...config.reads, ...config.writes].filter((g) => !grantForm(g));
+    if (Object.hasOwn(config, "childWrites") && !strings(config.childWrites)) throw new Error(`the runtime's configuration${name} does not name its childWrites as a list`);
+    const bad = [...config.reads, ...config.writes, ...(config.childWrites ?? [])].filter((g) => !grantForm(g));
     if (bad.length > 0) throw new Error(`the runtime's configuration${name} grants places of no form a grant takes: ${bad.join(", ")}`);
   }
+  if (entry === undefined && Object.hasOwn(config, "childWrites")) throw new Error(`the runtime's configuration holds childWrites, which only a step holds`);
   if (entry === undefined && (Object.hasOwn(config, "fsFiles") || Object.hasOwn(config, "netFiles"))) throw new Error(`the runtime's configuration holds fsFiles or netFiles, which only a step holds`);
   if (Object.hasOwn(config, "env")) {
     const env = config.env;

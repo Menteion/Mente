@@ -59,7 +59,6 @@ import {
   BUILD_MODES,
   buildProgram,
   checkUnderRuns,
-  childEnv,
   failureClass,
   insideAny,
   readSandboxRoots,
@@ -67,7 +66,7 @@ import {
   recordedDiagnostics,
   runCases,
   runProcess,
-  rustcInSysroot,
+  rustVersion,
   verdictOf,
   type Build,
   type Tools,
@@ -266,7 +265,7 @@ async function main(): Promise<void> {
   const tools: Tools = {
     mn: option("mn", "target/release/mn"),
     native: ARGS.includes("--native"),
-    rustc: option("rustc", "rustc"),
+    rustc: option("rustc", ""),
     rustToolchain: option("rust-toolchain", pins.rust.toolchain),
     odin: option("odin", "odin"),
     sandbox: option("sandbox", ""),
@@ -302,10 +301,7 @@ async function main(): Promise<void> {
   const versions: Partial<Record<Lang, string>> = {};
   if (!plan && languages.includes("mente")) versions.mente = `mn at ${process.env.GITHUB_SHA ?? "a local build"}`;
   if (!plan && languages.includes("rust")) {
-    const probeDir = childDir(tools.work, "version-rustc");
-    tools.rustc = rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
-    const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
-    versions.rust = runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 }).stdout.trim();
+    versions.rust = rustVersion(tools, childDir(tools.work, "version-rustc"));
     if (!versions.rust.startsWith(`rustc ${pins.rust.toolchain} `)) throw new Error(`rustc is ${versions.rust}, not ${pins.rust.toolchain}`);
   }
   if (!plan && languages.includes("odin")) {

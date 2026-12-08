@@ -110,13 +110,49 @@ const WRITE_OPTIONS = ["out", "write-probe"];
 /// entry derives exactly the entry's declared `writes`, which stepOptions grants.
 export function writesOf(entry, args) {
   if (WRITES_EVERYWHERE.has(entry)) return ["*"];
-  return WRITE_OPTIONS.flatMap((name) => {
+  return optionGrants(args, WRITE_OPTIONS);
+}
+
+/// The grants `<dir>/*` of the directories the options `names` of a line name, in that order, a path
+/// relative to the workspace taken under $GITHUB_WORKSPACE.
+const optionGrants = (args, names) =>
+  names.flatMap((name) => {
     const m = new RegExp(`(?:^|\\s)--${name}\\s+("[^"]*"|[^\\s"]+)`).exec(args);
     if (!m) return [];
     const out = m[1].replace(/^"(.*)"$/, "$1");
     return [`${out.startsWith("$") || out.startsWith("/") ? out : `$GITHUB_WORKSPACE/${out}`}/*`];
   });
+
+/// The option of a line that names a directory only the step's children write: the sandbox
+/// check's --canary, where rustc and odin, each started by a named form of build.ts with fixed
+/// output paths, write the control's canary and the Odin control's output (V1 (i) of the design of
+/// step 3b). The root half binds it writable, as it binds a write; the step's node is granted no
+/// write there, so no module of the step writes what the control runs outside the sandbox.
+const CHILD_WRITE_OPTIONS = ["canary"];
+/// The children's writes of the step `entry` run with `args`: exactly what its --canary names, as
+/// `<dir>/*`; none for WRITES_EVERYWHERE's step, which runs on the host, through no root half, and
+/// none where it names no --canary. A check: each line of an entry derives exactly the entry's
+/// declared `childWrites`, or none where it declares none.
+export function childWritesOf(entry, args) {
+  if (WRITES_EVERYWHERE.has(entry)) return [];
+  return optionGrants(args, CHILD_WRITE_OPTIONS);
 }
+
+/// The places the named forms of benchmark/harness/build.ts start or read outside the sandbox, as
+/// a secret step's grants spell them (V1 (i) and row 13 of the design of step 3b): the directories
+/// of SYSTEM_PATH, BASH among them; the toolchains, rustc under the line's RUSTUP_HOME,
+/// /home/runner/work/_temp/rustup, which is $RUNNER_TEMP/rustup, and odin, the line's --odin, which
+/// install-toolchains.sh installs under $RUNNER_TEMP/odin; the sandbox's script; and the canary's
+/// fixtures. No write of a secret step's node lies over any of them (formPathProblems), so that no
+/// module of a step replaces what a form starts, or what it finds on its PATH.
+export const FORM_PATHS = [
+  "/usr/bin",
+  "/bin",
+  "$RUNNER_TEMP/rustup",
+  "$RUNNER_TEMP/odin",
+  "$GITHUB_WORKSPACE/benchmark/harness/sandbox.sh",
+  "$GITHUB_WORKSPACE/benchmark/harness/fixtures/canary",
+];
 
 /// The entries of permission.json's `steps` that run on the host, outside the root half: each
 /// marked `"host": true`, which the preload reads to skip the namespace check, and each only in the
@@ -129,10 +165,11 @@ export const isHost = (permission, entry) => permission.steps[entry].host === tr
 export const STEP_ENTRY = "/usr/local/sbin/mente-step";
 /// The runs root, under which every grant of a line through the root half lies.
 export const RUNS_ROOT = "$RUNNER_TEMP/runs/";
-/// The directories the root half binds writable for a line: each of its writes, `<dir>/*`, as
-/// `<dir>`. A write everywhere, or one outside the runs root, has none, and derives no line.
+/// The directories the root half binds writable for a line: each of its writes, then each of its
+/// children's writes (`childWrites`), `<dir>/*`, as `<dir>`. A write everywhere, or one outside the
+/// runs root, has none, and derives no line.
 export function writeDirs(permission, entry) {
-  return permission.steps[entry].writes.map((w) => {
+  return [...permission.steps[entry].writes, ...(permission.steps[entry].childWrites ?? [])].map((w) => {
     if (!w.endsWith("/*") || !w.startsWith(RUNS_ROOT) || w.length <= RUNS_ROOT.length + 2) throw new Error(`permission.json's step ${entry} writes ${w}, which no root half grants: every grant lies under ${RUNS_ROOT}`);
     return w.slice(0, -2);
   });
@@ -191,11 +228,12 @@ const optionValue = (args, name) => new RegExp(`(?:^|\\s)--${name}\\s+("[^"]*"|[
 export function canaryPlant(args) {
   const out = optionValue(args, "out");
   const probe = optionValue(args, "write-probe");
+  const canary = optionValue(args, "canary");
   const record = `${out.slice(0, -1)}/held-out/held-out-1-rust-model-1"`;
   return [
     'if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker exists: the sandbox check runs before the broker starts"; exit 1; fi',
-    `/usr/bin/rm -rf -- ${out} ${probe}`,
-    `/usr/bin/mkdir -p -- ${record} ${probe} "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"`,
+    `/usr/bin/rm -rf -- ${out} ${probe} ${canary}`,
+    `/usr/bin/mkdir -p -- ${record} ${probe} ${canary} "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"`,
     `for f in "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks/held-out-task.md" ${record.slice(0, -1)}/record.json"; do echo ${CANARY_MARKER} > "$f"; done`,
     `/usr/bin/awk 'NR > 1 && substr($8, 1, 1) == "/" { print $8 }' /proc/net/unix > ${out.slice(0, -1)}/host-sockets.txt"`,
     '/usr/bin/mkdir -m 0755 -- "$RUNNER_TEMP/broker"',
@@ -214,7 +252,7 @@ export function canaryClean(args) {
   return [
     'kill "$listener" 2> /dev/null || true',
     'wait "$listener" 2> /dev/null || true',
-    `/usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" ${optionValue(args, "write-probe")}`,
+    `/usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" ${optionValue(args, "write-probe")} ${optionValue(args, "canary")}`,
     'if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker is still there"; exit 1; fi',
   ];
 }
@@ -274,8 +312,8 @@ export const planOf = ([entry, args]) => [entry, `${args} --plan`];
 /// root half carries it, so that ENTRY_EPILOGUE runs whatever the line's status.
 export const KEEP_STATUS = " || status=$?";
 
-const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe"';
-const SANDBOX_CHECK_HOST_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check-host" --write-probe "$RUNNER_TEMP/runs/write-probe-host" --host';
+const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" --canary "$RUNNER_TEMP/runs/canary"';
+const SANDBOX_CHECK_HOST_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check-host" --write-probe "$RUNNER_TEMP/runs/write-probe-host" --canary "$RUNNER_TEMP/runs/canary-host" --host';
 const BENCH_ARGS = '--budget "$BUDGET" --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket"';
 const MERGE_ARGS = '--shards 1 --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench"';
 const PRELIM_ARGS = '--sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket"';

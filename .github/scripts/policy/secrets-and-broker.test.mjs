@@ -9,7 +9,7 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -17,7 +17,7 @@ import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJo
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 9;
+const FLOOR = 10;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -101,7 +101,7 @@ const SECRET_MODULE = /\.(mjs|js|ts)$/;
 /// route is the runtime's, by design and not yet built: an allowlist over `process`'s members in
 /// the preload, and `--frozen-intrinsics` (step 3b, F2). Until it lands, the known-limit plant
 /// below shows the route admitted.
-const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "getuid", "platform"]);
+const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "getuid", "platform", "arch"]);
 /// The names by which a module reaches the global object, and through it `process`.
 const GLOBAL_NAMES = new Set(["globalThis", "global"]);
 /// The names a module of a secret job may not use, as a name or a string, each a way to run or
@@ -1144,7 +1144,7 @@ export const STEP_RULES = [
 /// given, everywhere for READS_EVERYWHERE's alone, covering every file it loads.
 export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
   const s = permission.steps?.[entry];
-  const keys = Object.keys(s ?? {}).filter((k) => k !== "host" && k !== "env").sort();
+  const keys = Object.keys(s ?? {}).filter((k) => k !== "host" && k !== "env" && k !== "childWrites").sort();
   if (JSON.stringify(keys) !== JSON.stringify(STEP_KEYS)) return [`permission.json's step ${entry} has the keys ${keys.join(", ")}, not ${STEP_KEYS.join(", ")}`];
   if (Object.hasOwn(s, "host") && s.host !== true) return [`permission.json's step ${entry} has host ${JSON.stringify(s.host)}, not true or absent`];
   const found = [];
@@ -1168,8 +1168,14 @@ export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
     if (JSON.stringify(s[k]) !== JSON.stringify(derived[k])) found.push(`permission.json's step ${entry}: its ${k} is not what ${s.script}'s imports derive, ${JSON.stringify(derived[k])}`);
   }
   for (const r of rules) found.push(...r.problems(stepRuleContext(entry, s, derived)));
-  for (const k of ["reads", "writes"]) {
+  for (const k of ["reads", "writes", ...(Object.hasOwn(s, "childWrites") ? ["childWrites"] : [])]) {
     if (!(Array.isArray(s[k]) && s[k].every((x) => typeof x === "string") && new Set(s[k]).size === s[k].length)) found.push(`permission.json's step ${entry}: its ${k} is no list of distinct strings`);
+  }
+  // A directory only the step's children write is bound by its root half alone: a host step has
+  // none, and no write of the step's node lies over it or beneath it (V1 (i)).
+  if (Object.hasOwn(s, "childWrites") && s.host === true) found.push(`permission.json's step ${entry} runs on the host, so no root half binds its childWrites`);
+  for (const c of Array.isArray(s.childWrites) && Array.isArray(s.writes) ? s.childWrites : []) {
+    if (s.writes.some((w) => overGrant(w, c))) found.push(`permission.json's step ${entry} writes over ${c}, which only its children may write`);
   }
   if (found.length > 0) return found;
   for (const g of s.reads) if (!readPlace(g)) found.push(`permission.json's step ${entry} grants ${g}, which is none of the places a step may be granted`);
@@ -1193,9 +1199,11 @@ export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
 
 /// What is wrong with the environment and the writes of the line `line` in the job `job`: each name
 /// its scripts read is pinned by the job's file, passed by PASSED_FILE, its entry's own `env` (and
-/// then neither of the others), or a secret's, which the
-/// scripts read only to refuse to run beside one; and its `--out` derives exactly the writes its
-/// entry declares (writesOf), which stepOptions grants and permissionStepProblems judges.
+/// then neither of the others), a secret's, which the
+/// scripts read only to refuse to run beside one, or MENTE_RUNTIME, which every line sets itself
+/// (nodeWords) and build.ts reads to know the run is under the runtime; and its `--out` derives
+/// exactly the writes its entry declares (writesOf), which stepOptions grants and
+/// permissionStepProblems judges, and its `--canary` the writes of its children (childWritesOf).
 export function lineEnvProblems(permission, job, [entry, args], passed = PASSED, pinnedText = read(jobEnvFile(job))) {
   const found = [];
   let pinned;
@@ -1205,12 +1213,40 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
     return [`${jobEnvFile(job)}: ${e.message}`];
   }
   for (const n of closureOf(permission.steps[entry].script).env) {
+    if (n === "MENTE_RUNTIME") continue;
     const own = Object.hasOwn(permission.steps[entry].env ?? {}, n);
     if (own && (pinned.some(([p]) => p === n) || passed.has(n))) found.push(`${job}'s step ${entry} passes ${n} both as its own and as the job's`);
     if (!own && !pinned.some(([p]) => p === n) && !passed.has(n) && !SECRET_NAME.test(n)) found.push(`${job}'s step ${entry} reads ${n}, which neither ${PASSED_FILE}, ${jobEnvFile(job)} nor its entry's env holds`);
   }
   const derived = writesOf(entry, args);
   if (JSON.stringify(derived) !== JSON.stringify(permission.steps[entry].writes)) found.push(`${job}'s line of ${entry} writes ${JSON.stringify(derived)} by its --out, not the ${JSON.stringify(permission.steps[entry].writes)} its entry declares`);
+  const children = childWritesOf(entry, args);
+  if (JSON.stringify(children) !== JSON.stringify(permission.steps[entry].childWrites ?? [])) found.push(`${job}'s line of ${entry} names ${JSON.stringify(children)} for its children by its --canary, not the ${JSON.stringify(permission.steps[entry].childWrites ?? [])} its entry declares`);
+  return found;
+}
+
+/// Whether the grant `grant` (`<dir>/*` or `*`) lies over the place `place` (a path or `<dir>/*`),
+/// or beneath it: everywhere does, and so does a directory that holds the place or that the place holds.
+export function overGrant(grant, place) {
+  if (grant === "*" || place === "*") return true;
+  const g = grant.replace(/\/\*$/, "");
+  const p = place.replace(/\/\*$/, "");
+  return g === p || p.startsWith(`${g}/`) || g.startsWith(`${p}/`);
+}
+
+/// What is wrong with the writes of the secret jobs' lines against the places the named forms of
+/// build.ts start or read outside the sandbox (V1 (i) and row 13 of the design of step 3b): no
+/// write of a secret step's node lies over FORM_PATHS, so that no module of a step replaces what a
+/// form starts or finds on its PATH, nor over a directory only the step's children write.
+export function formPathProblems(permission, lines = SECRET_NODE_LINES) {
+  const found = [];
+  for (const [key, list] of lines) {
+    for (const [entry] of list) {
+      for (const w of permission.steps[entry].writes) {
+        for (const p of FORM_PATHS) if (overGrant(w, p)) found.push(`${key}'s line of ${entry} writes ${w}, over ${p}, which a named form starts or reads outside the sandbox`);
+      }
+    }
+  }
   return found;
 }
 
@@ -2045,4 +2081,52 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
   ]) {
     assert.ok(secretModuleProblems("benchmark/check.mjs", plant).length > 0, "the checker's git lets through a call it does not name");
   }
+});
+
+check("no write of a secret step's node lies over a place a named form starts or reads outside the sandbox, nor over its children's writes", () => {
+  // V1 (i) and row 13 of the gate classes' design: each named form of build.ts starts a fixed
+  // binary with SYSTEM_PATH alone, so a step that could write one, or a directory of that PATH,
+  // could choose what runs outside the sandbox; and the directory only its children write holds
+  // what the control runs outside the sandbox, so its node writes none of it.
+  assert.deepEqual(formPathProblems(PERMISSION), []);
+  for (const entry of Object.keys(PERMISSION.steps)) assert.deepEqual(permissionStepProblems(PERMISSION, entry), [], entry);
+  assert.deepEqual(PERMISSION.steps["sandbox-check"].childWrites, ["$RUNNER_TEMP/runs/canary/*"]);
+  for (const [grant, place, over] of [
+    ["*", "/usr/bin", true],
+    ["$RUNNER_TEMP/odin/*", "$RUNNER_TEMP/odin", true],
+    ["$RUNNER_TEMP/*", "$RUNNER_TEMP/rustup", true],
+    ["$RUNNER_TEMP/rustup/toolchains/*", "$RUNNER_TEMP/rustup", true],
+    ["$RUNNER_TEMP/runs/canary/*", "$RUNNER_TEMP/runs/canary/*", true],
+    ["$RUNNER_TEMP/runs/bench/*", "$RUNNER_TEMP/rustup", false],
+    ["$RUNNER_TEMP/rustupx/*", "$RUNNER_TEMP/rustup", false],
+    ["$RUNNER_TEMP/runs/canary-host/*", "$RUNNER_TEMP/runs/canary/*", false],
+  ]) {
+    assert.equal(overGrant(grant, place), over, `${grant} over ${place}`);
+  }
+  // Planted: a secret step's write over each place, and over its children's writes, is refused.
+  const planted = (entry, change) => {
+    const p = structuredClone(PERMISSION);
+    change(p.steps[entry]);
+    return p;
+  };
+  for (const place of FORM_PATHS) {
+    const p = planted("bench", (s) => s.writes.push(place.startsWith("/") || place.endsWith(".sh") ? place : `${place}/*`));
+    assert.ok(formPathProblems(p).some((x) => x.includes(`over ${place}`)), `a write over ${place} was not refused`);
+  }
+  const over = planted("sandbox-check", (s) => s.writes.push("$RUNNER_TEMP/runs/canary/*"));
+  const overProblems = permissionStepProblems(over, "sandbox-check");
+  assert.ok(overProblems.some((x) => x.includes("which only its children may write")), `a write over the children's writes was not refused: ${overProblems.join("; ")}`);
+  const hosted = planted("sandbox-check-host", (s) => (s.childWrites = ["$RUNNER_TEMP/runs/canary-host/*"]));
+  assert.ok(permissionStepProblems(hosted, "sandbox-check-host").some((x) => x.includes("so no root half binds its childWrites")), "a host step's childWrites was not refused");
+  // The line's --canary derives exactly the entry's childWrites, and a line without it none.
+  const [entry, args] = SECRET_NODE_LINES.get("prelim.yml#prelim")[0];
+  assert.deepEqual(childWritesOf(entry, args), ["$RUNNER_TEMP/runs/canary/*"]);
+  assert.deepEqual(childWritesOf("sandbox-check-host", '--canary "$RUNNER_TEMP/runs/canary-host" --host'), []);
+  assert.deepEqual(childWritesOf("bench", '--out "$RUNNER_TEMP/runs/bench"'), []);
+  const job = "prelim.yml#prelim";
+  assert.deepEqual(lineEnvProblems(PERMISSION, job, [entry, args]), []);
+  assert.ok(lineEnvProblems(PERMISSION, job, [entry, args.replace(' --canary "$RUNNER_TEMP/runs/canary"', "")]).some((x) => x.includes("for its children by its --canary")), "a line with no --canary passed");
+  assert.ok(lineEnvProblems(PERMISSION, job, [entry, args.replace("runs/canary", "runs/elsewhere")]).some((x) => x.includes("for its children by its --canary")), "a line with another --canary passed");
+  // And the root half binds the children's writes beside the writes.
+  assert.deepEqual(writeDirs(PERMISSION, "sandbox-check"), ["$RUNNER_TEMP/runs/sandbox-check", "$RUNNER_TEMP/runs/write-probe", "$RUNNER_TEMP/runs/canary"]);
 });
