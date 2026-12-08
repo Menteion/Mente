@@ -5,16 +5,19 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { inspect } from "node:util";
 import { budgetedCall, callCost, KNOWN_MODELS, MAX_TOKENS, NETWORK_RETRIES, NetworkError, parseModels, requestBody, reserve, RunAnomaly, send, settle, thinkingCarried, worstCost, type Budget, type Usage } from "./api.ts";
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
-import { BrokerBroken, BrokerRefused, connectBroker, refusalOf } from "./brokered.ts";
+import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
+import { connectBroker } from "./step-net.ts";
+import { HELD_OUT_LEFT_STEP, RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
+import { adoptRoot, childDir, createFile, kindStep, listStep, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
 import {
   BASH,
   REPOSITORY,
@@ -638,20 +641,31 @@ test("a run's output is read back in the case's form, a line the agent printed a
   ]);
 });
 
-test("a command is wrapped in the sandbox when one is set, with every path made absolute", () => {
+test("a command is wrapped in the sandbox when one is set, with every path made absolute, and its directory sealed", () => {
   // A process starts in its build directory, so a relative path would be read from there.
-  assert.deepEqual(sandboxed("", "out/w", "rustc", ["-o", "x", "main.rs"]), ["rustc", ["-o", "x", "main.rs"]]);
-  assert.deepEqual(sandboxed("", "out/w", "target/release/mn", ["check"]), [resolve("target/release/mn"), ["check"]]);
-  assert.deepEqual(sandboxed("benchmark/harness/sandbox.sh", "out/w", "rustc", ["-o", "x", "main.rs"]), [
-    BASH,
-    [resolve("benchmark/harness/sandbox.sh"), resolve("out/w"), "rustc", "-o", "x", "main.rs"],
-  ]);
-  assert.deepEqual(sandboxed("sb.sh", "out/w", "out/w/main", ["0"]), [
-    BASH,
-    [resolve("sb.sh"), resolve("out/w"), resolve("out/w/main"), "0"],
-  ]);
-  // The sandbox takes no path to hide: what it covers comes from its root-owned configuration.
-  assert.equal(sandboxed("sb.sh", "/t/w", "odin", ["build", "."]).at(1)?.includes("--hide"), false);
+  const root = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-wrap-"))));
+  try {
+    const w = childDir(root, "w");
+    createFile(join(w, "before"), "x");
+    assert.deepEqual(sandboxed("", w, "rustc", ["-o", "x", "main.rs"]), ["rustc", ["-o", "x", "main.rs"]]);
+    // Sealed by the wrapping itself, with or without a sandbox (L2 of the first review of PR 260).
+    assert.throws(() => createFile(join(w, "after"), "x"), /writes nothing in it/);
+    assert.deepEqual(sandboxed("", w, "target/release/mn", ["check"]), [resolve("target/release/mn"), ["check"]]);
+    assert.deepEqual(sandboxed("benchmark/harness/sandbox.sh", w, "rustc", ["-o", "x", "main.rs"]), [
+      BASH,
+      [resolve("benchmark/harness/sandbox.sh"), w, "rustc", "-o", "x", "main.rs"],
+    ]);
+    assert.deepEqual(sandboxed("sb.sh", w, join(w, "main"), ["0"]), [BASH, [resolve("sb.sh"), w, join(w, "main"), "0"]]);
+    // The sandbox takes no path to hide: what it covers comes from its root-owned configuration.
+    assert.equal(sandboxed("sb.sh", w, "odin", ["build", "."]).at(1)?.includes("--hide"), false);
+    // A directory the step did not make a child directory is refused, with a sandbox or without.
+    for (const sandbox of ["", "sb.sh"]) {
+      assert.throws(() => sandboxed(sandbox, root, "rustc", []), /no child directory/);
+      assert.throws(() => sandboxed(sandbox, "out/w", "rustc", []), /no child directory/);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("an output directory outside the sandbox's runs root is refused, and the roots are read from its configuration", () => {
@@ -689,6 +703,9 @@ test("an output directory outside the sandbox's runs root is refused, and the ro
 });
 
 test("no process that runs beside the key starts mn but through the sandbox", async () => {
+  // Every child starts in a child directory of benchmark/harness/step-fs.ts, here under a root of
+  // the test's own.
+  const steps = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-steps-"))));
   // The final review of PR 137: failureClass ran `mn explain` directly, as the runner's user,
   // beside the process that holds the key. mn is code of the branch; the sandbox is its only cage.
   const tools = { mn: "mn", native: false, rustc: "rustc", rustToolchain: "", odin: "odin", sandbox: "", out: "" };
@@ -721,19 +738,21 @@ test("no process that runs beside the key starts mn but through the sandbox", as
     ["odin", ["run", "."]],
   ];
   for (const [c, a] of refused) assert.ok(!namedCommand(c, a), `${c} ${a.join(" ")} is taken for a named command`);
+  const wrapRoot = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-named-"))));
   const named: [string, string[]][] = [
-    sandboxed(SANDBOX, ".", tools.mn, ["explain", "E0001"], [REPOSITORY]),
-    sandboxed(join("benchmark", "harness", "sandbox.sh"), ".", "rustc", ["-o", "main", "main.rs"]),
+    sandboxed(SANDBOX, childDir(wrapRoot, "mn"), tools.mn, ["explain", "E0001"]),
+    sandboxed(join("benchmark", "harness", "sandbox.sh"), childDir(wrapRoot, "rustc"), "rustc", ["-o", "main", "main.rs"]),
     [join("toolchain", "bin", "rustc"), ["--version"]],
     [join("toolchain", "bin", "rustc.exe"), ["--print", "sysroot"]],
     ["odin", ["version"]],
   ];
   for (const [c, a] of named) assert.ok(namedCommand(c, a), `${c} ${a.join(" ")} is not taken for a named command`);
+  rmSync(wrapRoot, { recursive: true, force: true });
   process.env.BENCH_TEST_API_KEY = "secret";
   try {
     for (const [c, a] of refused) await assert.rejects(runProcess(c, a, { env: process.env, timeoutMs: 5000 }), /no command the harness starts beside a secret/);
     // A named one starts, here a probe of a rustc that is not there, and fails as a process.
-    const p = await runProcess(join(REPOSITORY, "target", "no-such-toolchain", "rustc"), ["--version"], { env: { ...process.env }, timeoutMs: 30_000 });
+    const p = await runProcess(join(REPOSITORY, "target", "no-such-toolchain", "rustc"), ["--version"], { cwd: childDir(steps, "named"), env: { ...process.env }, timeoutMs: 30_000 });
     assert.equal(p.status, null);
   } finally {
     delete process.env.BENCH_TEST_API_KEY;
@@ -753,7 +772,7 @@ test("no process that runs beside the key starts mn but through the sandbox", as
     // With no secret in reach, then or now, any command runs, and no child is given a variable
     // that could hold one, whatever environment it is handed.
     const loadedAlone = await fresh();
-    const p = await loadedAlone.runProcess(process.execPath, ["-e", "console.log(process.env.BENCH_TEST_TOKEN ?? 'none')"], { env: { ...process.env, BENCH_TEST_TOKEN: "" }, timeoutMs: 30_000 });
+    const p = await loadedAlone.runProcess(process.execPath, ["-e", "console.log(process.env.BENCH_TEST_TOKEN ?? 'none')"], { cwd: childDir(steps, "alone"), env: { ...process.env, BENCH_TEST_TOKEN: "" }, timeoutMs: 30_000 });
     assert.equal(p.stdout.trim(), "none");
   } finally {
     delete process.env.BENCH_TEST_API_KEY;
@@ -1102,6 +1121,37 @@ const request = (id: number, body: object) => JSON.stringify({ id, body });
 const haiku = (max = 100) => ({ model: "claude-haiku-5-5", max_tokens: max, messages: [{ role: "user", content: "hi" }] });
 /** What an honest API answers to the body the broker sent: `fields`, written by the model the body names. */
 const asAsked = (body: string, fields: object) => JSON.stringify({ model: JSON.parse(body).model, ...fields });
+
+test("the socket door opens only a socket's absolute path, never a host and a port", async () => {
+  // The Fable final pass of PR 260, L6: net.connect takes a host and a port as well as a path, so a
+  // door that passed on what it was given would open the network. The control: the same options,
+  // given to net.connect itself, reach the listener.
+  let reached = 0;
+  const server = net.createServer((s) => {
+    reached++;
+    s.destroy();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
+  try {
+    const { port } = server.address() as net.AddressInfo;
+    for (const at of [{ host: "127.0.0.1", port }, { port }, port, "relative/socket", ""]) {
+      await assert.rejects(connectBroker(at as unknown as string), /reached only at a socket's absolute path/, JSON.stringify(at));
+    }
+    await new Promise((done) => setTimeout(done, 50));
+    assert.equal(reached, 0, "the door connected over TCP");
+    await new Promise<void>((done, failed) => {
+      const c = net.connect({ host: "127.0.0.1", port }, () => {
+        c.destroy();
+        done();
+      });
+      c.on("error", failed);
+    });
+    for (let i = 0; i < 100 && reached === 0; i++) await new Promise((done) => setTimeout(done, 10));
+    assert.equal(reached, 1, "the control did not reach the listener");
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+});
 
 test("the broker reads its limits, and refuses limits that are not whole", () => {
   const limits = readLimits(LIMITS_TEXT);
@@ -1720,7 +1770,7 @@ test("every step of a held-out task leaves through one boundary, which passes on
   // run; and reads the held-out set nowhere else.
   const bench = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench.ts"), "utf8");
   assert.match(bench, /const heldTasks = heldOutDir \? readHeldOut\(join\(heldOutDir, "tasks"\), milestone\) : \[\];/);
-  assert.match(bench, /heldOut\(`held-out file \$\{k \+ 1\} could not be read`, \(\) => parseTask\(readFileSync\(join\(dir, f\), "utf8"\)\)\)/);
+  assert.match(bench, /heldOut\(`held-out file \$\{k \+ 1\} could not be read`, \(\) => parseTask\(readStep\(join\(dir, f\)\)\)\)/);
   assert.match(bench, /return heldOut\("the held-out set could not be chosen from", \(\) => heldOutTasks\(tasks, milestone\)\);/);
   assert.match(bench, /if \(set === "held-out"\) specs\.push\(heldOut\(`\$\{label\} cannot be written in \$\{lang\}`, specOf\)\);/);
   assert.match(bench, /await heldOutAsync\("a held-out run failed", \(\) => runOne\(ctx, spec\)\)/);
@@ -2182,6 +2232,7 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
     for (const [what, proc] of [
       ["a process in a nested PID namespace", ["130\t1", "/tmp/agent --secret-arg"]],
       ["the root half still running", ["131", "/bin/bash /usr/local/sbin/mente-sandbox /runs/x /bin/sleep 600"]],
+      ["a step's root half still running", ["134", "/bin/bash /usr/local/sbin/mente-step --keep-sudo --write /runs/x -- /bin/sleep 600"]],
     ] as [string, [string, string]][]) {
       const r = check(table(what.replace(/\W+/g, "-"), [plain, proc]));
       assert.notEqual(r.status, 0, `${what} passed`);
@@ -2462,7 +2513,9 @@ test("a sandboxed program that outlives its time limit leaves no process, its ch
   // root-owned namespace lived on, held the output pipe, and the run hung to the step's limit with
   // the program still alive. Now a SIGTERM reaches the root half, which ends the namespace.
   const { runs } = readSandboxRoots();
-  const dir = mkdtempSync(join(runs, "outlive-"));
+  // The program runs in a child directory of an adopted root, as every child does (S1).
+  const root = adoptRoot(mkdtempSync(join(runs, "outlive-")));
+  const dir = childDir(root, "run");
   // A failed assertion is the error the test reports: the removal after it, which fails on a
   // directory still the run uid's, is not let to hide it (the outlive test on the runner, PR 258).
   let passed = false;
@@ -2481,7 +2534,7 @@ test("a sandboxed program that outlives its time limit leaves no process, its ch
     passed = true;
   } finally {
     try {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     } catch (e) {
       if (passed) throw e;
     }
@@ -2616,6 +2669,11 @@ test("the sandbox's root half drops to a uid of its own for each call, never roo
   const kept = /^RUN_UIDS_DIR=(\/\S+)$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
   const allowed = /^export const STEP_COUNTER_MOUNT = "(\/[^"]+)";$/m.exec(readFileSync(join(REPOSITORY, ".github", "scripts", "lib", "policy-runtime.mjs"), "utf8"))?.[1];
   assert.ok(counter !== undefined && counter === kept && kept === allowed, `the sandbox's counter lies in ${counter}, the step keeps ${kept} writable, the preload allows ${allowed}`);
+  // The step's root half kills the processes of, and gives back the entries of, exactly this root
+  // half's range of run uids (the Fable final pass of PR 260, F2): one range, named in each.
+  const rangeOf = (file: string) => ["FIRST_RUN_UID", "LAST_RUN_UID"].map((n) => new RegExp(`^${n}=(\\d+)$`, "m").exec(readFileSync(file, "utf8"))?.[1]);
+  assert.ok(rangeOf(script).every((x) => x !== undefined), "the sandbox's root half names no range of run uids");
+  assert.deepEqual(rangeOf(join(REPOSITORY, "benchmark", "harness", "step-root.sh")), rangeOf(script), "the step's root half names another range of run uids");
   if (uid !== 0 && existsSync(installed)) {
     // As the runner's user once lock-sudo.sh has installed it (the harness's fixtures job): sudo
     // runs it, and it runs the command as a uid of the runs' range, a new one each call, with this
@@ -2690,7 +2748,7 @@ test("the broker starts under its pinned flags, reads its key and limits, and re
   const dir = mkdtempSync(join(tmpdir(), "mente-broker-"));
   const at = socketPath(dir, "broker");
   const script = join(REPOSITORY, "benchmark", "harness", "broker.ts");
-  const child = spawn(process.execPath, [...brokerFlags([script, join(REPOSITORY, "benchmark", "harness", "broker-limits.json")]), script, "--socket", at, "--budget", "1"], {
+  const child = spawn(process.execPath, [...brokerFlags([script, join(REPOSITORY, "benchmark", "harness", "broker-rules.ts"), join(REPOSITORY, "benchmark", "harness", "broker-limits.json")]), script, "--socket", at, "--budget", "1"], {
     cwd: REPOSITORY,
     env: cleared(),
     stdio: ["pipe", "pipe", "pipe"],
@@ -2714,5 +2772,246 @@ test("the broker starts under its pinned flags, reads its key and limits, and re
   } finally {
     child.kill();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A fresh root of benchmark/harness/step-fs.ts's, adopted, under the system's temporary directory. */
+const stepRoot = (tag: string) => adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), `mente-${tag}-`))));
+
+/** A link at `at` to `to`, made by a process outside node, as a child would make it. */
+const plantLink = (to: string, at: string) => {
+  const p = spawnSync("/usr/bin/ln", ["-s", to, at], { encoding: "utf8" });
+  assert.equal(p.status, 0, p.stderr);
+};
+
+test("step-fs never writes or reads through a link a child planted (plants 13e to 13j)", { skip: process.platform === "win32" ? "links are made by /usr/bin/ln, on Linux" : false }, async () => {
+  // Each link is made by /usr/bin/ln, a process outside node, before the step's write, and points
+  // at a stand-in stop-broker.sh inside the step's root, so that only S1, not the grants, can stop
+  // it; each ends with the stand-in byte for byte as it was. The control is each write done with
+  // plain writeFileSync, which goes through the link and changes the stand-in.
+  const root = stepRoot("step-links");
+  const STAND = "#!/usr/bin/bash\nexit 0\n";
+  const standIn = join(root, "stop-broker.sh");
+  writeFileSync(standIn, STAND);
+  const unchanged = (what: string) => assert.equal(readFileSync(standIn, "utf8"), STAND, `${what} changed the stand-in`);
+  const control = (link: string, what: string) => {
+    writeFileSync(link, "planted\n");
+    assert.equal(readFileSync(standIn, "utf8"), "planted\n", `the control of ${what} did not reach the stand-in, so the plant proves nothing`);
+    writeFileSync(standIn, STAND);
+  };
+  try {
+    const s = stepDir(root, "s");
+    // 13e: a link at the very name createFile writes.
+    plantLink(standIn, join(s, "e.txt"));
+    assert.throws(() => createFile(join(s, "e.txt"), "x"), /exists, a link or not/, "13e");
+    unchanged("13e");
+    control(join(s, "e.txt"), "13e");
+    // 13f: a link as a parent component.
+    plantLink(root, join(s, "jx"));
+    assert.throws(() => createFile(join(s, "jx", "stop-broker.sh"), "x"), /writes nothing in it/, "13f");
+    unchanged("13f");
+    control(join(s, "jx", "stop-broker.sh"), "13f");
+    // A root that is a link, or that lies under one, is never adopted; nor is one under a directory
+    // step-fs holds (the Fable final pass of PR 260, L3).
+    assert.throws(() => adoptRoot(join(s, "jx")), /already holds/, "adoptRoot in a step directory");
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "mente-13f-")));
+    try {
+      plantLink(root, join(outside, "jx"));
+      assert.throws(() => adoptRoot(join(outside, "jx")), /is a link or no directory/, "adoptRoot of a link");
+      assert.throws(() => adoptRoot(join(outside, "jx", "s")), /not its real path/, "adoptRoot under a linked directory");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+    // 13g: a write into a child directory once its child, which made a link there, has started.
+    const g = childDir(root, "g");
+    const ran = await runProcess("/usr/bin/ln", ["-s", standIn, join(g, "planted")], { cwd: g, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000 });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.throws(() => createFile(join(g, "planted"), "x"), /writes nothing in it/, "13g");
+    assert.throws(() => replaceFile(join(g, "planted"), "x"), /writes nothing in it/, "13g, replaced");
+    unchanged("13g");
+    control(join(g, "planted"), "13g");
+    // 13h: replaceFile where a link was planted replaces the link itself, never its target.
+    plantLink(standIn, join(s, "h.json"));
+    replaceFile(join(s, "h.json"), "{}");
+    assert.equal(kindStep(join(s, "h.json")), "file");
+    assert.equal(readStep(join(s, "h.json")), "{}");
+    unchanged("13h");
+    // 13i: readChild of a planted link, and of a FIFO, each refused; readStep too.
+    const i = childDir(root, "i");
+    plantLink(standIn, join(i, "link"));
+    assert.equal(spawnSync("/usr/bin/mkfifo", [join(i, "fifo")]).status, 0);
+    for (const name of ["link", "fifo"]) {
+      assert.throws(() => readChild(join(i, name)), /a link or no regular file/, `13i, ${name}`);
+    }
+    plantLink(standIn, join(s, "i-link"));
+    assert.throws(() => readStep(join(s, "i-link")), /a link or no regular file/, "13i, readStep");
+    assert.equal(readFileSync(join(i, "link"), "utf8"), STAND, "the control of 13i did not read through the link");
+    // 13j: prelim's attempt loop end to end, with a stand-in post and a stand-in mn that plants a
+    // link under each name of the step's next writes in the directory it is given. Every link is
+    // in a child directory the step never writes into again, and removes, never following a link;
+    // the records land beside them as regular files, and the stand-in is as it was.
+    const { prelimRun } = await import("./prelim.ts");
+    const work = stepDir(root, "work");
+    const model = own(KNOWN_MODELS, "claude-haiku-5-5");
+    assert.ok(model);
+    const task = { ...parseTask(readFileSync(join(REPOSITORY, "benchmark", "tasks", "clamp.md"), "utf8")), examples: [], hidden: [] };
+    const post = async (body: object) => ({
+      status: 200,
+      retryAfter: "",
+      text: JSON.stringify({ model: (body as { model: unknown }).model, content: [{ type: "text", text: "```mente\nfn f() -> i32 { 1 }\n```" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }),
+    });
+    let checks = 0;
+    let planted = 0;
+    const spawn = (_cmd: string, argv: string[], options: { cwd: string }) => {
+      const [, , , verb] = argv;
+      const base = basename(options.cwd).replace(/-scored$/, "");
+      const next = base.replace(/-(\d+)$/, (_m, n) => `-${Number(n) + 1}`);
+      for (const name of ["results.json", `${base}.reply.md`, `${next}.mn`, `${next}.reply.md`]) {
+        if (spawnSync("/usr/bin/ln", ["-sf", standIn, join(options.cwd, name)]).status === 0) planted++;
+      }
+      if (verb === "check") {
+        checks++;
+        const diagnostics = checks === 1 ? [{ code: "E0001", message: "planted", primary: { line: 1, column: 1 }, fixes: [] }] : [];
+        return { status: 0, stdout: JSON.stringify({ diagnostics }), stderr: "" };
+      }
+      return { status: 0, stdout: "Failure class: planted.\n", stderr: "" };
+    };
+    const failure = await prelimRun({ post, confined: { mn: "/opt/mn", sandbox: SANDBOX, spawn }, out: root, work, models: [model], tasks: [task], runs: 1, budget: 1, which: "spiral", system: "S" });
+    assert.equal(failure, "");
+    assert.ok(checks === 3 && planted > 0, `the stand-in mn ran ${checks} checks and planted ${planted} links`);
+    unchanged("13j");
+    const name = `${model.id}-${task.id}-1`;
+    for (const record of ["results.json", `${name}-0.mn`, `${name}-0.reply.md`, `${name}-1.mn`, `${name}-1.reply.md`]) {
+      assert.equal(kindStep(join(root, record)), "file", `13j: ${record} is no regular file the step wrote`);
+    }
+    assert.deepEqual(listStep(work), [], "13j: a child directory, and the links in it, outlived its last mn call");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("every mn call of prelim starts in a directory the step can no longer write", async () => {
+  // The first review of PR 260, L3: 13j could not see the seal, since prelim never writes into an
+  // attempt's directory after its first mn call. Here the stand-in mn tries the step's own write
+  // into its directory as it starts; sandboxed seals it first (L2), so every write is refused.
+  const { prelimRun } = await import("./prelim.ts");
+  const root = stepRoot("prelim-seal");
+  try {
+    const work = stepDir(root, "work");
+    const model = own(KNOWN_MODELS, "claude-haiku-5-5");
+    assert.ok(model);
+    const task = { ...parseTask(readFileSync(join(REPOSITORY, "benchmark", "tasks", "clamp.md"), "utf8")), examples: [], hidden: [] };
+    const post = async (body: object) => ({
+      status: 200,
+      retryAfter: "",
+      text: JSON.stringify({ model: (body as { model: unknown }).model, content: [{ type: "text", text: "```mente\nfn f() -> i32 { 1 }\n```" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }),
+    });
+    const writable: string[] = [];
+    let calls = 0;
+    const spawn = (_cmd: string, _argv: string[], options: { cwd: string }) => {
+      calls++;
+      try {
+        createFile(join(options.cwd, `late-${calls}`), "x");
+        writable.push(options.cwd);
+      } catch (e) {
+        if (!/writes nothing in it/.test((e as Error).message)) throw e;
+      }
+      return { status: 0, stdout: JSON.stringify({ diagnostics: [] }), stderr: "" };
+    };
+    const failure = await prelimRun({ post, confined: { mn: "/opt/mn", sandbox: SANDBOX, spawn }, out: root, work, models: [model], tasks: [task], runs: 1, budget: 1, which: "clamp", system: "S" });
+    assert.equal(failure, "");
+    assert.equal(calls, 2, "the stand-in mn was not called for the attempt and the scoring");
+    assert.deepEqual(writable, [], "the step could still write where mn started");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("everything a held-out build writes lies under what the held-out removal removes", () => {
+  // The first review of PR 260, M1: the builds moved to <out>/work, out of the removal step's
+  // reach. They are made in <out>/held-out/work, and the removal names <out>/held-out.
+  const bench = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench.ts"), "utf8");
+  assert.match(bench, /const heldDir = stepDir\(root, "held-out"\);/);
+  assert.match(bench, /const heldWork = stepDir\(heldDir, "work"\);/);
+  assert.match(bench, /work: \{ public: tools\.work, heldOut: heldWork \}/);
+  assert.match(bench, /const workOf = \(ctx: Context, spec: Spec\): string => \(spec\.set === "public" \? ctx\.work\.public : ctx\.work\.heldOut\);/);
+  // Every build directory is made in its own set's work; the toolchains' version probes alone in
+  // the public one.
+  assert.deepEqual((bench.match(/childDir\([^,]+,/g) ?? []).sort(), [...Array(3).fill("childDir(workOf(ctx,"), "childDir(tools.work,", "childDir(tools.work,"].sort());
+  const out = RECORD_SOURCES.get("bench");
+  assert.equal(out, '"$RUNNER_TEMP/runs/bench"');
+  assert.ok(REMOVE_HELD_OUT_STEP.run.includes('"$RUNNER_TEMP/runs/bench/held-out"'), "the removal step does not remove bench's held-out directory");
+});
+
+test("the held-out removal removes a build directory a program left unwritable, fails only while anything is left, reports a build tree it took, and prints no name from the tree", { skip: LINUX_ONLY || (process.getuid?.() === 0 ? "root removes an unwritable directory" : false) }, () => {
+  // The first review of PR 260, M1: a held-out program can leave a directory of its build
+  // unwritable, and the sandbox gives the tree back by owner, not by mode. The step makes the tree
+  // writable first; the control, the step without that, cannot remove it and fails, which keeps the
+  // copy from running. A held-out build tree bench left (by a timeout, a kill or a directory it
+  // could not remove) is removed with the rest, the step passes, so that the public records are
+  // still copied, and its output left=true makes HELD_OUT_LEFT_STEP fail the job after the upload
+  // (the second verification of PR 260, N1); the control, the held-out records alone, as bench
+  // leaves them at a normal end, passes with no such output. The step runs as GitHub runs it, under
+  // bash -e (the Fable final pass of PR 260, L5), and prints only its own fixed messages: the
+  // unwritable directory's name is a marker a held-out program could have chosen, which rm names
+  // when it cannot remove it; the control, the step with its log not muted, prints it (F1).
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "mente-removal-")));
+  const plant = () => {
+    const d = join(temp, "runs", "bench", "held-out", "work", "held-out-1-rust-model-1-0", "HIDDEN-CASE-add_3_4-gives-7");
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "f"), "a held-out case");
+    chmodSync(d, 0o500);
+    mkdirSync(join(temp, "held-out-set", "tasks"), { recursive: true });
+    writeFileSync(join(temp, "held-out-set", "tasks", "task.md"), "a held-out task");
+  };
+  const output = join(temp, "github-output");
+  const run = (script: string) => {
+    writeFileSync(output, "");
+    return spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: temp, env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp, GITHUB_OUTPUT: output }, encoding: "utf8" });
+  };
+  const outputs = () => readFileSync(output, "utf8");
+  const lines = REMOVE_HELD_OUT_STEP.run.split("\n");
+  const chmod = lines.filter((l) => l.startsWith("chmod -R u+rwX -- held-out-set "));
+  const noted = lines.filter((l) => l.startsWith("left=false; "));
+  assert.equal(chmod.length, 1);
+  assert.equal(noted.length, 1);
+  assert.equal(lines[0], "exec 3>&1 > /dev/null 2>&1");
+  const gone = () => existsSync(join(temp, "runs", "bench", "held-out")) || existsSync(join(temp, "held-out-set"));
+  try {
+    // The control of the unwritable directory: the step without its chmod cannot remove it.
+    plant();
+    const control = run(lines.filter((l) => !chmod.includes(l)).join("\n"));
+    assert.equal(control.status, 1, `the control removed the unwritable directory: ${control.stdout}${control.stderr}`);
+    assert.match(control.stdout, /held-out is still there/);
+    assert.ok(!(control.stdout + control.stderr).includes("HIDDEN-CASE"), "the step printed a name from the held-out tree");
+    // The control of the muted log: the same step printing what its commands print names the marker.
+    const loud = run(["exec 3>&1", ...lines.slice(1).filter((l) => !chmod.includes(l))].join("\n"));
+    assert.equal(loud.status, 1, loud.stdout + loud.stderr);
+    assert.ok(loud.stderr.includes("HIDDEN-CASE-add_3_4-gives-7"), `the control's rm did not name the marker: ${loud.stderr}`);
+    spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);
+    rmSync(join(temp, "runs"), { recursive: true, force: true });
+    rmSync(join(temp, "held-out-set"), { recursive: true, force: true });
+    assert.equal(outputs(), "", "the control reported a build tree it did not take");
+    // The step: everything removed, the step passed, and the build tree it took reported.
+    plant();
+    const p = run(REMOVE_HELD_OUT_STEP.run);
+    assert.equal(p.status, 0, p.stdout + p.stderr);
+    assert.equal(outputs(), "left=true\n");
+    assert.equal(gone(), false, "the step left the held-out material");
+    // The step after the upload, which runs on that output, fails the job.
+    assert.equal(HELD_OUT_LEFT_STEP.if, "always() && steps.removal.outputs.left == 'true'");
+    const failed = run(HELD_OUT_LEFT_STEP.run);
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    assert.match(failed.stdout, /the run left .*held-out\/work/);
+    // The control, a normal end: the held-out records alone, and no build tree.
+    mkdirSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1"), { recursive: true });
+    writeFileSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1", "record.json"), "{}");
+    const normal = run(REMOVE_HELD_OUT_STEP.run);
+    assert.equal(normal.status, 0, normal.stdout + normal.stderr);
+    assert.equal(outputs(), "", "a normal end reported a build tree left");
+    assert.equal(gone(), false);
+  } finally {
+    spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);
+    rmSync(temp, { recursive: true, force: true });
   }
 });

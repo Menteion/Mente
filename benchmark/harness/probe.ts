@@ -17,8 +17,7 @@
 // records the model, its parameters, every prompt and reply and the tokens used, and stops before a call
 // that could take its spending past the budget, in US dollars.
 
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { recordedDiagnostics, runProcess } from "./build.ts";
 import {
   extractProgram,
@@ -28,7 +27,8 @@ import {
   type Task,
 } from "./tasks.ts";
 import { API_VERSION, budgetedCall, KNOWN_MODELS, MAX_TOKENS, thinkingCarried, type Budget, type Message, type Post } from "./api.ts";
-import { connectBroker } from "./brokered.ts";
+import { adoptRoot, childDir, createFile, listStep, readStep, removeTree, replaceFile, stepDir } from "./step-fs.ts";
+import { connectBroker } from "./step-net.ts";
 import { own } from "../own.mjs";
 
 const MODEL = "claude-sonnet-5-5";
@@ -45,19 +45,20 @@ function option(name: string, fallback: string): string {
 
 /** The public M1 solve tasks, in the order of their ids. */
 function m1Tasks(dir: string): Task[] {
-  return readdirSync(dir)
+  return listStep(dir)
     .filter((f) => f.endsWith(".md"))
     .sort()
-    .map((f) => parseTask(readFileSync(join(dir, f), "utf8")))
+    .map((f) => parseTask(readStep(join(dir, f))))
     .filter((t) => t.milestone === "M1" && t.set === "public" && t.kind === "solve");
 }
 
 /**
  * What `mn check --json` reports for a module, one `line:column code message` each, through the
- * harness's one way to start a process, which keeps every secret from it.
+ * harness's one way to start a process, which keeps every secret from it, in the child directory
+ * that holds the program (benchmark/harness/step-fs.ts), which it seals first.
  */
-async function check(mn: string, file: string): Promise<string[]> {
-  const run = await runProcess(mn, ["check", "--json", file], { timeoutMs: 120_000 });
+async function check(mn: string, file: string, cwd: string): Promise<string[]> {
+  const run = await runProcess(mn, ["check", "--json", file], { cwd, timeoutMs: 120_000 });
   const doc = JSON.parse(run.stdout);
   return doc.diagnostics.map(
     (d: { code: string; message: string; primary: { line: number; column: number } }) =>
@@ -65,15 +66,29 @@ async function check(mn: string, file: string): Promise<string[]> {
   );
 }
 
-/** The second job: `mn check` on every program the first wrote, with no key in reach. */
-async function checkPrograms(dir: string, mn: string): Promise<void> {
+/**
+ * The second job: `mn check` on every program the first wrote, with no key in reach. Each runs on a
+ * copy the step makes in a fresh child directory of `<dir>/work`, removed after it, so that the
+ * step writes nothing where `mn` ran (S1 in the gate classes' design).
+ */
+async function checkPrograms(at: string, mn: string): Promise<void> {
   if (process.env.ANTHROPIC_API_KEY) throw new Error("--check runs agent-written programs: run it without ANTHROPIC_API_KEY");
-  const record = JSON.parse(readFileSync(join(dir, "results.json"), "utf8"));
+  const dir = adoptRoot(at);
+  const work = stepDir(dir, "work");
+  const record = JSON.parse(readStep(join(dir, "results.json")));
   for (const p of record.programs) {
-    p.diagnostics = p.stop_reason === "refusal" ? [] : recordedDiagnostics(await check(mn, join(dir, p.file)));
+    if (p.stop_reason === "refusal") p.diagnostics = [];
+    else {
+      const file = basename(String(p.file));
+      const cwd = childDir(work, file.replace(/\.mn$/, ""));
+      createFile(join(cwd, file), readStep(join(dir, file)));
+      p.diagnostics = recordedDiagnostics(await check(mn, join(cwd, file), cwd));
+      removeTree(cwd);
+    }
     console.log(`${p.file}: ${p.diagnostics.length} diagnostics`);
   }
-  writeFileSync(join(dir, "results.json"), JSON.stringify(record, null, 2));
+  removeTree(work);
+  replaceFile(join(dir, "results.json"), JSON.stringify(record, null, 2));
 }
 
 async function main(): Promise<void> {
@@ -88,7 +103,7 @@ async function main(): Promise<void> {
   const brokerAt = option("broker", "");
   if (!plan && brokerAt === "") throw new Error("pass --broker <socket>: the broker sends the calls, with the key");
 
-  const card = readFileSync("docs/language-card.md", "utf8").replace(/^---\n[\s\S]*?\n---\n/, "");
+  const card = readStep("docs/language-card.md").replace(/^---\n[\s\S]*?\n---\n/, "");
   const system = systemPrompt(card);
   const tasks = m1Tasks("benchmark/tasks");
   // A plan: the tasks and runs a run would make, chosen as a run chooses them, then printed, with no
@@ -102,7 +117,8 @@ async function main(): Promise<void> {
   }
   const broker = await connectBroker(brokerAt);
   const post: Post = (body) => broker.post(body);
-  mkdirSync(out, { recursive: true });
+  // The records go only into the adopted root (benchmark/harness/step-fs.ts); this job starts no child.
+  const root = adoptRoot(out);
 
   const record = {
     model: MODEL,
@@ -138,8 +154,8 @@ async function main(): Promise<void> {
         record.spent = spending.spent;
         const name = `${task.id}-${run}`;
         const source = `module probe\n\n${extractProgram(reply.text)}`;
-        writeFileSync(join(out, `${name}.mn`), source);
-        writeFileSync(join(out, `${name}.reply.md`), reply.text);
+        createFile(join(root, `${name}.mn`), source);
+        createFile(join(root, `${name}.reply.md`), reply.text);
         record.programs.push({
           task: task.id,
           run,
@@ -164,7 +180,7 @@ async function main(): Promise<void> {
   broker.close();
   record.spent = spending.spent;
   record.failure = failure;
-  writeFileSync(join(out, "results.json"), JSON.stringify(record, null, 2));
+  replaceFile(join(root, "results.json"), JSON.stringify(record, null, 2));
   console.log(
     `${record.programs.length} programs, $${record.spent.toFixed(2)} of $${budget}${failure ? `; stopped by an error: ${failure}` : record.stopped_early ? ", stopped at the budget" : ""}`,
   );

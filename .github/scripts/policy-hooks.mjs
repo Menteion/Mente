@@ -13,15 +13,16 @@
 // step), so the path judged is the path read.
 
 import { pathToFileURL } from "node:url";
-import { realPath, refusal } from "./lib/policy-runtime.mjs";
+import { judgedByImporter, realPath, refusal } from "./lib/policy-runtime.mjs";
 
-let rules = { admitted: new Set(), builtins: new Set(), spawners: new Set() };
+let rules = { admitted: new Set(), builtins: new Set(), spawners: new Set(), fsFiles: new Set(), netFiles: new Set() };
 let flag = null;
 
 /// The rules the preload derived from its configuration (runtimeRules), and the flag a refusal
 /// sets, which the preload reads when the run ends (REFUSED_STATUS).
 export function initialize(data) {
-  rules = { admitted: new Set(data.admitted), builtins: new Set(data.builtins), spawners: new Set(data.spawners) };
+  const only = (files) => (files === null || files === undefined ? null : new Set(files));
+  rules = { admitted: new Set(data.admitted), builtins: new Set(data.builtins), spawners: new Set(data.spawners), fsFiles: only(data.fsFiles), netFiles: only(data.netFiles) };
   flag = new Int32Array(data.flag);
 }
 
@@ -32,7 +33,8 @@ function refuse(why) {
 
 export async function resolve(specifier, context, nextResolve) {
   const resolved = await nextResolve(specifier, context);
-  // node:child_process is judged by its importer, by the importer's real path.
+  // node:child_process, and for a step the entries of node's file system and sockets, are judged
+  // by the importer, by the importer's real path.
   const parent = context.parentURL?.startsWith("file:") ? realPath(context.parentURL) : null;
   const why = refusal(resolved.url, realPath, rules, parent);
   if (why !== null) refuse(why);
@@ -41,9 +43,9 @@ export async function resolve(specifier, context, nextResolve) {
 
 export async function load(url, context, nextLoad) {
   if (url.startsWith("node:")) {
-    // node:child_process was judged with its importer when it resolved, which no load reaches
+    // A builtin judged with its importer was judged when it resolved, which no load reaches
     // without; every other builtin is judged again here.
-    const why = url === "node:child_process" ? null : refusal(url, realPath, rules);
+    const why = judgedByImporter(url, rules) ? null : refusal(url, realPath, rules);
     if (why !== null) refuse(why);
     return nextLoad(url, context);
   }

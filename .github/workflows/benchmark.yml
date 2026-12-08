@@ -154,6 +154,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/sandbox-check" --write "$RUNNER_TEMP/runs/write-probe" -- \
             /usr/bin/env -i \
@@ -175,6 +176,7 @@ jobs:
             "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" \
             || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           kill "$listener" 2> /dev/null || true
           wait "$listener" 2> /dev/null || true
           /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe"
@@ -211,6 +213,7 @@ jobs:
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
@@ -226,12 +229,13 @@ jobs:
             --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs --held-out \
             held-out-set > /dev/null 2>&1 || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 96) echo "the runtime refused to start the held-out check" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac
           exit "$status"
       - name: The broker, the one process that holds the API key
         # The key reaches the broker on its standard input and in no environment. Under Node's
         # permission model and the flags of benchmark/harness/permission.json it can start no process,
-        # worker, addon or WASI, read only its own file and its limits, and write none; it sends on only
+        # worker, addon or WASI, read only the files those flags name, and write none; it sends on only
         # the shape of request the harness makes, within the limits of broker-limits.json; and its
         # socket is the runner's user's alone, out of the sandbox's reach. The step ends once it
         # listens, and the shell that held the key with it, a privileged bash that reads no BASH_ENV,
@@ -264,6 +268,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -286,6 +291,7 @@ jobs:
             "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
             || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: No sandboxed process outlived the run
@@ -296,13 +302,19 @@ jobs:
         run: /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh
       - name: Remove the held-out set from the runner
         # Before the copy that is uploaded, and shown gone: a build directory left unwritable is
-        # made writable first.
+        # made writable first, and anything still there fails the step, so the copy never runs. A
+        # held-out build tree bench left is removed with the rest and reported in the output left,
+        # which fails the job after the upload. It prints only its own fixed messages, never a name
+        # from the tree (REMOVE_HELD_OUT_STEP in .github/scripts/policy/secrets.mjs).
         id: removal
         if: always()
         run: |
-          chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true
-          rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"
-          for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done
+          exec 3>&1 > /dev/null 2>&1
+          left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi
+          chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true
+          rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true
+          for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there" >&3; exit 1; fi; done
+          if $left; then echo "left=true" >> "$GITHUB_OUTPUT"; fi
       - name: Copy the harness's own records out of every tree agent code wrote into
         id: records
         if: always() && steps.alone.outcome == 'success' && steps.removal.outcome == 'success'
@@ -317,6 +329,13 @@ jobs:
         with:
           name: agent-benchmark-${{ inputs.milestone }}
           path: ${{ runner.temp }}/upload/bench
+      - name: Fail on a held-out build tree the run left
+        # Right after the upload, so that such a run's records are kept and the run still fails
+        # (HELD_OUT_LEFT_STEP in .github/scripts/policy/secrets.mjs).
+        if: always() && steps.removal.outputs.left == 'true'
+        run: |
+          echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end; the removal took it"
+          exit 1
       - name: Stop the broker
         # Whatever came before; its log holds no key, which the broker takes out of every byte it
         # writes. Then root must still be out of the runner's user's reach, as the lock left it.

@@ -135,6 +135,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/sandbox-check" --write "$RUNNER_TEMP/runs/write-probe" -- \
             /usr/bin/env -i \
@@ -156,6 +157,7 @@ jobs:
             "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" \
             || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           kill "$listener" 2> /dev/null || true
           wait "$listener" 2> /dev/null || true
           /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe"
@@ -165,7 +167,7 @@ jobs:
       - name: The broker, the one process that holds the API key
         # The key reaches the broker on its standard input and in no environment. Under Node's
         # permission model and the flags of benchmark/harness/permission.json it can start no process,
-        # worker, addon or WASI, read only its own file and its limits, and write none; it sends on only
+        # worker, addon or WASI, read only the files those flags name, and write none; it sends on only
         # the shape of request the harness makes, within the limits of broker-limits.json; and its
         # socket is the runner's user's alone, out of the sandbox's reach. The step ends once it
         # listens, and the shell that held the key with it, a privileged bash that reads no BASH_ENV,
@@ -189,6 +191,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/prelim"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/prelim" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -210,6 +213,7 @@ jobs:
             "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
             "$RUNNER_TEMP/broker/socket" || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: No sandboxed process outlived the run

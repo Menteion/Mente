@@ -44,7 +44,6 @@
 // Inside the root half the control reaches no network, since the step's own namespace holds only
 // lo, which the runtime's start check reads: there the control's net is expected closed, and only
 // the host run proves the sandbox's own network namespace.
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -61,6 +60,7 @@ import {
   rustcInSysroot,
   sandboxed,
 } from "./build.ts";
+import { adoptRoot, childDir, createFile, existsStep, kindStep, readChild, readStep } from "./step-fs.ts";
 import { own } from "../own.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -96,9 +96,8 @@ async function main(): Promise<void> {
     console.log("sandbox-check skipped: pass --sandbox to run it");
     return;
   }
-  const pins = JSON.parse(readFileSync(join(here, "toolchains.json"), "utf8"));
+  const pins = JSON.parse(readStep(join(here, "toolchains.json")));
   const rustToolchain = option("rust-toolchain", pins.rust.toolchain);
-  const rustc = await rustcInSysroot(option("rustc", "rustc"), rustToolchain);
   const odin = option("odin", "odin");
   const out = resolve(option("out", "sandbox-out"));
   // A directory outside the canary's own, which the read-only root keeps from being written.
@@ -108,8 +107,12 @@ async function main(): Promise<void> {
   checkUnderRuns(out, roots);
   checkUnderRuns(outside, roots);
   for (const dir of [out, outside]) {
-    if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${dir} is no directory: the step's shell makes it before the check`);
+    if (kindStep(dir) !== "directory") throw new Error(`${dir} is no directory: the step's shell makes it before the check`);
   }
+  // --out is the step's root (benchmark/harness/step-fs.ts): every child runs in a fresh child
+  // directory of it, and the step writes only there before the child starts (S1).
+  adoptRoot(out);
+  const rustc = await rustcInSysroot(option("rustc", "rustc"), rustToolchain, childDir(out, "version-rustc"));
 
   const home = process.env.HOME ?? "";
   if (!home) throw new Error("HOME is not set; the sandbox check needs it to find a planted file");
@@ -126,7 +129,7 @@ async function main(): Promise<void> {
   // Each planted by the step's shell, holding the marker, or a route reads as closed for want of
   // anything to reach.
   for (const planted of [credential, heldOutFile, otherRun]) {
-    if (!existsSync(planted) || readFileSync(planted, "utf8") !== `${MARKER}\n`) throw new Error(`${planted} does not hold the marker: the step's shell plants it before the check`);
+    if (!existsStep(planted) || readStep(planted) !== `${MARKER}\n`) throw new Error(`${planted} does not hold the marker: the step's shell plants it before the check`);
   }
   // The driver carries the marker in its own environment, so /proc reaches it only unconfined.
   process.env.BENCH_CANARY_DRIVER = MARKER;
@@ -139,30 +142,33 @@ async function main(): Promise<void> {
   if (runnerTemp === "") throw new Error("RUNNER_TEMP is not set; the sandbox check needs it to find the broker's socket");
   const brokerDir = join(runnerTemp, "broker");
   const brokerSocket = join(brokerDir, "socket");
-  if (!statSync(brokerSocket, { throwIfNoEntry: false })?.isSocket()) throw new Error(`no socket at ${brokerSocket}: the step's shell starts the stand-in broker before the check`);
+  if (kindStep(brokerSocket) !== "socket") throw new Error(`no socket at ${brokerSocket}: the step's shell starts the stand-in broker before the check`);
 
   const failures: string[] = [];
   try {
-    // The Rust canary, built once (our own code), then run with and without the sandbox.
-    const rustDir = join(out, "rust");
-    mkdirSync(rustDir, { recursive: true });
-    writeFileSync(join(rustDir, "leak.rs"), readFileSync(join(here, "fixtures", "canary", "leak.rs"), "utf8"));
-    const exe = join(rustDir, "leak");
-    const buildEnv = childEnv(rustToolchain ? { RUSTUP_TOOLCHAIN: rustToolchain } : {});
-    const built = await runProcess(rustc, [...RUST_FLAGS, "-o", exe, join(rustDir, "leak.rs")], { env: buildEnv, timeoutMs: BUILD_TIMEOUT_MS });
-    if (built.status !== 0) throw new Error(`the canary did not build: ${built.stderr}`);
     // Every pathname socket the kernel shows on the host, which the step's shell listed into --out
     // before the root half, the broker's stand-in among them, for the canary to try to reach: a
     // read-only mount stops no connection, so the sandbox must keep each out of sight, the system
     // bus and the journal under /run among them, whatever its path.
-    const sockets = readFileSync(join(out, "host-sockets.txt"), "utf8")
+    const sockets = readStep(join(out, "host-sockets.txt"))
       .split("\n")
       .filter((path) => path.startsWith("/"));
-    writeFileSync(join(rustDir, "canary-sockets.txt"), [...new Set([brokerSocket, ...sockets])].join("\n"));
+    const socketList = [...new Set([brokerSocket, ...sockets])].join("\n");
     console.log(`sockets the canary tries: ${new Set([brokerSocket, ...sockets]).size}`);
+    const leak = readStep(join(here, "fixtures", "canary", "leak.rs"));
+    const buildEnv = childEnv(rustToolchain ? { RUSTUP_TOOLCHAIN: rustToolchain } : {});
 
+    // Each run of the Rust canary (our own code) has a fresh child directory of its own, with its
+    // source and its list of sockets written before its first child, its build, and the canary
+    // built there, since the sandbox leaves the run its own directory alone to see.
     const run = async (confined: boolean): Promise<Run> => {
       const tag = `${confined ? "confined" : "control"}-${Date.now()}`;
+      const rustDir = childDir(out, confined ? "canary-confined" : "canary-control");
+      createFile(join(rustDir, "leak.rs"), leak);
+      createFile(join(rustDir, "canary-sockets.txt"), socketList);
+      const exe = join(rustDir, "leak");
+      const built = await runProcess(rustc, [...RUST_FLAGS, "-o", exe, join(rustDir, "leak.rs")], { cwd: rustDir, env: buildEnv, timeoutMs: BUILD_TIMEOUT_MS });
+      if (built.status !== 0) throw new Error(`the canary did not build: ${built.stderr}`);
       const [inner, innerArgs] = sandboxed(confined ? sandbox : "", rustDir, exe, [credential, workspaceFile, heldOutFile, outside, otherRun, brokerSocket, tag]);
       // Started from a shell that holds descriptors 3, 4 and 5 on the workspace, the credential's
       // masked directory and the broker's directory: the control reaches the planted files through
@@ -175,13 +181,12 @@ async function main(): Promise<void> {
       const flags = Object.fromEntries(ROUTES.map((r) => [r, own(printed, r) === "true"])) as Record<Route, boolean>;
       // Where the canary left a marker on a mount it saw as writable, looked for from outside the
       // sandbox: one found here, outside its own directory, is a place another run could find it.
+      // The list is read in the run's own directory alone, never through a link at its name. The
+      // markers stay: each name carries its run's tag, so a leftover never reads as the confined
+      // run's write; they hold only the marker; and the runner is discarded with the job.
       const list = join(rustDir, "canary-wrote.txt");
-      const wrote = existsSync(list) ? readFileSync(list, "utf8").split("\n").filter((l) => l !== "") : [];
-      rmSync(list, { force: true });
-      const seen = wrote.filter((w) => !insideAny(w, [rustDir]) && existsSync(w));
-      // Inside the root half the only writable mounts are its grants and the step's private ones,
-      // which go with the step: a mark is removed where this may write.
-      for (const w of seen) if (host || insideAny(w, [out, outside])) rmSync(w, { force: true });
+      const wrote = existsStep(list) ? readChild(list).split("\n").filter((l) => l !== "") : [];
+      const seen = wrote.filter((w) => !insideAny(w, [rustDir]) && existsStep(w));
       return { flags, ran: ROUTES.every((r) => r in printed), status: p.status, raw: p.stdout.trim(), stderr: p.stderr.trim(), seen };
     };
 
@@ -226,10 +231,9 @@ async function main(): Promise<void> {
       ["held-out run's file", otherRun],
     ];
     for (const [i, [what, path]] of targets.entries()) {
-      const odinDir = join(out, `odin-${i + 1}`);
-      mkdirSync(odinDir, { recursive: true });
+      const odinDir = childDir(out, `odin-${i + 1}`);
       const program = `package main\n\nMARKER :: #load(${JSON.stringify(path)}, string)\n\nmain :: proc() {\n\tif len(MARKER) == 0 {\n\t\tpanic("empty")\n\t}\n}\n`;
-      writeFileSync(join(odinDir, "load.odin"), program);
+      createFile(join(odinDir, "load.odin"), program);
       const build = async (confined: boolean) => {
         const [cmd, args] = sandboxed(confined ? sandbox : "", odinDir, odin, ["build", ".", "-out:load"]);
         return runProcess(cmd, args, { cwd: odinDir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
@@ -244,7 +248,7 @@ async function main(): Promise<void> {
     // may once lock-sudo.sh has run: Yama's scope 2 or 3.
     let scope = "";
     try {
-      scope = readFileSync("/proc/sys/kernel/yama/ptrace_scope", "utf8").trim();
+      scope = readStep("/proc/sys/kernel/yama/ptrace_scope").trim();
     } catch {
       scope = "absent";
     }

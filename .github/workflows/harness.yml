@@ -122,6 +122,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/sandbox-check" --write "$RUNNER_TEMP/runs/write-probe" -- \
             /usr/bin/env -i \
@@ -143,6 +144,7 @@ jobs:
             "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" \
             || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           kill "$listener" 2> /dev/null || true
           wait "$listener" 2> /dev/null || true
           /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe"
@@ -212,6 +214,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -234,6 +237,7 @@ jobs:
             "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
             --plan || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Plan the preliminary run under the line of its secret step
@@ -249,6 +253,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/prelim"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/prelim" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -270,6 +275,7 @@ jobs:
             "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
             "$RUNNER_TEMP/broker/socket" --plan || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Plan the probe under the line of its secret step
@@ -284,6 +290,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/probe"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --write \
             "$RUNNER_TEMP/runs/probe" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -296,11 +303,13 @@ jobs:
             --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" \
             --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" \
             --allow-fs-read="/proc/sys/kernel/core_pattern" --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-read="$RUNNER_TEMP/runs/probe/*" \
             --allow-fs-write="$RUNNER_TEMP/runs/probe/*" --allow-child-process \
             --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
             benchmark/harness/probe.ts --runs "$RUNS" --budget "$BUDGET" --out \
             "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket" --plan || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Check the public corpus under the line of the benchmark's corpus check
@@ -311,6 +320,7 @@ jobs:
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
@@ -325,6 +335,7 @@ jobs:
             --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-child-process --disable-warning=PERM0002 \
             --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           exit "$status"
       - name: Check a stand-in for the held-out set under the line of its secret step
         # A set of the real one's shape with fake content (benchmark/harness/fixtures/held-out-set),
@@ -350,6 +361,7 @@ jobs:
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
@@ -365,6 +377,7 @@ jobs:
             --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs --held-out \
             held-out-set 2> "$RUNNER_TEMP/held-out-check.fifo" || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           wait "$reader"
           want="check:benchmark: corpus.lock names held-out commit $(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock), but $set is at $(git -C "$set" rev-parse HEAD)"
           if [ "$status" = 1 ] && [ "$(cat "$RUNNER_TEMP/held-out-check.err")" = "$want" ]; then status=0; else
@@ -405,6 +418,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -427,6 +441,7 @@ jobs:
             "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
             || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Run the preliminary run against the stub broker, under the line of its secret step
@@ -442,6 +457,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/prelim"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
           < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
             "$RUNNER_TEMP/runs/prelim" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -463,6 +479,44 @@ jobs:
             "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
             "$RUNNER_TEMP/broker/socket" || status=$?
           echo "::$token::"
+          kill "$guard" 2> /dev/null || true
+          case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
+          exit "$status"
+      - name: Run the probe against the stub broker, under the line of its secret step
+        # Past its plan, through its broker calls and its writes under its own line, as a dispatch
+        # takes it: a grant its line lacks fails here (the verification of PR 260, V1: the line read
+        # none of its --out, and the probe had run only as --plan; docs/escapes/probe-line-ran-only-as-plan.md).
+        if: steps.watch.outputs.run != 'false'
+        env:
+          RUNS: "1"
+          BUDGET: "1"
+        run: |
+          status=0
+          host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"
+          token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
+          token="${token//[!0-9a-f]/}"
+          echo "::stop-commands::$token"
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/probe"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --write \
+            "$RUNNER_TEMP/runs/probe" -- /usr/bin/env -i \
+            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/home/runner GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" \
+            MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
+            MENTE_RUNTIME_ENTRY=probe "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
+            --disallow-code-generation-from-strings --permission --allow-worker \
+            --disable-warning=PERM0006 --allow-fs-read="/proc/self/ns/pid" \
+            --allow-fs-read="/proc/self/ns/mnt" --allow-fs-read="/proc/self/ns/net" \
+            --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" \
+            --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" \
+            --allow-fs-read="/proc/sys/kernel/core_pattern" --allow-fs-read="$GITHUB_WORKSPACE/*" \
+            --allow-fs-read="$RUNNER_TEMP/runs/probe/*" \
+            --allow-fs-write="$RUNNER_TEMP/runs/probe/*" --allow-child-process \
+            --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
+            benchmark/harness/probe.ts --runs "$RUNS" --budget "$BUDGET" --out \
+            "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket" || status=$?
+          echo "::$token::"
+          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: No sandboxed process outlived the runs
@@ -470,6 +524,37 @@ jobs:
         # secrets-and-broker.test.mjs).
         if: steps.watch.outputs.run != 'false'
         run: /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh
+      - name: A run the runner times out mid-run, through the root half
+        # The Fable final pass of PR 260, F2: on a timeout or a cancellation the runner signals the
+        # step's shell alone. The step's guard, the prelude's last line, relays the shell's end to
+        # the root half, which ends the namespace, kills every process of the runs' uids and gives
+        # back what they own under its grant (benchmark/harness/timeout-plant.sh). The step must
+        # time out; the next one fails the job unless it did and left nothing.
+        id: timedout
+        if: steps.watch.outputs.run != 'false'
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          status=0
+          bash benchmark/harness/timeout-plant.sh snapshot "$RUNNER_TEMP/runs/timeout" > "$RUNNER_TEMP/timeout-before"
+          host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"
+          token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
+          token="${token//[!0-9a-f]/}"
+          echo "::stop-commands::$token"
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/timeout"
+          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write "$RUNNER_TEMP/runs/timeout" -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin MENTE_HOST_NS="$host_ns" /usr/bin/bash benchmark/harness/timeout-plant.sh run "$RUNNER_TEMP/runs/timeout" || status=$?
+          echo "::$token::"
+          kill "$guard" 2> /dev/null || true
+          exit "$status"
+      - name: The run the runner timed out left no process, gave its grant back and kept its record
+        if: steps.watch.outputs.run != 'false'
+        env:
+          OUTCOME: ${{ steps.timedout.outcome }}
+        run: |
+          if [ "$OUTCOME" != failure ]; then echo "the step meant to time out ended as $OUTCOME"; exit 1; fi
+          /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh /proc 120
+          bash benchmark/harness/timeout-plant.sh check "$RUNNER_TEMP/runs/timeout" "$RUNNER_TEMP/timeout-before"
       - name: Remove the stand-in held-out set and stop the stub broker
         if: "!cancelled() && steps.watch.outputs.run != 'false'"
         run: |

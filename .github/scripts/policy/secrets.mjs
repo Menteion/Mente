@@ -148,15 +148,28 @@ export const HOST_NS = 'MENTE_HOST_NS="$host_ns"';
 /// so that nothing the step prints is read as one, and each directory the root half binds, made
 /// the runner's user's; and the one line it runs right after, whatever the line's status, which
 /// starts them again. The token is a shell variable: env -i keeps it out of the step, and the step's
-/// own PID namespace keeps the shell's /proc out of its sight.
+/// own PID namespace keeps the shell's /proc out of its sight. Last, ENTRY_GUARD, and after the
+/// epilogue, ENTRY_GUARD_END.
 export const entryPrelude = (dirs) => [
   'host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"',
   'token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"',
   'token="${token//[!0-9a-f]/}"',
   'echo "::stop-commands::$token"',
   ...(dirs.length === 0 ? [] : [`/usr/bin/mkdir -p -- ${dirs.map((d) => `"${d}"`).join(" ")}`]),
+  ENTRY_GUARD,
 ];
 export const ENTRY_EPILOGUE = 'echo "::$token::"';
+/// The step's guard (the Fable final pass of PR 260, F2): on a timeout or a cancellation the runner
+/// signals the step's shell alone, by its PID, SIGINT, then SIGTERM, then SIGKILL, and never the
+/// sudo the shell waits for, so the root half's stop never ran and the step's run outlived it. A
+/// process of the shell's, started right before the line, watches the shell; once the shell is
+/// gone, whatever signal ended it, it sends SIGTERM to the sudo the shell last started, which
+/// relays it to the root half, whose stop ends the step's namespace and gives its grants back.
+/// The runner's user may signal that sudo, whose real uid is its own. ENTRY_GUARD_END, right after
+/// the epilogue, ends the guard once the line has ended of itself.
+export const ENTRY_GUARD =
+  '( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!';
+export const ENTRY_GUARD_END = 'kill "$guard" 2> /dev/null || true';
 
 /// The entries whose line the sandbox check's plants surround (benchmark/harness/sandbox-check.ts).
 export const CANARY_ENTRIES = new Set(["sandbox-check", "sandbox-check-host"]);
@@ -354,6 +367,7 @@ export const HARNESS_NODE_LINES = new Map([
       ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> ${HELD_OUT_CHECK_FIFO}`]],
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench")],
       ["prelim.yml#prelim", secretLine("prelim.yml#prelim", "prelim")],
+      ["probe.yml#write", secretLine("probe.yml#write", "probe")],
     ],
   ],
 ]);
@@ -401,15 +415,45 @@ export const ALONE_STEP = {
 /// held-out run, from the runner, and then shows them gone: whatever came before, and before the
 /// copy that is uploaded, which waits on it (the verification of step 3b's revision 3, 2026-12-07;
 /// the first review of PR 257: a held-out program could leave its build directory unwritable, so
-/// that the removal failed and the upload went on).
+/// that the removal failed and the upload went on). Every place a held-out run writes lies under
+/// these two: the set itself, and bench's `held-out`, which holds the held-out runs' records and,
+/// in `held-out/work`, their builds (the first review of PR 260, M1), as a harness test checks;
+/// the tree is made writable first, since a program may leave a directory of its build unwritable,
+/// and anything still there after the removal fails the step, so that the copy, which waits on it,
+/// never runs. bench removes `held-out/work` whole at its end, so finding it here means a held-out
+/// build was left, by a timeout, a kill or a build directory bench could not remove: the step
+/// removes it with the rest and says so in its output `left`, and HELD_OUT_LEFT_STEP, after the
+/// upload, fails the job on it. Failing this step instead would lose the public records of such a
+/// run, since the copy waits on its success (the verification of PR 260, and its second, N1).
 export const REMOVE_HELD_OUT_STEP = {
   name: "Remove the held-out set from the runner",
   id: "removal",
   if: "always()",
+  // Its first line sends everything the step and its commands print to /dev/null, and keeps the
+  // log as descriptor 3, where only the step's own fixed messages go: the tree it walks holds names
+  // a held-out program chose, which a tool's message about an entry it cannot remove would print
+  // into the public log (the Fable final pass of PR 260, F1). A failed command goes on to the check
+  // that names only the two fixed places.
   run:
-    'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" 2> /dev/null || true\n' +
-    'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out"\n' +
-    'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there"; exit 1; fi; done\n',
+    "exec 3>&1 > /dev/null 2>&1\n" +
+    'left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi\n' +
+    'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true\n' +
+    'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true\n' +
+    'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there" >&3; exit 1; fi; done\n' +
+    'if $left; then echo "left=true" >> "$GITHUB_OUTPUT"; fi\n',
+};
+/// The line that opens REMOVE_HELD_OUT_STEP, and the one form a line of it may print in: an echo of
+/// fixed text, or of the loop's own variable over the two fixed places, to descriptor 3.
+export const MUTED_STEP_OPENING = "exec 3>&1 > /dev/null 2>&1";
+export const OWN_MESSAGE = /^echo "(?:[^"$`\\]|\$p\b)*" >&3$/;
+
+/// The step right after the upload of a job that checks the held-out set out which fails the job
+/// when REMOVE_HELD_OUT_STEP found and removed a held-out build tree bench left: the records are
+/// copied and uploaded first, and the run still fails (the second verification of PR 260, N1).
+export const HELD_OUT_LEFT_STEP = {
+  name: "Fail on a held-out build tree the run left",
+  if: "always() && steps.removal.outputs.left == 'true'",
+  run: 'echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end; the removal took it"\nexit 1\n',
 };
 
 /// The script that copies a harness script's own records, by their places alone, out of its

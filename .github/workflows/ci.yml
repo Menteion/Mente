@@ -353,6 +353,13 @@ jobs:
         # each platform: the tests only Windows can run run here alone, and the file fails when
         # fewer of its tests ran than its platform's floor. tools/quick.mjs leaves it to CI.
         run: node --test tools/push.test.mjs
+      - name: The secret steps' file door, its links planted on each platform
+        # benchmark/harness/step-fs.test.ts. A read takes only the regular file at its name by
+        # comparing the identity lstat and fstat give; on Windows, where O_NOFOLLOW is undefined,
+        # that comparison alone refuses a link, so a link, a junction and a linked parent directory
+        # are planted here, and on CI each plant must be made (T3, option A, in the gate classes'
+        # design).
+        run: node --test benchmark/harness/step-fs.test.ts
       - name: Install gdb
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q gdb && gdb --version | head -1

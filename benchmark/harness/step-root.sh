@@ -55,6 +55,10 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
 MOUNTS_SHA256=1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d
+# The runs' uids, FIRST_RUN_UID to LAST_RUN_UID in sandbox-root.sh (the harness's tests hold the two
+# to one range): every process of a sandboxed run is one of them, and nothing else is.
+FIRST_RUN_UID=1900000000
+LAST_RUN_UID=1900999999
 # The directory of the sandbox's counter of run uids, RUN_UIDS in sandbox-root.sh (the harness's
 # tests hold the two to one directory).
 RUN_UIDS_DIR=/var/lib/mente
@@ -247,5 +251,68 @@ while :; do
   status=$?
   running || break
 done
+
+# The step's grants given back, whatever ended its namespace: the command's end, a stop, or the
+# kernel (the Fable final pass of PR 260, F2). A sandboxed run the namespace's end killed never ran
+# its root half's EXIT trap, so its working directory, under a grant, stayed its run uid's, which
+# the caller can neither remove nor copy from. In this order, as root:
+#   - every process of a run's uid is killed, SIGKILL, and the step waits, at most 10 seconds, until
+#     none is left; one still alive then, and nothing is given back: the step fails;
+#   - then, under each grant alone, which the narrowing rule checked to be a directory of the
+#     caller's, every entry below it (never the grant itself) that a run's uid owns is made the
+#     caller's: on the grant's file system alone (-xdev), following no link (find -P, chown -h),
+#     each by its one name from inside its own directory (-execdir), so that no component of its
+#     path is looked up again. A link the run made is itself given back, never its target; a hard
+#     link is one the run could make only of a file it owned (protected_hardlinks).
+# No process of a run's uid is left to make another entry once the wait has passed, and the caller
+# can put at an entry's name only what it may already write there.
+run_uid_pids() {
+  local d key real effective saved fsuid u
+  for d in /proc/[0-9]*; do
+    { while read -r key real effective saved fsuid; do
+      if [ "$key" = "Uid:" ]; then
+        for u in "$real" "$effective" "$saved" "$fsuid"; do
+          if [ "$u" -ge "$FIRST_RUN_UID" ] && [ "$u" -le "$LAST_RUN_UID" ]; then
+            echo "${d#/proc/}"
+            break
+          fi
+        done
+        break
+      fi
+    done < "$d/status"; } 2> /dev/null || true
+  done
+}
+# Run with its output and errors muted, so that nothing find, chown or kill says about an entry,
+# whose name an agent chose, reaches the step's log, which is public: only its own fixed messages
+# do, through descriptor 3 (the verification of the final pass of PR 260, V2; the policy holds the
+# function to that form, as it holds the held-out removal step).
+take_back() {
+  # A caller that stopped reading, as a runner does once it has ended the step's shell, ends
+  # nothing here.
+  trap '' PIPE
+  local left=true pids p g given=true
+  for _ in $(seq 100); do
+    pids="$(run_uid_pids)"
+    if [ -z "$pids" ]; then
+      left=false
+      break
+    fi
+    for p in $pids; do kill -KILL "$p" 2> /dev/null || true; done
+    sleep 0.1
+  done
+  if $left; then
+    echo "mente-step: a process of a run's uid is still alive, so no grant is given back" >&3
+    return 1
+  fi
+  while IFS= read -r g; do
+    [ -n "$g" ] || continue
+    find -P "$g" -xdev -mindepth 1 -uid +"$((FIRST_RUN_UID - 1))" -uid -"$((LAST_RUN_UID + 1))" -execdir chown -h -- "$uid:$gid" {} + || given=false
+  done <<< "$seen"
+  if ! $given; then
+    echo "mente-step: a grant could not be given back to its caller whole" >&3
+    return 1
+  fi
+} 3>&2 > /dev/null 2>&1
+if ! take_back && [ "$status" = 0 ]; then status=2; fi
 if $stopped; then exit 137; fi
 exit "$status"

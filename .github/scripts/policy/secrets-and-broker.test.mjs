@@ -9,7 +9,7 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -17,7 +17,7 @@ import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJo
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 8;
+const FLOOR = 9;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -101,7 +101,7 @@ const SECRET_MODULE = /\.(mjs|js|ts)$/;
 /// route is the runtime's, by design and not yet built: an allowlist over `process`'s members in
 /// the preload, and `--frozen-intrinsics` (step 3b, F2). Until it lands, the known-limit plant
 /// below shows the route admitted.
-const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "platform"]);
+const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "getuid", "platform"]);
 /// The names by which a module reaches the global object, and through it `process`.
 const GLOBAL_NAMES = new Set(["globalThis", "global"]);
 /// The names a module of a secret job may not use, as a name or a string, each a way to run or
@@ -445,7 +445,9 @@ const uploadLine = (line) => {
 /// no sandbox's mount can write; the three steps stand together, the copy, REGULAR_FILES over
 /// exactly that copy, and the upload, each waiting on the one before it; the copy waits on
 /// ALONE_STEP, which runs once before it, and in a job that checks the held-out set out, on the
-/// set's removal, REMOVE_HELD_OUT_STEP, which runs once, after ALONE_STEP and before the copy.
+/// set's removal, REMOVE_HELD_OUT_STEP, which runs once, after ALONE_STEP and before the copy; and
+/// in such a job, HELD_OUT_LEFT_STEP stands once, right after the upload, and fails the job on a
+/// held-out build tree the removal took (the second verification of PR 260, N1).
 export function uploadProblems(key, job) {
   const found = [];
   const all = steps(job);
@@ -453,6 +455,10 @@ export function uploadProblems(key, job) {
   const removals = all.flatMap((s, i) => (isStep(s, REMOVE_HELD_OUT_STEP) ? [i] : []));
   if (holdsSet && removals.length !== 1) found.push(`${key} checks the held-out set out, but does not remove it once, as REMOVE_HELD_OUT_STEP`);
   const removal = removals.length === 1 ? removals[0] : -1;
+  const lefts = all.flatMap((s, i) => (isStep(s, HELD_OUT_LEFT_STEP) ? [i] : []));
+  if (holdsSet && lefts.length !== 1) found.push(`${key} checks the held-out set out, but does not fail once, as HELD_OUT_LEFT_STEP, on a held-out build tree its removal took`);
+  if (!holdsSet && lefts.length > 0) found.push(`${key} holds no held-out set, but waits on a removal of one`);
+  if (holdsSet && lefts.length === 1 && lefts[0] < removal) found.push(`${key} fails on a held-out build tree the removal took before the removal`);
   const uploads = all.flatMap((s, i) => (/^actions\/upload-artifact@/.test(String(s.uses ?? "")) ? [i] : []));
   const alones = all.flatMap((s, i) => (isStep(s, ALONE_STEP) ? [i] : []));
   if (uploads.length > 0 && alones.length !== 1) found.push(`${key} uploads, but does not check once, as ALONE_STEP, that no process of the sandbox is left`);
@@ -490,8 +496,81 @@ export function uploadProblems(key, job) {
     const aloneAt = i - (holdsSet ? 4 : 3);
     if (alone !== aloneAt) found.push(`${at} is not copied right after the check that no process of the sandbox is left${holdsSet ? " and the held-out set's removal" : ""}, with no step in between`);
     if (holdsSet && removal !== i - 3) found.push(`${at} is not copied right after the held-out set's removal, which comes right after the check that no process is left`);
+    // The records of a run that left a held-out build tree are uploaded, and then the job fails.
+    if (holdsSet && !(lefts.length === 1 && lefts[0] === i + 1)) found.push(`${at} is not followed right away by the step that fails the job on a held-out build tree the removal took`);
   }
   return found;
+}
+
+/// What is wrong with how a step over a tree agent code wrote speaks to the public log (the Fable
+/// final pass of PR 260, F1: rm named each entry of the held-out tree it could not remove, names a
+/// held-out program chose): its first line is MUTED_STEP_OPENING, which sends everything the step
+/// and its commands print to /dev/null and keeps the log as descriptor 3; descriptor 3 is named
+/// nowhere else but in an echo of OWN_MESSAGE's form, fixed text or the loop's own variable over
+/// fixed places; and no later line opens a descriptor again, so nothing else reaches the log.
+export function ownMessageProblems(run) {
+  const lines = run.split("\n").filter((l) => l !== "");
+  const found = [];
+  if (lines[0] !== MUTED_STEP_OPENING) found.push(`the step does not open with ${JSON.stringify(MUTED_STEP_OPENING)}`);
+  for (const l of lines.slice(1)) {
+    if (/\bexec\b|\/dev\/(?:tty|stdout|stderr|fd)|\/proc\/|&[0-24-9]|[0-24-9]>&|\btee\b|\blogger\b/.test(l)) found.push(`the step's line ${JSON.stringify(l)} opens a way to the log`);
+    const uses = l.match(/[^;&|]*>&3/g) ?? [];
+    for (const u of uses) if (!OWN_MESSAGE.test(u.replace(/^.*?\b(?=echo )/, "").trim())) found.push(`the step prints ${JSON.stringify(u.trim())}, which is not an echo of fixed text`);
+  }
+  return found;
+}
+
+/// The redirections a shell function of a root half closes with, which mute it as
+/// MUTED_STEP_OPENING mutes a step: its own messages reach the log through descriptor 3 alone.
+export const MUTED_FUNCTION_CLOSE = "} 3>&2 > /dev/null 2>&1";
+
+/// What keeps the function `name` of the shell script `source` from printing only its own fixed
+/// messages: it is defined once, at the start of a line, closes with MUTED_FUNCTION_CLOSE, and its
+/// body passes ownMessageProblems as a muted step's would (the verification of the final pass of
+/// PR 260, V2: the root half's take-back walks and gives back what agents wrote, and find and chown
+/// name what they cannot handle).
+export function mutedFunctionProblems(source, name) {
+  const lines = source.split("\n");
+  const starts = lines.flatMap((l, i) => (l === `${name}() {` ? [i] : []));
+  if (starts.length !== 1) return [`the script defines ${name} ${starts.length} times, not once, as ${name}() {`];
+  const end = lines.findIndex((l, i) => i > starts[0] && l.startsWith("}"));
+  if (end < 0 || lines[end] !== MUTED_FUNCTION_CLOSE) return [`${name} does not close with ${JSON.stringify(MUTED_FUNCTION_CLOSE)}`];
+  return ownMessageProblems([MUTED_STEP_OPENING, ...lines.slice(starts[0] + 1, end)].join("\n")).map((p) => `${name}: ${p}`);
+}
+
+/// Which of the steps `all` from `from` on run, and the job's status at the end, when the job's
+/// status as step `from` comes is `start` (`success`, `failure` after a step that failed, timed
+/// out or was killed, or `cancelled`) and each step that runs ends as `end` says (its outcome,
+/// success by default, and its outputs): the conditions as GitHub reads them, for the terms the
+/// secret jobs' last steps use, `always()`, a step's outcome and a step's output compared with a
+/// literal, joined by `&&`; a condition without `always()` waits on `success()`, which holds only
+/// while the status is `success`; a step whose outcome is `failure` fails a job that has not been
+/// cancelled, one whose outcome is `cancelled` cancels it; any other term throws (the third
+/// verification of PR 260, S1: N1 exists for the timeout, the kill and the cancellation).
+export function stepsRun(all, from, end, start = "success") {
+  if (!["success", "failure", "cancelled"].includes(start)) throw new Error(`a job status stepsRun does not know: ${start}`);
+  const done = new Map();
+  const ran = [];
+  let status = start;
+  for (let i = from; i < all.length; i++) {
+    const s = all[i];
+    const terms = s.if === undefined ? [] : String(s.if).split(" && ");
+    let runs = terms.includes("always()") || status === "success";
+    for (const t of terms.filter((x) => x !== "always()")) {
+      const m = /^steps\.([a-z]+)\.(outcome|outputs\.[a-z]+) (==|!=) '([a-z]*)'$/.exec(t);
+      if (m === null) throw new Error(`a condition stepsRun cannot read: ${t}`);
+      const [, id, what, op, value] = m;
+      const d = done.get(id) ?? { outcome: "skipped", outputs: {} };
+      const got = what === "outcome" ? d.outcome : (Object.entries(d.outputs).find(([k]) => `outputs.${k}` === what)?.[1] ?? "");
+      runs = runs && (op === "==" ? got === value : got !== value);
+    }
+    const e = runs ? { outcome: "success", outputs: {}, ...end(s) } : { outcome: "skipped", outputs: {} };
+    if (typeof s.id === "string") done.set(s.id, e);
+    if (runs) ran.push(i);
+    if (e.outcome === "cancelled") status = "cancelled";
+    else if (e.outcome === "failure" && status !== "cancelled") status = "failure";
+  }
+  return { ran, status, failed: status !== "success" };
 }
 
 check("every upload of a job that holds a secret takes only a copy of the harness's own records, made once no process of the sandbox is left and the held-out set is gone, and the harness's own run passes the same steps", () => {
@@ -520,6 +599,8 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
   const records = all.findIndex((s) => s.id === "records");
   const removal = all.findIndex((s) => isStep(s, REMOVE_HELD_OUT_STEP));
   const alone = all.findIndex((s) => isStep(s, ALONE_STEP));
+  const left = all.findIndex((s) => isStep(s, HELD_OUT_LEFT_STEP));
+  assert.ok(left === upload + 1, "the bench job does not fail right after its upload on a held-out build tree the removal took");
   assert.ok(upload === regular + 1 && regular === records + 1 && records === removal + 1 && removal === alone + 1 && alone > 0, "the bench job's check that no process is left, removal, copy, check and upload do not stand in that order, one after another");
   const without = (...at) => all.filter((_, i) => !at.includes(i));
   const swap = (a, b) => all.map((s, i) => (i === a ? all[b] : i === b ? all[a] : s));
@@ -535,6 +616,15 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
     ["the removal only on success", at(removal, { ...all[removal], if: undefined })],
     ["a removal that does not show the set gone", at(removal, { ...all[removal], run: all[removal].run.split("\n").slice(0, 2).join("\n") + "\n" })],
     ["the copy whatever the removal says", at(records, { ...all[records], if: "always() && steps.alone.outcome == 'success'" })],
+    ["no failure on a held-out build tree the removal took", without(left)],
+    ["that failure only on success", at(left, { ...all[left], if: "steps.removal.outputs.left == 'true'" })],
+    ["that failure on another output", at(left, { ...all[left], if: "always() && steps.removal.outputs.held == 'true'" })],
+    ["that failure by another script", at(left, { ...all[left], run: "echo left\n" })],
+    ["that failure before the upload", swap(left, upload)],
+    ["that failure after another step", before(left, { name: "Plant", if: "always()", run: "true" })],
+    ["that failure twice", before(left, all[left])],
+    ["a removal that fails on a build tree it took", at(removal, { ...all[removal], run: all[removal].run.replace('echo "left=true" >> "$GITHUB_OUTPUT"', "exit 1") })],
+    ["a removal that does not report a build tree it took", at(removal, { ...all[removal], run: all[removal].run.replace('echo "left=true" >> "$GITHUB_OUTPUT"', "true") })],
     ["no check that no process is left", without(alone)],
     ["the check that no process is left twice", before(records, all[alone])],
     ["the check that no process is left after the removal", swap(alone, removal)],
@@ -564,6 +654,76 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
   ]) {
     assert.ok(uploadProblems(key, { steps: planted }).length > 0, `a secret job with ${what} passes`);
   }
+  // The bench job's last steps, run as GitHub reads their conditions. A held-out build tree the
+  // removal took: the records are copied, checked and uploaded, and the job fails after them. Any
+  // of the held-out material still there: the removal fails, and nothing is copied or uploaded.
+  // The control, a normal end: everything runs but the failure, and the job ends as it came. Each
+  // case is run with the job as the run left it: passed, failed by a timeout or a kill, or
+  // cancelled, the cases N1 exists for (the third verification of PR 260, S1).
+  const runOf = (removalEnd, start, job = all) => stepsRun(job, alone, (s) => (s === job[removal] ? removalEnd : s === job[left] ? { outcome: "failure" } : {}), start);
+  for (const start of ["success", "failure", "cancelled"]) {
+    const tookTree = runOf({ outputs: { left: "true" } }, start);
+    for (const i of [records, regular, upload, left]) assert.ok(tookTree.ran.includes(i), `with a held-out build tree the removal took, in a job of status ${start}, the bench job's step ${i} does not run`);
+    assert.ok(tookTree.failed, `with a held-out build tree the removal took, in a job of status ${start}, the bench job passes`);
+    const stillThere = runOf({ outcome: "failure" }, start);
+    for (const i of [records, regular, upload, left]) assert.ok(!stillThere.ran.includes(i), `with held-out material still there, in a job of status ${start}, the bench job's step ${i} runs`);
+    assert.ok(stillThere.failed, `with held-out material still there, in a job of status ${start}, the bench job passes`);
+    const normalEnd = runOf({}, start);
+    for (const i of [records, regular, upload]) assert.ok(normalEnd.ran.includes(i), `at a normal end, in a job of status ${start}, the bench job's step ${i} does not run`);
+    assert.ok(!normalEnd.ran.includes(left), `at a normal end, in a job of status ${start}, the bench job fails on a build tree left`);
+    assert.equal(normalEnd.status, start, `at a normal end, the bench job of status ${start} ends otherwise`);
+    // The design the second verification of PR 260 refused, planted: a removal that fails on a
+    // build tree it took keeps the records from being copied.
+    assert.ok(!runOf({ outcome: "failure", outputs: { left: "true" } }, start).ran.includes(records), `a failed removal, in a job of status ${start}, lets the copy run`);
+  }
+  // A copy without always(), planted: it runs in a job that passed, and the model skips it in one
+  // a timeout, a kill or a cancellation ended, as GitHub does, so the records would be lost.
+  const noAlways = all.map((s, i) => (i === records ? { ...s, if: "steps.alone.outcome == 'success' && steps.removal.outcome == 'success'" } : s));
+  assert.ok(runOf({}, "success", noAlways).ran.includes(records), "a copy without always() does not run in a job that passed");
+  for (const start of ["failure", "cancelled"]) assert.ok(!runOf({ outputs: { left: "true" } }, start, noAlways).ran.includes(records), `a copy without always() runs in a job of status ${start}`);
+  // A step that waits on success, after one cancelled, is skipped and the job ends cancelled; after
+  // one that failed, it is skipped and the job ends failed; the control, after one that passed, runs.
+  const pair = [{ id: "a", if: "always()", run: "true" }, { id: "b", run: "true" }];
+  for (const [outcome, status] of [["cancelled", "cancelled"], ["failure", "failure"]]) assert.deepEqual(stepsRun(pair, 0, (s) => (s.id === "a" ? { outcome } : {})), { ran: [0], status, failed: true }, `a step after one ${outcome}`);
+  assert.deepEqual(stepsRun(pair, 0, () => ({})), { ran: [0, 1], status: "success", failed: false });
+  assert.deepEqual(stepsRun(pair, 0, (s) => (s.id === "b" ? { outcome: "failure" } : {}), "cancelled"), { ran: [0], status: "cancelled", failed: true });
+  assert.throws(() => stepsRun(pair, 0, () => ({}), "timed_out"), /does not know/);
+  assert.throws(() => stepsRun([{ id: "x", if: "success() || always()", run: "true" }], 0, () => ({})), /cannot read/);
+  // The removal prints only its own fixed messages, never a name from the tree it walks; each way
+  // another could reach the log is planted.
+  assert.deepEqual(ownMessageProblems(REMOVE_HELD_OUT_STEP.run), []);
+  const removalLines = REMOVE_HELD_OUT_STEP.run.split("\n");
+  const withLine = (l) => [...removalLines.slice(0, 2), l, ...removalLines.slice(2)].join("\n");
+  for (const [what, run] of [
+    ["no muting", removalLines.slice(1).join("\n")],
+    ["a muting that keeps standard error", ["exec 3>&1 > /dev/null", ...removalLines.slice(1)].join("\n")],
+    ["a tool's message to the log", withLine('rm -rf -- held-out-set 2>&3')],
+    ["a listing to the log", withLine('ls -R "$RUNNER_TEMP/runs/bench/held-out" >&3')],
+    ["an echo of a name from the tree", withLine('for f in "$RUNNER_TEMP"/runs/bench/held-out/*; do echo "$f" >&3; done')],
+    ["an echo of a command's output", withLine('echo "$(ls held-out-set)" >&3')],
+    ["the log opened again", withLine("exec 1>&3")],
+    ["the terminal", withLine('ls held-out-set > /dev/tty')],
+    ["another descriptor", withLine('ls held-out-set >&4')],
+  ]) {
+    assert.ok(ownMessageProblems(run).length > 0, `a removal with ${what} passes`);
+  }
+  // So does the root half's take-back, which finds and gives back what the run's uids own in the
+  // grants, each way out of its muting planted.
+  const stepRoot = read("benchmark/harness/step-root.sh");
+  assert.deepEqual(mutedFunctionProblems(stepRoot, "take_back"), []);
+  const close = stepRoot.indexOf(`\n${MUTED_FUNCTION_CLOSE}\n`);
+  assert.ok(close > 0, "step-root.sh's take_back does not close muted");
+  const beforeClose = (l) => `${stepRoot.slice(0, close)}\n${l}${stepRoot.slice(close)}`;
+  for (const [what, source] of [
+    ["no muting", stepRoot.replace(`\n${MUTED_FUNCTION_CLOSE}\n`, "\n}\n")],
+    ["a muting that keeps standard error", stepRoot.replace(`\n${MUTED_FUNCTION_CLOSE}\n`, "\n} 3>&2 > /dev/null\n")],
+    ["a tool's message to the log", beforeClose('  find -P "$g" 2>&3')],
+    ["an echo of a name from a grant", beforeClose('  echo "$g" >&3')],
+    ["the log opened again", beforeClose("  exec 2>&3")],
+    ["a second definition", `${stepRoot}\ntake_back() {\n  true\n}\n`],
+  ]) {
+    assert.ok(mutedFunctionProblems(source, "take_back").length > 0, `a take-back with ${what} passes`);
+  }
   // An exclusion in the one form both readings share stays an exclusion.
   assert.deepEqual(uploadProblems(key, { steps: path("${{ runner.temp }}/upload/bench\n!${{ runner.temp }}/upload/bench/x") }), []);
   // The prelim job, which holds no held-out set: its check that no process is left stands right
@@ -586,16 +746,20 @@ check("every upload of a job that holds a secret takes only a copy of the harnes
 
 check("the broker, the one process that holds the key, starts under permission.json's flags, root out of every reach, and every job runs its Node", () => {
   // The flags: Node's permission model, no code from strings and no node:sqlite, reads of the
-  // broker and its limits alone, and none of the flags that would let it start, load or write
+  // broker, its pure rules and its limits alone, and none of the flags that would let it start, load or write
   // anything. What the broker's own code imports or calls guarantees nothing, since
   // process.getBuiltinModule reaches any built-in; the flags do, and the shape of what it sends.
   const flags = PERMISSION.broker.flags;
   for (const f of ["--permission", "--disallow-code-generation-from-strings", "--no-experimental-sqlite"]) assert.ok(flags.includes(f), `the broker's flags lose ${f}`);
-  assert.deepEqual(flags.filter((f) => f.startsWith("--allow-")).sort(), ["--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker-limits.json", "--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker.ts"]);
+  assert.deepEqual(flags.filter((f) => f.startsWith("--allow-")).sort(), ["--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker-limits.json", "--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker-rules.ts", "--allow-fs-read=$GITHUB_WORKSPACE/benchmark/harness/broker.ts"]);
   for (const r of PERMISSION.refused) assert.ok(!flags.some((f) => f.startsWith(r)), `the broker's flags hold ${r}`);
   assert.match(PERMISSION.node, /^\d+\.\d+\.\d+$/);
-  // A relative import would fail as the broker ran, since its flags let it read no other file.
-  assert.deepEqual(readSecretModule(PERMISSION.broker.script, moduleSource(PERMISSION.broker.script)).imports, [], "the broker imports a file, which its flags do not let it read");
+  // Any other relative import would fail as the broker ran, since its flags let it read no other
+  // file: it imports its pure rules alone (benchmark/harness/broker-rules.ts), which import nothing.
+  const RULES = "benchmark/harness/broker-rules.ts";
+  assert.deepEqual([...new Set(readSecretModule(PERMISSION.broker.script, moduleSource(PERMISSION.broker.script)).imports)], [RULES], "the broker imports a file beyond its rules, which its flags do not let it read");
+  const rules = readSecretModule(RULES, moduleSource(RULES));
+  assert.deepEqual([rules.imports, rules.builtins], [[], []], "the broker's rules import a file or a builtin");
   // start-broker.sh starts it so, and nothing else.
   const script = read("benchmark/harness/start-broker.sh");
   assert.deepEqual(startBrokerProblems(script), []);
@@ -742,7 +906,99 @@ check("a node line without the flag that refuses code from strings is read as on
 /// derives (writesOf). Its environment is no key: the job's pinned file, the passed names its scripts
 /// read and the anchors its grants start with give it. A step that runs on the host, outside the
 /// root half, also holds `"host": true` (isHost), which only the harness's job may run.
-const STEP_KEYS = ["builtins", "files", "reads", "script", "spawners", "writes"];
+const STEP_KEYS = ["builtins", "files", "fsFiles", "netFiles", "reads", "script", "spawners", "writes"];
+/// The one module of a secret step that may load node:fs, and the one that may load node:net, as
+/// each step's `fsFiles` and `netFiles` name them (S1, T1 and T4, in the gate classes' design); and
+/// the broker, which no secret step loads, since its pure rules moved to broker-rules.ts.
+const STEP_FS = "benchmark/harness/step-fs.ts";
+const STEP_NET = "benchmark/harness/step-net.ts";
+const BROKER_MODULE = "benchmark/harness/broker.ts";
+
+/// The write grants each step through a root half may hold, and no other (R1 in the gate classes'
+/// design): its `--out` subtree under the runs root, and for sandbox-check its write probe, the
+/// directory outside the canary's own that the sandbox must keep unwritten. Default-deny: a step
+/// this map does not name may write nothing.
+export const WRITE_ALLOWLIST = new Map([
+  ["sandbox-check", ["$RUNNER_TEMP/runs/sandbox-check/*", "$RUNNER_TEMP/runs/write-probe/*"]],
+  ["check", []],
+  ["bench", ["$RUNNER_TEMP/runs/bench/*"]],
+  ["prelim", ["$RUNNER_TEMP/runs/prelim/*"]],
+  ["probe", ["$RUNNER_TEMP/runs/probe/*"]],
+]);
+
+/// The places a later process of a secret job runs from, or reads as configuration, which no write
+/// grant of a step through a root half may cover or lie inside (R1, row 13), each with its reason;
+/// and every directory on the PATH of a secret job's pinned environment (noWritePlaces).
+const NO_WRITE_PLACES = new Map([
+  ["$GITHUB_WORKSPACE", "the repository, whose start-broker.sh, broker.ts, sandbox.sh and canary source later steps run"],
+  ["$RUNNER_TOOL_CACHE", "the tool cache, whose node the broker runs on"],
+  ["$HOME", "the runner's home, CARGO_HOME and its bin, first on the steps' PATH, among it"],
+  ["/home/runner", "the runner's home, as a path"],
+  ["$RUNNER_TEMP/_runner_file_commands", "GITHUB_ENV and GITHUB_PATH, which set the environment of every later step"],
+  ["$RUNNER_TEMP/rustup", "RUSTUP_HOME, whose toolchain rustc runs from"],
+  ["$RUNNER_TEMP/odin", "the --odin binary's directory"],
+  ["$RUNNER_TEMP/canary", "the --canary directory"],
+  ["$RUNNER_TEMP/broker", "the broker's directory, whose pid file stop-broker.sh reads"],
+  ["/usr/bin", "a directory on an unconfined form's PATH"],
+  ["/bin", "a directory on an unconfined form's PATH"],
+]);
+
+/// NO_WRITE_PLACES, and each directory on the PATH of each pinned environment of a secret job
+/// (.github/tool-env), which a later step's command is looked up in.
+export function noWritePlaces() {
+  const places = new Map(NO_WRITE_PLACES);
+  for (const file of [...tracked()].filter((t) => /^\.github\/tool-env\/.+\.env$/.test(t)).sort()) {
+    const line = read(file).split("\n").find((l) => l.startsWith("PATH="));
+    for (const d of (line ?? "").slice("PATH=".length).split(":").filter((x) => x !== "")) if (!places.has(d)) places.set(d, `a directory on the PATH of ${file}`);
+  }
+  return places;
+}
+
+/// Whether a write grant covers `place` (the place is its path, or lies under a grant ending in
+/// `/*`; `*` covers everything) or lies inside it, comparing the paths as written, by their names.
+export function writeTouches(grant, place) {
+  if (grant === "*") return true;
+  const wildcard = grant.endsWith("/*");
+  const names = (p) => p.split("/").filter((x) => x !== "");
+  const g = names(wildcard ? grant.slice(0, -2) : grant);
+  const p = names(place);
+  const prefix = (a, b) => a.length <= b.length && a.every((x, i) => x === b[i]);
+  return (prefix(g, p) && (wildcard || g.length === p.length)) || prefix(p, g);
+}
+
+/// What is wrong with the write grants of the step `entry` through a root half (R1): each must be
+/// one of its WRITE_ALLOWLIST's, and none may cover or lie inside a place of noWritePlaces, so that
+/// the list stays disjoint from every grant even as the allowlist grows.
+export function writeGrantProblems(entry, writes, places = noWritePlaces()) {
+  const found = [];
+  const allowed = WRITE_ALLOWLIST.get(entry);
+  if (allowed === undefined && writes.length > 0) found.push(`permission.json's step ${entry} writes, and WRITE_ALLOWLIST names no grant for it`);
+  for (const w of writes) {
+    if (allowed !== undefined && !allowed.includes(w)) found.push(`permission.json's step ${entry} writes ${w}, which is none of its grants in WRITE_ALLOWLIST`);
+    for (const [place, why] of places) if (writeTouches(w, place)) found.push(`permission.json's step ${entry} writes ${w}, which covers or lies inside ${place}: ${why}`);
+  }
+  return found;
+}
+/// Whether the read grant `read` covers every place the write grant `write` names, comparing the
+/// paths as written, by their names: `*` covers everything, and a grant ending in `/*` its
+/// directory and everything under it.
+export function readCovers(read, write) {
+  if (read === "*") return true;
+  if (!read.endsWith("/*")) return false;
+  const names = (p) => p.replace(/\/\*$/, "").split("/").filter((x) => x !== "");
+  const r = names(read);
+  const w = names(write);
+  return write !== "*" && r.length <= w.length && r.every((x, i) => x === w[i]);
+}
+
+/// What is wrong with a step's grants where it writes and does not read: benchmark/harness/step-fs.ts
+/// reads where it writes (adoptRoot's lstat and realpath, a create's lstat), so a write no read
+/// covers fails at the step's first call (the verification of PR 260, V1: the probe's line wrote its
+/// --out and read none of it, and CI ran the probe only as --plan).
+export function readCoverProblems(entry, reads, writes) {
+  return writes.filter((w) => !reads.some((r) => readCovers(r, w))).map((w) => `permission.json's step ${entry} writes ${w}, which none of its reads covers, though step-fs reads where it writes`);
+}
+
 /// The sandbox's configuration, the one file a step may be granted by its absolute path.
 const SANDBOX_CONF = "/etc/mente-sandbox.conf";
 /// Whether `grant` is a place a step may read, each as its line writes it, its form read by
@@ -813,11 +1069,71 @@ const covers = (grant, file) => {
   return dir === "" || file === dir || file.startsWith(`${dir}/`);
 };
 
+/// What the rules of STEP_RULES read of a step: its entry's name, its entry of permission.json, the
+/// closure of its script, and the builtins each tracked file of that closure imports.
+export const stepRuleContext = (entry, s, derived, builtinsOf = (file) => readSecretModule(file, moduleSource(file)).builtins) => ({ entry, s, derived, builtinsOf });
+const strings = (x) => Array.isArray(x) && x.every((y) => typeof y === "string");
+/// The rules of a secret step's grants and doors, each with its plant, a change of the bench step's
+/// context that this rule alone refuses: the check below runs every plant against every rule, and
+/// requires each plant refused with its rule and let through with that rule alone taken out, so
+/// that no rule stands without a plant that fails without it (the Fable final pass of PR 260, L2:
+/// three rules of these passed every check with the rule removed, since each plant asked only that
+/// some problem was found). One door each for files and sockets (S1, T1 and T4): fsFiles is exactly
+/// step-fs.ts, netFiles exactly step-net.ts where the step reaches the broker and nothing otherwise,
+/// no other module of the step imports node:fs or node:net, which the runtime's hooks refuse as it
+/// runs too, and no secret step loads the broker; and every write grant is of the step's own and
+/// lies under one of its reads, since step-fs reads where it writes.
+export const STEP_RULES = [
+  {
+    key: "the file door",
+    problems: ({ entry, s }) => (JSON.stringify(s.fsFiles) !== JSON.stringify([STEP_FS]) ? [`permission.json's step ${entry}: its fsFiles is not exactly ${STEP_FS}`] : []),
+    plant: (c) => ({ ...c, s: { ...c.s, fsFiles: [STEP_FS, "benchmark/harness/bench.ts"] } }),
+  },
+  {
+    key: "the socket door",
+    problems: ({ entry, s, derived }) => {
+      const net = derived.builtins.includes("net");
+      return JSON.stringify(s.netFiles) !== JSON.stringify(net ? [STEP_NET] : []) ? [`permission.json's step ${entry}: its netFiles is not ${net ? `exactly ${STEP_NET}` : "empty, since no module of it imports node:net"}`] : [];
+    },
+    plant: (c) => ({ ...c, s: { ...c.s, netFiles: [STEP_NET, "benchmark/harness/bench.ts"] } }),
+  },
+  {
+    key: "no broker in a step",
+    problems: ({ entry, derived }) => (derived.files.includes(BROKER_MODULE) ? [`permission.json's step ${entry} loads ${BROKER_MODULE}, the one process that holds the key: its pure rules are broker-rules.ts`] : []),
+    // The broker's own imports of node:fs and node:net taken away, which the door rules would refuse.
+    plant: (c) => ({ ...c, derived: { ...c.derived, files: [...c.derived.files, BROKER_MODULE] }, builtinsOf: (file) => (file === BROKER_MODULE ? [] : c.builtinsOf(file)) }),
+  },
+  {
+    key: "node:fs through the file door alone",
+    problems: ({ entry, derived, builtinsOf }) =>
+      derived.files
+        .filter((x) => tracked().has(x) && x !== STEP_FS && builtinsOf(x).some((b) => b === "fs" || b.startsWith("fs/")))
+        .map((file) => `permission.json's step ${entry}: ${file} imports node:fs, which ${STEP_FS} alone may`),
+    plant: (c) => ({ ...c, builtinsOf: (file) => (file === "benchmark/harness/bench.ts" ? [...c.builtinsOf(file), "fs/promises"] : c.builtinsOf(file)) }),
+  },
+  {
+    key: "node:net through the socket door alone",
+    problems: ({ entry, derived, builtinsOf }) =>
+      derived.files.filter((x) => tracked().has(x) && x !== STEP_NET && builtinsOf(x).includes("net")).map((file) => `permission.json's step ${entry}: ${file} imports node:net, which ${STEP_NET} alone may`),
+    plant: (c) => ({ ...c, builtinsOf: (file) => (file === "benchmark/harness/bench.ts" ? [...c.builtinsOf(file), "net"] : c.builtinsOf(file)) }),
+  },
+  {
+    key: "the step's own write grants",
+    problems: ({ entry, s }) => (s.host !== true && strings(s.writes) ? writeGrantProblems(entry, s.writes) : []),
+    plant: (c) => ({ ...c, s: { ...c.s, writes: [...c.s.writes, "$RUNNER_TEMP/broker/*"] } }),
+  },
+  {
+    key: "each write under a read",
+    problems: ({ entry, s }) => (strings(s.reads) && strings(s.writes) ? readCoverProblems(entry, s.reads, s.writes) : []),
+    plant: (c) => ({ ...c, s: { ...c.s, reads: c.s.reads.filter((r) => r !== "$RUNNER_TEMP/*") } }),
+  },
+];
+
 /// What is wrong with the entry `entry` of permission.json's `steps`: its keys; its configuration,
 /// as the preload reads it; its derived fields, each equal to what its script's imports give, so
 /// that no grant of a load is written by hand; and its reads, each of the places a step may be
 /// given, everywhere for READS_EVERYWHERE's alone, covering every file it loads.
-export function permissionStepProblems(permission, entry) {
+export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
   const s = permission.steps?.[entry];
   const keys = Object.keys(s ?? {}).filter((k) => k !== "host").sort();
   if (JSON.stringify(keys) !== JSON.stringify(STEP_KEYS)) return [`permission.json's step ${entry} has the keys ${keys.join(", ")}, not ${STEP_KEYS.join(", ")}`];
@@ -842,6 +1158,7 @@ export function permissionStepProblems(permission, entry) {
   for (const k of ["files", "builtins", "spawners"]) {
     if (JSON.stringify(s[k]) !== JSON.stringify(derived[k])) found.push(`permission.json's step ${entry}: its ${k} is not what ${s.script}'s imports derive, ${JSON.stringify(derived[k])}`);
   }
+  for (const r of rules) found.push(...r.problems(stepRuleContext(entry, s, derived)));
   for (const k of ["reads", "writes"]) {
     if (!(Array.isArray(s[k]) && s[k].every((x) => typeof x === "string") && new Set(s[k]).size === s[k].length)) found.push(`permission.json's step ${entry}: its ${k} is no list of distinct strings`);
   }
@@ -889,7 +1206,7 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
 const STARTS_NODE = /(^|[\s;&|(/])node(["\s]|$)/;
 /// The lines of the steps the policy pins whole, each step's run as its constant holds it.
 const pinnedLines = () =>
-  [LOCK_STEP.run, STEP_CHECK_STEP.run, BROKER_STEP.run, HELD_OUT_STEP.run, ALONE_STEP.run, REMOVE_HELD_OUT_STEP.run, ...[...RECORD_SOURCES.keys()].flatMap((k) => [copyRecordsRun(k), regularFilesRun(k)])].flatMap((r) => logicalLines(r).map((x) => x.trim()));
+  [LOCK_STEP.run, STEP_CHECK_STEP.run, BROKER_STEP.run, HELD_OUT_STEP.run, ALONE_STEP.run, REMOVE_HELD_OUT_STEP.run, HELD_OUT_LEFT_STEP.run, ...[...RECORD_SOURCES.keys()].flatMap((k) => [copyRecordsRun(k), regularFilesRun(k)])].flatMap((r) => logicalLines(r).map((x) => x.trim()));
 
 
 /// What is wrong with the node lines of the job `key`: each of its lines that starts node (`all`, a
@@ -920,7 +1237,7 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
       ...expected.flatMap(([e, entry, args]) => [
         e,
         ...(CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []),
-        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE]),
+        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE, ENTRY_GUARD_END]),
         ...(STATUS_REPORTS.has(entry) ? [STATUS_REPORTS.get(entry)] : []),
       ]),
       ...pinnedLines(),
@@ -946,7 +1263,7 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
     // follows it runs whatever its status.
     const canary = CANARY_ENTRIES.has(entry);
     const before = [...(canary ? canaryPlant(args) : []), ...(host ? [] : entryPrelude(writeDirs(permission, entry)))];
-    const after = [...(host ? [] : [ENTRY_EPILOGUE]), ...(canary ? canaryClean(args) : [])];
+    const after = [...(host ? [] : [ENTRY_EPILOGUE, ENTRY_GUARD_END]), ...(canary ? canaryClean(args) : [])];
     const lines = logicalLines(run).map((x) => x.trim());
     const i = lines.indexOf(l);
     if ((before.length > 0 || after.length > 0) && !l.endsWith(KEEP_STATUS)) found.push(`${key}'s line of ${entry} does not keep its status, so the lines after it would not run`);
@@ -960,12 +1277,91 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
   return found;
 }
 
+/// The command that enters the root half of a step.
+const ROOT_HALF = "/usr/local/sbin/mente-step ";
+
+/// What is wrong with the root-half lines of one step's script: each line that starts mente-step
+/// stands right after ENTRY_GUARD and right before ENTRY_EPILOGUE and ENTRY_GUARD_END, and the guard
+/// stands nowhere else, so that a runner's timeout or cancel, which signals the step's shell alone,
+/// still reaches the root half and its stop, in every workflow, the harness's plants included (the
+/// Fable final pass of PR 260, F2).
+export function rootHalfProblems(where, run) {
+  const lines = logicalLines(String(run)).map((x) => x.trim());
+  const found = [];
+  lines.forEach((l, i) => {
+    if (l.includes(ROOT_HALF)) {
+      if (lines[i - 1] !== ENTRY_GUARD) found.push(`${where} enters the root half with no entry guard right before it: ${l}`);
+      if (lines[i + 1] !== ENTRY_EPILOGUE || lines[i + 2] !== ENTRY_GUARD_END) found.push(`${where} does not end the entry guard right after the root half: ${l}`);
+    }
+    if (l === ENTRY_GUARD && !(lines[i + 1] ?? "").includes(ROOT_HALF)) found.push(`${where} holds an entry guard not right before a root half`);
+  });
+  return found;
+}
+
+/// What the harness's run of the secret jobs' node lines lacks: of each line that calls the API, the
+/// harness runs a plan and the line itself, against the stub broker, so that a line that would die
+/// past its plan, as the probe's did at adoptRoot (the first verification of PR 260), dies on every
+/// change and not in a paid run (the second verification of PR 260, N2).
+export function harnessRunProblems(harness) {
+  const found = [];
+  for (const [job, lines] of SECRET_NODE_LINES) {
+    for (const line of lines.filter(([e]) => e !== "sandbox-check" && e !== "check")) {
+      for (const [what, want] of [
+        ["plan", planOf(line)],
+        ["real run", line],
+      ]) {
+        if (!harness.some(([j, l]) => j === job && JSON.stringify(l) === JSON.stringify(want))) found.push(`the harness runs no ${what} of ${job}'s ${line[0]}`);
+      }
+    }
+  }
+  return found;
+}
+
+check("each rule of a secret step's grants and doors refuses its plant, and with that rule alone taken out the plant passes", () => {
+  const s = PERMISSION.steps.bench;
+  const base = stepRuleContext("bench", s, closureOf(s.script));
+  const run = (rules, c) => rules.flatMap((r) => r.problems(c));
+  assert.deepEqual(run(STEP_RULES, base), [], "the bench step's own context");
+  assert.equal(new Set(STEP_RULES.map((r) => r.key)).size, STEP_RULES.length);
+  for (const r of STEP_RULES) {
+    const planted = r.plant(base);
+    assert.notDeepEqual(run([r], planted), [], `${r.key}: its plant passes it`);
+    assert.deepEqual(run(STEP_RULES.filter((x) => x !== r), planted), [], `${r.key}: another rule refuses its plant, so it is not shown to guard anything`);
+  }
+  // permissionStepProblems runs the table: with a rule taken out, its plant's problem is gone.
+  assert.deepEqual(permissionStepProblems(PERMISSION, "bench"), []);
+  assert.ok(permissionStepProblems({ ...PERMISSION, steps: { ...PERMISSION.steps, bench: { ...s, fsFiles: [] } } }, "bench").some((p) => p.includes("its fsFiles")));
+  assert.ok(!permissionStepProblems({ ...PERMISSION, steps: { ...PERMISSION.steps, bench: { ...s, fsFiles: [] } } }, "bench", STEP_RULES.filter((r) => r.key !== "the file door")).some((p) => p.includes("its fsFiles")));
+});
+
 check("each node step of a job that holds a secret runs, by its exact line, under the runtime its script's imports derive, and the harness runs each line on every change", () => {
   const secretWant = new Map([...SECRET_NODE_LINES].map(([key, lines]) => [key, lines.map((l) => [key, l])]));
   const all = [...secretWant.values(), ...HARNESS_NODE_LINES.values()].flat();
   assert.deepEqual(Object.keys(PERMISSION.steps).sort(), [...new Set(all.map(([, [e]]) => e))].sort(), "permission.json's steps are not the entries the node lines name");
   for (const entry of Object.keys(PERMISSION.steps)) assert.deepEqual(permissionStepProblems(PERMISSION, entry), []);
   for (const [job, line] of all) assert.deepEqual(lineEnvProblems(PERMISSION, job, line), []);
+  // Every root half of every workflow, the plants of the harness included, runs under the entry
+  // guard, and the rule refuses each way of leaving it out.
+  let roots = 0;
+  for (const { file, id, job } of allJobs()) {
+    for (const s of steps(job)) {
+      if (typeof s.run !== "string") continue;
+      roots += logicalLines(s.run).filter((l) => l.includes(ROOT_HALF)).length;
+      assert.deepEqual(rootHalfProblems(`${file}#${id}#${s.name}`, s.run), []);
+    }
+  }
+  assert.ok(roots > 0, "no workflow enters a root half, so the guard's rule reads nothing");
+  const root = `< /dev/null /usr/bin/sudo -n ${ROOT_HALF}-- /usr/bin/true || status=$?`;
+  assert.deepEqual(rootHalfProblems("p", [ENTRY_GUARD, root, ENTRY_EPILOGUE, ENTRY_GUARD_END].join("\n")), []);
+  for (const plant of [
+    [root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
+    [ENTRY_GUARD, "true", root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
+    [ENTRY_GUARD, root, ENTRY_EPILOGUE],
+    [ENTRY_GUARD, root, ENTRY_GUARD_END, ENTRY_EPILOGUE],
+    [ENTRY_GUARD, "true", ENTRY_GUARD, root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
+  ]) {
+    assert.notDeepEqual(rootHalfProblems("p", plant.join("\n")), [], plant.join(" / "));
+  }
   // Every derived line's words between its node and its script are exactly the options stepOptions
   // builds from its entry, which the preload requires node's options to equal, so an option a line
   // gains anywhere among them fails here, not in a paid run.
@@ -980,14 +1376,16 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   // Each pinned file stands for a secret job, and each secret job has one.
   const envFiles = [...tracked()].filter((f) => f.startsWith(`${JOB_ENV_DIR}/`) && f !== PASSED_FILE).sort();
   assert.deepEqual(envFiles, [...SECRET_JOBS.keys()].map(jobEnvFile).sort(), `the files of ${JOB_ENV_DIR} are not one per secret job`);
-  // The harness runs, beside the sandbox check and the corpus checker, exactly a plan of each line
-  // that calls the API, and the benchmark's and the preliminary run's own lines against the stub.
+  // The harness runs, beside the sandbox check and the corpus checker, a plan of each line that
+  // calls the API and that line itself, against the stub, each derived from SECRET_NODE_LINES; the
+  // probe's real run, or its plan, taken out is planted.
   const harness = HARNESS_NODE_LINES.get("harness.yml#fixtures");
-  for (const [job, lines] of SECRET_NODE_LINES) {
-    for (const line of lines.filter(([e]) => e !== "sandbox-check" && e !== "check")) {
-      assert.ok(harness.some(([j, l]) => j === job && JSON.stringify(l) === JSON.stringify(planOf(line))), `the harness runs no plan of ${job}'s ${line[0]}`);
-    }
-  }
+  assert.deepEqual(harnessRunProblems(harness), []);
+  const probeLine = SECRET_NODE_LINES.get("probe.yml#write").find(([e]) => e === "probe");
+  const withoutLine = (want) => harness.filter(([j, l]) => !(j === "probe.yml#write" && JSON.stringify(l) === JSON.stringify(want)));
+  assert.equal(withoutLine(probeLine).length, harness.length - 1);
+  assert.deepEqual(harnessRunProblems(withoutLine(probeLine)), ["the harness runs no real run of probe.yml#write's probe"]);
+  assert.deepEqual(harnessRunProblems(withoutLine(planOf(probeLine))), ["the harness runs no plan of probe.yml#write's probe"]);
   const jobs = new Map(allJobs().map(({ file, id, job }) => [`${file}#${id}`, job]));
   for (const [lines, every] of [
     [secretWant, true],
@@ -1142,8 +1540,45 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["a write the root half does not bind, below the runner's temp but outside the runs root", plant({ writes: ["$RUNNER_TEMP/elsewhere/*"] })],
     ["a write of the runs root whole", plant({ writes: ["$RUNNER_TEMP/runs/*"] })],
     ["a write everywhere", plant({ writes: ["*"] })],
+    ["no fsFiles", plant({ fsFiles: undefined })],
+    ["fsFiles of another module", plant({ fsFiles: ["benchmark/harness/bench.ts"] })],
+    ["fsFiles of two modules", plant({ fsFiles: [STEP_FS, "benchmark/harness/bench.ts"] })],
+    ["no netFiles", plant({ netFiles: undefined })],
+    ["netFiles empty where the step reaches the broker", plant({ netFiles: [] })],
+    ["netFiles of another module", plant({ netFiles: ["benchmark/harness/brokered.ts"] })],
+    ["the broker among its files", plant({ files: [...s.files, BROKER_MODULE].sort() })],
   ]) {
     assert.notDeepEqual(permissionStepProblems(p, "bench"), [], what);
+  }
+  // R1: each planted grant is refused by the rule itself, for every step through a root half; the
+  // last, which touches no place of the list, by the allowlist alone. The control: every entry's
+  // own grants pass.
+  for (const grant of ["*", "$HOME/*", "$HOME/.cargo/bin/*", "$GITHUB_WORKSPACE/*", "$GITHUB_WORKSPACE/benchmark/*", "$RUNNER_TEMP/*", "$RUNNER_TEMP/_runner_file_commands/*", "$RUNNER_TOOL_CACHE/*", "$RUNNER_TEMP/rustup/*", "$RUNNER_TEMP/canary/*", "/usr/*"]) {
+    for (const entry of WRITE_ALLOWLIST.keys()) {
+      const found = writeGrantProblems(entry, [grant]);
+      assert.ok(found.some((x) => x.includes("covers or lies inside")), `${entry} may be granted ${grant}: ${found.join("; ")}`);
+    }
+  }
+  assert.deepEqual(writeGrantProblems("bench", ["$RUNNER_TEMP/runs/other/*"]), ["permission.json's step bench writes $RUNNER_TEMP/runs/other/*, which is none of its grants in WRITE_ALLOWLIST"]);
+  assert.ok(writeGrantProblems("bench", ["$RUNNER_TEMP/runs/*"]).some((x) => x.includes("none of its grants")), "the runs root whole");
+  assert.ok(writeGrantProblems("unlisted", ["$RUNNER_TEMP/runs/unlisted/*"]).length > 0, "a step the allowlist does not name writes");
+  assert.ok(noWritePlaces().has("/home/runner/.cargo/bin"), "the pinned PATH's first directory is no place of the rule");
+  for (const [entry, step] of Object.entries(PERMISSION.steps)) if (!isHost(PERMISSION, entry)) assert.deepEqual(writeGrantProblems(entry, step.writes), [], entry);
+  // V1 of the verification of PR 260: every write lies under a read, for every step. The plants: a
+  // write no read covers, one beside the read, one above it, and everywhere under a read of one
+  // directory; the control: every entry's own grants, and the rule's own cases.
+  for (const [entry, step] of Object.entries(PERMISSION.steps)) assert.deepEqual(readCoverProblems(entry, step.reads, step.writes), [], entry);
+  const probeStep = PERMISSION.steps.probe;
+  assert.deepEqual(
+    permissionStepProblems({ ...PERMISSION, steps: { ...PERMISSION.steps, probe: { ...probeStep, reads: probeStep.reads.filter((r) => r !== "$RUNNER_TEMP/runs/probe/*") } } }, "probe"),
+    ["permission.json's step probe writes $RUNNER_TEMP/runs/probe/*, which none of its reads covers, though step-fs reads where it writes"],
+    "the probe's line before V1",
+  );
+  for (const [read, write] of [["$GITHUB_WORKSPACE/*", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/runs/prelim/*", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/runs/probe/x/*", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/runs/probe", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/*", "*"]]) {
+    assert.equal(readCovers(read, write), false, `${read} covers ${write}`);
+  }
+  for (const [read, write] of [["*", "*"], ["$RUNNER_TEMP/*", "$RUNNER_TEMP/runs/probe/*"], ["$RUNNER_TEMP/runs/probe/*", "$RUNNER_TEMP/runs/probe/*"]]) {
+    assert.equal(readCovers(read, write), true, `${read} does not cover ${write}`);
   }
   // A host step may write where no root half binds, and no other step is one.
   assert.deepEqual(permissionStepProblems(PERMISSION, "sandbox-check-host"), []);

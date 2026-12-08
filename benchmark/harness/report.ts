@@ -5,7 +5,7 @@
 // and the programs that led to a repair; core tasks apart from the others, and adversarial tasks
 // as caught at build, caught at run time or missed.
 
-import { anomalyOf, anomalyWords } from "./broker.ts";
+import { anomalyOf, anomalyWords } from "./broker-rules.ts";
 import type { Verdict } from "./build.ts";
 import type { Lang } from "./languages.ts";
 import { own, setOwn } from "../own.mjs";

@@ -61,7 +61,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "bc194cbc526ef3a22a1ab06fd4f3ac94892b46513f7f58d0bd460a1ac2246d0f"],
+  [".github/scripts/policy/modules.json", "51dd1d3e47e30425d441b34f57c1dd100e9e2c8b274c6d18495baa4dcff24586"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -91,12 +91,12 @@ export const PINNED_FILES = new Map([
   // the Documentation job, pinned like every script it runs.
   [".github/scripts/policy-judge.mjs", "d33b3d8299e87d9765f3c02676e243833e533f67791ea623a151d55ef521ba6f"],
   [".github/scripts/policy-preload.mjs", "78bcbd852d9bd934090c7faa4daed47f7da7dc8ff3264f740d3d83e54360498e"],
-  [".github/scripts/policy-hooks.mjs", "7313fada4c112443366413c6978825ee42ce282cf620108b9e5cf2ba68cc36c9"],
-  [".github/scripts/lib/policy-runtime.mjs", "8b22f2adf5a461bdd074c60222ec8dc3f6b053a58a495839e020d49799ea5be8"],
+  [".github/scripts/policy-hooks.mjs", "f7abbd8c8935872d904b5d32a7dd8e0d111d7e13c6751bb13611d3c3de2c1e9e"],
+  [".github/scripts/lib/policy-runtime.mjs", "2d7aba9ba844e02dc7c77611fefe88337f963f59c77669cdb8effd47ad26061d"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "cd1b8c5d7b437e3cbf194abc4b99f5c144dc0e3ff17ce66342d54450e396ad26"],
   [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
-  [".github/scripts/policy-run.test.mjs", "eeae45c77fdd96a49f0c3940539baec688cddbed16e53f69a51d9175d8c06a32"],
+  [".github/scripts/policy-run.test.mjs", "4de5a272e39f178cfa73d952629110663271977841b5c1887a911431d15afa37"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -129,13 +129,13 @@ export const PINNED_FILES = new Map([
   // added anywhere in one, before the key's line or after it, is a change to a gate review sees
   // (the re-check of 4ab15da: `set -x`, or the key written to a file, passed every rule of
   // start-broker.sh's shape).
-  ["benchmark/harness/start-broker.sh", "9d3255c058d22c79fb2816413eb066d761ccd022a13eebe96c78f1946055853b"],
+  ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
   ["benchmark/harness/lock-sudo.sh", "df83fa5f0dd741a7907fd67348009a5795661231106a22b5b3127ee74384b393"],
   ["benchmark/harness/sandbox-root.sh", "77dde9d82b67419bbb037e6f826461830fd813a9076f39aa89ed45ced6facf79"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
-  ["benchmark/harness/step-root.sh", "d2e4fbba32448b6b0a51138f3a116ad638fdc55d7f78911d2f43c64aa08d774b"],
+  ["benchmark/harness/step-root.sh", "7ccd1a221277f40e941e9575e11d24a09a4b01264586d8e6e2a82e0910886659"],
   ["benchmark/harness/mounts.sh", "1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
@@ -143,12 +143,13 @@ export const PINNED_FILES = new Map([
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
-  ["benchmark/harness/no-sandbox-left.sh", "51e2b7be51caf9c033323e790c0546987cf07a704515d7129bc1ac9577d29755"],
+  ["benchmark/harness/no-sandbox-left.sh", "b06969a8e2744d5b1daf83c04478cfc993d1f1cc2165d87921d211ef3f597d63"],
+  ["benchmark/harness/timeout-plant.sh", "368c1946f9e3ddb33f7c594f0e4c01085ae7e07e172664af3dfc47f768ff1d2b"],
   ["benchmark/harness/copy-records.sh", "82d0d74724998d2edb60f2eb2e38cbfa1c9a342302d62deaa24a453870ec36af"],
   ["benchmark/harness/regular-files.sh", "0edf0322f3953e99a23429437f9fdbbae08559e2018b44b4d60a547ae3811550"],
   ["benchmark/harness/fetch-held-out.sh", "c16dff5677b17c9d6e9090cf35f93dc9f58782a182b2e417f1d23482fdce9792"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
-  ["benchmark/harness/broker.ts", "f89fdc538cef665c012d1a9b916af7fbae89ad6db252a2c3c9d1c019098ddae1"],
+  ["benchmark/harness/broker.ts", "c1a52354f9dbf7228e2b6e3a2f7cf194938f381cd914b432779c8239083f510e"],
   // Every file a secret job runs before its secret steps, with every module those import: none of
   // them can leave the secret steps an environment, a program first on PATH or a library to preload
   // without an edit review sees (secretPrefixFiles; the re-check of c55cf8f). And the pins of
@@ -159,8 +160,8 @@ export const PINNED_FILES = new Map([
   ["benchmark/corpus.lock", "971b53cf48eb52a898f989dd537cf3fea74b9be341da97b4d5f71ea543b85da0"],
   ["benchmark/harness/toolchains.json", "cd656ee22820f70bb218457f5941066bde4d3ae758355251830646bcaf4034e8"],
   ["benchmark/harness/sandbox.sh", "70c245e75a0a860f9758690db5e19d01a5b36dd150052784285a5bc0385a797a"],
-  ["benchmark/harness/sandbox-check.ts", "357824574ba608f966aeeec6e9f95d5f77863a3023a8c062de7bd5869249c91b"],
-  ["benchmark/harness/build.ts", "a35c9392882e513432496654b22455e56ab47feff3c60226c1491e9045a1e9a6"],
+  ["benchmark/harness/sandbox-check.ts", "529cf572af3a09a934730335eae8283a122026d2e4ea5092b6809051b860384f"],
+  ["benchmark/harness/build.ts", "1714e14d1452ee5e5c6d4aa87b9b566fa2206b2c29d94ae02ed36fe0182a3485"],
   ["benchmark/harness/languages.ts", "c20a2cc3728849d6262d207194cc64a28efed6be7421a71da191602e8d668200"],
   ["benchmark/harness/tasks.ts", "b9386ec2e03484721e3e05feb0b86c1ba35710c883f418473e188fe7045b2240"],
   ["benchmark/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
@@ -174,20 +175,24 @@ export const PINNED_FILES = new Map([
   [".github/tool-env/passed.txt", "8f3ad0d8f5555ac1ca269afd149ee0ebd055302cc3cc8c8ca6795e905f3891d0"],
   [".github/tool-env/prelim.prelim.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
   [".github/tool-env/probe.write.Linux-X64.env", "16b35f668280ef5091682d1fe1aecea689232f6953649031dfb85ee6a6364676"],
-  ["benchmark/check.test.mjs", "6140899b1fbf932b99c2471e013116a7a35a01e4a5c777d0289568013e5dd00a"],
+  ["benchmark/check.test.mjs", "e96a906cd53306daa9fd9c1d9d493ccade477ad71b700fba1600112cdabeaffc"],
   ["benchmark/reference.mjs", "7be4412421d8e0377e7aabe4b816e947c3679b93c27b529d55cd79c806d02be8"],
-  ["benchmark/harness/api.ts", "c987287e25161afda911dec1c8e2389203b0880b505bcd264fc89f196835e7c1"],
-  ["benchmark/harness/bench.ts", "f6cfd3da2320f38e301c902ce73672370404c1882426941950e5f66c7912a20f"],
-  ["benchmark/harness/brokered.ts", "89672555bfc8dd7410f24b7b9bafd4b0b91f30152b8b997c841d591e3e8a4061"],
-  ["benchmark/harness/fixtures.ts", "13a4ad515c31aea37534f3271d9d10555de27d95e2ce89158175d8d50e1ced70"],
-  ["benchmark/harness/harness.test.ts", "c124d5cc32d1fa38e0f5b252c765c8f561b6c4b5e5b60ed41760d6dbf0f80d43"],
-  ["benchmark/harness/prelim.ts", "8f638293fc292525cccf12ef2b69eb29821b51556570335b9a92e00b2111498e"],
-  ["benchmark/harness/probe.ts", "67c03c7cb01fb009009d9f86feb663d356d2480df65b2de5e5e0fea16249b36b"],
+  ["benchmark/harness/api.ts", "148e64b85cbd17d7444d14209348c333464281fe4a47800b92e709ba28723a7d"],
+  ["benchmark/harness/bench.ts", "0884f8cdc5cef688ca919494e3295032de06d9d768a923941238694cefa58292"],
+  ["benchmark/harness/brokered.ts", "0ef7d69cbe2ea24916c6b6cd0688daaf9cc86dde4faaf636d738c133b7379531"],
+  ["benchmark/harness/broker-rules.ts", "f2083fd81e961873ff456b96c193c38788304231b18cca177463d546250ccdee"],
+  ["benchmark/harness/step-fs.ts", "f06d78efcb7e9e529013d479c05fccb23064343091fc75dfba053ca3b4c85b2a"],
+  ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
+  ["benchmark/harness/fixtures.ts", "d2f582ef34fb394bfe7cf4624d1a18610d77820f3a7c2c78c0a547f94ff6828b"],
+  ["benchmark/harness/step-fs.test.ts", "d8b6524937afb2aaeff6b6783e8ab41b45e50aaf3eff3bbf75ef787b8422248c"],
+  ["benchmark/harness/harness.test.ts", "daf3bb637ec5d623c1d7599f05fff2abcd99409699d7dec6d33805801597ebba"],
+  ["benchmark/harness/prelim.ts", "e52cb01637fe0e7f92d117f99eb8fa84161ec0b04c1f8fcdfa5ab061cdd6108a"],
+  ["benchmark/harness/probe.ts", "5e87413af49f9bd9f781a4ef2c1179284a62d8d27fefd075ef8dc030c97afcfb"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
-  ["benchmark/harness/report.ts", "3ebc042cd3bb699fadd8a77f153c2df32f07540b2fd138ed63c24a3f99b3c8fa"],
+  ["benchmark/harness/report.ts", "c0fd20a728f610bd89ef1fd209811cad332edb2795dc9fba25fcb8cd8ad6b70a"],
   ["benchmark/harness/stub-broker.ts", "3c151be23dc1caa0e37419e64838f679ee7a51a2df9b7f34e820337f906bb126"],
   ["benchmark/harness/broker-limits.json", "81b6991c2d7fe501d1277ed1f039d4a7f2851c5e568af49c7cc7e7f3283c02a4"],
-  ["benchmark/harness/permission.json", "1ce013fd4f1bf0986eff94ce8263a33582d0683fa2745565f5a22970406fd8a7"],
+  ["benchmark/harness/permission.json", "4465e1ca0649de1d835751664af4049bb6771d8060d5141421c8ecf75d44d228"],
   ["benchmark/harness/fixtures/held-out-set/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
   ["benchmark/harness/fixtures/held-out-set/reference.mjs", "e6a8f315189e7f685f4b55fe97a8801546526c5d97f0207e06754ce305dcd6e7"],
   ["perf/lib.mjs", "50a7655bdb33ad75edfae449f25b56da1542ea1ab5de329ec0be58b0aceb268a"],
@@ -221,7 +226,7 @@ export const PINNED_FILES = new Map([
   ["tools/raw-build-guard.mjs", "12b22ea35a354cb8562ca47a8037f97e707debc52e3eb49729dcb9da251684a6"],
   ["tools/raw-build.mjs", "c32bd2af87dbd6610172665c03021df9c2ee88218a1a6de6531d38b2b7617666"],
   ["tools/store-apps.mjs", "42d83c78c2fd4ad85487d2efb2eb9b6f64ca718cf686f50b55739dc79e18e667"],
-  ["benchmark/check.mjs", "1b87e81043f222dce8b7caa8089ecd62810ffad2041443ba7e62d3a4c1a84614"],
+  ["benchmark/check.mjs", "2b55ebfdc5d457919b951e43179c47e99416bdd8725bedf22e52cc5754d196cf"],
 ]);
 /// The jobs pinned whole: the sandboxed ones, and the Documentation job, which runs the policy and
 /// the build-time check before anything else of the change, so that a step put before them, an
@@ -237,9 +242,9 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "92549c03dadb051f21504374b5dc9852e2ecd69687db9c33f2235c5a9d130183"],
-  ["prelim.yml#prelim", "a14f0c58f1acf549f877192bb618619d17effdc2daab15de5def9466a0aecc21"],
-  ["probe.yml#write", "45413fbdc32fbde56ed67d5c66221b7961389c80aa53d0792441753895fadd03"],
+  ["benchmark.yml#bench", "2be9090fa77ce04030b392a054128103989bb08f75915da28437a0cf48ce0115"],
+  ["prelim.yml#prelim", "4873f0d353cbb3638deda4a13b03f89dee59f1c01d4faf6cb47c923a52f47559"],
+  ["probe.yml#write", "dc15656d8c196fe9505494de0ce090466ff77ff888d1cf8fb548ec01b5554db5"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag
   // on main first (the review of 7ba7a5c).
   ["pages-publish.yml#build", "576f730be30b3daf87b6eb04b0675d7defc124d744250f0578f5ec7a66445593"],
