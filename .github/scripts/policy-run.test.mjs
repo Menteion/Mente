@@ -588,6 +588,7 @@ const LINK_RUNS = new Map([
   ["benchmark/harness/bench.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/fixtures.ts", { args: ["--no-such-option"], status: 1, says: "Error: usage: node benchmark/harness/fixtures.ts [--<name> <value>]..., each name one of languages, out, check, mn, rustc, rust-toolchain, odin, sandbox; not --no-such-option" }],
   ["benchmark/harness/prelim.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
+  ["benchmark/harness/probe.ts", { args: ["--check", "package.json"], status: 1, says: "Error: step-fs: the root ", prefix: true }],
   ["benchmark/harness/probe.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/sandbox-check.ts under the runtime", { args: ["--no-such-option"], status: 1, says: "Error: no --sandbox: in CI the sandbox must be proven, not skipped" }],
   ["benchmark/harness/sandbox-check.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],

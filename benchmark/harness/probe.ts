@@ -5,7 +5,7 @@
 // diagnostics show which constructs agents get wrong. Nothing is scored.
 //
 //   node benchmark/harness/probe.ts --broker <socket> [--runs 3] [--budget 5] [--out probe-out]
-//   node benchmark/harness/probe.ts --check probe-out --mn target/release/mn
+//   node benchmark/harness/probe.ts --check probe-out [--mn <whole path>]
 //
 // It runs in two jobs (.github/workflows/probe.yml): the first, whose broker holds the API key, has
 // the agents write the programs and runs none of them; the second, which holds no secret, runs
@@ -18,7 +18,7 @@
 // that could take its spending past the budget, in US dollars.
 
 import { basename, join } from "node:path";
-import { recordedDiagnostics, runProcess } from "./build.ts";
+import { LOCAL_MN, mnReport, recordedDiagnostics, runProcess } from "./build.ts";
 import {
   extractProgram,
   parseTask,
@@ -55,15 +55,12 @@ function m1Tasks(dir: string): Task[] {
 /**
  * What `mn check --json` reports for a module, one `line:column code message` each, through the
  * harness's one way to start a process, which keeps every secret from it, in the child directory
- * that holds the program (benchmark/harness/step-fs.ts), which it seals first.
+ * that holds the program (benchmark/harness/step-fs.ts), which it seals first, read by the one
+ * reader of mn's report (`mnReport`).
  */
 async function check(mn: string, file: string, cwd: string): Promise<string[]> {
   const run = await runProcess(mn, ["check", "--json", file], { cwd, timeoutMs: 120_000 });
-  const doc = JSON.parse(run.stdout);
-  return doc.diagnostics.map(
-    (d: { code: string; message: string; primary: { line: number; column: number } }) =>
-      `${d.primary.line}:${d.primary.column} ${d.code} ${d.message}`,
-  );
+  return mnReport(run, mn, file).map((d) => `${d.primary.line}:${d.primary.column} ${d.code} ${d.message}`);
 }
 
 /**
@@ -93,7 +90,7 @@ async function checkPrograms(at: string, mn: string): Promise<void> {
 
 async function main(): Promise<void> {
   const checkDir = option("check", "");
-  if (checkDir !== "") return checkPrograms(checkDir, option("mn", "target/release/mn"));
+  if (checkDir !== "") return checkPrograms(checkDir, option("mn", LOCAL_MN));
   const runs = Number(option("runs", "3"));
   const budget = Number(option("budget", "5"));
   const out = option("out", "probe-out");

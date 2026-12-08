@@ -22,10 +22,12 @@
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import {
+  LOCAL_MN,
   REPOSITORY,
   checkUnderRuns,
   childEnv,
   insideAny,
+  mnReport,
   namedCommand,
   readSandboxRoots,
   recordedCases,
@@ -104,14 +106,7 @@ function mnSync(confined: Confined, workdir: string, args: string[], timeout?: n
 /** What `mn check --json` reports for a module: each diagnostic's code, and its line with its fixes. */
 function check(confined: Confined, file: string): Reported[] {
   const run = mnSync(confined, dirname(file), ["check", "--json", file]);
-  const doc = JSON.parse(run.stdout);
-  return doc.diagnostics.map(
-    (d: {
-      code: string;
-      message: string;
-      primary: { line: number; column: number };
-      fixes: { message: string }[];
-    }) => ({
+  return mnReport(run, confined.mn, file).map((d) => ({
       code: d.code,
       line:
         `${d.primary.line}:${d.primary.column} ${d.code} ${d.message}` +
@@ -306,7 +301,7 @@ export async function prelimRun(r: PrelimRun): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  const mn = resolve(option("mn", "target/release/mn"));
+  const mn = option("mn", LOCAL_MN);
   const which = option("tasks", "core");
   const runs = Number(option("runs", "5"));
   const budget = Number(option("budget", "5"));

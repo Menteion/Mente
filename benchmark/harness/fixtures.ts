@@ -25,6 +25,7 @@ import {
   checkUnderRuns,
   childEnv,
   cleanOutput,
+  outputOf,
   readSandboxRoots,
   runCases,
   runProcess,
@@ -93,10 +94,10 @@ async function main(): Promise<void> {
     const probeDir = childDir(work, "version-rustc");
     tools.rustc = await rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
     const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
-    console.log(`${(await runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 })).stdout.trim()} at ${tools.rustc}`);
+    console.log(`${outputOf("rustc --version", await runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 }))} at ${tools.rustc}`);
   }
   if (document || languages.includes("odin")) {
-    console.log((await runProcess(tools.odin, ["version"], { cwd: childDir(work, "version-odin"), timeoutMs: 60_000 })).stdout.trim());
+    console.log(outputOf("odin version", await runProcess(tools.odin, ["version"], { cwd: childDir(work, "version-odin"), timeoutMs: 60_000 })));
   }
   const tasks = listStep(join(here, "..", "tasks"))
     .filter((f) => f.endsWith(".md"))
