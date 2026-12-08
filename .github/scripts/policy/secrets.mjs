@@ -251,6 +251,7 @@ export function nodeWords(permission, { pinned, passed }, [entry, args]) {
     ...(host ? [] : ["< /dev/null /usr/bin/sudo -n", STEP_ENTRY, ...(keepsSudo(args) ? ["--keep-sudo"] : []), ...writeDirs(permission, entry).flatMap((d) => ["--write", `"${d}"`]), "--"]),
     "/usr/bin/env -i",
     ...pinned.map(([name, value]) => `${name}=${value}`),
+    ...Object.entries(s.env ?? {}).map(([name, value]) => `${name}=${value}`),
     ...passed.map((name) => `${name}="$${name}"`),
     ...(host ? [] : [HOST_NS]),
     `MENTE_RUNTIME=${RUNTIME_CONFIG}`,

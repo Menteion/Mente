@@ -141,7 +141,7 @@ jobs:
             /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
-            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true RUNNER_TEMP="$RUNNER_TEMP" \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true BENCH_CANARY_DRIVER=BENCH-DRIVER-MARKER-7f3a91c2 RUNNER_TEMP="$RUNNER_TEMP" \
             MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
             MENTE_RUNTIME_ENTRY=sandbox-check "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
             --disallow-code-generation-from-strings --permission --allow-worker \

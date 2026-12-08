@@ -49,7 +49,10 @@
       "fsFiles": [
         "benchmark/harness/step-fs.ts"
       ],
-      "netFiles": []
+      "netFiles": [],
+      "env": {
+        "BENCH_CANARY_DRIVER": "BENCH-DRIVER-MARKER-7f3a91c2"
+      }
     },
     "sandbox-check-host": {
       "script": "benchmark/harness/sandbox-check.ts",
@@ -79,7 +82,10 @@
         "benchmark/harness/step-fs.ts"
       ],
       "netFiles": [],
-      "host": true
+      "host": true,
+      "env": {
+        "BENCH_CANARY_DRIVER": "BENCH-DRIVER-MARKER-7f3a91c2"
+      }
     },
     "check": {
       "script": "benchmark/check.mjs",

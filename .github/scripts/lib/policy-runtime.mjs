@@ -38,6 +38,13 @@ export const RUNTIME_BUILTINS = new Map([
 /// (Step 3b, T1, in the gate classes' design).
 export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve", "report"];
 
+/// The members of `process` the preload fixes before any module runs (R3 of the design of step 3b,
+/// the first part of G2): the lists it replaces with frozen copies, and the values it locks as they
+/// are; `env` it replaces with a frozen copy of its string entries, with no prototype. Each then
+/// stands non-writable and non-configurable, so no module changes what another reads after it.
+export const FROZEN_LISTS = ["argv", "execArgv"];
+export const LOCKED_VALUES = ["platform", "arch"];
+
 /// The entry points of node's file system and of its sockets, which a step loads only from a file
 /// of its `fsFiles` (benchmark/harness/step-fs.ts) and of its `netFiles`
 /// (benchmark/harness/step-net.ts): judged by the importer, as node:child_process is by
@@ -320,7 +327,15 @@ export function realPath(url) {
 /// benchmark/harness/permission.json's `steps`, the step's script and reads, which its line holds,
 /// and `host`, true for a step that runs outside the root half, which the policy lets only the
 /// harness's job, which holds no secret, run.
-const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "fsFiles", "netFiles", "script", "reads", "writes", "host"]);
+const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "fsFiles", "netFiles", "script", "reads", "writes", "host", "env"]);
+
+/// The names and values an entry's `env` may hold: literals its line passes to node as they stand,
+/// so they need no quoting, and no name the runtime reads or a secret's name could take (S2 of the
+/// design of step 3b: the canary's variable stands in sandbox-check's line, since the preload's
+/// frozen environment refuses the step's own write of it).
+export const STEP_ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+export const STEP_ENV_VALUE = /^[A-Za-z0-9._-]+$/;
+const STEP_ENV_RESERVED = /^(?:MENTE_|NODE_)|key|token|secret|password|credential/i;
 
 /// What a run of the runtime may load, as the preload reads it from MENTE_RUNTIME (a JSON file) and
 /// MENTE_RUNTIME_ENTRY (a key of its `steps`, if given): `files`, paths relative to the repository
@@ -356,6 +371,12 @@ export function runtimeConfig(json, entry) {
     if (bad.length > 0) throw new Error(`the runtime's configuration${name} grants places of no form a grant takes: ${bad.join(", ")}`);
   }
   if (entry === undefined && (Object.hasOwn(config, "fsFiles") || Object.hasOwn(config, "netFiles"))) throw new Error(`the runtime's configuration holds fsFiles or netFiles, which only a step holds`);
+  if (Object.hasOwn(config, "env")) {
+    const env = config.env;
+    if (entry === undefined || env === null || typeof env !== "object" || Array.isArray(env)) throw new Error(`the runtime's configuration${name} holds env, which only a step may hold, as an object`);
+    const badEnv = Object.entries(env).filter(([n, v]) => !STEP_ENV_NAME.test(n) || STEP_ENV_RESERVED.test(n) || typeof v !== "string" || !STEP_ENV_VALUE.test(v));
+    if (badEnv.length > 0) throw new Error(`the runtime's configuration${name} passes variables of no form its line takes: ${badEnv.map(([n]) => n).join(", ")}`);
+  }
   if (Object.hasOwn(config, "host") && (entry === undefined || config.host !== true)) throw new Error(`the runtime's configuration${name} holds host, which only a step may hold, and only as true`);
   return config;
 }

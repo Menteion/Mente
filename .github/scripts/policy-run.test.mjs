@@ -2200,6 +2200,41 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       assert.ok(bare.status === 0 && fs.existsSync(reported), `bare, process.report wrote no file, so the plant proves nothing:\n${bare.stderr}`);
       stepConfig(good);
     }
+    // R3 of the gate classes' design (the first part of G2): the preload fixes the line's environment,
+    // arguments and platform before any module of the step runs, so each way a module could change
+    // what another reads after it throws, and the values stay the line's. The preload does it in
+    // every run, whatever the entry, and the harness job runs every secret step's line under it on
+    // every change. The control, the same module bare, changes each.
+    {
+      const tries = [
+        ["process.env.RUSTUP_HOME written", 'process.env.RUSTUP_HOME = "/planted";'],
+        ["process.env.PATH written", 'process.env.PATH = "/planted";'],
+        ["process.env.PATH deleted", "delete process.env.PATH;"],
+        ["process.env replaced", "process.env = {};"],
+        ["process.env redefined", 'Object.defineProperty(process, "env", { value: {} });'],
+        ["an option of process.argv written", 'process.argv[process.argv.length - 1] = "/planted";'],
+        ["process.argv replaced", 'process.argv = ["/planted"];'],
+        ["process.argv pushed onto", 'process.argv.push("--odin", "/planted");'],
+        ["process.execArgv written", 'process.execArgv[0] = "--planted";'],
+        ["process.platform redefined", 'Object.defineProperty(process, "platform", { value: "planted" });'],
+        ["process.arch redefined", 'Object.defineProperty(process, "arch", { value: "planted" });'],
+      ];
+      const body = tries.map(([what, code]) => "try { " + code + " } catch { held.push(" + JSON.stringify(what) + "); }").join("\n");
+      const report = "process.stdout.write(JSON.stringify({ held, path: process.env.PATH ?? null, last: process.argv.at(-1), platform: process.platform, arch: process.arch, proto: Object.getPrototypeOf(process.env) === null }));";
+      fs.writeFileSync(path.join(root, "plant-r3.mjs"), "const held = [];\n" + body + "\n" + report + "\n");
+      const r3 = { ...good, script: "plant-r3.mjs", files: [...stepFiles, "plant-r3.mjs"], builtins: [], spawners: [] };
+      stepConfig(r3);
+      const linePath = stepEnv.PATH ?? null;
+      const frozen = step("plant-r3.mjs", stepOptions(r3, noAnchor));
+      assert.equal(frozen.status, 0, "the plant of R3 did not run in the step:\n" + frozen.stderr);
+      const seen = JSON.parse(frozen.stdout);
+      assert.deepEqual(seen.held, tries.map(([what]) => what), "in the step, a module changed what the line fixes");
+      assert.deepEqual([seen.path, path.basename(seen.last), seen.platform, seen.arch, seen.proto], [linePath, "plant-r3.mjs", process.platform, process.arch, true], "in the step, the line's values did not stand");
+      const bareR3 = spawnSync(process.execPath, ["plant-r3.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.equal(bareR3.status, 0, bareR3.stderr);
+      assert.deepEqual(JSON.parse(bareR3.stdout).held, [], "bare, a write the step refuses also failed, so the plant proves nothing");
+      stepConfig(good);
+    }
     // Plants 13a to 13c of the gate classes' design (R1), under sandbox-check's narrowed line: its
     // grants as stepOptions builds them from its entry of permission.json, the anchors under a root
     // of the test's own, with node's permission model alone. Each write a later process of the job

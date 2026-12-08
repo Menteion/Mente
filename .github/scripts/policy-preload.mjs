@@ -23,7 +23,7 @@ import fs from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXITS, REFUSED_STATUS, REMOVED, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { EXITS, FROZEN_LISTS, LOCKED_VALUES, REFUSED_STATUS, REMOVED, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // Every refusal to start, of whatever kind, ends the run here with START_REFUSED_STATUS and its
@@ -105,6 +105,22 @@ const rules = runtimeRules(config, fs.realpathSync.native(ROOT));
 
 for (const name of REMOVED) {
   Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });
+}
+
+// The line's own environment, arguments and platform, fixed before any module of the step runs:
+// the environment a frozen copy of its string entries with no prototype, the arguments frozen
+// copies, the platform and the architecture as they are, each non-writable and non-configurable,
+// so that no module that evaluates before another can change what that one reads, a tool's
+// directory, an option or the host it chooses a binary for (R3 of the design of step 3b, the
+// first part of G2).
+const snapshot = Object.create(null);
+for (const [name, value] of Object.entries(process.env)) if (typeof value === "string") snapshot[name] = value;
+Object.defineProperty(process, "env", { value: Object.freeze(snapshot), writable: false, configurable: false, enumerable: true });
+for (const name of FROZEN_LISTS) {
+  Object.defineProperty(process, name, { value: Object.freeze([...process[name]]), writable: false, configurable: false, enumerable: true });
+}
+for (const name of LOCKED_VALUES) {
+  Object.defineProperty(process, name, { value: process[name], writable: false, configurable: false, enumerable: true });
 }
 
 // The flag the hooks set when they refuse a load, read when the run ends, through a function taken

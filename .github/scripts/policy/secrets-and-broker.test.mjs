@@ -1127,6 +1127,14 @@ export const STEP_RULES = [
     problems: ({ entry, s }) => (strings(s.reads) && strings(s.writes) ? readCoverProblems(entry, s.reads, s.writes) : []),
     plant: (c) => ({ ...c, s: { ...c.s, reads: c.s.reads.filter((r) => r !== "$RUNNER_TEMP/*") } }),
   },
+  {
+    // A variable the step's line passes as a literal (S2 of the design of step 3b: the canary's,
+    // which the frozen environment no longer lets sandbox-check write) is one its own modules read,
+    // so that no line carries a name nothing of the step uses.
+    key: "the step's own variables",
+    problems: ({ entry, s, derived }) => Object.keys(s.env ?? {}).filter((n) => !derived.env.includes(n)).map((n) => `permission.json's step ${entry} passes ${n}, which no module of it reads`),
+    plant: (c) => ({ ...c, s: { ...c.s, env: { MENTE_PLANT_UNREAD: "x" } } }),
+  },
 ];
 
 /// What is wrong with the entry `entry` of permission.json's `steps`: its keys; its configuration,
@@ -1135,7 +1143,7 @@ export const STEP_RULES = [
 /// given, everywhere for READS_EVERYWHERE's alone, covering every file it loads.
 export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
   const s = permission.steps?.[entry];
-  const keys = Object.keys(s ?? {}).filter((k) => k !== "host").sort();
+  const keys = Object.keys(s ?? {}).filter((k) => k !== "host" && k !== "env").sort();
   if (JSON.stringify(keys) !== JSON.stringify(STEP_KEYS)) return [`permission.json's step ${entry} has the keys ${keys.join(", ")}, not ${STEP_KEYS.join(", ")}`];
   if (Object.hasOwn(s, "host") && s.host !== true) return [`permission.json's step ${entry} has host ${JSON.stringify(s.host)}, not true or absent`];
   const found = [];
@@ -1183,7 +1191,8 @@ export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
 }
 
 /// What is wrong with the environment and the writes of the line `line` in the job `job`: each name
-/// its scripts read is pinned by the job's file, passed by PASSED_FILE, or a secret's, which the
+/// its scripts read is pinned by the job's file, passed by PASSED_FILE, its entry's own `env` (and
+/// then neither of the others), or a secret's, which the
 /// scripts read only to refuse to run beside one; and its `--out` derives exactly the writes its
 /// entry declares (writesOf), which stepOptions grants and permissionStepProblems judges.
 export function lineEnvProblems(permission, job, [entry, args], passed = PASSED, pinnedText = read(jobEnvFile(job))) {
@@ -1195,7 +1204,9 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
     return [`${jobEnvFile(job)}: ${e.message}`];
   }
   for (const n of closureOf(permission.steps[entry].script).env) {
-    if (!pinned.some(([p]) => p === n) && !passed.has(n) && !SECRET_NAME.test(n)) found.push(`${job}'s step ${entry} reads ${n}, which neither ${PASSED_FILE} nor ${jobEnvFile(job)} holds`);
+    const own = Object.hasOwn(permission.steps[entry].env ?? {}, n);
+    if (own && (pinned.some(([p]) => p === n) || passed.has(n))) found.push(`${job}'s step ${entry} passes ${n} both as its own and as the job's`);
+    if (!own && !pinned.some(([p]) => p === n) && !passed.has(n) && !SECRET_NAME.test(n)) found.push(`${job}'s step ${entry} reads ${n}, which neither ${PASSED_FILE}, ${jobEnvFile(job)} nor its entry's env holds`);
   }
   const derived = writesOf(entry, args);
   if (JSON.stringify(derived) !== JSON.stringify(permission.steps[entry].writes)) found.push(`${job}'s line of ${entry} writes ${JSON.stringify(derived)} by its --out, not the ${JSON.stringify(permission.steps[entry].writes)} its entry declares`);
