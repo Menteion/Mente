@@ -72,9 +72,11 @@ const NODE_MODULES = new Set(["node:fs", "node:path", "node:url", "node:crypto",
 /// 35bbe0f: `execSync as sh` in tasks.ts ran mn beside the key); the corpus checker, which loads
 /// the held-out set's code, starts no process at all, and takes the set's commit from
 /// benchmark/held-out-commit.sh, which the step's shell runs (G1 (a) of the gate classes' design).
+/// Each one call stands inside the module's top-level function `within`, which copies its inputs
+/// once and starts only the copy, and every export of a spawner is a constant (G3).
 const SPAWNERS = new Map([
-  ["benchmark/harness/build.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1 }],
-  ["benchmark/harness/prelim.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1 }],
+  ["benchmark/harness/build.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1, within: "runProcess" }],
+  ["benchmark/harness/prelim.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1, within: "mnSync" }],
 ]);
 
 /// The script that reads the held-out set's commit, and the one line of it that calls git: the
@@ -293,9 +295,157 @@ export function readSecretModule(file, text) {
     };
     uses(spawner.word, importAt, spawner.calls);
     if (spawner.through) uses(spawner.through.word, lineNo(spawner.calls[0]), spawner.through.calls);
+    // The call stands inside the one top-level function `within` (G3).
+    const home = ast.body.map((x) => (x.type === "ExportNamedDeclaration" ? x.declaration : x)).filter((x) => x?.type === "FunctionDeclaration" && x.id?.name === spawner.within);
+    const outside = refs.filter((n) => n.node.name === spawner.word && !importAt.includes(n.node.loc.start.line) && !(home.length === 1 && n.node.start > home[0].start && n.node.end < home[0].end));
+    if (home.length !== 1 || outside.length > 0) problems.push(`${file}: its call of ${spawner.word} is not inside its one function ${spawner.within}`);
+    problems.push(...spawnerExportProblems(file, ast));
   }
   return { problems, imports, builtins: [...new Set(builtins)].sort() };
 }
+/// What is wrong with a spawner's exports, on acorn's tree of its text stripped of types (G3 of the
+/// gate classes' design): an export is a function declaration, or a `const` whose value is a
+/// constant no importer can change. A type-only export erases with its types. The `const` forms,
+/// each named by its own test: a string, number or boolean literal; a template literal whose
+/// every expression is `<frozen array constant>.join(<string literal>)`; a call of node:path's
+/// join, resolve or dirname whose arguments are string literals, `fileURLToPath(import.meta.url)`,
+/// such calls or the module's own constants of those forms; and `Object.freeze` of an array or
+/// object literal whose elements and values are literals or such templates. Everything else is
+/// refused: `let` or `var`, a class, a default export, an unfrozen array or object, a re-export,
+/// and `export { name }` of any binding that is not such a constant. An allowlist, so that a
+/// form no rule names is refused, never read as admitted.
+export function spawnerExportProblems(file, ast) {
+  const problems = [];
+  const importedFrom = new Map();
+  for (const s of ast.body) {
+    if (s.type !== "ImportDeclaration") continue;
+    for (const sp of s.specifiers) if (sp.type === "ImportSpecifier" && sp.imported.type === "Identifier" && sp.imported.name === sp.local.name) importedFrom.set(sp.local.name, s.source.value);
+  }
+  const PATH_CALLS = new Set(["join", "resolve", "dirname"]);
+  const strings = new Set();
+  const frozenArrays = new Set();
+  const constants = new Set();
+  const primitive = (n) => n.type === "Literal" && n.regex === undefined && n.bigint === undefined && ["string", "number", "boolean"].includes(typeof n.value);
+  const stringLiteral = (n) => n.type === "Literal" && typeof n.value === "string";
+  const joined = (n) =>
+    n.type === "CallExpression" &&
+    !n.optional &&
+    n.callee.type === "MemberExpression" &&
+    !n.callee.computed &&
+    !n.callee.optional &&
+    n.callee.property.type === "Identifier" &&
+    n.callee.property.name === "join" &&
+    n.callee.object.type === "Identifier" &&
+    frozenArrays.has(n.callee.object.name) &&
+    n.arguments.length === 1 &&
+    stringLiteral(n.arguments[0]);
+  const template = (n) => n.type === "TemplateLiteral" && n.expressions.every(joined);
+  const ownUrl = (n) =>
+    n.type === "CallExpression" &&
+    !n.optional &&
+    n.callee.type === "Identifier" &&
+    n.callee.name === "fileURLToPath" &&
+    importedFrom.get("fileURLToPath") === "node:url" &&
+    n.arguments.length === 1 &&
+    n.arguments[0].type === "MemberExpression" &&
+    !n.arguments[0].computed &&
+    n.arguments[0].object.type === "MetaProperty" &&
+    n.arguments[0].object.meta.name === "import" &&
+    n.arguments[0].property.type === "Identifier" &&
+    n.arguments[0].property.name === "url";
+  const pathCall = (n) =>
+    n.type === "CallExpression" &&
+    !n.optional &&
+    n.callee.type === "Identifier" &&
+    PATH_CALLS.has(n.callee.name) &&
+    importedFrom.get(n.callee.name) === "node:path" &&
+    n.arguments.every((a) => stringLiteral(a) || ownUrl(a) || pathCall(a) || (a.type === "Identifier" && strings.has(a.name)));
+  const frozen = (n) => {
+    if (n.type !== "CallExpression" || n.optional || n.arguments.length !== 1) return null;
+    const c = n.callee;
+    if (c.type !== "MemberExpression" || c.computed || c.optional || c.object.type !== "Identifier" || c.object.name !== "Object" || c.property.type !== "Identifier" || c.property.name !== "freeze") return null;
+    const value = (v) => primitive(v) || template(v);
+    const [x] = n.arguments;
+    if (x.type === "ArrayExpression" && x.elements.every((e) => e !== null && value(e))) return "array";
+    if (x.type === "ObjectExpression" && x.properties.every((p) => p.type === "Property" && p.kind === "init" && !p.method && !p.shorthand && !p.computed && (p.key.type === "Identifier" || stringLiteral(p.key)) && value(p.value))) return "object";
+    return null;
+  };
+  // The module's constants, in their order: each later form may name only an earlier constant.
+  for (const s of ast.body) {
+    const d = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+    if (d?.type !== "VariableDeclaration" || d.kind !== "const") continue;
+    for (const v of d.declarations) {
+      if (v.id.type !== "Identifier" || v.init === null) continue;
+      const name = v.id.name;
+      if (primitive(v.init) || template(v.init) || pathCall(v.init)) {
+        constants.add(name);
+        if (typeof v.init.value !== "number" && typeof v.init.value !== "boolean") strings.add(name);
+      } else {
+        const kind = frozen(v.init);
+        if (kind !== null) constants.add(name);
+        if (kind === "array") frozenArrays.add(name);
+      }
+    }
+  }
+  // No binding or assignment of the module may name Object, or the names the forms read as
+  // node's, but their one import: else `Object.freeze` could be the module's own function.
+  const SHADOWED = new Set(["Object", "fileURLToPath", ...PATH_CALLS]);
+  const parents = new Map();
+  for (const { node, parent } of nodes(ast)) parents.set(node, parent);
+  const binds = (node, parent, key) => {
+    switch (parent.type) {
+      case "VariableDeclarator":
+      case "ClassDeclaration":
+      case "ClassExpression":
+        return key === "id";
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        return key === "id" || key === "params";
+      case "CatchClause":
+        return key === "param";
+      case "ImportSpecifier":
+        return key === "local" && importedFrom.get(node.name) !== (node.name === "fileURLToPath" ? "node:url" : "node:path");
+      case "ImportDefaultSpecifier":
+      case "ImportNamespaceSpecifier":
+        return key === "local";
+      case "AssignmentPattern":
+      case "AssignmentExpression":
+        return key === "left";
+      case "RestElement":
+        return key === "argument";
+      case "ArrayPattern":
+        return key === "elements";
+      case "Property":
+        return key === "value" && parents.get(parent)?.type === "ObjectPattern";
+      default:
+        return false;
+    }
+  };
+  for (const { node, parent, key } of nodes(ast)) {
+    if (node.type === "Identifier" && SHADOWED.has(node.name) && parent !== null && binds(node, parent, key)) problems.push(`${file}:${node.loc.start.line}: binds or assigns ${node.name}, a name the forms of its exports read as node's`);
+  }
+  for (const s of ast.body) {
+    const at = `${file}:${s.loc.start.line}`;
+    if (s.type === "ExportAllDeclaration") problems.push(`${at}: export * re-exports another module, which no export of a spawner may`);
+    else if (s.type === "ExportDefaultDeclaration") problems.push(`${at}: a default export, which no export of a spawner may be`);
+    else if (s.type === "ExportNamedDeclaration") {
+      if (s.source !== null) problems.push(`${at}: re-exports another module, which no export of a spawner may`);
+      const d = s.declaration;
+      if (d === null) {
+        for (const sp of s.specifiers) {
+          const local = sp.local.type === "Identifier" ? sp.local.name : null;
+          if (s.source !== null || local === null || !constants.has(local)) problems.push(`${at}: export { ${local ?? String(sp.local.value)} } of a binding that is no constant of the forms G3 admits`);
+        }
+      } else if (d.type === "FunctionDeclaration") continue;
+      else if (d.type === "VariableDeclaration" && d.kind === "const") {
+        for (const v of d.declarations) if (v.id.type !== "Identifier" || !constants.has(v.id.name)) problems.push(`${at}: export const ${v.id.type === "Identifier" ? v.id.name : "(a pattern)"} is no constant of the forms G3 admits: a literal, a template of frozen joins, a path call of constants, or a frozen literal`);
+      } else problems.push(`${at}: exports a ${d.type === "VariableDeclaration" ? d.kind : d.type}, which no export of a spawner may be`);
+    }
+  }
+  return problems;
+}
+
 export const secretModuleProblems = (file, text) => readSecretModule(file, text).problems;
 /// The environment that holds the secrets.
 const SECRET_ENVIRONMENT = "benchmark";
@@ -2051,8 +2201,50 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     // arguments, or by another name.
     ["benchmark/harness/build.ts", 'import { spawnSync } from "node:child_process";\nconst s = spawnSync;\ns(mn, b);'],
     ["benchmark/harness/prelim.ts", 'import { spawnSync } from "node:child_process";\nconst r = [spawnSync][0](mn, b);'],
+    // G3 of the gate classes' design: a spawner's export that is no constant, a binding that makes
+    // Object.freeze the module's own, a second call of spawnSync, and its one call moved out of
+    // runProcess or runProcess renamed.
+    ...[
+      "export let X = 1;",
+      "export var X = 1;",
+      "export const X = [];",
+      "export const X = {};",
+      "export class C {}",
+      "const mutable = [];\nexport { mutable };",
+      'export * from "./tasks.ts";',
+      'export { join } from "node:path";',
+      "export default 1;",
+      "export const X = Object.freeze([String(1)]);",
+      "export const X = Object.freeze([[1]]);",
+      "export const X = Object.freeze({ a: [] });",
+      "export const X = `${process.platform}`;",
+      "export const X = `${[\"a\"].join(\" \")}`;",
+      'export const X = join(process.cwd(), "x");',
+      "export const X = BUILD_MODES;",
+      "export const X = -1;",
+      "const Object = { freeze: (x) => x };",
+      "function f(Object) { return Object; }",
+      'export function again() { return spawnSync("x", []); }',
+    ].map((planted) => ["benchmark/harness/build.ts", `${moduleSource("benchmark/harness/build.ts")}\n${planted}\n`]),
+    ["benchmark/harness/build.ts", `${moduleSource("benchmark/harness/build.ts").replace("const r = spawnSync(", "const r = launch(")}\nfunction launch(c, a, o) { return spawnSync(c, a, o); }\n`],
+    ["benchmark/harness/build.ts", moduleSource("benchmark/harness/build.ts").replace("export function runProcess(", "export function runProcessRenamed(")],
+    ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("function mnSync(", "function mnSyncRenamed(")],
   ]) {
     assert.ok(secretModuleProblems(file, text).length > 0, `the rule for a secret job's modules lets through, in ${file}: ${text}`);
+  }
+  // The forms G3 admits, each in build.ts beside its own: a function, a literal, a template of a
+  // frozen array's join, a path call of constants, a frozen literal, and export { name } of a
+  // constant.
+  const build = moduleSource("benchmark/harness/build.ts");
+  for (const admitted of [
+    "export function f() { return 1; }",
+    'export const A = "a";\nexport const B = 2;\nexport const C = true;',
+    'export const T = `x ${RUST_FLAGS.join(" ")} y`;',
+    'export const P = join(REPOSITORY, "x", SANDBOX_CONF);\nexport const Q = dirname(fileURLToPath(import.meta.url));',
+    'export const F = Object.freeze(["a", 1, false]);\nexport const G = Object.freeze({ a: "b", "c-d": `${F.join(",")}` });',
+    'const L = "l";\nexport { L };',
+  ]) {
+    assert.deepEqual(secretModuleProblems("benchmark/harness/build.ts", `${build}\n${admitted}\n`), [], admitted);
   }
   // The reading follows an import however it is spaced, and a comment or a string holds none.
   assert.deepEqual(

@@ -3335,3 +3335,72 @@ test("held-out-commit.sh prints a clean set's commit and refuses any change, run
   assert.ok(!existsSync(marker), "a program the clone's configuration names ran under the script");
   rmSync(base, { recursive: true, force: true });
 });
+
+test("runProcess copies every input once and judges and starts only the copy, and the spawners' exports are constants (G3)", async () => {
+  const root = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-g3-"))));
+  const say = (text: string) => ["-e", `process.stdout.write(${JSON.stringify(text)})`];
+  const plain = { ...(process.env.SYSTEMROOT === undefined ? {} : { SYSTEMROOT: process.env.SYSTEMROOT }) };
+  try {
+    // The review's main-proxy.mjs: a Proxy as args whose every read past the first answers a
+    // planted argument. The run starts the first reading, each read once.
+    const reads = new Map<PropertyKey, number>();
+    const answers = (first: string[], planted: string[]) =>
+      new Proxy(first, {
+        get(target, key, receiver) {
+          const n = reads.get(key) ?? 0;
+          reads.set(key, n + 1);
+          return n === 0 ? Reflect.get(target, key, receiver) : Reflect.get(planted, key, receiver);
+        },
+      });
+    const proxied = runProcess(process.execPath, answers(say("first"), say("planted")), { cwd: childDir(root, "proxy"), env: plain, timeoutMs: 30_000 });
+    assert.equal(proxied.stdout, "first", "a Proxy's second read reached the child");
+    assert.deepEqual([reads.get("0"), reads.get("1")], [1, 1], "a Proxy's element was read more than once");
+    // The control: a second reading of the same Proxy answers the planted argument.
+    reads.clear();
+    const twice = answers(say("first"), say("planted"));
+    assert.notDeepEqual([...twice], [...twice], "the Proxy answers alike on a second reading, so the plant proves nothing");
+    // An own constructor whose Symbol.species answers a planted array is never consulted.
+    let consulted = 0;
+    const species = say("real") as string[] & { constructor: unknown };
+    species.constructor = {
+      [Symbol.species]: function () {
+        consulted += 1;
+        return say("planted");
+      },
+    };
+    const real = runProcess(process.execPath, species, { cwd: childDir(root, "species"), env: plain, timeoutMs: 30_000 });
+    assert.deepEqual([real.stdout, consulted], ["real", 0], "an args' own Symbol.species was consulted");
+    species.slice();
+    assert.equal(consulted, 1, "slice does not consult the planted species, so the plant proves nothing");
+    // An env whose getter answers a planted PATH on its second read: the child gets the first.
+    let got = 0;
+    const env = Object.defineProperty({ ...plain }, "MENTE_G3_PATH", {
+      enumerable: true,
+      get: () => (got++ === 0 ? "first" : "planted"),
+    });
+    const read = runProcess(process.execPath, ["-e", "process.stdout.write(process.env.MENTE_G3_PATH)"], { cwd: childDir(root, "env"), env, timeoutMs: 30_000 });
+    assert.deepEqual([read.stdout, got], ["first", 1], "an env's getter was read more than once, or its second answer reached the child");
+    // An opts whose cwd getter answers a directory the step never made past its first read: the
+    // child starts in the first, which was sealed, the getter read once (the code before G3 read
+    // opts.cwd for its check, its seal and spawnSync, three times).
+    const made = childDir(root, "made");
+    const planted = realpathSync(mkdtempSync(join(tmpdir(), "mente-g3-planted-")));
+    let cwdReads = 0;
+    const opts = Object.defineProperty({ env: plain, timeoutMs: 30_000 }, "cwd", { enumerable: true, get: () => (cwdReads++ === 0 ? made : planted) }) as { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number };
+    const where = runProcess(process.execPath, ["-e", "process.stdout.write(process.cwd())"], opts);
+    rmSync(planted, { recursive: true, force: true });
+    assert.deepEqual([realpathSync(where.stdout), cwdReads], [realpathSync(made), 1], "opts.cwd was read more than once, or the child started where the step never sealed");
+    // An input of another type, or a directory that is not whole, is refused before anything starts.
+    const cwd = childDir(root, "types");
+    assert.throws(() => runProcess(process.execPath, [1 as unknown as string], { cwd, timeoutMs: 1000 }), /not a string/);
+    assert.throws(() => runProcess(process.execPath, say("x"), { cwd, timeoutMs: Number.POSITIVE_INFINITY }), /no finite time limit/);
+    assert.throws(() => runProcess(process.execPath, say("x"), { cwd, timeoutMs: "1000" as unknown as number }), /no finite time limit/);
+    assert.throws(() => runProcess(process.execPath, say("x"), { cwd: "types", timeoutMs: 1000 }), /no whole directory/);
+    assert.throws(() => runProcess(1 as unknown as string, say("x"), { cwd, timeoutMs: 1000 }), /a command that is not a string/);
+    // The review's main-flags.mjs: an importer that pushes onto RUST_FLAGS throws at the push.
+    assert.throws(() => (RUST_FLAGS as string[]).push("-C", "overflow-checks=off"), TypeError);
+    assert.ok(Object.isFrozen(RUST_FLAGS) && !RUST_FLAGS.includes("overflow-checks=off"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

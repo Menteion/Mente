@@ -20,7 +20,7 @@
 // Each turn sends the conversation so far as it was, the model's earlier replies unchanged, and the run stops
 // before a call that could take its spending past the budget, in US dollars.
 import { spawnSync } from "node:child_process";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   REPOSITORY,
   checkUnderRuns,
@@ -84,7 +84,8 @@ export type Spawn = (cmd: string, args: string[], options: { encoding: "utf8"; c
 export interface Confined {
   mn: string;
   sandbox: string;
-  spawn: Spawn;
+  /** A stand-in for node's spawnSync, in a test alone: a run passes none. */
+  spawn?: Spawn;
 }
 
 /**
@@ -92,13 +93,21 @@ export interface Confined {
  * process starts beside the key (`namedCommand`), with no secret in its environment. Its working
  * directory is a child directory of the attempt (benchmark/harness/step-fs.ts), which `sandboxed`
  * seals in every call, so that the step writes nothing more where a program `mn` runs may have
- * planted a link (S1, T2); a directory the step did not make so is refused.
+ * planted a link (S1, T2); a directory the step did not make so is refused. It copies every input
+ * once, at its entry, and checks and uses only the copy (G3 of the gate classes' design).
  */
-function mnSync(confined: Confined, workdir: string, args: string[], timeout?: number) {
-  if (!confined.sandbox) throw new Error("an agent's program would run outside the sandbox");
-  const [cmd, argv] = sandboxed(confined.sandbox, workdir, confined.mn, args);
-  if (namedCommand(cmd, argv) !== "sandbox") throw new Error(`${confined.sandbox} is not the benchmark's sandbox, benchmark/harness/sandbox.sh`);
-  return confined.spawn(cmd, argv, { encoding: "utf8", cwd: workdir, env: childEnv(), ...(timeout ? { timeout } : {}) });
+function mnSync(confined: Confined, workdir: string, args: readonly string[], timeout?: number) {
+  const { mn, sandbox, spawn } = confined;
+  const dir: unknown = workdir;
+  if (typeof dir !== "string" || !isAbsolute(dir)) throw new Error("mn was given no whole directory to start in");
+  const argv: unknown[] = Array.from(args);
+  if (!argv.every((a): a is string => typeof a === "string")) throw new Error("mn was given an argument that is not a string");
+  if (timeout !== undefined && (typeof timeout !== "number" || !Number.isFinite(timeout))) throw new Error("mn was given a time limit that is not a finite number");
+  if (typeof sandbox !== "string" || sandbox === "" || typeof mn !== "string") throw new Error("an agent's program would run outside the sandbox");
+  const [cmd, cmdArgs] = sandboxed(sandbox, dir, mn, argv as string[]);
+  if (namedCommand(cmd, cmdArgs) !== "sandbox") throw new Error(`${sandbox} is not the benchmark's sandbox, benchmark/harness/sandbox.sh`);
+  const options = { encoding: "utf8" as const, cwd: dir, env: childEnv(), ...(timeout ? { timeout } : {}) };
+  return spawn === undefined ? spawnSync(cmd, cmdArgs, options) : spawn(cmd, cmdArgs, options);
 }
 
 /** What `mn check --json` reports for a module: each diagnostic's code, and its line with its fixes. */
@@ -342,7 +351,7 @@ async function main(): Promise<void> {
   // the step directory `work` (benchmark/harness/step-fs.ts).
   const root = adoptRoot(out);
   const work = stepDir(root, "work");
-  const failure = await prelimRun({ post: (body) => broker.post(body), confined: { mn, sandbox, spawn: (cmd, args, options) => spawnSync(cmd, args, options) }, out: root, work, models: MODELS, tasks, runs, budget, which, system });
+  const failure = await prelimRun({ post: (body) => broker.post(body), confined: { mn, sandbox }, out: root, work, models: MODELS, tasks, runs, budget, which, system });
   broker.close();
   try {
     removeTree(work);

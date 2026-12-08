@@ -22,14 +22,15 @@ export const RUN_TIMEOUT_MS = 10_000;
 /** The time a build may take, in milliseconds. */
 export const BUILD_TIMEOUT_MS = 180_000;
 
-export const RUST_FLAGS = ["--edition", "2024", "-C", "opt-level=1", "-C", "overflow-checks=on", "-C", "debug-assertions=on"];
+/** rustc's flags for every build, frozen, as every export of a spawner is a constant (G3). */
+export const RUST_FLAGS = Object.freeze(["--edition", "2024", "-C", "opt-level=1", "-C", "overflow-checks=on", "-C", "debug-assertions=on"]);
 
 /** The build commands, as results.json records them. */
-export const BUILD_MODES: Record<Lang, string> = {
+export const BUILD_MODES: Readonly<Record<Lang, string>> = Object.freeze({
   mente: "mn check --json, then mn run <file> --call <case> on the reference interpreter (--native: as native code)",
   rust: `rustc ${RUST_FLAGS.join(" ")} main.rs, which includes the agent's solution.rs`,
   odin: "odin build <dir> -out:<exe>, with the defaults, which keep bounds checks",
-};
+});
 
 export interface Tools {
   mn: string;
@@ -454,21 +455,33 @@ const SPAWN_BUFFER = 16 * 1024 * 1024;
  * limit the child gets a SIGTERM: through the sandbox it is sudo, which relays a SIGTERM to the
  * sandbox's root half, which ends the whole namespace, and cannot relay a SIGKILL (sandbox-root.sh;
  * the first review of PR 257).
+ *
+ * It copies every input once, at its entry, and then checks and uses only the copy (G3 of the gate
+ * classes' design): so a Proxy's trap, an own `constructor` or `Symbol.species`, or a getter that
+ * answers otherwise on a second read is consulted at most once, and `namedCommand`, the filter of
+ * secret names and spawnSync all judge and start the same values.
  */
-export function runProcess(cmd: string, args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): Proc {
-  const form = namedCommand(cmd, args);
+export function runProcess(command: string, args: readonly string[], opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): Proc {
+  const { cwd, env: givenEnv, timeoutMs } = opts;
+  const cmd: unknown = command;
+  if (typeof cmd !== "string") throw new Error("a command that is not a string");
+  const argv: unknown[] = Array.from(args);
+  if (!argv.every((a): a is string => typeof a === "string")) throw new Error(`${cmd} was given an argument that is not a string`);
+  const copied = argv as string[];
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) throw new Error(`${cmd} was given no finite time limit`);
+  const given: Record<string, string> = Object.assign(Object.create(null), Object.fromEntries(Object.entries(givenEnv ?? childEnv()).filter(([name, value]) => typeof value === "string" && !SECRET_NAME.test(name))));
+  const form = namedCommand(cmd, copied);
   if (UNDER_RUNTIME && form === "") {
     throw new Error(`${cmd} is no named form of a run under the runtime: only the benchmark's sandbox, the toolchains' probes and the sandbox check's fixed canaries are`);
   }
   // Every child starts in a child directory the step made, sealed first, so that the step writes
   // nothing more into a directory the child may have planted a link in (S1, T2). A call with no
   // cwd, or one not made by benchmark/harness/step-fs.ts, is refused; nothing skips the seal.
-  if (typeof opts.cwd !== "string") throw new Error(`${cmd} was given no directory to start in: every child starts in a child directory of benchmark/harness/step-fs.ts`);
-  seal(opts.cwd);
-  const given = Object.fromEntries(Object.entries(opts.env ?? childEnv()).filter(([name]) => !SECRET_NAME.test(name)));
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) throw new Error(`${cmd} was given no whole directory to start in: every child starts in a child directory of benchmark/harness/step-fs.ts`);
+  seal(cwd);
   const kept = form === "canary run" ? Object.fromEntries(Object.entries(given).filter(([name]) => CANARY_VARIABLES.includes(name))) : {};
   const env = UNDER_RUNTIME && form !== "sandbox" ? { ...kept, PATH: SYSTEM_PATH } : given;
-  const r = spawnSync(cmd, args, { cwd: opts.cwd, env, stdio: ["ignore", "pipe", "pipe"], timeout: opts.timeoutMs, killSignal: "SIGTERM", maxBuffer: SPAWN_BUFFER, encoding: "utf8" });
+  const r = spawnSync(cmd, copied, { cwd, env, stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: SPAWN_BUFFER, encoding: "utf8" });
   const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
   const timedOut = code === "ETIMEDOUT";
   const stdout = (r.stdout ?? "").slice(0, OUTPUT_CAP);
