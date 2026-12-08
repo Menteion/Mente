@@ -340,7 +340,7 @@ export const SECRET_NODE_LINES = new Map([
     "benchmark.yml#bench",
     [
       ["sandbox-check", SANDBOX_CHECK_ARGS],
-      ["check", "--held-out held-out-set > /dev/null 2>&1"],
+      ["check", '--held-out held-out-set --held-out-commit "$HELD_OUT_COMMIT" > /dev/null 2>&1'],
       ["bench", BENCH_ARGS],
       ["bench-merge", MERGE_ARGS],
     ],
@@ -406,7 +406,7 @@ export const HARNESS_NODE_LINES = new Map([
       ["prelim.yml#prelim", planOf(secretLine("prelim.yml#prelim", "prelim"))],
       ["probe.yml#write", planOf(secretLine("probe.yml#write", "probe"))],
       ["benchmark.yml#bench", ["check", ""]],
-      ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> ${HELD_OUT_CHECK_FIFO}`]],
+      ["benchmark.yml#bench", ["check", `--held-out held-out-set --held-out-commit "$HELD_OUT_COMMIT" 2> ${HELD_OUT_CHECK_FIFO}`]],
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench")],
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench-merge")],
       ["prelim.yml#prelim", secretLine("prelim.yml#prelim", "prelim")],

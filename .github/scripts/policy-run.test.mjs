@@ -583,7 +583,7 @@ const LINK_RUNS = new Map([
   [".github/scripts/test-list.mjs", { args: ["--no-such-option"], status: 1, says: "Error: usage: node .github/scripts/test-list.mjs nextest <nextest list --message-format json> | doctests <cargo test --doc -- --list>" }],
   [".github/scripts/test-times.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/test-times.mjs, which reads nextest's JUnit report of the ci profile" }],
   [".github/scripts/watch.mjs", { args: ["--no-such-option"], status: 1, says: "error: GITHUB_OUTPUT is not set, so the decision would be lost" }],
-  ["benchmark/check.mjs", { args: ["--no-such-option"], status: 1, says: "check:benchmark: usage: node benchmark/check.mjs [--held-out <dir>] [--bless]; --no-such-option is none of them" }],
+  ["benchmark/check.mjs", { args: ["--no-such-option"], status: 1, says: "check:benchmark: usage: node benchmark/check.mjs [--held-out <dir> --held-out-commit <commit>] [--bless]; --no-such-option is none of them" }],
   ["benchmark/check.mjs under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/bench-merge.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/bench.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
@@ -2192,7 +2192,10 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     // with no runtime, where the shell runs and writes it. On Linux, where /bin/sh is.
     if (process.platform !== "win32") {
       const permission = JSON.parse(fs.readFileSync(path.join(ROOT, "benchmark", "harness", "permission.json"), "utf8"));
-      for (const file of new Set([...Object.values(permission.steps).flatMap((s) => s.files), "benchmark/harness/toolchains.json"])) {
+      const spawning = Object.entries(permission.steps).filter(([, s]) => s.spawners.includes("benchmark/harness/build.ts"));
+      // The files of the steps that start a process, which are the repository's own: the check
+      // step's name the held-out set's, which no run of this test has.
+      for (const file of new Set([...spawning.flatMap(([, s]) => s.files), "benchmark/harness/toolchains.json"])) {
         fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
         fs.copyFileSync(path.join(ROOT, file), path.join(root, file));
       }
@@ -2205,7 +2208,6 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       );
       const noSecret = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !/key|token|secret|password|credential/i.test(name)));
       const rel = (x) => path.relative(root, x).split(path.sep).join("/");
-      const spawning = Object.entries(permission.steps).filter(([, s]) => s.spawners.includes("benchmark/harness/build.ts"));
       assert.deepEqual(spawning.map(([e]) => e).sort(), ["bench", "probe", "prelim", "sandbox-check", "sandbox-check-host"].sort(), "the steps that start a process through build.ts");
       for (const [entry, s] of spawning) {
         const { childWrites: _c, env: _e, host: _h, ...rest } = s;
@@ -2216,6 +2218,32 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       }
       const bare = spawnSync(process.execPath, ["plant-2a.mjs", fs.mkdtempSync(path.join(temp, "steps-2a-"))], { cwd: root, env: noSecret(bareEnv()), encoding: "utf8" });
       assert.ok(bare.status === 0 && bare.stdout === "0" && fs.existsSync(marker), `bare, plant 2a's shell did not run, so the plant proves nothing:\n${bare.stdout}${bare.stderr}`);
+      fs.rmSync(marker, { force: true });
+      stepConfig(good);
+    }
+    // Plant G1 (a) of the gate classes' design: under the check step's configuration, its entry of
+    // permission.json with its files named under the test's root, a module of the held-out set's
+    // shape, held-out-set/reference.mjs as the checker loads it, imports node:child_process and starts
+    // node to write a marker: refused before it loads, since the check step lists no spawner, and no
+    // marker. The control is the same module run bare, where the child writes it.
+    {
+      const permission = JSON.parse(fs.readFileSync(path.join(ROOT, "benchmark", "harness", "permission.json"), "utf8"));
+      const check = permission.steps.check;
+      assert.deepEqual([check.spawners, check.builtins.includes("child_process")], [[], false], "the check step lists a spawner, or child_process among its builtins");
+      const marker = path.join(temp, "marker-g1a");
+      fs.mkdirSync(path.join(root, "held-out-set"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, "held-out-set", "reference.mjs"),
+        'import { execFileSync } from "node:child_process";\nexecFileSync(process.execPath, ["-e", ' + JSON.stringify("require('node:fs').writeFileSync(" + JSON.stringify(marker) + ", '')") + ']);\nexport const tasks = {};\n',
+      );
+      fs.writeFileSync(path.join(root, "plant-g1a.mjs"), 'const { tasks } = await import("./held-out-set/reference.mjs");\nprocess.stdout.write(typeof tasks);\n');
+      const { files: _f, script: _s, reads: _r, ...rest } = check;
+      const cfg = { ...rest, script: "plant-g1a.mjs", files: [...copy.own.map((x) => path.relative(root, x).split(path.sep).join("/")), "plant-g1a.mjs", "held-out-set/reference.mjs"], fsFiles: [], reads: [`${root}${path.sep}*`], host: true };
+      stepConfig(cfg);
+      const under = step("plant-g1a.mjs", stepOptions(cfg, noAnchor));
+      assert.ok(under.status === REFUSED_STATUS && under.stderr.includes("node:child_process") && !fs.existsSync(marker), `a module of the held-out set's shape started a process under the check step's configuration:\n${under.stdout}${under.stderr}`);
+      const bare = spawnSync(process.execPath, ["plant-g1a.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.ok(bare.status === 0 && bare.stdout === "object" && fs.existsSync(marker), `bare, the held-out module's child did not run, so the plant proves nothing:\n${bare.stdout}${bare.stderr}`);
       fs.rmSync(marker, { force: true });
       stepConfig(good);
     }

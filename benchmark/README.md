@@ -100,11 +100,12 @@ A test sets the stand-ins up with `given` lines before its call, and checks thei
 
 ```powershell
 npm run check:benchmark
-npm run check:benchmark -- --held-out ..\mente-bench-heldout
-npm run check:benchmark -- --bless --held-out ..\mente-bench-heldout
+$commit = bash benchmark/held-out-commit.sh ../mente-bench-heldout
+npm run check:benchmark -- --held-out ..\mente-bench-heldout --held-out-commit $commit
+npm run check:benchmark -- --bless --held-out ..\mente-bench-heldout --held-out-commit $commit
 ```
 
-[`check.mjs`](check.mjs) checks every task's front matter, sections and core mark, the composition against the table above, every example and hidden test against the signature and against the task's solution in [`reference.mjs`](reference.mjs), and every digest in `corpus.lock`. CI runs the first form, without the held-out set; the second also checks a local clone of the held-out repository against the lock; the third rewrites the lock after a change that "Changing the corpus" allows.
+[`check.mjs`](check.mjs) checks every task's front matter, sections and core mark, the composition against the table above, every example and hidden test against the signature and against the task's solution in [`reference.mjs`](reference.mjs), and every digest in `corpus.lock`. CI runs the first form, without the held-out set; the second also checks a local clone of the held-out repository against the lock, at the commit [`held-out-commit.sh`](held-out-commit.sh) prints after refusing a clone with any change, so that the checker, which loads the set's code, starts no process; the third rewrites the lock after a change that "Changing the corpus" allows.
 
 ## The harness
 

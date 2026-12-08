@@ -2837,7 +2837,9 @@ test("fetch-held-out.sh checks the held-out set out at its commit, into a direct
       before?.();
       // As the step starts it: a cleared environment but PATH, HOME and the commit, the token on its
       // standard input (the re-check of c55cf8f: on env's command line it was readable in /proc).
-      const r = spawnSync("bash", ["--noprofile", "--norc", join(REPOSITORY, "benchmark", "harness", "fetch-held-out.sh")], {
+      // The script finds held-out-commit.sh beside it through its own path, which bash on Windows
+      // reads only with forward slashes.
+      const r = spawnSync("bash", ["--noprofile", "--norc", join(REPOSITORY, "benchmark", "harness", "fetch-held-out.sh").split("\\").join("/")], {
         cwd: work,
         env: { PATH: `${shims}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), REAL_GIT: realGit, ORIGIN_URL: pathToFileURL(origin).href, ...env },
         input,
@@ -3286,4 +3288,50 @@ test("the held-out removal removes a build directory a program left unwritable, 
     spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);
     rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("held-out-commit.sh prints a clean set's commit and refuses any change, running no program the clone's configuration names (G1 (a))", { skip: process.platform === "win32" ? "it runs under env -i with PATH=/usr/bin:/bin, where git is on Linux" : false }, () => {
+  const script = resolve("benchmark/held-out-commit.sh");
+  const base = mkdtempSync(join(tmpdir(), "held-out-commit-"));
+  const set = join(base, "held-out-set");
+  mkdirSync(set);
+  // The fixture's own commits name a test identity through git's variables, in the test's process.
+  const author = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const git = (...args: string[]): string => {
+    const r = spawnSync("git", ["-C", set, ...args], { env: author, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git("init", "-q");
+  writeFileSync(join(set, "reference.mjs"), "export const tasks = {};\n");
+  git("add", "reference.mjs");
+  git("commit", "-q", "-m", "set");
+  const head = git("rev-parse", "HEAD");
+  // A clone's configuration that would run a program: an fsmonitor hook, which `git status` runs,
+  // and a pager. The script's arguments set both away, so the marker is never written.
+  const marker = join(base, "marker");
+  const hook = join(base, "monitor.sh");
+  writeFileSync(hook, `#!/bin/sh\necho > ${JSON.stringify(marker)}\n`);
+  chmodSync(hook, 0o755);
+  git("config", "core.fsmonitor", hook);
+  git("config", "core.pager", hook);
+  const run = () => spawnSync("/usr/bin/env", ["-i", "PATH=/usr/bin:/bin", "/usr/bin/bash", "--noprofile", "--norc", "-p", script, set], { encoding: "utf8" });
+  const clean = run();
+  assert.deepEqual([clean.status, clean.stdout, clean.stderr], [0, `${head}\n`, ""], "a clean set's commit");
+  assert.ok(!existsSync(marker), "the clone's fsmonitor hook or pager ran under the script");
+  // The control: the same clone read by git with its own configuration runs the hook.
+  spawnSync("git", ["-C", set, "status", "--porcelain"], { env: author, encoding: "utf8" });
+  assert.ok(existsSync(marker), "the clone's fsmonitor hook does not run under plain git, so the plant proves nothing");
+  rmSync(marker);
+  writeFileSync(join(set, "untracked.mjs"), "export {};\n");
+  const untracked = run();
+  assert.ok(untracked.status !== 0 && untracked.stdout === "" && untracked.stderr.includes("uncommitted changes"), `an untracked file:\n${untracked.stdout}${untracked.stderr}`);
+  rmSync(join(set, "untracked.mjs"));
+  writeFileSync(join(set, "reference.mjs"), "export const tasks = { planted: true };\n");
+  const changed = run();
+  assert.ok(changed.status !== 0 && changed.stdout === "" && changed.stderr.includes("uncommitted changes"), `a changed file:\n${changed.stdout}${changed.stderr}`);
+  const none = spawnSync("/usr/bin/env", ["-i", "PATH=/usr/bin:/bin", "/usr/bin/bash", "--noprofile", "--norc", "-p", script, join(base, "absent")], { encoding: "utf8" });
+  assert.ok(none.status !== 0 && none.stdout === "", `no set:\n${none.stdout}${none.stderr}`);
+  assert.ok(!existsSync(marker), "a program the clone's configuration names ran under the script");
+  rmSync(base, { recursive: true, force: true });
 });

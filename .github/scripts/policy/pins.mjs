@@ -95,9 +95,9 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/child-process-sync.mjs", "b2093368c4676b937acf9d4baae3204a0bf7d4ca7d29cbffb49ff5fdae2d526f"],
   [".github/scripts/lib/policy-runtime.mjs", "d1bf351385484c75035f477a41fe2e74a4a9d028b64d99fdae10693509907ca5"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
-  [".github/scripts/lib/gate-files.mjs", "cd1b8c5d7b437e3cbf194abc4b99f5c144dc0e3ff17ce66342d54450e396ad26"],
+  [".github/scripts/lib/gate-files.mjs", "097fb3b2c95ee6c4eac537aa61f929c06222e76b9f1533eaf997eb5a44262848"],
   [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
-  [".github/scripts/policy-run.test.mjs", "f7284563087a6abcf4f260c5795a88741a2d219505860f503767017fb163faa5"],
+  [".github/scripts/policy-run.test.mjs", "87e8105df145fddae5fafca718bbcf5c4d9972718f0886ed5f5cf7cf8cefb28a"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -148,7 +148,10 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/timeout-plant.sh", "368c1946f9e3ddb33f7c594f0e4c01085ae7e07e172664af3dfc47f768ff1d2b"],
   ["benchmark/harness/copy-records.sh", "82d0d74724998d2edb60f2eb2e38cbfa1c9a342302d62deaa24a453870ec36af"],
   ["benchmark/harness/regular-files.sh", "0edf0322f3953e99a23429437f9fdbbae08559e2018b44b4d60a547ae3811550"],
-  ["benchmark/harness/fetch-held-out.sh", "c16dff5677b17c9d6e9090cf35f93dc9f58782a182b2e417f1d23482fdce9792"],
+  ["benchmark/harness/fetch-held-out.sh", "134b589593c17d649e88f61cea3fbbaa6e237191ba24f3d0d6c5dd665604d559"],
+  // The one reader of the held-out set beside the checker, which fetch-held-out.sh and the check
+  // step run for its commit (G1 (a) of the gate classes design).
+  ["benchmark/held-out-commit.sh", "ccbc5b1b1cb6976f7883a969f93432e4d4a77742175151359b5b392518117ac9"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
   ["benchmark/harness/broker.ts", "c1a52354f9dbf7228e2b6e3a2f7cf194938f381cd914b432779c8239083f510e"],
   // Every file a secret job runs before its secret steps, with every module those import: none of
@@ -188,14 +191,14 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "eaed2bbd83e6e6fcda9cf7286525815d23fdf0fd38d85e8d1704199f233ee205"],
   ["benchmark/harness/step-fs.test.ts", "8db39f6f53c4b6d55f00a667899a16f80b32fe3b873c859d3183029c42ab84ed"],
-  ["benchmark/harness/harness.test.ts", "0b69fe89d29ee4a7190912c173763e426a67ffbec5c9701b01b83c113bfe1a4b"],
+  ["benchmark/harness/harness.test.ts", "872f6bef9fe24d4eb42e3a9ce5aed57233b61cf67068e50ad1aa02c393dc146b"],
   ["benchmark/harness/prelim.ts", "44c889b9941895095609f664b280f046f35c0ad5e406437059231e0e437324bb"],
   ["benchmark/harness/probe.ts", "06cfc78dda6ee6072bf15a574700124bee1474abfb9137b207f9b5d971d912d5"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
   ["benchmark/harness/report.ts", "c0fd20a728f610bd89ef1fd209811cad332edb2795dc9fba25fcb8cd8ad6b70a"],
   ["benchmark/harness/stub-broker.ts", "3c151be23dc1caa0e37419e64838f679ee7a51a2df9b7f34e820337f906bb126"],
   ["benchmark/harness/broker-limits.json", "81b6991c2d7fe501d1277ed1f039d4a7f2851c5e568af49c7cc7e7f3283c02a4"],
-  ["benchmark/harness/permission.json", "4f4caf03665d8cedc629392129445d1c8c464e991184554f5aff4e68b09b7a37"],
+  ["benchmark/harness/permission.json", "be6c8768c2def41d6b2597fd93a68b1f467349448d52afc2cd941266e9e807af"],
   ["benchmark/harness/fixtures/held-out-set/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
   ["benchmark/harness/fixtures/held-out-set/reference.mjs", "e6a8f315189e7f685f4b55fe97a8801546526c5d97f0207e06754ce305dcd6e7"],
   ["perf/lib.mjs", "50a7655bdb33ad75edfae449f25b56da1542ea1ab5de329ec0be58b0aceb268a"],
@@ -229,7 +232,7 @@ export const PINNED_FILES = new Map([
   ["tools/raw-build-guard.mjs", "12b22ea35a354cb8562ca47a8037f97e707debc52e3eb49729dcb9da251684a6"],
   ["tools/raw-build.mjs", "c32bd2af87dbd6610172665c03021df9c2ee88218a1a6de6531d38b2b7617666"],
   ["tools/store-apps.mjs", "42d83c78c2fd4ad85487d2efb2eb9b6f64ca718cf686f50b55739dc79e18e667"],
-  ["benchmark/check.mjs", "2b55ebfdc5d457919b951e43179c47e99416bdd8725bedf22e52cc5754d196cf"],
+  ["benchmark/check.mjs", "0239e88bec195aafb2bbcbdcaf25ffc9e25dbc438f518c1c496e3460835a9fec"],
 ]);
 /// The jobs pinned whole: the sandboxed ones, and the Documentation job, which runs the policy and
 /// the build-time check before anything else of the change, so that a step put before them, an
@@ -245,7 +248,7 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "196f858c04c02069282c04c0e1f6922f5ce1490fbdb2e81912574e5889af5f4d"],
+  ["benchmark.yml#bench", "0a39a13847e08e4b6ba9e4d06447f528d8ae60f9dc6e222f3ddc628f6ac351b8"],
   ["prelim.yml#prelim", "7f8e1bc4ae92c925bedb503bd602c233bda85ad1be3b544ba78895f7f865de18"],
   ["probe.yml#write", "9c8e3a3fde9546ef0271e17f909802251e046d9af808cdf6bfa6eed0c25dc923"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag

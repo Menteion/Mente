@@ -11,6 +11,7 @@ import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
 import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
+import { GIT_ISOLATION } from "../lib/git-isolation.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -67,23 +68,35 @@ const NODE_MODULES = new Set(["node:fs", "node:path", "node:url", "node:crypto",
 /// The modules of a secret job that may start a process: each by its exact import of
 /// child_process, and every use of what it imports a call on a line named or counted, so that what
 /// they start is read where they start it: the harness's runProcess and the preliminary run's
-/// mnSync, one call each, and the corpus checker's git, whose two calls are named whole, arguments
-/// and all (the review of b2be87b: `git -c core.pager=...` would have run anything). No other module
-/// of those jobs imports child_process (the review of 35bbe0f: `execSync as sh` in tasks.ts ran mn
-/// beside the key).
+/// mnSync, one call each. No other module of those jobs imports child_process (the review of
+/// 35bbe0f: `execSync as sh` in tasks.ts ran mn beside the key); the corpus checker, which loads
+/// the held-out set's code, starts no process at all, and takes the set's commit from
+/// benchmark/held-out-commit.sh, which the step's shell runs (G1 (a) of the gate classes' design).
 const SPAWNERS = new Map([
   ["benchmark/harness/build.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1 }],
   ["benchmark/harness/prelim.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1 }],
-  [
-    "benchmark/check.mjs",
-    {
-      line: 'import { execFileSync } from "node:child_process";',
-      word: "execFileSync",
-      calls: ['function git(dir, ...args) { return execFileSync(process.platform === "win32" ? "git" : "/usr/bin/git", ["-C", dir, ...args], { encoding: "utf8" }).trim(); }'],
-      through: { word: "git", calls: ['    const dirty = git(heldOutDir, "status", "--porcelain");', '    const commit = git(heldOutDir, "rev-parse", "HEAD");'] },
-    },
-  ],
 ]);
+
+/// The script that reads the held-out set's commit, and the one line of it that calls git: the
+/// shell function isolated_git, which passes git exactly GIT_ISOLATION's arguments, in order, then
+/// the set's directory (G1 (a)). GIT_ISOLATION has two spellings, the module and this line, and
+/// heldOutCommitProblems holds them equal.
+export const HELD_OUT_COMMIT_SCRIPT = "benchmark/held-out-commit.sh";
+export const ISOLATED_GIT_LINE = `isolated_git() { git ${GIT_ISOLATION.join(" ")} -C "$dir" "$@"; }`;
+/// What is wrong with held-out-commit.sh's text, its comments aside: its one line that names git is
+/// ISOLATED_GIT_LINE, whole, every other call of git going through isolated_git; it exports the one
+/// line of git's variables that keeps out every system and global configuration and every fetch of
+/// a missing object, and sets no other variable of git's.
+export function heldOutCommitProblems(text) {
+  const lines = text.split("\n").filter((l) => !/^\s*#/.test(l));
+  const exported = "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1";
+  const naming = lines.filter((l) => /\bgit\b/.test(l.replaceAll("isolated_git", "")));
+  const found = [];
+  if (naming.length !== 1 || naming[0] !== ISOLATED_GIT_LINE) found.push(`${HELD_OUT_COMMIT_SCRIPT} calls git otherwise than by its one line ${ISOLATED_GIT_LINE}: ${naming.join(" | ")}`);
+  if (!lines.includes(exported)) found.push(`${HELD_OUT_COMMIT_SCRIPT} lets git read a system or global configuration, or fetch a missing object`);
+  if (lines.some((l) => l !== exported && /\bGIT_/.test(l))) found.push(`${HELD_OUT_COMMIT_SCRIPT} sets a variable of git's beside ${exported}`);
+  return found;
+}
 /// The modules a secret job may run or import: ES modules alone, which the root package.json's
 /// `"type": "module"` makes of `.js` and `.ts` as of `.mjs`.
 const SECRET_MODULE = /\.(mjs|js|ts)$/;
@@ -782,6 +795,7 @@ check("the broker, the one process that holds the key, starts under permission.j
     assert.notEqual(digest(text), PINNED_FILES.get("benchmark/harness/start-broker.sh"), `a start-broker.sh with ${what} keeps its pin`);
   }
   for (const file of ["start-broker.sh", "stop-broker.sh", "lock-sudo.sh", "sandbox-root.sh", "fetch-held-out.sh"]) assert.ok(PINNED_FILES.has(`benchmark/harness/${file}`), `${file}, on the key's path, the held-out token's or the lock's, is not pinned whole`);
+  assert.ok(PINNED_FILES.has(HELD_OUT_COMMIT_SCRIPT), `${HELD_OUT_COMMIT_SCRIPT}, which reads the held-out set beside the checker, is not pinned whole`);
   // The held-out step's script is held by its pin, whose digest is its exact text: no rule over its
   // lines stands for that (the review of aafe59b found a denylist of them easy to pass).
   // held-out-set, where it checks the set out, is no path of the repository in any form: a link
@@ -2068,18 +2082,26 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
   for (const plant of [checker.replace(named, named.replace('path.join(dir, "reference.mjs")', 'path.join(dir, "tasks", "reference.mjs")')), `${checker}\nconst extra = await import(process.env.BENCH_EXTRA ?? "node:os");\n`, `${checker}\n${named}\n`]) {
     assert.ok(secretModuleProblems("benchmark/check.mjs", plant).length > 0, "the named load of check.mjs lets through a moved or a second load");
   }
-  // The checker's git, held to its two named calls: other arguments (`-c core.pager=...` runs
-  // anything), a third call, an alias, or a named call moved into a string.
-  const dirty = '    const dirty = git(heldOutDir, "status", "--porcelain");';
+  // The checker starts no process (G1 (a)): an import of child_process, in any form, is refused.
+  for (const plant of [`import { execFileSync } from "node:child_process";\n${checker}`, `${checker}\nconst cp = await import("node:child_process");\n`]) {
+    assert.ok(secretModuleProblems("benchmark/check.mjs", plant).length > 0, "the checker starts a process");
+  }
+  // held-out-commit.sh calls git by its one line, whose arguments are GIT_ISOLATION's, in order:
+  // a line that drops or reorders one, a second line that calls git, git by another spelling, a
+  // variable of git's, and git's configuration read from the system or the user, are each refused.
+  const script = read(HELD_OUT_COMMIT_SCRIPT);
+  assert.deepEqual(heldOutCommitProblems(script), []);
   for (const plant of [
-    checker.replace(dirty, '    const dirty = git(heldOutDir, "-c", "core.pager=sh -c id", "log");'),
-    `${checker}\ngit(".", "-c", "core.fsmonitor=id", "status");\n`,
-    `${checker}\nconst g = git;\ng(".", "status");\n`,
-    checker.replace(dirty, `    const dirty = \`\n${dirty}\n\`;\n    const g = git;`),
-    checker.replace('"/usr/bin/git", ["-C", dir, ...args]', '"/bin/sh", ["-c", ...args]'),
-    checker.replace('"/usr/bin/git", ["-C"', '"git", ["-C"'),
+    script.replace(" -c core.fsmonitor=false", ""),
+    script.replace("-c core.fsmonitor=false -c core.hooksPath=/dev/null", "-c core.hooksPath=/dev/null -c core.fsmonitor=false"),
+    `${script}git -C "$dir" log\n`,
+    `${script}/usr/bin/git -C "$dir" log\n`,
+    `${script}command git -C "$dir" log\n`,
+    `${script}x="$(env git -C "$dir" log)"\n`,
+    `${script}GIT_DIR=x isolated_git log\n`,
+    script.replace("export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1", "export GIT_CONFIG_NOSYSTEM=1"),
   ]) {
-    assert.ok(secretModuleProblems("benchmark/check.mjs", plant).length > 0, "the checker's git lets through a call it does not name");
+    assert.ok(heldOutCommitProblems(plant).length > 0, `held-out-commit.sh lets through a call of git it does not name:\n${plant}`);
   }
 });
 

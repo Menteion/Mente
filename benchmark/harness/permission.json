@@ -110,9 +110,7 @@
         "path",
         "url"
       ],
-      "spawners": [
-        "benchmark/check.mjs"
-      ],
+      "spawners": [],
       "fsFiles": [
         "benchmark/harness/step-fs.ts"
       ],
