@@ -310,7 +310,7 @@ jobs:
         if: always()
         run: |
           exec 3>&1 > /dev/null 2>&1
-          left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi
+          left=false; for w in "$RUNNER_TEMP/runs/bench/held-out"/work*; do if [ -e "$w" ] || [ -L "$w" ]; then left=true; fi; done
           chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true
           rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true
           for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there" >&3; exit 1; fi; done
@@ -334,7 +334,7 @@ jobs:
         # (HELD_OUT_LEFT_STEP in .github/scripts/policy/secrets.mjs).
         if: always() && steps.removal.outputs.left == 'true'
         run: |
-          echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end; the removal took it"
+          echo "the run left a held-out build tree in $RUNNER_TEMP/runs/bench/held-out, which bench removes at its end; the removal took it"
           exit 1
       - name: Stop the broker
         # Whatever came before; its log holds no key, which the broker takes out of every byte it

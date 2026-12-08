@@ -127,6 +127,7 @@
       ],
       "files": [
         "benchmark/harness/api.ts",
+        "benchmark/harness/bench-plan.ts",
         "benchmark/harness/bench.ts",
         "benchmark/harness/broker-rules.ts",
         "benchmark/harness/brokered.ts",

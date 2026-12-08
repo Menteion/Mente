@@ -418,11 +418,11 @@ export const ALONE_STEP = {
 /// the first review of PR 257: a held-out program could leave its build directory unwritable, so
 /// that the removal failed and the upload went on). Every place a held-out run writes lies under
 /// these two: the set itself, and bench's `held-out`, which holds the held-out runs' records and,
-/// in `held-out/work`, their builds (the first review of PR 260, M1), as a harness test checks;
-/// the tree is made writable first, since a program may leave a directory of its build unwritable,
-/// and anything still there after the removal fails the step, so that the copy, which waits on it,
-/// never runs. bench removes `held-out/work` whole at its end, so finding it here means a held-out
-/// build was left, by a timeout, a kill or a build directory bench could not remove: the step
+/// in each shard's `held-out/work-<i>`, their builds (the first review of PR 260, M1), as a harness
+/// test checks; the tree is made writable first, since a program may leave a directory of its build
+/// unwritable, and anything still there after the removal fails the step, so that the copy, which
+/// waits on it, never runs. Each shard of bench removes its `held-out/work-<i>` whole at its end, so
+/// finding one here means a held-out build was left, by a timeout, a kill or a build directory bench could not remove: the step
 /// removes it with the rest and says so in its output `left`, and HELD_OUT_LEFT_STEP, after the
 /// upload, fails the job on it. Failing this step instead would lose the public records of such a
 /// run, since the copy waits on its success (the verification of PR 260, and its second, N1).
@@ -437,7 +437,7 @@ export const REMOVE_HELD_OUT_STEP = {
   // that names only the two fixed places.
   run:
     "exec 3>&1 > /dev/null 2>&1\n" +
-    'left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi\n' +
+    'left=false; for w in "$RUNNER_TEMP/runs/bench/held-out"/work*; do if [ -e "$w" ] || [ -L "$w" ]; then left=true; fi; done\n' +
     'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true\n' +
     'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true\n' +
     'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there" >&3; exit 1; fi; done\n' +
@@ -454,7 +454,7 @@ export const OWN_MESSAGE = /^echo "(?:[^"$`\\]|\$p\b)*" >&3$/;
 export const HELD_OUT_LEFT_STEP = {
   name: "Fail on a held-out build tree the run left",
   if: "always() && steps.removal.outputs.left == 'true'",
-  run: 'echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end; the removal took it"\nexit 1\n',
+  run: 'echo "the run left a held-out build tree in $RUNNER_TEMP/runs/bench/held-out, which bench removes at its end; the removal took it"\nexit 1\n',
 };
 
 /// The script that copies a harness script's own records, by their places alone, out of its

@@ -12,8 +12,9 @@ import { basename, delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { inspect } from "node:util";
-import { budgetedCall, callCost, KNOWN_MODELS, MAX_TOKENS, NETWORK_RETRIES, NetworkError, parseModels, requestBody, reserve, RunAnomaly, send, settle, thinkingCarried, worstCost, type Budget, type Usage } from "./api.ts";
+import { budgetedCall, callCost, KNOWN_MODELS, MAX_IN_FLIGHT, MAX_TOKENS, NETWORK_RETRIES, NetworkError, parseModels, requestBody, reserve, RunAnomaly, send, settle, thinkingCarried, worstCost, type Budget, type Usage } from "./api.ts";
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
+import { parseShard, planDigest, shareOf, type Spec } from "./bench-plan.ts";
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
 import { HELD_OUT_LEFT_STEP, RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
@@ -1722,6 +1723,59 @@ test("every script that calls the API plans its runs with no broker and no key, 
   for (const r of [held]) assert.doesNotMatch(`${r.stdout}${r.stderr}`, /stand-in|secret_heldout/i);
 });
 
+test("the shards of the bench step partition its plan, every index in exactly one, and agree on the plan", () => {
+  // V1 (ii) of the design of step 3b: the bench step runs in N processes, shard i taking the runs
+  // whose plan index is i modulo N. By arithmetic every index falls in one shard; checked here for
+  // every plan length to 50 and every N the broker allows.
+  for (let length = 0; length <= 50; length++) {
+    for (let count = 1; count <= 16; count++) {
+      const seen = Array.from({ length: count }, (_, index) => shareOf(length, { index, count })).flat();
+      assert.deepEqual(seen.sort((a, b) => a - b), Array.from({ length }, (_, k) => k), `${length} runs in ${count} shards`);
+      for (let index = 0; index < count; index++) for (const k of shareOf(length, { index, count })) assert.equal(k % count, index);
+    }
+  }
+  // --shard <i>/<N>: decimal integers in canonical form, N from 1 to MAX_IN_FLIGHT, i below N.
+  for (const good of ["0/1", "3/8", `${MAX_IN_FLIGHT - 1}/${MAX_IN_FLIGHT}`]) assert.equal(`${parseShard(good).index}/${parseShard(good).count}`, good);
+  for (const bad of ["", "0", "1/1", "8/8", "0/0", `0/${MAX_IN_FLIGHT + 1}`, "01/8", "0/08", "-1/8", "+1/8", "1.0/8", "1/8/2", " 1/8", "1/8 ", "a/b", "0x1/8"]) assert.throws(() => parseShard(bad), /--shard/, `--shard ${bad} was taken`);
+  // The digest is the plan's public names in order, each held-out run standing by its index alone,
+  // so that no held-out name is hashed.
+  const spec = (name: string, set: "public" | "held-out") => ({ name, set }) as Spec;
+  const digest = planDigest([spec("gcd-mente-m-1", "public"), spec("held-out-1-rust-m-1", "held-out")]);
+  assert.equal(digest, createHash("sha256").update("gcd-mente-m-1\nheld-out:1").digest("hex"));
+  assert.equal(planDigest([spec("gcd-mente-m-1", "public"), spec("another name", "held-out")]), digest, "a held-out run's name reached the digest");
+  assert.notEqual(planDigest([spec("gcd-mente-m-2", "public"), spec("held-out-1-rust-m-1", "held-out")]), digest);
+
+  // bench.ts --plan --shard i/N prints the indices of its share, of the same plan in every shard:
+  // their union is the plan, no index twice, on the stand-in held-out set too.
+  const harness = join(REPOSITORY, "benchmark", "harness");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "ANTHROPIC_API_KEY"));
+  const args = ["--budget", "1", "--milestone", "M1", "--runs", "2", "--held-out", join(harness, "fixtures", "held-out")];
+  const plans = [0, 1, 2].map((index) => {
+    const r = spawnSync(process.execPath, ["--disallow-code-generation-from-strings", join(harness, "bench.ts"), "--plan", ...args, "--shard", `${index}/3`], { cwd: REPOSITORY, env, encoding: "utf8", timeout: 120_000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(`${r.stdout}${r.stderr}`, /stand-in|secret_heldout/i);
+    return JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "{}");
+  });
+  const whole = plans.at(0).planned_runs;
+  assert.ok(whole > 0);
+  for (const [index, p] of plans.entries()) {
+    assert.deepEqual(p.shard, { index, count: 3 });
+    assert.equal(p.planned_runs, whole);
+    assert.equal(p.plan_digest, plans.at(0).plan_digest, "the shards built different plans");
+  }
+  assert.deepEqual(plans.flatMap((p) => p.plan_indices).sort((a: number, b: number) => a - b), Array.from({ length: whole }, (_, k) => k));
+  // The default, one shard, is the whole plan.
+  const one = spawnSync(process.execPath, ["--disallow-code-generation-from-strings", join(harness, "bench.ts"), "--plan", ...args], { cwd: REPOSITORY, env, encoding: "utf8", timeout: 120_000 });
+  assert.equal(one.status, 0, one.stderr);
+  const onePlan = JSON.parse(one.stdout.trim().split("\n").at(-1) ?? "{}");
+  assert.deepEqual(onePlan.plan_indices, Array.from({ length: whole }, (_, k) => k));
+  assert.equal(onePlan.plan_digest, plans.at(0).plan_digest);
+  // And --concurrency, which the shards replaced, is refused.
+  const old = spawnSync(process.execPath, ["--disallow-code-generation-from-strings", join(harness, "bench.ts"), "--plan", ...args, "--concurrency", "8"], { cwd: REPOSITORY, env, encoding: "utf8", timeout: 120_000 });
+  assert.notEqual(old.status, 0);
+  assert.match(old.stderr, /--concurrency is gone/);
+});
+
 test("every step of a held-out task leaves through one boundary, which passes on nothing of the error it met", async () => {
   // The final pass on 89c7691. An error carrying a held-out task's text in its message, its name
   // and its cause leaves heldOut and heldOutAsync as a HeldOutError whose message, stack, cause and
@@ -1766,15 +1820,19 @@ test("every step of a held-out task leaves through one boundary, which passes on
   }).catch((e: unknown) => assert.equal((e as Error).message, "a held-out run failed: the API answered 400"));
   // A value that returns passes unchanged.
   assert.equal(heldOut("x", () => 7), 7);
-  // bench.ts sends every held-out step through it: the reading, each spec with its check, and each
-  // run; and reads the held-out set nowhere else.
+  // The plan, which every shard of bench.ts and the merge build (bench-plan.ts), sends every
+  // held-out step through it: the reading, and each spec with its check; bench.ts sends each run;
+  // and neither reads the held-out set anywhere else.
   const bench = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench.ts"), "utf8");
-  assert.match(bench, /const heldTasks = heldOutDir \? readHeldOut\(join\(heldOutDir, "tasks"\), milestone\) : \[\];/);
-  assert.match(bench, /heldOut\(`held-out file \$\{k \+ 1\} could not be read`, \(\) => parseTask\(readStep\(join\(dir, f\)\)\)\)/);
-  assert.match(bench, /return heldOut\("the held-out set could not be chosen from", \(\) => heldOutTasks\(tasks, milestone\)\);/);
-  assert.match(bench, /if \(set === "held-out"\) specs\.push\(heldOut\(`\$\{label\} cannot be written in \$\{lang\}`, specOf\)\);/);
+  const planner = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench-plan.ts"), "utf8");
+  assert.match(planner, /const heldTasks = o\.heldOutDir \? readHeldOut\(join\(o\.heldOutDir, "tasks"\), o\.milestone\) : \[\];/);
+  assert.match(planner, /heldOut\(`held-out file \$\{k \+ 1\} could not be read`, \(\) => parseTask\(readStep\(join\(dir, f\)\)\)\)/);
+  assert.match(planner, /return heldOut\("the held-out set could not be chosen from", \(\) => heldOutTasks\(tasks, milestone\)\);/);
+  assert.match(planner, /if \(set === "held-out"\) specs\.push\(heldOut\(`\$\{label\} cannot be written in \$\{lang\}`, specOf\)\);/);
   assert.match(bench, /await heldOutAsync\("a held-out run failed", \(\) => runOne\(ctx, spec\)\)/);
-  assert.equal(bench.match(/\bheldOutDir\b/g)?.length, 6, "bench.ts reads the held-out set beyond its check and readHeldOut");
+  assert.equal(planner.match(/\bheldOutDir\b/g)?.length, 4, "bench-plan.ts reads the held-out set beyond its option and readHeldOut");
+  assert.equal(bench.match(/\bheldOutDir\b/g)?.length, 4, "bench.ts reads the held-out set beyond its check");
+  assert.doesNotMatch(bench, /readHeldOut|heldOutTasks|parseTask/, "bench.ts reads tasks itself");
 });
 
 test("every harness that calls the API records, in each attempt, the model that wrote the answer", () => {
@@ -2929,10 +2987,11 @@ test("every mn call of prelim starts in a directory the step can no longer write
 
 test("everything a held-out build writes lies under what the held-out removal removes", () => {
   // The first review of PR 260, M1: the builds moved to <out>/work, out of the removal step's
-  // reach. They are made in <out>/held-out/work, and the removal names <out>/held-out.
+  // reach. They are made in <out>/held-out/work-<i>, i the shard's index, and the removal names
+  // <out>/held-out.
   const bench = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench.ts"), "utf8");
-  assert.match(bench, /const heldDir = stepDir\(root, "held-out"\);/);
-  assert.match(bench, /const heldWork = stepDir\(heldDir, "work"\);/);
+  assert.match(bench, /const heldDir = sharedStepDir\(root, "held-out"\);/);
+  assert.match(bench, /const heldWork = stepDir\(heldDir, `work-\$\{shard\.index\}`\);/);
   assert.match(bench, /work: \{ public: tools\.work, heldOut: heldWork \}/);
   assert.match(bench, /const workOf = \(ctx: Context, spec: Spec\): string => \(spec\.set === "public" \? ctx\.work\.public : ctx\.work\.heldOut\);/);
   // Every build directory is made in its own set's work; the toolchains' version probes alone in
@@ -2957,7 +3016,7 @@ test("the held-out removal removes a build directory a program left unwritable, 
   // when it cannot remove it; the control, the step with its log not muted, prints it (F1).
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "mente-removal-")));
   const plant = () => {
-    const d = join(temp, "runs", "bench", "held-out", "work", "held-out-1-rust-model-1-0", "HIDDEN-CASE-add_3_4-gives-7");
+    const d = join(temp, "runs", "bench", "held-out", "work-3", "held-out-1-rust-model-1-0", "HIDDEN-CASE-add_3_4-gives-7");
     mkdirSync(d, { recursive: true });
     writeFileSync(join(d, "f"), "a held-out case");
     chmodSync(d, 0o500);
@@ -3002,7 +3061,7 @@ test("the held-out removal removes a build directory a program left unwritable, 
     assert.equal(HELD_OUT_LEFT_STEP.if, "always() && steps.removal.outputs.left == 'true'");
     const failed = run(HELD_OUT_LEFT_STEP.run);
     assert.equal(failed.status, 1, failed.stdout + failed.stderr);
-    assert.match(failed.stdout, /the run left .*held-out\/work/);
+    assert.match(failed.stdout, /the run left a held-out build tree in .*held-out,/);
     // The control, a normal end: the held-out records alone, and no build tree.
     mkdirSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1"), { recursive: true });
     writeFileSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1", "record.json"), "{}");

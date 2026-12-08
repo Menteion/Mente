@@ -104,7 +104,13 @@ export function adoptRoot(path: string): string {
   const root = unheld(resolve(path));
   if (lstatSync(root, { throwIfNoEntry: false }) === undefined) {
     checkDirectory(dirname(root), "the parent of the root");
-    mkdirSync(root);
+    // The shards of one bench step adopt one root at once, so another may make it first: the check
+    // below then holds it to a real directory, never a link.
+    try {
+      mkdirSync(root);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
   }
   checkDirectory(root, "the root");
   registry.set(root, { kind: "step" });
@@ -133,6 +139,29 @@ function made(parent: string, name: string, entry: Entry): string {
 /** A new step directory `name` in the step directory `parent`: it fails if the name exists, link or not. */
 export function stepDir(parent: string, name: string): string {
   return made(parent, name, { kind: "step" });
+}
+
+/**
+ * The step directory `name` in the step directory `parent`, which the processes of one step share,
+ * as the bench step's shards share its `runs` and `held-out` (V1 (ii) of the design of step 3b):
+ * made here if no process of the step made it first, and otherwise taken only as a root is, a real
+ * directory of the step's user named as its real path. No child is ever given it, so only a process
+ * of the step made it, the same way; and never a directory this process already holds, so that no
+ * child directory, sealed or not, is taken again as a step directory.
+ */
+export function sharedStepDir(parent: string, name: string): string {
+  const p = resolve(parent);
+  if (registry.get(p)?.kind !== "step") throw new Error(`step-fs: ${p} is no step directory, so the step shares no directory in it`);
+  const dir = join(p, component(name));
+  if (registry.has(dir)) throw new Error(`step-fs: ${dir} is a directory step-fs already holds, so it is not taken again as shared`);
+  try {
+    mkdirSync(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  checkDirectory(dir, "the shared directory");
+  registry.set(dir, { kind: "step" });
+  return dir;
 }
 
 /** A new child directory `name` in the step directory `parent`, open until `seal`: it fails if the name exists, link or not. */
