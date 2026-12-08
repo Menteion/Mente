@@ -11,7 +11,7 @@
 
 import { spawn } from "node:child_process";
 import { childDir, createFile, readStep, realPath, seal } from "./step-fs.ts";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { odinProgram, parseSignature, rustProgram, type Lang, type Signature } from "./languages.ts";
 import { outcome, type Case, type CaseResult, type Task } from "./tasks.ts";
@@ -96,22 +96,39 @@ export function readSandboxRoots(): { hide: string[]; runs: string } {
 }
 
 /** This repository's root, which the sandbox hides from agent code. */
+
 export const REPOSITORY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /**
+ * Why a program's path cannot be started as it is given, or "" when it can: a bare name is PATH's
+ * to find, and a path must be whole. Every child starts in a child directory of its record, where a
+ * relative path would name another file, and which base its caller meant is not ours to guess, so
+ * it is refused, never resolved (the probe of 2026-12-08,
+ * docs/escapes/probe-check-ran-mn-by-a-relative-path.md).
+ */
+export function programPathProblem(cmd: string): string {
+  return /[\\/]/.test(cmd) && !isAbsolute(cmd) ? `${cmd} is a relative path, which a child started in its own directory would look up there: pass a whole path, or a bare name for PATH to find` : "";
+}
+
+/** The local build of mn, by its whole path: the default of every --mn. */
+export const LOCAL_MN = join(REPOSITORY, "target", "release", "mn");
+
+/**
  * A command, wrapped so it runs through the sandbox when one is set: `sandbox.sh <workdir> <cmd>
- * <args>`, run with bash. The process starts in its build directory, so the script,
- * the paths, and a command given as a path (such as `target/release/mn`) are made absolute against
- * the driver's own directory; a bare command name is left for PATH to find. The working directory
- * is sealed here, with or without a sandbox, so that the step writes nothing more where the child
- * will run, whatever directory the caller then starts it in (S1, T2); one the step did not make a
- * child directory (benchmark/harness/step-fs.ts) is refused.
+ * <args>`, run with bash. The process starts in its build directory, so a command given as a path
+ * must be whole (`programPathProblem`); a bare command name is left for PATH to find. The sandbox's
+ * script is the repository's own, taken against the driver's directory, which `namedCommand` then
+ * requires to be exactly SANDBOX in every run beside a secret. The working directory is sealed
+ * here, with or without a sandbox, so that the step writes nothing more where the child will run,
+ * whatever directory the caller then starts it in (S1, T2); one the step did not make a child
+ * directory (benchmark/harness/step-fs.ts) is refused.
  */
 export function sandboxed(sandbox: string, workdir: string, cmd: string, args: string[]): [string, string[]] {
   seal(workdir);
-  const command = /[\\/]/.test(cmd) ? resolve(cmd) : cmd;
-  if (!sandbox) return [command, args];
-  return [BASH, [resolve(sandbox), resolve(workdir), command, ...args]];
+  const problem = programPathProblem(cmd);
+  if (problem !== "") throw new Error(problem);
+  if (!sandbox) return [cmd, args];
+  return [BASH, [resolve(sandbox), resolve(workdir), cmd, ...args]];
 }
 
 /**
@@ -261,6 +278,10 @@ export function runProcess(
   args: string[],
   opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number },
 ): Promise<Proc> {
+  // A relative program path is refused first, whatever is in reach: the child starts in its own
+  // directory, where the path would be looked up (M1 of the review of PR 262).
+  const problem = programPathProblem(cmd);
+  if (problem !== "") return Promise.reject(new Error(problem));
   if ((secretAtLoad || secretInReach()) && !namedCommand(cmd, args)) {
     return Promise.reject(new Error(`${cmd} is no command the harness starts beside a secret: only the benchmark's sandbox and the toolchains' probes are`));
   }
@@ -274,7 +295,7 @@ export function runProcess(
     return Promise.reject(e);
   }
   const env = Object.fromEntries(Object.entries(opts.env ?? childEnv()).filter(([name]) => !SECRET_NAME.test(name)));
-  return new Promise((done) => {
+  return new Promise((done, fail) => {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -298,9 +319,12 @@ export function runProcess(
       clearTimeout(timer);
       clearTimeout(kill);
     };
+    // A program that never started gives no result: its caller is told so, by name, and never
+    // reads an empty output as one.
     child.on("error", (e) => {
       settle();
-      done({ status: null, signal: null, stdout, stderr: `${stderr}${String(e)}`, timedOut });
+      if (child.pid === undefined) fail(new Error(`${cmd} did not start: ${String(e)}`));
+      else done({ status: null, signal: null, stdout, stderr: `${stderr}${String(e)}`, timedOut });
     });
     child.on("close", (status, signal) => {
       settle();
@@ -393,6 +417,32 @@ interface MenteDiagnostic {
   fixes: { message: string }[];
 }
 
+/**
+ * The diagnostics of `mn check --json`'s report, the one reader of it: an mn that printed no report
+ * names itself, its status, signal, time limit and stderr, never a parse error of empty output (the
+ * probe of 2026-12-08, docs/escapes/probe-check-ran-mn-by-a-relative-path.md).
+ */
+export function mnReport(run: { status: number | null; signal: string | null; stdout: string; stderr: string; timedOut?: boolean; error?: Error }, mn: string, file: string): MenteDiagnostic[] {
+  let doc: unknown = null;
+  try {
+    doc = JSON.parse(run.stdout);
+  } catch {
+    doc = null;
+  }
+  const diagnostics: unknown = doc !== null && typeof doc === "object" ? (doc as { diagnostics?: unknown }).diagnostics : undefined;
+  if (!Array.isArray(diagnostics)) {
+    const how = `status ${run.status}, signal ${run.signal}${run.timedOut ? ", timed out" : ""}${run.error ? `, ${String(run.error)}` : ""}`;
+    throw new Error(`${mn} check printed no report for ${file}: ${how}; its stderr: ${run.stderr.slice(0, 4000)}`);
+  }
+  return diagnostics as MenteDiagnostic[];
+}
+
+/** What a tool printed, trimmed, once it ended well; one that did not names its status and stderr. */
+export function outputOf(what: string, p: Proc): string {
+  if (p.status !== 0) throw new Error(`${what} ended with status ${p.status}, signal ${p.signal}${p.timedOut ? ", timed out" : ""}; its stderr: ${p.stderr.slice(0, 4000)}`);
+  return p.stdout.trim();
+}
+
 /** What a run's build of the agent's program reports; the cases go into the program around it. */
 export async function buildProgram(
   lang: Lang,
@@ -412,12 +462,7 @@ export async function buildProgram(
     createFile(file, `module bench\n\n${program}`);
     const [c, a] = sandboxed(tools.sandbox, dir, tools.mn, ["check", "--json", file]);
     const p = await runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
-    let diagnostics: MenteDiagnostic[];
-    try {
-      diagnostics = JSON.parse(p.stdout).diagnostics;
-    } catch {
-      throw new Error(`mn check gave no report for ${file}: ${p.stderr.trim()}`);
-    }
+    const diagnostics = mnReport(p, tools.mn, file);
     return {
       lang,
       ok: diagnostics.length === 0,

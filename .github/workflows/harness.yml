@@ -587,7 +587,7 @@ jobs:
         # of 2026-12-08, docs/escapes/probe-check-ran-mn-by-a-relative-path.md; consumerRunProblems
         # in secrets-and-broker.test.mjs).
         if: steps.watch.outputs.run != 'false'
-        run: node benchmark/harness/probe.ts --check "$RUNNER_TEMP/probe-out/" --mn target/release/mn
+        run: node benchmark/harness/probe.ts --check "$RUNNER_TEMP/probe-out/" --mn "$GITHUB_WORKSPACE/target/release/mn"
       - name: Test the harness
         if: steps.watch.outputs.run != 'false'
         run: npm run test:harness

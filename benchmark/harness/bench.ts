@@ -13,7 +13,7 @@
 //
 //   node benchmark/harness/bench.ts --budget <dollars> [--milestone M1] [--languages mente,rust,odin]
 //     [--models claude-sonnet-5-5,claude-haiku-5-5] [--runs 5] [--tasks all|<id>,<id>]
-//     [--held-out <dir>] [--concurrency 8] [--mn target/release/mn] [--native] [--rustc rustc]
+//     [--held-out <dir>] [--concurrency 8] [--mn <whole path>] [--native] [--rustc rustc]
 //     [--odin odin] [--sandbox benchmark/harness/sandbox.sh] [--out bench-out] --broker <socket>
 //
 // Agent programs can read files and open sockets, so it runs only with --sandbox, which runs every
@@ -55,6 +55,8 @@ import {
   childEnv,
   failureClass,
   insideAny,
+  LOCAL_MN,
+  outputOf,
   readSandboxRoots,
   recordedCases,
   recordedDiagnostics,
@@ -300,7 +302,7 @@ async function main(): Promise<void> {
   const plan = ARGS.includes("--plan");
   const pins = JSON.parse(readStep(join(here, "toolchains.json")));
   const tools: Tools = {
-    mn: option("mn", "target/release/mn"),
+    mn: option("mn", LOCAL_MN),
     native: ARGS.includes("--native"),
     rustc: option("rustc", "rustc"),
     rustToolchain: option("rust-toolchain", pins.rust.toolchain),
@@ -340,11 +342,11 @@ async function main(): Promise<void> {
     const probeDir = childDir(tools.work, "version-rustc");
     tools.rustc = await rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
     const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
-    versions.rust = (await runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 })).stdout.trim();
+    versions.rust = outputOf("rustc --version", await runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 }));
     if (!versions.rust.startsWith(`rustc ${pins.rust.toolchain} `)) throw new Error(`rustc is ${versions.rust}, not ${pins.rust.toolchain}`);
   }
   if (!plan && languages.includes("odin")) {
-    versions.odin = (await runProcess(tools.odin, ["version"], { cwd: childDir(tools.work, "version-odin"), timeoutMs: 60_000 })).stdout.trim();
+    versions.odin = outputOf("odin version", await runProcess(tools.odin, ["version"], { cwd: childDir(tools.work, "version-odin"), timeoutMs: 60_000 }));
     if (!versions.odin.includes(pins.odin.release)) throw new Error(`odin is ${versions.odin}, not ${pins.odin.release}`);
   }
 
