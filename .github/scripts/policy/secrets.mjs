@@ -277,6 +277,7 @@ export const KEEP_STATUS = " || status=$?";
 const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe"';
 const SANDBOX_CHECK_HOST_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check-host" --write-probe "$RUNNER_TEMP/runs/write-probe-host" --host';
 const BENCH_ARGS = '--budget "$BUDGET" --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket"';
+const MERGE_ARGS = '--shards 1 --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench"';
 const PRELIM_ARGS = '--sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket"';
 const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket"';
 /// How a step that calls the API, or checks the held-out set, reads when it fails: its line ends
@@ -288,6 +289,7 @@ const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/p
 export const STATUS_REPORTS = new Map([
   ["sandbox-check", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["bench", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
+  ["bench-merge", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["prelim", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["probe", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["check", 'case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 96) echo "the runtime refused to start the held-out check" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac'],
@@ -302,6 +304,7 @@ export const SECRET_NODE_LINES = new Map([
       ["sandbox-check", SANDBOX_CHECK_ARGS],
       ["check", "--held-out held-out-set > /dev/null 2>&1"],
       ["bench", BENCH_ARGS],
+      ["bench-merge", MERGE_ARGS],
     ],
   ],
   [
@@ -367,6 +370,7 @@ export const HARNESS_NODE_LINES = new Map([
       ["benchmark.yml#bench", ["check", ""]],
       ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> ${HELD_OUT_CHECK_FIFO}`]],
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench")],
+      ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench-merge")],
       ["prelim.yml#prelim", secretLine("prelim.yml#prelim", "prelim")],
       ["probe.yml#write", secretLine("probe.yml#write", "probe")],
     ],

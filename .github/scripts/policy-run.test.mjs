@@ -585,6 +585,7 @@ const LINK_RUNS = new Map([
   [".github/scripts/watch.mjs", { args: ["--no-such-option"], status: 1, says: "error: GITHUB_OUTPUT is not set, so the decision would be lost" }],
   ["benchmark/check.mjs", { args: ["--no-such-option"], status: 1, says: "check:benchmark: usage: node benchmark/check.mjs [--held-out <dir>] [--bless]; --no-such-option is none of them" }],
   ["benchmark/check.mjs under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
+  ["benchmark/harness/bench-merge.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/bench.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/fixtures.ts", { args: ["--no-such-option"], status: 1, says: "Error: usage: node benchmark/harness/fixtures.ts [--<name> <value>]..., each name one of languages, out, check, mn, rustc, rust-toolchain, odin, sandbox; not --no-such-option" }],
   ["benchmark/harness/prelim.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],

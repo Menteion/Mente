@@ -14,7 +14,8 @@ import { test } from "node:test";
 import { inspect } from "node:util";
 import { budgetedCall, callCost, KNOWN_MODELS, MAX_IN_FLIGHT, MAX_TOKENS, NETWORK_RETRIES, NetworkError, parseModels, requestBody, reserve, RunAnomaly, send, settle, thinkingCarried, worstCost, type Budget, type Usage } from "./api.ts";
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
-import { parseShard, planDigest, shareOf, type Spec } from "./bench-plan.ts";
+import { merge, RUN_FIELDS } from "./bench-merge.ts";
+import { buildPlan, parseShard, planDigest, planOptions, shareOf, type Spec } from "./bench-plan.ts";
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
 import { HELD_OUT_LEFT_STEP, RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
@@ -1774,6 +1775,140 @@ test("the shards of the bench step partition its plan, every index in exactly on
   const old = spawnSync(process.execPath, ["--disallow-code-generation-from-strings", join(harness, "bench.ts"), "--plan", ...args, "--concurrency", "8"], { cwd: REPOSITORY, env, encoding: "utf8", timeout: 120_000 });
   assert.notEqual(old.status, 0);
   assert.match(old.stderr, /--concurrency is gone/);
+});
+
+/** The shard files of a sharded bench run of `specs`, every run finished, as bench.ts writes them. */
+function shardFiles(specs: Spec[], count: number): Map<string, unknown> {
+  const files = new Map<string, unknown>();
+  for (let index = 0; index < count; index++) {
+    const share = shareOf(specs.length, { index, count });
+    const records = share.map((k) => {
+      const s = specs.at(k) as Spec;
+      return { model: s.model.id, language: s.lang, task: s.label, set: s.set, kind: "solve", core: false, run: s.run, solved: k % 3 !== 0, verdict: null, repairs: k % 4, tokens: { input: 10, output: 5 }, cost: 0.25, programs: [], plan_index: k };
+    });
+    files.set(`results.shard-${index}.json`, {
+      ...Object.fromEntries(RUN_FIELDS.map((f) => [f, f === "toolchains" ? { mente: "mn at x", rust: "rustc 1.95.0" } : f === "budget" ? 5 : `${f} of the run`])),
+      date: "2026-12-08T00:00:00.000Z",
+      spent: share.length * 0.25,
+      stopped_at_budget: false,
+      failure: "",
+      stopped_by: null,
+      shard: { index, count },
+      plan_digest: planDigest(specs),
+      plan_indices: share,
+      planned_runs: specs.length,
+      finished_runs: share.length,
+      build_directories_left: 0,
+      summary: [],
+      runs: records.filter((r) => r.set === "public"),
+    });
+    files.set(`held-out/results.shard-${index}.json`, records.filter((r) => r.set === "held-out"));
+  }
+  return files;
+}
+
+test("the merge of the bench step's shards refuses every shard that is not its share of the plan, and merges the rest to one process's record", () => {
+  // V1 (ii) of the design of step 3b, its plants: each refused, and the merged record checked.
+  const harness = join(REPOSITORY, "benchmark", "harness");
+  const args = ["--milestone", "M1", "--runs", "2", "--languages", "mente,rust", "--held-out", join(harness, "fixtures", "held-out")];
+  const at = (name: string, fallback: string) => (args.indexOf(`--${name}`) >= 0 ? (args.at(args.indexOf(`--${name}`) + 1) as string) : fallback);
+  const { specs } = buildPlan(planOptions(at));
+  assert.ok(specs.some((s) => s.set === "held-out") && specs.length > 16, "the plan holds held-out runs, and more runs than shards");
+  const N = 8;
+  const run = (files: Map<string, unknown>, stop?: string, count = N) => {
+    const names = { root: [...files.keys()].filter((n) => !n.includes("/")), heldOut: [...files.keys()].filter((n) => n.startsWith("held-out/")).map((n) => n.slice("held-out/".length)) };
+    return merge(specs, count, true, names, (name) => (files.has(name) ? structuredClone(files.get(name)) : undefined), stop);
+  };
+  const shard = (files: Map<string, unknown>, i: number) => files.get(`results.shard-${i}.json`) as Record<string, any>;
+  const refused = (what: string, change: (f: Map<string, unknown>) => void, said: RegExp, stop?: string) => {
+    const files = shardFiles(specs, N);
+    change(files);
+    // Each shard counts what it lists, so that the plant reaches the rule it is for.
+    for (const [name, r] of files) if (!name.includes("/") && Array.isArray((r as Record<string, any>)?.plan_indices)) (r as Record<string, any>).finished_runs = (r as Record<string, any>).plan_indices.length;
+    const m = run(files, stop);
+    assert.equal(m.record, undefined, `${what} was merged`);
+    assert.ok(m.problems.some((p) => said.test(p)), `${what}: ${m.problems.join("; ")}`);
+    for (const p of m.problems) assert.doesNotMatch(p, /stand-in|secret_heldout|held-out-\d/i, `${what}: a refusal named a held-out task`);
+  };
+  // The control: eight unchanged shards merge, every run once.
+  const good = run(shardFiles(specs, N));
+  assert.deepEqual(good.problems, []);
+  assert.equal(good.record?.finished_runs, specs.length);
+  assert.equal(good.record?.failure, "");
+  {
+    const files = shardFiles(specs, N);
+    shard(files, 3).finished_runs += 1;
+    assert.match(run(files).problems.join("; "), /shard 3.s record counts other finished runs than it lists/);
+  }
+  refused("a missing shard file", (f) => f.delete("results.shard-5.json"), /shard 5 wrote no results\.shard-5\.json/);
+  refused("a missing held-out shard file", (f) => f.delete("held-out/results.shard-2.json"), /shard 2 wrote no held-out\/results\.shard-2\.json/);
+  refused("an extra shard file", (f) => f.set("results.shard-8.json", shard(f, 0)), /results\.shard-8\.json is no shard of 8/);
+  refused("a duplicated index", (f) => shard(f, 1).plan_indices.push(shard(f, 1).plan_indices.at(0)), /shard 1 lists plan index 1 twice/);
+  refused("an index outside its share", (f) => (shard(f, 2).plan_indices = [...shard(f, 2).plan_indices, 3]), /shard 2 lists plan index 3, outside its share/);
+  refused("a record with no listed index", (f) => (shard(f, 3).plan_indices = shard(f, 3).plan_indices.slice(1)), /shard 3 records a (public|held-out) run at plan index 3, which it does not list/);
+  refused("a listed index with no record", (f) => (shard(f, 4).runs = shard(f, 4).runs.filter((r: { plan_index: number }) => r.plan_index !== 4)), /shard 4 lists plan index 4, with 0 records of it/);
+  refused("a record of another plan run", (f) => (shard(f, 6).runs.at(0).run = 7), /shard 6's public record at plan index \d+ is not that plan run's/);
+  refused("a held-out record in the public file", (f) => {
+    const h = f.get("held-out/results.shard-0.json") as unknown[];
+    shard(f, 0).runs.push(h.shift());
+  }, /shard 0's public record at plan index \d+ is not that plan run's/);
+  refused("a changed digest", (f) => (shard(f, 7).plan_digest = "0".repeat(64)), /shard 7 ran another plan than the merge built/);
+  refused("a shard with another toolchain", (f) => (shard(f, 2).toolchains = { mente: "mn at y", rust: "rustc 1.95.0" }), /shard 2's toolchains differs from shard 0's/);
+  refused("an incomplete union with no shard stopped", (f) => {
+    shard(f, 5).plan_indices = [];
+    shard(f, 5).finished_runs = 0;
+    shard(f, 5).runs = [];
+    f.set("held-out/results.shard-5.json", []);
+  }, /no shard stopped, and \d+ of the plan's \d+ runs finished/);
+  refused("a shard stopped by the file that records a failure of its own", (f) => {
+    shard(f, 1).failure = "gcd-mente-m-1: an error";
+    shard(f, 4).stopped_by = 1;
+    shard(f, 4).failure = "its own";
+  }, /shard 4 was stopped by shard 1's failure, and records one of its own/, "1");
+  refused("a stop file naming a shard that did not fail", () => {}, /the stop file names no shard that failed/, "2");
+  // A stopped shard relaxes rule 5: shard 5 stopped at its budget with none finished.
+  {
+    const files = shardFiles(specs, N);
+    Object.assign(shard(files, 5), { plan_indices: [], finished_runs: 0, runs: [], stopped_at_budget: true, spent: 0 });
+    files.set("held-out/results.shard-5.json", []);
+    const m = run(files);
+    assert.deepEqual(m.problems, []);
+    assert.equal(m.record?.stopped_at_budget, true);
+    assert.equal(m.record?.finished_runs, specs.length - shareOf(specs.length, { index: 5, count: N }).length);
+  }
+  // The stop file names shard 3, while shard 0 also failed later: the merged failure is shard 3's.
+  {
+    const files = shardFiles(specs, N);
+    shard(files, 3).failure = "the failure of shard 3";
+    shard(files, 0).failure = "a later failure of shard 0";
+    for (const i of [1, 2, 4, 5, 6, 7]) shard(files, i).stopped_by = 3;
+    const m = run(files, "3");
+    assert.deepEqual(m.problems, []);
+    assert.equal(m.record?.failure, "the failure of shard 3");
+    assert.equal(m.record?.stopped_at_budget, false);
+  }
+  // A run whose shards all failed, each before any run, still merges to a record, its failure set.
+  {
+    const files = shardFiles(specs, N);
+    for (let i = 0; i < N; i++) {
+      Object.assign(shard(files, i), { plan_indices: [], finished_runs: 0, runs: [], spent: 0, failure: `shard ${i} failed` });
+      files.set(`held-out/results.shard-${i}.json`, []);
+    }
+    const m = run(files);
+    assert.deepEqual(m.problems, []);
+    assert.equal(m.record?.failure, "shard 0 failed");
+    assert.equal(m.record?.finished_runs, 0);
+  }
+  // Eight unchanged shards merge to the record one process's run of the same plan merges to, every
+  // field equal but date and shards.
+  {
+    const eight = run(shardFiles(specs, N)).record as Record<string, unknown>;
+    const one = run(shardFiles(specs, 1), undefined, 1).record as Record<string, unknown>;
+    const strip = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "date" && k !== "shards"));
+    assert.deepEqual(strip(eight), strip(one));
+    assert.equal(eight.shards, 8);
+    assert.deepEqual(Object.keys(eight), Object.keys(one));
+  }
 });
 
 test("every step of a held-out task leaves through one boundary, which passes on nothing of the error it met", async () => {

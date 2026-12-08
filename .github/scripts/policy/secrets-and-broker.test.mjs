@@ -922,6 +922,7 @@ export const WRITE_ALLOWLIST = new Map([
   ["sandbox-check", ["$RUNNER_TEMP/runs/sandbox-check/*", "$RUNNER_TEMP/runs/write-probe/*"]],
   ["check", []],
   ["bench", ["$RUNNER_TEMP/runs/bench/*"]],
+  ["bench-merge", ["$RUNNER_TEMP/runs/bench/*"]],
   ["prelim", ["$RUNNER_TEMP/runs/prelim/*"]],
   ["probe", ["$RUNNER_TEMP/runs/probe/*"]],
 ]);
@@ -1317,10 +1318,10 @@ export function harnessRunProblems(harness) {
   const found = [];
   for (const [job, lines] of SECRET_NODE_LINES) {
     for (const line of lines.filter(([e]) => e !== "sandbox-check" && e !== "check")) {
-      for (const [what, want] of [
-        ["plan", planOf(line)],
-        ["real run", line],
-      ]) {
+      // The merge of the bench step's shards calls no API, and so has no plan: its real run, on the
+      // stub run's shards, stands.
+      const wants = line[0] === "bench-merge" ? [["real run", line]] : [["plan", planOf(line)], ["real run", line]];
+      for (const [what, want] of wants) {
         if (!harness.some(([j, l]) => j === job && JSON.stringify(l) === JSON.stringify(want))) found.push(`the harness runs no ${what} of ${job}'s ${line[0]}`);
       }
     }
