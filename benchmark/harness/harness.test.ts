@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { basename, delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { inspect } from "node:util";
@@ -3013,5 +3013,40 @@ test("the held-out removal removes a build directory a program left unwritable, 
   } finally {
     spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);
     rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the probe's --check runs mn by a relative --mn, and an mn that prints no report names itself (the probe of 2026-12-08)", { skip: process.platform === "win32" ? "the stand-in mn is a shell script" : false }, () => {
+  // As probe.yml#check runs it: --mn a path relative to the workspace, on a record whose programs
+  // mn checks in a child directory of the record (docs/escapes/probe-check-ran-mn-by-a-relative-path.md).
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "mente-probe-check-")));
+  try {
+    const record = (dir: string) => {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "results.json"), JSON.stringify({ programs: [{ file: "p.mn", stop_reason: "end_turn" }] }));
+      writeFileSync(join(dir, "p.mn"), "No program.\n");
+    };
+    const standIn = (name: string, body: string) => {
+      const file = join(base, name);
+      writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      return relative(process.cwd(), file);
+    };
+    const run = (dir: string, mn: string) => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([n]) => n !== "ANTHROPIC_API_KEY"));
+      return spawnSync(process.execPath, ["benchmark/harness/probe.ts", "--check", dir, "--mn", mn], { env, encoding: "utf8", timeout: 60_000 });
+    };
+    const good = join(base, "good");
+    record(good);
+    const reporting = standIn("mn-reports", 'printf \'{"diagnostics":[{"code":"E0001","message":"m","primary":{"line":1,"column":1}}]}\'');
+    assert.ok(!reporting.startsWith("/"), "the stand-in's path is not relative, so the plant proves nothing");
+    const ok = run(good, reporting);
+    assert.equal(ok.status, 0, `a relative --mn did not run:\n${ok.stdout}${ok.stderr}`);
+    assert.equal(JSON.parse(readFileSync(join(good, "results.json"), "utf8")).programs[0].diagnostics.length, 1);
+    const silent = join(base, "silent");
+    record(silent);
+    const failed = run(silent, standIn("mn-silent", "echo planted-failure >&2\nexit 3"));
+    assert.ok(failed.status !== 0 && failed.stderr.includes("printed no report") && failed.stderr.includes("status 3") && failed.stderr.includes("planted-failure"), `an mn that printed nothing did not name itself:\n${failed.stderr}`);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });

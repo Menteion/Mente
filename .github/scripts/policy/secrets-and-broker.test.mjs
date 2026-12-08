@@ -11,7 +11,7 @@ import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
 import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
-import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
+import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -1219,7 +1219,10 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
     .filter((s) => typeof s.run === "string")
     .flatMap((s) => logicalLines(s.run).map((l) => [l.trim(), s.run]));
   const scripts = Object.values(permission.steps).map((s) => s.script);
-  const starting = held.filter(([l]) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f))));
+  // In the harness, the steps of the jobs after a secret job, which run their script with no
+  // runtime and no secret, stand by their exact text (consumerRunProblems).
+  const consumers = all ? new Set() : new Set(consumerSteps().map((c) => c.run));
+  const starting = held.filter(([l]) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f)) && !consumers.has(l)));
   const expected = want.map(([envJob, line]) => [nodeLine(permission, envOf(envJob, line[0]), line), line[0], line[1]]);
   const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
   const found = [];
@@ -1317,6 +1320,26 @@ export function harnessRunProblems(harness) {
   return found;
 }
 
+/// What the harness's run of the jobs after a secret job lacks: each node step of a job that needs a
+/// secret job and holds no secret itself, which reads the records the secret job uploaded, the
+/// harness runs by its exact text, on the stub run's records copied where that job downloads them,
+/// so that it runs on every change and not first in a paid run. probe.yml#check's mn check ran mn
+/// by a relative path from a child directory of the record, and died on its first program in the
+/// first dispatch after PR 260 (docs/escapes/probe-check-ran-mn-by-a-relative-path.md).
+export function consumerRunProblems(harnessJob, jobs = allJobs()) {
+  const ran = new Set(steps(harnessJob).map((x) => String(x.run ?? "").trim()));
+  const read = consumerSteps(jobs);
+  const found = read.filter((c) => !ran.has(c.run)).map((c) => `the harness does not run ${c.where}'s step "${c.name}" by its exact text: ${c.run}`);
+  if (read.length === 0) found.push("no job after a secret job runs a node step, so the rule reads nothing");
+  return found;
+}
+/// The node steps of the jobs that need a secret job and hold no secret, each a one-line run.
+export function consumerSteps(jobs = allJobs()) {
+  return jobs
+    .filter(({ file, job }) => job.environment === undefined && needsOf(job).some((n) => SECRET_JOBS.has(`${file}#${n}`)))
+    .flatMap(({ file, id, job }) => steps(job).filter((x) => typeof x.run === "string" && /^node\s/.test(x.run.trim())).map((x) => ({ where: `${file}#${id}`, name: x.name, run: x.run.trim() })));
+}
+
 check("each rule of a secret step's grants and doors refuses its plant, and with that rule alone taken out the plant passes", () => {
   const s = PERMISSION.steps.bench;
   const base = stepRuleContext("bench", s, closureOf(s.script));
@@ -1381,6 +1404,14 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   // probe's real run, or its plan, taken out is planted.
   const harness = HARNESS_NODE_LINES.get("harness.yml#fixtures");
   assert.deepEqual(harnessRunProblems(harness), []);
+  // The harness runs probe.yml#check's mn check by its exact text; that step taken out, or its
+  // text changed, is planted.
+  const fixtures = allJobs().find(({ file, id }) => file === "harness.yml" && id === "fixtures").job;
+  assert.deepEqual(consumerRunProblems(fixtures), []);
+  const checkRun = 'node benchmark/harness/probe.ts --check "$RUNNER_TEMP/probe-out/" --mn target/release/mn';
+  for (const planted of [steps(fixtures).filter((x) => String(x.run ?? "").trim() !== checkRun), steps(fixtures).map((x) => (String(x.run ?? "").trim() === checkRun ? { ...x, run: checkRun.replace("target/release/mn", '"$RUNNER_TEMP/bin/mn"') } : x))]) {
+    assert.deepEqual(consumerRunProblems({ ...fixtures, steps: planted }), [`the harness does not run probe.yml#check's step "mn check reads every program" by its exact text: ${checkRun}`]);
+  }
   const probeLine = SECRET_NODE_LINES.get("probe.yml#write").find(([e]) => e === "probe");
   const withoutLine = (want) => harness.filter(([j, l]) => !(j === "probe.yml#write" && JSON.stringify(l) === JSON.stringify(want)));
   assert.equal(withoutLine(probeLine).length, harness.length - 1);
