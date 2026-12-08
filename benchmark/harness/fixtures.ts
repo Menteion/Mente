@@ -91,12 +91,12 @@ async function main(): Promise<void> {
   if (fixtures && languages.includes("mente") && !tools.mn) throw new Error("the Mente fixtures need --mn");
   if (fixtures && languages.includes("rust")) {
     const probeDir = childDir(work, "version-rustc");
-    tools.rustc = await rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
+    tools.rustc = rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
     const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
-    console.log(`${(await runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 })).stdout.trim()} at ${tools.rustc}`);
+    console.log(`${runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 }).stdout.trim()} at ${tools.rustc}`);
   }
   if (document || languages.includes("odin")) {
-    console.log((await runProcess(tools.odin, ["version"], { cwd: childDir(work, "version-odin"), timeoutMs: 60_000 })).stdout.trim());
+    console.log(runProcess(tools.odin, ["version"], { cwd: childDir(work, "version-odin"), timeoutMs: 60_000 }).stdout.trim());
   }
   const tasks = listStep(join(here, "..", "tasks"))
     .filter((f) => f.endsWith(".md"))
@@ -123,8 +123,8 @@ async function main(): Promise<void> {
           continue;
         }
         const probe: Case[] = task.probe.map((call) => ({ call, expected: "", value: true, leaves: false }));
-        const build = await buildProgram(lang, dir, program, sig, probe, tools);
-        const results = build.ok ? await runCases(build, sig, probe, tools) : [];
+        const build = buildProgram(lang, dir, program, sig, probe, tools);
+        const results = build.ok ? runCases(build, sig, probe, tools) : [];
         removeTree(build.dir);
         const verdict = verdictOf(build.ok, results);
         const detail = build.ok ? results.map((r) => `${r.call}: ${r.got}`).join("; ") : build.diagnostics.join("\n");
@@ -133,13 +133,13 @@ async function main(): Promise<void> {
         continue;
       }
       const cases = [...task.examples, ...task.hidden].map(parseCase).filter((c): c is Case => c !== null);
-      const build = await buildProgram(lang, dir, program, sig, cases, tools);
+      const build = buildProgram(lang, dir, program, sig, cases, tools);
       if (!build.ok) {
         failures.push(`${lang} ${task.id}: does not build\n${build.diagnostics.join("\n")}`);
         removeTree(build.dir);
         continue;
       }
-      const results = await runCases(build, sig, cases, tools);
+      const results = runCases(build, sig, cases, tools);
       removeTree(build.dir);
       const failed = results.filter((r) => !r.pass);
       for (const r of failed) failures.push(`${lang} ${task.id}: ${r.call} should give ${r.expected}, gave ${r.got}`);
@@ -154,7 +154,7 @@ async function main(): Promise<void> {
       const dir = childDir(work, `odin-document-${i + 1}`);
       createFile(join(dir, "block.odin"), block);
       const [c, a] = sandboxed(tools.sandbox, dir, tools.odin, ["check", ".", "-no-entry-point"]);
-      const p = await runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: 120_000 });
+      const p = runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: 120_000 });
       // The block goes into the log beside the compiler's message, so that its author can fix it.
       if (p.status !== 0) failures.push(`odin document block ${i + 1}: odin check rejects it\n${block}\n${cleanOutput(p.stderr + p.stdout, dir).join("\n")}`);
       removeTree(dir);

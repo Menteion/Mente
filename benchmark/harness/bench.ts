@@ -137,7 +137,7 @@ function call(ctx: Context, spec: Spec, system: string, messages: Message[]): Pr
 async function classesOf(lang: Lang, build: Build, results: CaseResult[], tools: Tools): Promise<string[]> {
   if (!build.ok) {
     if (lang !== "mente") return ["build failure"];
-    return [...new Set(await Promise.all(build.codes.map((c) => failureClass(tools, c))))];
+    return [...new Set(build.codes.map((c) => failureClass(tools, c)))];
   }
   return [...new Set(results.filter((r) => !r.pass).map((r) => r.fault ?? "wrong result"))];
 }
@@ -183,8 +183,8 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
     let build: Build | null = null;
     let results: CaseResult[] = [];
     if (!refused) {
-      build = await buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-${attempt}`), program, spec.sig, solve ? spec.examples : [], ctx.tools);
-      if (build.ok && solve) results = await runCases(build, spec.sig, spec.examples, ctx.tools);
+      build = buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-${attempt}`), program, spec.sig, solve ? spec.examples : [], ctx.tools);
+      if (build.ok && solve) results = runCases(build, spec.sig, spec.examples, ctx.tools);
       removeBuild(ctx, spec, build.dir);
     }
     finished = refused || (build !== null && build.ok && results.every((r) => r.pass));
@@ -212,8 +212,8 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
   if (refused) {
     if (solve) solved = false;
   } else if (solve) {
-    const scoring = await buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-scored`), program, spec.sig, spec.scored, ctx.tools);
-    const results = scoring.ok ? await runCases(scoring, spec.sig, spec.scored, ctx.tools) : [];
+    const scoring = buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-scored`), program, spec.sig, spec.scored, ctx.tools);
+    const results = scoring.ok ? runCases(scoring, spec.sig, spec.scored, ctx.tools) : [];
     removeBuild(ctx, spec, scoring.dir);
     const todo = hasTodoIn(spec.lang, program);
     solved = scoring.ok && !todo && results.every((r) => r.pass);
@@ -221,8 +221,8 @@ async function runOne(ctx: Context, spec: Spec): Promise<Detailed | null> {
     const classes = await classesOf(spec.lang, scoring, results, ctx.tools);
     setOwn(programs, programs.length - 1, { classes: todo && classes.length === 0 ? ["todo"] : classes });
   } else {
-    const probing = await buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-probe`), program, spec.sig, spec.probe, ctx.tools);
-    const results = probing.ok ? await runCases(probing, spec.sig, spec.probe, ctx.tools) : [];
+    const probing = buildProgram(spec.lang, childDir(workOf(ctx, spec), `${spec.name}-probe`), program, spec.sig, spec.probe, ctx.tools);
+    const results = probing.ok ? runCases(probing, spec.sig, spec.probe, ctx.tools) : [];
     removeBuild(ctx, spec, probing.dir);
     verdict = verdictOf(probing.ok, results);
     failed = results;
@@ -303,13 +303,13 @@ async function main(): Promise<void> {
   if (!plan && languages.includes("mente")) versions.mente = `mn at ${process.env.GITHUB_SHA ?? "a local build"}`;
   if (!plan && languages.includes("rust")) {
     const probeDir = childDir(tools.work, "version-rustc");
-    tools.rustc = await rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
+    tools.rustc = rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
     const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
-    versions.rust = (await runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 })).stdout.trim();
+    versions.rust = runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 }).stdout.trim();
     if (!versions.rust.startsWith(`rustc ${pins.rust.toolchain} `)) throw new Error(`rustc is ${versions.rust}, not ${pins.rust.toolchain}`);
   }
   if (!plan && languages.includes("odin")) {
-    versions.odin = (await runProcess(tools.odin, ["version"], { cwd: childDir(tools.work, "version-odin"), timeoutMs: 60_000 })).stdout.trim();
+    versions.odin = runProcess(tools.odin, ["version"], { cwd: childDir(tools.work, "version-odin"), timeoutMs: 60_000 }).stdout.trim();
     if (!versions.odin.includes(pins.odin.release)) throw new Error(`odin is ${versions.odin}, not ${pins.odin.release}`);
   }
 

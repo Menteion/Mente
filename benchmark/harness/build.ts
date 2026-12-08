@@ -9,7 +9,7 @@
 // harness adds no check. A program that panics or traps fails its case, and so does one that runs
 // longer than the time limit.
 
-import { spawn } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { childDir, createFile, readStep, realPath, seal } from "./step-fs.ts";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,12 +21,6 @@ import { own, setOwn } from "../own.mjs";
 export const RUN_TIMEOUT_MS = 10_000;
 /** The time a build may take, in milliseconds. */
 export const BUILD_TIMEOUT_MS = 180_000;
-/**
- * How long a child has, once sent a SIGTERM at its time limit, before a SIGKILL. The sandbox's
- * root half ends every run itself at 240 seconds (LIMIT in sandbox-root.sh), past the longest time
- * limit here, BUILD_TIMEOUT_MS.
- */
-export const KILL_GRACE_MS = 10_000;
 
 export const RUST_FLAGS = ["--edition", "2024", "-C", "opt-level=1", "-C", "overflow-checks=on", "-C", "debug-assertions=on"];
 
@@ -140,9 +134,9 @@ export function checkUnderRuns(out: string, roots: { runs: string }): void {
  * The toolchain's own rustc, from its sysroot, so the rustup proxy, which may want to write to
  * RUSTUP_HOME, never runs under the sandbox's read-only root. Falls back to `rustc` as given.
  */
-export async function rustcInSysroot(rustc: string, toolchain: string, cwd: string): Promise<string> {
+export function rustcInSysroot(rustc: string, toolchain: string, cwd: string): string {
   const env = childEnv(toolchain ? { RUSTUP_TOOLCHAIN: toolchain } : {});
-  const p = await runProcess(rustc, ["--print", "sysroot"], { cwd, env, timeoutMs: 60_000 });
+  const p = runProcess(rustc, ["--print", "sysroot"], { cwd, env, timeoutMs: 60_000 });
   const sysroot = p.stdout.trim();
   if (p.status !== 0 || sysroot === "") return rustc;
   return join(sysroot, "bin", process.platform === "win32" ? "rustc.exe" : "rustc");
@@ -249,64 +243,44 @@ const secretInReach = () => Object.entries(process.env).some(([name, value]) => 
 const secretAtLoad = secretInReach();
 
 /**
+ * The most a child may write to each of its streams before it is killed: past OUTPUT_CAP, which is
+ * all of it the harness keeps, so that a program writing between the two is judged as before the
+ * call became synchronous; a flood past it is ended there (V1 (ii) of the design of step 3b).
+ */
+const SPAWN_BUFFER = 16 * 1024 * 1024;
+
+/**
  * Runs a command to its end, or kills it at the time limit: the one place the harness of a job
  * that holds the key starts a process (the policy holds the other modules to it). Whatever
  * environment it is given, no variable that could hold a secret reaches the child. And while this
  * process holds such a variable, it starts only a named command, `namedCommand`: so `mn`, code of
  * the branch, and the agents' programs run only through the sandbox (the final review of PR 137
  * found mn run directly, and the review of b2be87b mn run by a shell).
+ *
+ * It waits for the child, by spawnSync, which under the runtime is all a spawner gets of node's
+ * process builtin (.github/scripts/lib/child-process-sync.mjs): so no child outlives its call. At the time
+ * limit the child gets a SIGTERM: through the sandbox it is sudo, which relays a SIGTERM to the
+ * sandbox's root half, which ends the whole namespace, and cannot relay a SIGKILL (sandbox-root.sh;
+ * the first review of PR 257).
  */
-export function runProcess(
-  cmd: string,
-  args: string[],
-  opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number },
-): Promise<Proc> {
+export function runProcess(cmd: string, args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): Proc {
   if ((secretAtLoad || secretInReach()) && !namedCommand(cmd, args)) {
-    return Promise.reject(new Error(`${cmd} is no command the harness starts beside a secret: only the benchmark's sandbox and the toolchains' probes are`));
+    throw new Error(`${cmd} is no command the harness starts beside a secret: only the benchmark's sandbox and the toolchains' probes are`);
   }
   // Every child starts in a child directory the step made, sealed first, so that the step writes
   // nothing more into a directory the child may have planted a link in (S1, T2). A call with no
   // cwd, or one not made by benchmark/harness/step-fs.ts, is refused; nothing skips the seal.
-  try {
-    if (typeof opts.cwd !== "string") throw new Error(`${cmd} was given no directory to start in: every child starts in a child directory of benchmark/harness/step-fs.ts`);
-    seal(opts.cwd);
-  } catch (e) {
-    return Promise.reject(e);
-  }
+  if (typeof opts.cwd !== "string") throw new Error(`${cmd} was given no directory to start in: every child starts in a child directory of benchmark/harness/step-fs.ts`);
+  seal(opts.cwd);
   const env = Object.fromEntries(Object.entries(opts.env ?? childEnv()).filter(([name]) => !SECRET_NAME.test(name)));
-  return new Promise((done) => {
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    const child = spawn(cmd, args, { cwd: opts.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
-    child.stdout.on("data", (d) => {
-      if (stdout.length < OUTPUT_CAP) stdout += d;
-    });
-    child.stderr.on("data", (d) => {
-      if (stderr.length < OUTPUT_CAP) stderr += d;
-    });
-    // A SIGTERM first: through the sandbox the child is sudo, which relays a SIGTERM to the
-    // sandbox's root half, which ends the whole namespace, and cannot relay a SIGKILL
-    // (sandbox-root.sh; the first review of PR 257). The SIGKILL follows for a child that ignores it.
-    let kill: ReturnType<typeof setTimeout> | undefined;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-      kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
-    }, opts.timeoutMs);
-    const settle = () => {
-      clearTimeout(timer);
-      clearTimeout(kill);
-    };
-    child.on("error", (e) => {
-      settle();
-      done({ status: null, signal: null, stdout, stderr: `${stderr}${String(e)}`, timedOut });
-    });
-    child.on("close", (status, signal) => {
-      settle();
-      done({ status, signal, stdout, stderr, timedOut });
-    });
-  });
+  const r = spawnSync(cmd, args, { cwd: opts.cwd, env, stdio: ["ignore", "pipe", "pipe"], timeout: opts.timeoutMs, killSignal: "SIGTERM", maxBuffer: SPAWN_BUFFER, encoding: "utf8" });
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  const timedOut = code === "ETIMEDOUT";
+  const stdout = (r.stdout ?? "").slice(0, OUTPUT_CAP);
+  const stderr = (r.stderr ?? "").slice(0, OUTPUT_CAP);
+  // A child that could not start, as an error event once said: its error after what it wrote.
+  const failed = r.error !== undefined && !timedOut && code !== "ENOBUFS";
+  return { status: r.status, signal: r.signal, stdout, stderr: failed ? `${stderr}${String(r.error)}` : stderr, timedOut };
 }
 
 /** A compiler's output with the build directory taken out of its paths, as lines. */
@@ -394,14 +368,14 @@ interface MenteDiagnostic {
 }
 
 /** What a run's build of the agent's program reports; the cases go into the program around it. */
-export async function buildProgram(
+export function buildProgram(
   lang: Lang,
   where: string,
   program: string,
   sig: Signature,
   cases: Case[],
   tools: Tools,
-): Promise<Build> {
+): Build {
   // Absolute, since each process starts in this directory: the source and executable paths the
   // commands are given must not depend on where they start. It is a fresh child directory the
   // caller made (benchmark/harness/step-fs.ts, childDir), open until the first child seals it.
@@ -411,7 +385,7 @@ export async function buildProgram(
     const file = join(dir, "solution.mn");
     createFile(file, `module bench\n\n${program}`);
     const [c, a] = sandboxed(tools.sandbox, dir, tools.mn, ["check", "--json", file]);
-    const p = await runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
+    const p = runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
     let diagnostics: MenteDiagnostic[];
     try {
       diagnostics = JSON.parse(p.stdout).diagnostics;
@@ -436,7 +410,7 @@ export async function buildProgram(
     createFile(join(dir, "main.rs"), rustProgram(sig, cases));
     const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
     const [c, a] = sandboxed(tools.sandbox, dir, tools.rustc, [...RUST_FLAGS, "-o", exe, "main.rs"]);
-    const p = await runProcess(c, a, { cwd: dir, env, timeoutMs: BUILD_TIMEOUT_MS });
+    const p = runProcess(c, a, { cwd: dir, env, timeoutMs: BUILD_TIMEOUT_MS });
     const ok = p.status === 0 && !p.timedOut;
     return { lang, ok, diagnostics: ok ? [] : cleanOutput(p.stderr || p.stdout, dir), codes: [], file, dir, exe };
   }
@@ -445,23 +419,23 @@ export async function buildProgram(
   createFile(join(dir, "harness.odin"), odinProgram(sig, cases));
   const exeName = process.platform === "win32" ? "main.exe" : "main";
   const [c, a] = sandboxed(tools.sandbox, dir, tools.odin, ["build", ".", `-out:${exeName}`]);
-  const p = await runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
+  const p = runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
   const ok = p.status === 0 && !p.timedOut;
   return { lang, ok, diagnostics: ok ? [] : cleanOutput(`${p.stderr}${p.stdout}`, dir), codes: [], file, dir, exe };
 }
 
 /** Runs each case of a program that built; the cases are the ones its build was given. */
-export async function runCases(build: Build, sig: Signature, cases: Case[], tools: Tools): Promise<CaseResult[]> {
+export function runCases(build: Build, sig: Signature, cases: Case[], tools: Tools): CaseResult[] {
   const results: CaseResult[] = [];
   const mutCount = sig.params.filter((p) => p.mut).length;
   for (const [i, c] of cases.entries()) {
     if (build.lang === "mente") {
       const args = ["run", build.file, "--call", c.call, ...(tools.native ? ["--native"] : [])];
       const [cmd, a] = sandboxed(tools.sandbox, build.dir, tools.mn, args);
-      results.push(menteCaseResult(c, await runProcess(cmd, a, { cwd: build.dir, env: childEnv(), timeoutMs: RUN_TIMEOUT_MS * 6 })));
+      results.push(menteCaseResult(c, runProcess(cmd, a, { cwd: build.dir, env: childEnv(), timeoutMs: RUN_TIMEOUT_MS * 6 })));
     } else {
       const [cmd, a] = sandboxed(tools.sandbox, build.dir, build.exe, [String(i)]);
-      const p = await runProcess(cmd, a, { cwd: build.dir, env: childEnv(), timeoutMs: RUN_TIMEOUT_MS });
+      const p = runProcess(cmd, a, { cwd: build.dir, env: childEnv(), timeoutMs: RUN_TIMEOUT_MS });
       results.push(caseResult(build.lang, c, p, mutCount, build.dir));
     }
   }
@@ -488,18 +462,16 @@ export function verdictOf(built: boolean, probe: CaseResult[]): Verdict {
  * own for each code, `explain-<code>` in the step directory `tools.work`. With no sandbox it
  * refuses to run.
  */
-const classes = new Map<string, Promise<string>>();
-export function failureClass(tools: Tools, code: string): Promise<string> {
-  if (!tools.sandbox) return Promise.reject(new Error("mn explain would run outside the sandbox"));
-  if (!classes.has(code)) {
-    const dir = childDir(tools.work, `explain-${code}`);
-    const [c, a] = sandboxed(tools.sandbox, dir, tools.mn, ["explain", code]);
-    classes.set(
-      code,
-      runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: 30_000 }).then((p) => own(/Failure class: ([^.]+)\./.exec(p.stdout), 1) ?? "unknown"),
-    );
-  }
-  return classes.get(code) ?? Promise.resolve("unknown");
+const classes = new Map<string, string>();
+export function failureClass(tools: Tools, code: string): string {
+  if (!tools.sandbox) throw new Error("mn explain would run outside the sandbox");
+  const known = classes.get(code);
+  if (known !== undefined) return known;
+  const dir = childDir(tools.work, `explain-${code}`);
+  const [c, a] = sandboxed(tools.sandbox, dir, tools.mn, ["explain", code]);
+  const found = own(/Failure class: ([^.]+)\./.exec(runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: 30_000 }).stdout), 1) ?? "unknown";
+  classes.set(code, found);
+  return found;
 }
 
 /** A task's signature, read once. */

@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
 import { logicalLines, nodeStarts, requiredJobs, scriptTexts } from "./policy/workflows.mjs";
-import { BUILTINS, REFUSED_STATUS, REMOVED, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { BUILTINS, CHILD_PROCESS_SYNC, REFUSED_STATUS, REMOVED, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions, substitution } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -1960,7 +1960,7 @@ function runtimeCopy(base) {
   const root = path.join(base, "root");
   const temp = path.join(base, "temp");
   for (const d of [path.join(root, ".github/scripts/lib"), path.join(root, "sub"), path.join(root, "away"), temp]) fs.mkdirSync(d, { recursive: true });
-  for (const f of [".github/scripts/policy-preload.mjs", ".github/scripts/policy-hooks.mjs", ".github/scripts/lib/policy-runtime.mjs", ".github/scripts/lib/policy-launch.mjs"]) {
+  for (const f of [".github/scripts/policy-preload.mjs", ".github/scripts/policy-hooks.mjs", ".github/scripts/lib/policy-runtime.mjs", ".github/scripts/lib/policy-launch.mjs", CHILD_PROCESS_SYNC]) {
     fs.copyFileSync(path.join(ROOT, f), path.join(root, f));
   }
   const launcher = path.join(base, "launcher.mjs");
@@ -2116,8 +2116,8 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     // node:child_process loads only from a module of its spawners, by the real path of the importer,
     // and the permission model grants a child exactly where it names one; a TypeScript module loads
     // as node strips it; and an early end, whatever status it asks for, ends the run with 1.
-    fs.writeFileSync(path.join(root, "spawner.ts"), 'import cp from "node:child_process";\nexport const run = (): string => cp.execFileSync(process.execPath, ["-e", "process.stdout.write(\'child\')"], { encoding: "utf8" });\n');
-    fs.writeFileSync(path.join(root, "plain-spawn.mjs"), 'import cp from "node:child_process";\nexport const run = () => cp.execFileSync(process.execPath, ["-e", "0"]);\n');
+    fs.writeFileSync(path.join(root, "spawner.ts"), 'import { execFileSync } from "node:child_process";\nexport const run = (): string => execFileSync(process.execPath, ["-e", "process.stdout.write(\'child\')"], { encoding: "utf8" });\n');
+    fs.writeFileSync(path.join(root, "plain-spawn.mjs"), 'import { execFileSync } from "node:child_process";\nexport const run = () => execFileSync(process.execPath, ["-e", "0"]);\n');
     fs.writeFileSync(path.join(root, "via-spawner.mjs"), 'import { run } from "./spawner.ts";\nprocess.stdout.write(run());\nprocess.exit(0);\nprocess.stdout.write(" after its end");\n');
     fs.writeFileSync(path.join(root, "via-plain.mjs"), 'import { run } from "./plain-spawn.mjs";\nrun();\n');
     const stepFiles = [...copy.own, ...["spawner.ts", "plain-spawn.mjs", "via-spawner.mjs", "via-plain.mjs"].map((x) => path.join(root, x))].map((x) => path.relative(root, x).split(path.sep).join("/"));
@@ -2143,6 +2143,47 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     assert.deepEqual([allowed.status, allowed.stdout], [1, "child"], `a spawner of the step's configuration could not start its child, or its early end did not fail the run:\n${allowed.stderr}`);
     const refused = step("via-plain.mjs");
     assert.ok(refused.status === REFUSED_STATUS && refused.stderr.includes("node:child_process, loaded by") && refused.stderr.includes("plain-spawn.mjs"), `a module outside the step's spawners loaded node:child_process:\n${refused.stderr}`);
+    // Plants 1b to 1d of the gate classes' design (V1 (ii) and R2): a spawner gets the substituted
+    // module for node:child_process, whose namespace is spawnSync and execFileSync alone, so an
+    // import of spawn fails at link and a namespace import holds no spawn; and a module outside the
+    // spawners that imports the substituted module itself, by a relative path or a file: URL, is
+    // refused, where a spawner's same import loads. The control of each is the module run bare,
+    // where node:child_process is node's own.
+    {
+      const subRel = CHILD_PROCESS_SYNC;
+      const plants = {
+        "spawn-1b.ts": 'import { spawn } from "node:child_process";\nexport const run = (): string => typeof spawn;\n',
+        "via-1b.mjs": 'import { run } from "./spawn-1b.ts";\nprocess.stdout.write(run());\n',
+        "star-1c.ts": 'import * as cp from "node:child_process";\nexport const run = (): string => JSON.stringify([typeof (cp as Record<string, unknown>).spawn, Object.keys(cp).sort()]);\n',
+        "via-1c.mjs": 'import { run } from "./star-1c.ts";\nprocess.stdout.write(run());\n',
+        "rel-1d.mjs": 'import { spawnSync } from "./' + subRel + '";\nprocess.stdout.write(typeof spawnSync);\n',
+        "url-1d.mjs": 'const m = await import(new URL("./' + subRel + '", import.meta.url).href);\nprocess.stdout.write(typeof m.spawnSync);\n',
+      };
+      for (const [name, text] of Object.entries(plants)) fs.writeFileSync(path.join(root, name), text);
+      const under = (script, spawners) => {
+        const cfg = { ...good, script, files: [...stepFiles, ...Object.keys(plants)], spawners };
+        stepConfig(cfg);
+        return step(script, stepOptions(cfg, noAnchor));
+      };
+      const bare = (script) => spawnSync(process.execPath, [script], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      // 1b.
+      const linked = under("via-1b.mjs", ["spawn-1b.ts"]);
+      assert.ok(linked.status !== 0 && /does not provide an export named 'spawn'/.test(linked.stderr), "a spawner's import of spawn linked:\n" + linked.stdout + linked.stderr);
+      assert.deepEqual([bare("via-1b.mjs").status, bare("via-1b.mjs").stdout], [0, "function"], "bare, spawn is not node's");
+      // 1c.
+      const star = under("via-1c.mjs", ["star-1c.ts"]);
+      assert.deepEqual([star.status, star.stdout], [0, JSON.stringify(["undefined", ["execFileSync", "spawnSync"]])], "a spawner's namespace of node:child_process is not spawnSync and execFileSync alone:\n" + star.stderr);
+      assert.equal(JSON.parse(bare("via-1c.mjs").stdout)[0], "function", "bare, the namespace holds no spawn");
+      // 1d.
+      for (const script of ["rel-1d.mjs", "url-1d.mjs"]) {
+        const outside = under(script, ["spawner.ts"]);
+        assert.ok(outside.status === REFUSED_STATUS && outside.stderr.includes("the module a spawner gets for node:child_process, loaded by") && outside.stderr.includes(script), script + " outside the spawners loaded the substituted module:\n" + outside.stderr);
+        const inside = under(script, [script]);
+        assert.deepEqual([inside.status, inside.stdout], [0, "function"], script + " among the spawners could not load the substituted module:\n" + inside.stderr);
+        assert.deepEqual([bare(script).status, bare(script).stdout], [0, "function"], "bare, " + script + " does not reach the module");
+      }
+      stepConfig(good);
+    }
     // Plants 13k to 13n of the gate classes' design (S1, T1 and T4), on Linux, where a link is made
     // as a step meets one: a module of the step other than its fsFiles' that imports node:fs, by any
     // form, or other than its netFiles' that imports node:net, is refused with the hooks' status,
@@ -2509,7 +2550,7 @@ check("the runtime's library resolves a junction, reads the options that load co
     assert.throws(() => runtimeConfig({ steps: {} }, "toString"), /the runtime's configuration/);
     const raw = runtimeRules(ok, base);
     assert.deepEqual([raw.fsFiles, raw.netFiles], [null, null], "the policy's own run names no fsFiles or netFiles, and is held by neither");
-    const rules = { admitted: new Set(raw.admitted), builtins: new Set(raw.builtins), spawners: new Set(raw.spawners), fsFiles: null, netFiles: null };
+    const rules = { admitted: new Set(raw.admitted), builtins: new Set(raw.builtins), spawners: new Set(raw.spawners), substitute: raw.substitute, fsFiles: null, netFiles: null };
     // A step's: node:fs and node:fs/promises from a file of its fsFiles alone, node:net from one of
     // its netFiles alone, each by the importer's real path, and each judged when it resolves, which
     // no load reaches without (S1, T1 and T4 in the gate classes' design).
@@ -2524,9 +2565,27 @@ check("the runtime's library resolves a junction, reads the options that load co
     assert.match(refusal("node:fs/promises", realPath, stepRules, path.join(base, "b", "c.ts")), /may not load/, "node:fs/promises is no builtin of RUNTIME_BUILTINS");
     assert.ok(!judgedByImporter("node:path", stepRules) && !judgedByImporter("node:fs", rules), "a builtin judged by its name alone");
     assert.ok(REMOVED.includes("report"), "process.report, which writes a file by a route of its own, stays");
-    assert.equal(refusal("node:child_process", realPath, rules, path.join(base, "a.mjs")), null);
-    assert.match(refusal("node:child_process", realPath, rules, path.join(base, "b", "c.ts")), /none of the run's spawners/);
-    assert.match(refusal("node:child_process", realPath, rules, null), /loaded by no module/);
+    // node:child_process (V1 (ii) and R2 of the gate classes' design): a spawner's import resolves
+    // to the substituted module, which a run with spawners loads beside its files; the builtin
+    // itself loads only from that module; and that module, when it resolves, only for a spawner. At
+    // a load, where node gives no importer, it was judged when it resolved.
+    const sub = path.join(base, CHILD_PROCESS_SYNC);
+    assert.equal(raw.substitute, sub);
+    assert.ok(raw.admitted.includes(sub));
+    const unspawning = runtimeRules({ ...ok, spawners: [] }, base);
+    assert.equal(unspawning.substitute, null);
+    assert.ok(!unspawning.admitted.includes(sub), "a run with no spawner loads the substituted module");
+    assert.equal(substitution("node:child_process", rules, path.join(base, "a.mjs")), pathToFileURL(sub).href);
+    assert.equal(substitution("node:child_process", rules, path.join(base, "b", "c.ts")), null);
+    assert.equal(substitution("node:child_process", rules, null), null);
+    assert.equal(substitution("node:fs", rules, path.join(base, "a.mjs")), null);
+    assert.equal(refusal("node:child_process", realPath, rules, sub), null);
+    for (const parent of [path.join(base, "a.mjs"), path.join(base, "b", "c.ts"), null, undefined]) assert.match(refusal("node:child_process", realPath, rules, parent), /which is not the module a spawner gets in its place/, String(parent));
+    const asIs = (u) => fileURLToPath(u);
+    assert.equal(refusal(pathToFileURL(sub).href, asIs, rules, path.join(base, "a.mjs")), null);
+    assert.match(refusal(pathToFileURL(sub).href, asIs, rules, path.join(base, "b", "c.ts")), /the module a spawner gets for node:child_process, loaded by .*c\.ts, which is none of the run's spawners/);
+    assert.match(refusal(pathToFileURL(sub).href, asIs, rules, null), /loaded by no module, which is none of the run's spawners/);
+    assert.equal(refusal(pathToFileURL(sub).href, asIs, rules), null, "the substituted module is refused at its load, where its importer was judged at resolve");
     assert.equal(refusal("node:fs", realPath, rules), null);
     assert.match(refusal("node:net", realPath, rules), /may not load/);
     // eventProblems on events the runner never gave: no root summary, and a root summary before the

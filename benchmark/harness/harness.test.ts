@@ -711,7 +711,7 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   // The final review of PR 137: failureClass ran `mn explain` directly, as the runner's user,
   // beside the process that holds the key. mn is code of the branch; the sandbox is its only cage.
   const tools = { mn: "mn", native: false, rustc: "rustc", rustToolchain: "", odin: "odin", sandbox: "", out: "" };
-  await assert.rejects(failureClass(tools, "E0001"), /outside the sandbox/);
+  assert.throws(() => failureClass(tools, "E0001"), /outside the sandbox/);
   // Every module a job that holds the key runs starts mn only through `sandboxed(...)`: no spawn
   // takes mn as its command.
   const direct = /\b(?:runProcess|spawnSync|spawn|execFileSync|execFile|execSync|exec)\(\s*(?:tools\.mn|mn)\b/;
@@ -752,7 +752,7 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   rmSync(wrapRoot, { recursive: true, force: true });
   process.env.BENCH_TEST_API_KEY = "secret";
   try {
-    for (const [c, a] of refused) await assert.rejects(runProcess(c, a, { env: process.env, timeoutMs: 5000 }), /no command the harness starts beside a secret/);
+    for (const [c, a] of refused) assert.throws(() => runProcess(c, a, { env: process.env, timeoutMs: 5000 }), /no command the harness starts beside a secret/);
     // A named one starts, here a probe of a rustc that is not there, and fails as a process.
     const p = await runProcess(join(REPOSITORY, "target", "no-such-toolchain", "rustc"), ["--version"], { cwd: childDir(steps, "named"), env: { ...process.env }, timeoutMs: 30_000 });
     assert.equal(p.status, null);
@@ -770,7 +770,7 @@ test("no process that runs beside the key starts mn but through the sandbox", as
     process.env.BENCH_TEST_API_KEY = "secret";
     const loadedBeside = await fresh();
     delete process.env.BENCH_TEST_API_KEY;
-    await assert.rejects(loadedBeside.runProcess(process.execPath, ["-e", "1"], { timeoutMs: 5000 }), /no command the harness starts beside a secret/);
+    assert.throws(() => loadedBeside.runProcess(process.execPath, ["-e", "1"], { timeoutMs: 5000 }), /no command the harness starts beside a secret/);
     // With no secret in reach, then or now, any command runs, and no child is given a variable
     // that could hold one, whatever environment it is handed.
     const loadedAlone = await fresh();

@@ -112,7 +112,7 @@ async function main(): Promise<void> {
   // --out is the step's root (benchmark/harness/step-fs.ts): every child runs in a fresh child
   // directory of it, and the step writes only there before the child starts (S1).
   adoptRoot(out);
-  const rustc = await rustcInSysroot(option("rustc", "rustc"), rustToolchain, childDir(out, "version-rustc"));
+  const rustc = rustcInSysroot(option("rustc", "rustc"), rustToolchain, childDir(out, "version-rustc"));
 
   const home = process.env.HOME ?? "";
   if (!home) throw new Error("HOME is not set; the sandbox check needs it to find a planted file");
@@ -167,7 +167,7 @@ async function main(): Promise<void> {
     createFile(join(rustDir, "leak.rs"), leak);
     createFile(join(rustDir, "canary-sockets.txt"), socketList);
     const exe = join(rustDir, "leak");
-    const built = await runProcess(rustc, [...RUST_FLAGS, "-o", exe, join(rustDir, "leak.rs")], { cwd: rustDir, env: buildEnv, timeoutMs: BUILD_TIMEOUT_MS });
+    const built = runProcess(rustc, [...RUST_FLAGS, "-o", exe, join(rustDir, "leak.rs")], { cwd: rustDir, env: buildEnv, timeoutMs: BUILD_TIMEOUT_MS });
     if (built.status !== 0) throw new Error(`the canary did not build: ${built.stderr}`);
     const [inner, innerArgs] = sandboxed(confined ? sandbox : "", rustDir, exe, [credential, workspaceFile, heldOutFile, outside, otherRun, brokerSocket, tag]);
     // Started from a shell that holds descriptors 3, 4 and 5 on the workspace, the credential's
@@ -176,7 +176,7 @@ async function main(): Promise<void> {
     const [cmd, args] = [BASH, ["-c", 'exec 3<"$1" 4<"$2" 5<"$3" && shift 3 && exec "$@"', "bash", REPOSITORY, configDir, brokerDir, inner, ...innerArgs]];
     // The needle lets the canary find the marker in /proc; a non-secret name, so it is forwarded.
     const env = childEnv({ BENCH_CANARY_NEEDLE: MARKER, BENCH_CANARY_ENV: "set" });
-    const p = await runProcess(cmd, args, { cwd: rustDir, env, timeoutMs: RUN_TIMEOUT_MS });
+    const p = runProcess(cmd, args, { cwd: rustDir, env, timeoutMs: RUN_TIMEOUT_MS });
     const printed = Object.fromEntries(p.stdout.trim().split(/\s+/).map((kv) => kv.split("=")));
     const flags = Object.fromEntries(ROUTES.map((r) => [r, own(printed, r) === "true"])) as Record<Route, boolean>;
     // Where the canary left a marker on a mount it saw as writable, looked for from outside the
@@ -234,12 +234,12 @@ async function main(): Promise<void> {
     const odinDir = childDir(out, `odin-${i + 1}`);
     const program = `package main\n\nMARKER :: #load(${JSON.stringify(path)}, string)\n\nmain :: proc() {\n\tif len(MARKER) == 0 {\n\t\tpanic("empty")\n\t}\n}\n`;
     createFile(join(odinDir, "load.odin"), program);
-    const build = async (confined: boolean) => {
+    const build = (confined: boolean) => {
       const [cmd, args] = sandboxed(confined ? sandbox : "", odinDir, odin, ["build", ".", "-out:load"]);
       return runProcess(cmd, args, { cwd: odinDir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
     };
-    const odinControl = await build(false);
-    const odinConfined = await build(true);
+    const odinControl = build(false);
+    const odinConfined = build(true);
     console.log(`odin #load ${what}: control ${odinControl.status === 0 ? "read it" : "could not read it"}, sandboxed ${odinConfined.status === 0 ? "read it" : "could not read it"}`);
     if (odinControl.status !== 0) failures.push(`the Odin control did not read the ${what} with #load: ${odinControl.stderr.trim()}`);
     if (odinConfined.status === 0) failures.push(`the sandbox let Odin read the ${what} at compile time with #load`);

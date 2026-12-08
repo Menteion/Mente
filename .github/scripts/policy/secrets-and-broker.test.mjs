@@ -72,7 +72,7 @@ const NODE_MODULES = new Set(["node:fs", "node:path", "node:url", "node:crypto",
 /// of those jobs imports child_process (the review of 35bbe0f: `execSync as sh` in tasks.ts ran mn
 /// beside the key).
 const SPAWNERS = new Map([
-  ["benchmark/harness/build.ts", { line: 'import { spawn } from "node:child_process";', word: "spawn", calls: 1 }],
+  ["benchmark/harness/build.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1 }],
   ["benchmark/harness/prelim.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1 }],
   [
     "benchmark/check.mjs",
@@ -1944,8 +1944,8 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["benchmark/harness/api.ts", 'const m = await import(new URL("../" + "reference.mjs", import.meta.url));'],
     ["benchmark/harness/tasks.ts", 'import { execSync as sh } from "child_process";\nsh(`${mn} explain ${code}`);'],
     ["benchmark/harness/tasks.ts", 'const cp = await import("node:child_process");'],
-    ["benchmark/harness/build.ts", 'import { spawn, execSync } from "node:child_process";\nspawn(c, a);'],
-    ["benchmark/harness/build.ts", 'import { spawn } from "node:child_process";\nspawn(c, a);\nspawn(mn, b);'],
+    ["benchmark/harness/build.ts", 'import { spawnSync, execSync } from "node:child_process";\nspawnSync(c, a);'],
+    ["benchmark/harness/build.ts", 'import { spawnSync } from "node:child_process";\nspawnSync(c, a);\nspawnSync(mn, b);'],
     ["benchmark/check.mjs", 'import { execFileSync } from "node:child_process";\nexecFileSync("node", ["x.mjs"]);'],
     // The review of b2be87b: a loader's hook imported, a computed import behind a comment, an import
     // with no space, and specifiers neither relative nor of NODE_MODULES.
@@ -1999,7 +1999,7 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["benchmark/harness/api.ts", 'const m = "child_process";'],
     // A spawner past its named uses: an alias of what it imports, or the checker's git with other
     // arguments, or by another name.
-    ["benchmark/harness/build.ts", 'import { spawn } from "node:child_process";\nconst s = spawn;\ns(mn, b);'],
+    ["benchmark/harness/build.ts", 'import { spawnSync } from "node:child_process";\nconst s = spawnSync;\ns(mn, b);'],
     ["benchmark/harness/prelim.ts", 'import { spawnSync } from "node:child_process";\nconst r = [spawnSync][0](mn, b);'],
   ]) {
     assert.ok(secretModuleProblems(file, text).length > 0, `the rule for a secret job's modules lets through, in ${file}: ${text}`);

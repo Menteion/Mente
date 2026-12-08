@@ -58,7 +58,7 @@ function m1Tasks(dir: string): Task[] {
  * that holds the program (benchmark/harness/step-fs.ts), which it seals first.
  */
 async function check(mn: string, file: string, cwd: string): Promise<string[]> {
-  const run = await runProcess(mn, ["check", "--json", file], { cwd, timeoutMs: 120_000 });
+  const run = runProcess(mn, ["check", "--json", file], { cwd, timeoutMs: 120_000 });
   const doc = JSON.parse(run.stdout);
   return doc.diagnostics.map(
     (d: { code: string; message: string; primary: { line: number; column: number } }) =>
