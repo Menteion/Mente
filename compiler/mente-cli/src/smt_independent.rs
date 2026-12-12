@@ -624,15 +624,21 @@ impl Erased {
 
     /// Whether this run's check is verified less than the base's `base`: unless its traps,
     /// best first, are each verified at least as well as the base's in the same place, with no
-    /// fewer of them; so one trap lost, or one verified less, is less.
+    /// fewer of them, and none verified not at all where the base verified every one; so one
+    /// trap lost, one verified less, or one the encoding cuts off or has no site for where the
+    /// base left none so, is less. A check the base left unverified that the run holds at each
+    /// of its returns, unverified at each, is not less: the same trap, at more places.
     fn less_than(&self, base: &Erased) -> bool {
         let ranks = |e: &Erased| {
             let mut r: Vec<u8> = e.classes.iter().map(Class::rank).collect();
             r.sort_unstable_by(|a, b| b.cmp(a));
             r
         };
+        let unverified = |r: &[u8]| r.contains(&0);
         let (mine, theirs) = (ranks(self), ranks(base));
-        mine.len() < theirs.len() || mine.iter().zip(&theirs).any(|(m, t)| m < t)
+        mine.len() < theirs.len()
+            || mine.iter().zip(&theirs).any(|(m, t)| m < t)
+            || unverified(&mine) && !unverified(&theirs)
     }
 }
 
@@ -690,6 +696,23 @@ impl Export {
 
     fn of(&self, file: &str) -> Vec<&Erased> {
         self.checks.iter().filter(|e| e.file == file).collect()
+    }
+
+    /// The checks of `file` as two runs compare them: one for each function and obligation, in
+    /// the order each first appears, with the classes of every check of that name, in order. An
+    /// obligation is named by its kind and span, which one clause keeps at each return it is
+    /// checked at and one operand keeps in each of its roles (`CheckId`), so one name may stand
+    /// for several checks of a run, where a run before check identity held one; merged, the two
+    /// runs hold the same traps under one name, and no check of the name goes uncompared.
+    fn named(&self, file: &str) -> Vec<Erased> {
+        let mut out: Vec<Erased> = Vec::new();
+        for e in self.of(file) {
+            match out.iter_mut().find(|o| o.key() == e.key()) {
+                Some(o) => o.classes.extend(e.classes.iter().cloned()),
+                None => out.push(e.clone()),
+            }
+        }
+        out
     }
 
     /// The files it read, by the hash of their text, each hash's files in order.
@@ -903,7 +926,7 @@ pub fn compare(
             ));
             continue;
         }
-        let (base_checks, head_checks) = (base.of(bf), head.of(hf));
+        let (base_checks, head_checks) = (base.named(bf), head.named(hf));
         for be in &base_checks {
             let Some(he) = head_checks.iter().find(|he| he.key() == be.key()) else {
                 c.moved.push(format!(
@@ -2791,6 +2814,78 @@ mod tests {
         ] {
             assert_eq!(Export::read(text), Err(says.to_string()), "{}", text);
         }
+    }
+
+    /// One name may stand for several checks of a run: a clause checked at each return, an
+    /// operand in each of its roles (`CheckId`). The comparison holds them as one check of that
+    /// name, as a base that kept them as one did, so every check of the name is compared: where
+    /// a base check's query is split into a query at one return and a trap the encoding finds
+    /// unreachable at another, the run passes; where the split leaves a trap the encoding cuts
+    /// off, or a run's second check of a name is verified less than the base's, it fails. Seen
+    /// to fail when the comparison matched each base check to the run's first of its name.
+    #[test]
+    fn test_checks_of_one_name_are_compared_as_one() {
+        let quiet = answers(&[]);
+        let nowhere = |_: &str, _: &str| false;
+        let one = |checks: Vec<Erased>| Export {
+            files: programs(&[("a.mn", "h-a.mn", true)]),
+            checks,
+        };
+        let name = "range at 14:17 into `u8`";
+        let base = one(vec![check("a.mn", "refined", name, &[q("base/r.smt2")])]);
+        // A clause checked at each return: unreachable at the first, a query at the last.
+        let split = one(vec![
+            check("a.mn", "refined", name, &[Class::Unreachable]),
+            check("a.mn", "refined", name, &[q("head/r.smt2")]),
+        ]);
+        let c = compare(&base, &quiet, &split, &quiet, &nowhere, &nowhere, &[]);
+        assert!(c.passes(), "{:#?}", c);
+        assert_eq!(
+            c.moved,
+            vec![format!(
+                "a.mn: `refined`'s obligation `{}` is a query on the base and unreachable, a query here",
+                name
+            )]
+        );
+        // A trap at one return the encoding cuts off is less, however the other is verified.
+        let cut = one(vec![
+            check("a.mn", "refined", name, &[q("head/r.smt2")]),
+            check("a.mn", "refined", name, &[Class::BeyondLacked]),
+        ]);
+        let c = compare(&base, &quiet, &cut, &quiet, &nowhere, &nowhere, &[]);
+        assert_eq!(c.dropped.len(), 1, "{:#?}", c);
+        // A trap the base left cut off, held at each return and cut off at each, is the same
+        // trap at more places: not less.
+        let bounded = one(vec![check("a.mn", "refined", name, &[Class::BeyondBound])]);
+        let twice = one(vec![
+            check("a.mn", "refined", name, &[Class::BeyondBound]),
+            check("a.mn", "refined", name, &[Class::BeyondBound]),
+        ]);
+        let c = compare(&bounded, &quiet, &twice, &quiet, &nowhere, &nowhere, &[]);
+        assert!(c.passes(), "{:#?}", c);
+        // A base of two checks of one name, once both runs carry identities: the run's second
+        // check verified less than the base's fails the run.
+        let both = one(vec![
+            check("a.mn", "refined", name, &[Class::Unreachable]),
+            check("a.mn", "refined", name, &[q("base/r.smt2")]),
+        ]);
+        let c = compare(&both, &quiet, &split, &quiet, &nowhere, &nowhere, &[]);
+        assert!(c.passes() && c.moved.is_empty(), "{:#?}", c);
+        let worse = one(vec![
+            check("a.mn", "refined", name, &[Class::Unreachable]),
+            check("a.mn", "refined", name, &[Class::Unreachable]),
+        ]);
+        let c = compare(&both, &quiet, &worse, &quiet, &nowhere, &nowhere, &[]);
+        assert_eq!(c.dropped.len(), 1, "{:#?}", c);
+        // Checks of one name Tier 1 erases in the run alone are held as one, too.
+        let alone = one(vec![
+            check("a.mn", "refined", name, &[q("base/r.smt2")]),
+            check("a.mn", "other", name, &[Class::Unreachable]),
+            check("a.mn", "other", name, &[Class::NoSite]),
+        ]);
+        let c = compare(&base, &quiet, &alone, &quiet, &nowhere, &nowhere, &[]);
+        assert_eq!(c.dropped.len(), 1, "{:#?}", c);
+        assert!(c.dropped[0].contains("`other`'s obligation"), "{:#?}", c);
     }
 
     /// A check the run verifies less than its base fails it: unless each of its traps, best
