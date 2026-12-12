@@ -41,7 +41,7 @@ How the kernels are written:
 - **Time.** 11 rounds; each round runs every executable once, starting one further along the list each time, so that drift on the machine falls on every language alike. The figure is the median, with the spread as half the range over the median.
 - **Hardware counters.** Every timed run goes through `perf stat` when the runner has it: the wall time is then perf's `duration_time`, and cycles, instructions, branches, branch misses, cache references and cache misses are counted where the platform exposes them. Without perf, the wall time comes from the parent process. The report says which.
 - **The gap.** Mente's median time over the fastest of C, C++ and Rust, kernel by kernel. Rust with overflow checks is never counted in it.
-- **The regression gate.** The base branch's compiler and the change's build each kernel, at one path, and both executables are measured in the same rounds. The change fails when its median instruction count exceeds the base's by more than 1%; a median time above the base's by more than 5% is reported in the run's summary and does not fail it, since shared runners' times vary from run to run. Instructions are counted on AArch64 alone, where the job runs `perf/run.mjs --require-instructions`, so a run there that counted none fails instead of passing on nothing, and so does a kernel the base's compiler built nothing for, unless the kernel is new in the change (`--base-tree` names the base's checkout); on x86-64, whose runner counts nothing, the job checks the kernels' checksums and reports the times. Byte-identical executables cannot regress, so they pass the comparison, and their ratios show the noise. Both jobs are required checks of `main`.
+- **The regression gate.** The base branch's compiler and the change's build each kernel, at one path, and both executables are measured in the same rounds. The change fails when its median instruction count exceeds the base's by more than 1%; a median time above the base's by more than 5% is reported in the run's summary and does not fail it, since shared runners' times vary from run to run. Both runners count instructions now: the AArch64 runner always has, and the x86-64 runner, which counted none at the first result below, counts every event asked for since its runs of December 2026. The gate judges instructions wherever perf counted them, on both. Only on AArch64 does the job run `perf/run.mjs --require-instructions`, so a run there that counted none fails instead of passing on nothing, and so does a kernel the base's compiler built nothing for, unless the kernel is new in the change (`--base-tree` names the base's checkout); on x86-64 a run that counted none judges the kernels' checksums alone and reports the times, as it did before the runner counted. Byte-identical executables cannot regress, so they pass the comparison, and their ratios show the noise. Both jobs are required checks of `main`.
 
 The tolerances, and the measurements that justify them, are under "Results" below.
 
@@ -52,6 +52,40 @@ cargo build --release --bin mn
 node perf/run.mjs --mn target/release/mn --out perf-results.json
 node --test perf/run.test.mjs
 ```
+
+## The instruction gate's waivers
+
+A change that makes a kernel execute more instructions for a reason it cannot remove, such as a shift in Cranelift's register allocation that its own code does not choose, carries a waiver: a commit message's trailer, one per kernel and architecture, and its record, which the same change adds (Norman, 2026-12-12):
+
+```text
+Kernel-Slower: <kernel> <arch> <limit>%: <reason>
+```
+
+The record is `perf/waivers/<key>.md`, one file a waiver, named by a key of what it waives, such as `prefix-base-moved-between-registers`:
+
+```text
+---
+kernel: prefix
+arch: x86-64
+limit: 9%
+---
+
+# The base of prefix's stack array moves between two registers each round
+
+## Measurement
+
+The run, its commit and the instructions it measured, base and change.
+
+## Removal
+
+What would remove the cause, and the brief or entry that holds that work.
+```
+
+- **What it covers.** The kernel it names, one of `perf/kernels`, on the architecture it names, `x86-64` or `aarch64`, up to its limit: a percentage above the 1% tolerance and at most 25%, set just above the measured value. Every other kernel and architecture is judged as before, and the named kernel past its limit fails, its reason naming the waiver it passed.
+- **Where it holds.** The job reads the trailers of the commits between its base and its run (`git log --format='%(trailers:key=Kernel-Slower,valueonly,unfold)' <base>..HEAD`), as the SMT cross-check reads `Smt-Drop`: on a pull request, its own commits; in the merge queue, the group's; on `main`, the push's. Once the pull request merges, its commits are in every later base, and the waiver holds nowhere again.
+- **Its record.** A trailer stands only where the change adds, to `perf/waivers/`, exactly one record whose front matter names its kernel, architecture and limit, with the two sections above, each holding text; `perf/lib.mjs` reads the records the change's tree holds and the base's checkout does not. A trailer with no such record, a misshapen record, and a record the change adds that no trailer names each fail the run. A record the base already holds was another change's and waives nothing again.
+- **What it prints.** The report names each waiver it applied, with the measured value, the limit, its record and the reason; each waiver of the run's architecture that no kernel needed; and each trailer or record it refused. A trailer that is no waiver, or a second waiver of one kernel on one architecture, fails the run.
+- **Who approves it.** `perf/waivers/` is the code owner's (`.github/CODEOWNERS`), and a waiver stands only with a record its change adds there, so no change uses a waiver without Norman's approval of that record. A trailer alone, in a change that touches nothing of his, waives nothing.
 
 ## Where the gap comes from
 
@@ -105,7 +139,7 @@ Median wall time of Mente, of the fastest of C, C++ and Rust, and the gap betwee
 
 Rust with overflow checks took 1.0 to 2.2 times as long as Rust without on x86-64, and 1.0 to 5.2 times on AArch64, the most on `sum`, whose checks stop vectorisation.
 
-**Hardware counters.** The AArch64 runner counted every event asked for. The x86-64 runner counted none: with `perf_event_paranoid` at -1, `perf stat` answers "The cycles event is not supported", since the virtual machine exposes no performance-monitoring unit, so on x86-64 the baselines are wall time alone. On AArch64, against the fastest reference by time:
+**Hardware counters.** The AArch64 runner counted every event asked for. The x86-64 runner counted none: with `perf_event_paranoid` at -1, `perf stat` answers "The cycles event is not supported", since the virtual machine exposes no performance-monitoring unit, so on x86-64 the baselines are wall time alone (the x86-64 runner counts every event since December 2026; "How they are measured" above). On AArch64, against the fastest reference by time:
 
 | Kernel | Mente: instructions | IPC | branch misses | Fastest: instructions | IPC | branch misses |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |

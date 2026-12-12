@@ -13,7 +13,14 @@
 // Usage:
 //   node perf/run.mjs --mn <mn> [--base-mn <mn> [--base-tree <dir>]] [--require-instructions]
 //                     [--out <results.json>] [--work <dir>] [--rounds <n>] [--only <kernel,...>]
-//                     [--scale <factor>]
+//                     [--scale <factor>] [--waivers <file>]
+//
+// --waivers names a file of `Kernel-Slower` trailers' values, one a line, as
+// `git log --format='%(trailers:key=Kernel-Slower,valueonly,unfold)' <base>..HEAD` prints them:
+// each lets one kernel on one architecture execute more instructions than the base, up to its
+// limit (`readWaivers`), once this change adds its record to perf/waivers, which --base-tree's
+// copy does not hold (`pairWaivers`). A line that is no waiver, a waiver with no record this change
+// adds, and a record this change adds that no waiver names each fail the run.
 //
 // --base-tree names the base's checkout: under --require-instructions, a kernel the base's
 // compiler built no executable for fails, unless the kernel's source is new, absent from that tree.
@@ -52,6 +59,123 @@ export const KERNELS = [
 /// behind both figures.
 export const TIME_TOLERANCE = 0.05;
 export const INSTRUCTION_TOLERANCE = 0.01;
+
+/// The trailer of a commit message that lets one kernel, on one architecture, execute more
+/// instructions than the base, up to a limit: `Kernel-Slower: <kernel> <arch> <limit>%: <reason>`.
+/// It holds for the commits between the base and the run, and so expires with its pull request,
+/// and only once the change adds its record, `perf/waivers/<key>.md` (WAIVER_RECORDS): that
+/// directory is the code owner's, so the review that approves the record is Norman's approval of
+/// the waiver (perf/README.md, "The instruction gate's waivers").
+export const WAIVER_TRAILER = "Kernel-Slower";
+
+/// The directory of the waivers' records, one file a waiver, from the repository's root.
+export const WAIVER_RECORDS = "perf/waivers";
+
+/// The sections a waiver's record holds, each with text: the measurement behind its limit, and
+/// what would remove its cause.
+export const WAIVER_SECTIONS = ["Measurement", "Removal"];
+
+/// The most a waiver may let a kernel exceed the base by: a waiver is for a measured shift, such
+/// as one the register allocator makes, never for a kernel made slower without bound.
+export const WAIVER_CEILING = 0.25;
+
+/// The architectures a waiver may name, by the name `os.arch()` gives the runner's.
+export const WAIVER_ARCHES = { "x86-64": "x64", aarch64: "arm64" };
+
+/// Reads the waivers of the trailers' values, one a line, blank lines aside: `<kernel> <arch>
+/// <limit>%: <reason>`, the kernel one of KERNELS, the architecture one of WAIVER_ARCHES, the
+/// limit a percentage above INSTRUCTION_TOLERANCE and at most WAIVER_CEILING, and a reason. Each
+/// line that is none of these, or a second waiver of one kernel on one architecture, is refused.
+export function readWaivers(text) {
+  const waivers = [];
+  const refused = [];
+  for (const line of text.split("\n").map((l) => l.trim()).filter((l) => l !== "")) {
+    const bad = (why) =>
+      refused.push(`\`${WAIVER_TRAILER}: ${line}\` is no waiver (${why}): write \`${WAIVER_TRAILER}: <kernel> <arch> <limit>%: <reason>\``);
+    const m = /^(\S+) (\S+) (\d+(?:\.\d+)?)%: (.*\S.*)$/.exec(line);
+    if (!m) {
+      bad("its form");
+      continue;
+    }
+    const [, kernel, arch, percent, reason] = m;
+    const limit = Number(percent) / 100;
+    if (!KERNELS.some((k) => k.name === kernel)) bad(`no kernel is named ${kernel}`);
+    else if (!Object.hasOwn(WAIVER_ARCHES, arch)) bad(`the architecture is one of ${Object.keys(WAIVER_ARCHES).join(", ")}`);
+    else if (!(limit > INSTRUCTION_TOLERANCE) || limit > WAIVER_CEILING) {
+      bad(`the limit lies above ${pct(INSTRUCTION_TOLERANCE)} and at most ${pct(WAIVER_CEILING)}`);
+    } else if (waivers.some((w) => w.kernel === kernel && w.arch === arch)) bad(`a second waiver of ${kernel} on ${arch}`);
+    else waivers.push({ kernel, arch, limit, reason: reason.trim() });
+  }
+  return { waivers, refused };
+}
+
+/// Reads a waiver's record: front matter of exactly `kernel`, `arch` and `limit` (`<n>%`), in that
+/// order, then a section for each of WAIVER_SECTIONS, each holding text. Returns
+/// `{ kernel, arch, limit }`, or `{ problem }`.
+export function readWaiverRecord(text) {
+  const t = text.replace(/\r\n/g, "\n");
+  const m = /^---\nkernel: (\S+)\narch: (\S+)\nlimit: (\d+(?:\.\d+)?)%\n---\n([\s\S]*)$/.exec(t);
+  if (!m) return { problem: "its front matter is not exactly `kernel: <kernel>`, `arch: <arch>` and `limit: <n>%`, between `---` lines" };
+  const [, kernel, arch, percent, body] = m;
+  for (const name of WAIVER_SECTIONS) {
+    const section = new RegExp(`^## ${name}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m").exec(body);
+    if (!section || section[1].trim() === "") return { problem: `it has no section \`## ${name}\` with text` };
+  }
+  return { kernel, arch, limit: Number(percent) / 100 };
+}
+
+/// The records of WAIVER_RECORDS that `tree` holds and `baseTree` does not: those this change
+/// adds, as `{ file, text }`. A record the base holds already was another change's, and waives
+/// nothing again.
+export function addedRecords(tree, baseTree) {
+  const dir = path.join(tree, WAIVER_RECORDS);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".md") && !fs.existsSync(path.join(baseTree, WAIVER_RECORDS, f)))
+    .sort()
+    .map((f) => ({ file: `${WAIVER_RECORDS}/${f}`, text: fs.readFileSync(path.join(dir, f), "utf8") }));
+}
+
+/// The waivers that stand: each whose kernel, architecture and limit one record this change adds
+/// names, exactly. Each other waiver is refused, as is each added record that is misshapen, that
+/// no waiver names, or that names a waiver another record names too.
+export function pairWaivers(waivers, records) {
+  const refused = [];
+  const read = [];
+  for (const r of records) {
+    const got = readWaiverRecord(r.text);
+    if (got.problem) refused.push(`${r.file} is no waiver's record: ${got.problem}`);
+    else read.push({ ...got, file: r.file });
+  }
+  const same = (w, r) => w.kernel === r.kernel && w.arch === r.arch && w.limit === r.limit;
+  const standing = [];
+  for (const w of waivers) {
+    const named = read.filter((r) => same(w, r));
+    const what = `\`${WAIVER_TRAILER}: ${w.kernel} ${w.arch} ${pct(w.limit)}\``;
+    if (named.length === 0) {
+      refused.push(`${what} has no record this change adds: add ${WAIVER_RECORDS}/<key>.md, whose front matter names ${w.kernel}, ${w.arch} and ${pct(w.limit)} (perf/README.md)`);
+    } else if (named.length > 1) refused.push(`${what} is named by more than one record: ${named.map((r) => r.file).join(", ")}`);
+    else standing.push({ ...w, record: named[0].file });
+  }
+  for (const r of read) {
+    if (!waivers.some((w) => same(w, r))) refused.push(`${r.file} names no ${WAIVER_TRAILER} trailer of this change's commits`);
+  }
+  return { waivers: standing, refused };
+}
+
+/// The waivers that stand for a run, from the trailers' values `text` (readWaivers) and the
+/// records `tree` adds to `baseTree`'s (addedRecords, pairWaivers), and every refusal of either.
+export function standingWaivers(text, tree, baseTree) {
+  const trailers = readWaivers(text);
+  const paired = pairWaivers(trailers.waivers, addedRecords(tree, baseTree));
+  return { waivers: paired.waivers, refused: [...trailers.refused, ...paired.refused] };
+}
+
+/// The waiver of `kernel` on the architecture `os.arch()` names `machineArch`, if one.
+export function waiverOf(waivers, kernel, machineArch) {
+  return waivers.find((w) => w.kernel === kernel && WAIVER_ARCHES[w.arch] === machineArch);
+}
 
 /// The events asked of `perf stat`. `duration_time` is the wall time of the measured process
 /// alone, without perf's own start-up; the others are reported when the platform counts them.
@@ -121,7 +245,9 @@ export function parsePerfCsv(text) {
 /// The gate's verdict on one kernel, from the base's and the change's measurements: `reasons` fail
 /// it, `warnings` are reported. Identical executables cannot regress, so they always pass; their
 /// ratios still show the noise. With `requireInstructions`, uncounted instructions fail even them.
-export function gate(base, change, tolerances = {}, { requireInstructions = false } = {}) {
+/// A `waiver` of this kernel lets its instructions exceed the base's up to the waiver's limit,
+/// and `waived` says so; past the limit the kernel fails as it would without one.
+export function gate(base, change, tolerances = {}, { requireInstructions = false, waiver } = {}) {
   const time = tolerances.time ?? TIME_TOLERANCE;
   const instructions = tolerances.instructions ?? INSTRUCTION_TOLERANCE;
   const timeRatio = change.time.median / base.time.median;
@@ -131,6 +257,7 @@ export function gate(base, change, tolerances = {}, { requireInstructions = fals
   const identical = Boolean(change.sha256 && change.sha256 === base.sha256);
   const reasons = [];
   const warnings = [];
+  let waived = null;
   if (requireInstructions && instructionRatio === null) {
     reasons.push("perf counted no instructions, which this gate requires");
   }
@@ -139,12 +266,17 @@ export function gate(base, change, tolerances = {}, { requireInstructions = fals
       warnings.push(`median time ${pct(timeRatio - 1)} above the base's (tolerance ${pct(time)}, reported only)`);
     }
     if (instructionRatio !== null && instructionRatio > 1 + instructions) {
-      reasons.push(
-        `instructions ${pct(instructionRatio - 1)} above the base's (tolerance ${pct(instructions)})`,
-      );
+      if (waiver && instructionRatio <= 1 + waiver.limit) {
+        waived = `instructions ${pct(instructionRatio - 1)} above the base's, within the waiver's ${pct(waiver.limit)} on ${waiver.arch}${waiver.record ? `, ${waiver.record}` : ""}: ${waiver.reason}`;
+      } else {
+        const past = waiver ? `, past the waiver's ${pct(waiver.limit)} on ${waiver.arch}` : "";
+        reasons.push(
+          `instructions ${pct(instructionRatio - 1)} above the base's (tolerance ${pct(instructions)}${past})`,
+        );
+      }
     }
   }
-  return { identical, timeRatio, instructionRatio, pass: reasons.length === 0, reasons, warnings };
+  return { identical, timeRatio, instructionRatio, pass: reasons.length === 0, reasons, warnings, waived };
 }
 
 /// The verdict on a kernel the base's compiler built no executable for: under
@@ -467,8 +599,26 @@ export function report(results) {
       lines.push("");
       lines.push(`Wall time, reported only: ${slower.map((k) => `${k.name}: ${k.gate.warnings.join("; ")}`).join(". ")}.`);
     }
+    for (const line of waiverLines(results)) {
+      lines.push("");
+      lines.push(line);
+    }
   }
   return lines.join("\n") + "\n";
+}
+
+/// What the report says of the waivers: each one this run applied, each it did not need, and each
+/// trailer refused.
+export function waiverLines(results) {
+  const lines = [];
+  for (const k of results.kernels) {
+    if (k.gate?.waived) lines.push(`Waived (${WAIVER_TRAILER}): ${k.name}: ${k.gate.waived}.`);
+  }
+  for (const w of results.unusedWaivers ?? []) {
+    lines.push(`Not needed here (${WAIVER_TRAILER}): ${w.kernel} on ${w.arch} up to ${pct(w.limit)}, ${w.record}: ${w.reason}.`);
+  }
+  for (const r of results.refusedWaivers ?? []) lines.push(`Refused: ${r}.`);
+  return lines;
 }
 
 // ------------------------------------------------------------------------------- the main
@@ -487,10 +637,12 @@ function parseArgs(argv) {
     else if (a === "--scale") args.scale = Number(next());
     else if (a === "--require-instructions") args.requireInstructions = true;
     else if (a === "--base-tree") args.baseTree = path.resolve(next());
+    else if (a === "--waivers") args.waivers = path.resolve(next());
     else throw new Error(`unknown argument ${a}`);
   }
   if (!args.mn) throw new Error("usage: node perf/run.mjs --mn <mn> [--base-mn <mn>] [--out <json>]");
   if (args.requireInstructions && !args.baseMn) throw new Error("--require-instructions needs --base-mn");
+  if (args.waivers && !args.baseTree) throw new Error("--waivers needs --base-tree, whose records it leaves out");
   return args;
 }
 
@@ -522,6 +674,11 @@ export function main(argv) {
     requireInstructions: Boolean(args.requireInstructions),
     kernels: [],
   };
+  const { waivers, refused } = args.waivers
+    ? standingWaivers(fs.readFileSync(args.waivers, "utf8"), path.join(HERE, ".."), args.baseTree)
+    : { waivers: [], refused: [] };
+  results.refusedWaivers = refused;
+  const applied = new Set();
   for (const k of KERNELS) {
     if (args.only && !args.only.includes(k.name)) continue;
     const n = Math.max(1, Math.round(k.n * args.scale));
@@ -531,16 +688,21 @@ export function main(argv) {
     const m = measure(k.name, built, perf, args.rounds);
     const entry = { name: k.name, n, checksum: m.checksum, results: m.results, gap: gap(m.results) };
     if (m.results["mente-base"]?.time) {
-      entry.gate = gate(m.results["mente-base"], m.results.mente, {}, { requireInstructions: args.requireInstructions });
+      const waiver = waiverOf(waivers, k.name, results.machine.arch);
+      entry.gate = gate(m.results["mente-base"], m.results.mente, {}, { requireInstructions: args.requireInstructions, waiver });
+      if (entry.gate.waived) applied.add(waiver);
     } else if (args.baseMn) {
       const isNew = Boolean(args.baseTree) && !fs.existsSync(path.join(args.baseTree, "perf", "kernels", `${k.name}.mn`));
       entry.gate = missingBase(m.results["mente-base"], { requireInstructions: args.requireInstructions, isNew });
     }
     results.kernels.push(entry);
   }
+  results.unusedWaivers = waivers.filter(
+    (w) => WAIVER_ARCHES[w.arch] === results.machine.arch && !applied.has(w) && (!args.only || args.only.includes(w.kernel)),
+  );
   const text = report(results);
   process.stdout.write(text);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
   if (args.out) fs.writeFileSync(args.out, JSON.stringify(results, null, 2) + "\n");
-  if (results.kernels.some((k) => k.gate && !k.gate.pass)) process.exitCode = 1;
+  if (results.kernels.some((k) => k.gate && !k.gate.pass) || refused.length > 0) process.exitCode = 1;
 }

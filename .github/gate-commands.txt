@@ -122,7 +122,7 @@ perf.yml#kernels: node .github/scripts/build-time-code.mjs --before-toolchain
 perf.yml#kernels: node .github/scripts/build-time-code.mjs
 perf.yml#kernels: bash .github/scripts/overflow-proof.sh
 perf.yml#kernels: node --test perf/run.test.mjs
-perf.yml#kernels: node perf/run.mjs --mn "$RUNNER_TEMP/mn" --base-mn "$RUNNER_TEMP/mn-base" --base-tree ../base "${counters[@]}" --out "$RUNNER_TEMP/perf-results.json" --work "$RUNNER_TEMP/perf-work"
+perf.yml#kernels: node perf/run.mjs --mn "$RUNNER_TEMP/mn" --base-mn "$RUNNER_TEMP/mn-base" --base-tree ../base "${counters[@]}" --waivers "$RUNNER_TEMP/kernel-waivers.txt" --out "$RUNNER_TEMP/perf-results.json" --work "$RUNNER_TEMP/perf-work"
 
 harness.yml#fixtures: node .github/scripts/build-time-code.mjs --before-toolchain
 harness.yml#fixtures: node .github/scripts/build-time-code.mjs
