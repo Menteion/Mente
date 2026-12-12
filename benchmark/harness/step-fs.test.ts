@@ -8,10 +8,10 @@ import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { adoptRoot, childDir, createFile, existsStep, freshRoot, identityProblem, kindStep, listStep, READ_CAP, readChild, readStep, realPath, removeTree, replaceFile, seal, stepDir } from "./step-fs.ts";
+import { adoptRoot, childDir, createFile, existsStep, freshRoot, identityProblem, kindStep, listStep, READ_CAP, readChild, readStep, realPath, removeTree, replaceFile, seal, sharedStepDir, stepDir } from "./step-fs.ts";
 
 /** A fresh root of step-fs's, adopted, under the system's temporary directory. */
 const stepRoot = (tag: string) => adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), `mente-${tag}-`))));
@@ -406,6 +406,57 @@ const GUARDS: { name: string; find: string; replace: string; skip?: string; plan
       assert.equal(readFileSync(made, "utf8"), "the other writer's");
     },
   },
+  // L2 of the first review of PR 261: the stop file, created with its content at once.
+  {
+    name: "publishFile names its writer by lowercase letters, digits and hyphens alone",
+    find: 'if (!/^[a-z0-9-]+$/.test(writer)) throw new Error(`step-fs: ${writer} names no writer`);',
+    replace: "",
+    plant: (m, dir) => {
+      const s = m.stepDir(m.adoptRoot(dir), "s");
+      assert.throws(() => m.publishFile(join(s, "a"), "1", "../x"), /names no writer/);
+    },
+  },
+  {
+    name: "publishFile links its staged file to its name, which fails on a file made there after the look",
+    find: "linkSync(staged, p);",
+    replace: "renameSync(staged, p);",
+    plant: (m, dir) => {
+      const name = join(m.stepDir(m.adoptRoot(dir), "s"), "a");
+      let made = false;
+      lstatHooked(
+        (p, when) => {
+          if (when === "after" && p === name && !made) {
+            made = true;
+            writeFileSync(name, "the other writer's");
+          }
+        },
+        () => assert.throws(() => m.publishFile(name, "mine", "w1"), (e: NodeJS.ErrnoException) => e.code === "EEXIST"),
+      );
+      assert.ok(made, "the plant made no file");
+      assert.equal(readFileSync(name, "utf8"), "the other writer's");
+    },
+  },
+  {
+    name: "publishFile opens its staged file with wx, which refuses a file made after the look at its name",
+    find: 'writeFileSync(staged, data, { flag: "wx" });',
+    replace: 'writeFileSync(staged, data, { flag: "w" });',
+    plant: (m, dir) => {
+      const name = join(m.stepDir(m.adoptRoot(dir), "s"), "a");
+      const staged = join(dirname(name), ".a.w1.tmp");
+      let made = false;
+      lstatHooked(
+        (p, when) => {
+          if (when === "after" && p === staged && !made) {
+            made = true;
+            writeFileSync(staged, "the other writer's");
+          }
+        },
+        () => assert.throws(() => m.publishFile(name, "mine", "w1"), (e: NodeJS.ErrnoException) => e.code === "EEXIST"),
+      );
+      assert.ok(made, "the plant made no file");
+      assert.equal(existsSync(name), false, "the file was published from another writer's staged file");
+    },
+  },
   {
     name: "createFile refuses any entry at its name, a dangling link included, before it opens",
     find: 'writeFileSync(vacant(writable(path)), data, { flag: "wx" });',
@@ -480,8 +531,8 @@ const GUARDS: { name: string; find: string; replace: string; skip?: string; plan
   },
   {
     name: "adoptRoot checks the parent of a root it makes before it makes it",
-    find: '    checkDirectory(dirname(root), "the parent of the root");\n    mkdirSync(root);',
-    replace: "    mkdirSync(root);",
+    find: '    checkDirectory(dirname(root), "the parent of the root");\n    // The shards of one bench step',
+    replace: "    // The shards of one bench step",
     plant: (m, dir) => {
       const real = join(dir, "real");
       mkdirSync(real);
@@ -526,8 +577,8 @@ const GUARDS: { name: string; find: string; replace: string; skip?: string; plan
   },
   {
     name: "a directory is made only in a step directory",
-    find: 'if (registry.get(p)?.kind !== "step") throw new Error(',
-    replace: "if (false) throw new Error(",
+    find: 'if (registry.get(p)?.kind !== "step") throw new Error(`step-fs: ${p} is no step directory, so the step makes',
+    replace: "if (false) throw new Error(`",
     plant: (m, dir) => {
       const c = m.childDir(m.adoptRoot(dir), "c");
       assert.throws(() => m.stepDir(c, "x"), /no step directory/);
@@ -679,6 +730,27 @@ const GUARDS: { name: string; find: string; replace: string; skip?: string; plan
       assert.equal(existsSync(join(dir, "other")), true);
     },
   },
+  {
+    name: "a shared directory is made only in a step directory",
+    find: 'if (registry.get(p)?.kind !== "step") throw new Error(`step-fs: ${p} is no step directory, so the step shares',
+    replace: "if (false) throw new Error(`",
+    plant: (m, dir) => {
+      const c = m.childDir(m.adoptRoot(dir), "c");
+      assert.throws(() => m.sharedStepDir(c, "x"), /shares no directory in it/);
+      assert.equal(existsSync(join(c, "x")), false);
+    },
+  },
+  {
+    name: "a shared directory is never one step-fs already holds",
+    find: "if (registry.has(dir)) throw",
+    replace: "if (false) throw",
+    plant: (m, dir) => {
+      const root = m.adoptRoot(dir);
+      const c = m.seal(m.childDir(root, "c"));
+      assert.throws(() => m.sharedStepDir(root, "c"), /already holds/);
+      assert.throws(() => m.createFile(join(c, "f"), "x"), /writes nothing in it/);
+    },
+  },
 ];
 
 /**
@@ -698,6 +770,28 @@ function unplanted(source: string): string[] {
 
 /** A fresh directory for one plant, its real path, under the system's temporary directory. */
 const plantDir = () => realpathSync(mkdtempSync(join(tmpdir(), "mente-guard-")));
+
+test("a directory the processes of a step share is made by the first and taken by the next, never through a link", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "mente-shared-")));
+  try {
+    const root = adoptRoot(dir);
+    const first = sharedStepDir(root, "runs");
+    createFile(join(first, "a"), "the first's");
+    // Another process of the step makes or takes the same directory: here, the same name made
+    // before this process asks for it.
+    mkdirSync(join(root, "held-out"));
+    const taken = sharedStepDir(root, "held-out");
+    createFile(join(taken, "b"), "the next's");
+    assert.equal(readStep(join(taken, "b")), "the next's");
+    // A link at the name is no shared directory, and nothing is written through it.
+    const real = join(dir, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(root, "linked"), "junction");
+    assert.throws(() => sharedStepDir(root, "linked"), /is a link or no directory|not its real path/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("each guard of step-fs holds against its plant", async () => {
   const m = await import("./step-fs.ts");

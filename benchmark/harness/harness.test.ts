@@ -8,19 +8,23 @@ import { createHash } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { basename, delimiter, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { inspect } from "node:util";
-import { budgetedCall, callCost, KNOWN_MODELS, MAX_TOKENS, NETWORK_RETRIES, NetworkError, parseModels, requestBody, reserve, RunAnomaly, send, settle, thinkingCarried, worstCost, type Budget, type Usage } from "./api.ts";
+import { budgetedCall, callCost, KNOWN_MODELS, MAX_IN_FLIGHT, MAX_TOKENS, NETWORK_RETRIES, NetworkError, parseModels, requestBody, reserve, RunAnomaly, send, settle, thinkingCarried, worstCost, type Budget, type Usage } from "./api.ts";
 import { Broker, httpPost, LOG_LINE_MAX, lineReader, logLine, readLimits, scrub, serve, shape, thinkingBlocks, unpricedField, usageCost, utf8Length, worstCost as brokerWorst, wrongModel, type Answer, type Price } from "./broker.ts";
+import { merge, RUN_FIELDS } from "./bench-merge.ts";
+import { buildPlan, parseShard, planDigest, planOptions, shareOf, type Spec } from "./bench-plan.ts";
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
 import { HELD_OUT_LEFT_STEP, RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
-import { adoptRoot, childDir, createFile, kindStep, listStep, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
+import { adoptRoot, childDir, createFile, kindStep, listStep, publishFile, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
 import {
   BASH,
+  CANARY_SHELL,
   REPOSITORY,
+  RUST_FLAGS,
   SANDBOX,
   SANDBOX_CONF,
   caseResult,
@@ -28,6 +32,7 @@ import {
   childEnv,
   cleanOutput,
   failureClass,
+  formOf,
   readSandboxRoots,
   sandboxRoots,
   insideAny,
@@ -44,8 +49,10 @@ import {
   recordedText,
   runProcess,
   sandboxed,
+  toolchainRustc,
   trapText,
   verdictOf,
+  type Fixed,
   type Proc,
 } from "./build.ts";
 import {
@@ -716,7 +723,7 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   // The final review of PR 137: failureClass ran `mn explain` directly, as the runner's user,
   // beside the process that holds the key. mn is code of the branch; the sandbox is its only cage.
   const tools = { mn: "mn", native: false, rustc: "rustc", rustToolchain: "", odin: "odin", sandbox: "", out: "" };
-  await assert.rejects(failureClass(tools, "E0001"), /outside the sandbox/);
+  assert.throws(() => failureClass(tools, "E0001"), /outside the sandbox/);
   // Every module a job that holds the key runs starts mn only through `sandboxed(...)`: no spawn
   // takes mn as its command.
   const direct = /\b(?:runProcess|spawnSync|spawn|execFileSync|execFile|execSync|exec)\(\s*(?:tools\.mn|mn)\b/;
@@ -727,9 +734,10 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   for (const plant of ['runProcess(mn, ["explain", code])', 'spawnSync(tools.mn, ["check"])', "spawn( mn, args)"]) assert.match(plant, direct, plant);
   // And by what runs, not how it is spelled (the review of 35bbe0f: `const c = tools.mn` and an
   // environment of `process.env` got past the spelling): runProcess, the harness's one way to
-  // start a process, starts only a named command while a secret is in reach, the benchmark's
-  // sandbox or a toolchain's probe; and the review of b2be87b: a shell running mn, a copy of mn
-  // under another name, and another script given to bash got past a refusal of mn by its name.
+  // start a process, starts only a named form in every run under the runtime (V1 (i) of the design
+  // of step 3b), a closed table, each form a command by its path and its arguments exactly. The
+  // review of b2be87b: a shell running mn, a copy of mn under another name, and another script
+  // given to bash got past a refusal of mn by its name. None of these is a form.
   const refused: [string, string[]][] = [
     [tools.mn, ["explain", "E0001"]],
     [join(REPOSITORY, "target", "release", "mn.exe"), []],
@@ -740,50 +748,122 @@ test("no process that runs beside the key starts mn but through the sandbox", as
     ["bash", [SANDBOX, ".", tools.mn, "explain", "E0001"]],
     [process.execPath, ["-e", "console.log(1)"]],
     [join(REPOSITORY, "bin", "rustc"), ["-o", "x", "main.rs"]],
-    [join(REPOSITORY, "bin", "rustc"), ["--version", "--print", "sysroot"]],
-    [join(REPOSITORY, "copy", "rustc"), ["--print", "cfg"]],
+    [join(REPOSITORY, "bin", "rustc"), ["--version"]],
+    [join(REPOSITORY, "toolchain", "bin", "rustc.exe"), ["--print", "sysroot"]],
+    ["odin", ["version"]],
     ["odin", ["run", "."]],
+    // Plant 2a of the design: a shell that writes, with no variable named like a secret anywhere.
+    ["/bin/sh", ["-c", "echo > marker"]],
   ];
-  for (const [c, a] of refused) assert.ok(!namedCommand(c, a), `${c} ${a.join(" ")} is taken for a named command`);
+  for (const [c, a] of refused) assert.equal(namedCommand(c, a), "", `${c} ${a.join(" ")} is taken for a named form`);
   const wrapRoot = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-named-"))));
-  const named: [string, string[]][] = [
+  for (const [c, a] of [
     sandboxed(SANDBOX, childDir(wrapRoot, "mn"), tools.mn, ["explain", "E0001"]),
     sandboxed(join("benchmark", "harness", "sandbox.sh"), childDir(wrapRoot, "rustc"), "rustc", ["-o", "main", "main.rs"]),
-    [join("toolchain", "bin", "rustc"), ["--version"]],
-    [join("toolchain", "bin", "rustc.exe"), ["--print", "sysroot"]],
-    ["odin", ["version"]],
-  ];
-  for (const [c, a] of named) assert.ok(namedCommand(c, a), `${c} ${a.join(" ")} is not taken for a named command`);
-  rmSync(wrapRoot, { recursive: true, force: true });
-  process.env.BENCH_TEST_API_KEY = "secret";
-  try {
-    for (const [c, a] of refused) await assert.rejects(runProcess(c, a, { env: process.env, timeoutMs: 5000 }), /no command the harness starts beside a secret/);
-    // A named one is let through, here a probe of a rustc that is not there, which never starts
-    // and so rejects, naming itself (M1 of the review of PR 262).
-    await assert.rejects(runProcess(join(REPOSITORY, "target", "no-such-toolchain", "rustc"), ["--version"], { cwd: childDir(steps, "named"), env: { ...process.env }, timeoutMs: 30_000 }), /no-such-toolchain.rustc did not start/);
-  } finally {
-    delete process.env.BENCH_TEST_API_KEY;
+  ]) {
+    assert.equal(namedCommand(c, a), "sandbox", `${c} ${a.join(" ")} is not taken for the sandbox's form`);
   }
-  // A copy of build.ts loaded afresh, which records whether a secret was in reach as it loaded.
+  // Plant 2b: each form, by values fixed as a line fixes them, is its form, and with any one word
+  // changed, or one more, it is none; a form whose fixed value the run lacks is none.
+  const canaryDir = join(REPOSITORY, "target", "canary");
+  const fixed: Fixed = {
+    rustc: join(REPOSITORY, "target", "rustup", "toolchains", "1.97.1-x86_64-unknown-linux-gnu", "bin", "rustc"),
+    odin: join(REPOSITORY, "target", "odin", "odin"),
+    bash: BASH,
+    sandbox: SANDBOX,
+    repository: REPOSITORY,
+    canarySrc: join(REPOSITORY, "benchmark", "harness", "fixtures", "canary", "leak.rs"),
+    canaryExe: join(canaryDir, "leak"),
+    odinLoadFixture: join(REPOSITORY, "benchmark", "harness", "fixtures", "canary", "load-readme.odin"),
+    odinLoadOut: join(canaryDir, "load-readme"),
+    configDir: join(REPOSITORY, "target", "home", ".config"),
+    brokerDir: join(REPOSITORY, "target", "temp", "broker"),
+    canaryTargets: ["credential", "workspace", "held-out", "write-probe", "record", "socket"].map((n) => join(REPOSITORY, "target", "places", n)),
+  };
+  const shellHead = ["-c", CANARY_SHELL, "bash", REPOSITORY, fixed.configDir, fixed.brokerDir];
+  const forms: [string, string, string[]][] = [
+    ["rustc version", fixed.rustc, ["--version"]],
+    ["odin version", fixed.odin, ["version"]],
+    ["canary build", fixed.rustc, [...RUST_FLAGS, "-o", fixed.canaryExe, fixed.canarySrc]],
+    ["odin load control", fixed.odin, ["build", fixed.odinLoadFixture, "-file", `-out:${fixed.odinLoadOut}`]],
+    ["canary run", BASH, [...shellHead, fixed.canaryExe, ...fixed.canaryTargets, "control-1"]],
+  ];
+  for (const [name, c, a] of forms) {
+    assert.equal(formOf(c, a, fixed), name, `${c} ${a.join(" ")} is not the ${name} form`);
+    assert.equal(formOf(join(REPOSITORY, "target", "planted", "rustc"), a, fixed), "", `the ${name} form took a planted command`);
+    for (const i of a.keys()) {
+      const changed = a.map((w, j) => (j === i ? `${w}x` : w));
+      assert.equal(formOf(c, changed, fixed), "", `the ${name} form took its word ${i} changed`);
+    }
+    assert.equal(formOf(c, [...a, "x"], fixed), "", `the ${name} form took one more word`);
+  }
+  const lacking: Fixed = { ...fixed, canaryExe: "", odinLoadOut: "", configDir: "", brokerDir: "", canaryTargets: [] };
+  assert.equal(formOf(fixed.rustc, [...RUST_FLAGS, "-o", "", fixed.canarySrc], lacking), "", "a canary build with no --canary is a form");
+  assert.equal(formOf(fixed.odin, ["build", fixed.odinLoadFixture, "-file", "-out:"], lacking), "", "an Odin load control with no --canary is a form");
+  assert.equal(formOf(BASH, ["-c", CANARY_SHELL, "bash", REPOSITORY, "", "", "", "control-1"], lacking), "", "a canary run with no places is a form");
+  assert.equal(formOf("odin", ["version"], { ...fixed, odin: "odin" }), "", "an odin found on PATH is a form");
+  assert.equal(formOf("", ["--version"], { ...fixed, rustc: "" }), "", "a run with no toolchain rustc starts one by an empty path");
+  // The confined canary runs through the sandbox, whatever it runs there, and only so.
+  const confinedRun = [...shellHead, ...sandboxed(SANDBOX, childDir(wrapRoot, "canary"), "leak", [...fixed.canaryTargets, "confined-2"]).flat()];
+  assert.equal(formOf(BASH, confinedRun, fixed), "canary run", "the confined canary's run is not a form");
+  assert.equal(formOf(BASH, [...shellHead, "/usr/bin/env", "leak", ...fixed.canaryTargets, "confined-2"], fixed), "", "the canary's shell took another command");
+  rmSync(wrapRoot, { recursive: true, force: true });
+  // toolchainRustc: the toolchain's own binary, by the host's table, and none for another host, a
+  // RUSTUP_HOME that is not absolute or a toolchain that is no release.
+  assert.equal(toolchainRustc(join(REPOSITORY, "r"), "1.97.1", "linux", "arm64"), join(REPOSITORY, "r", "toolchains", "1.97.1-aarch64-unknown-linux-gnu", "bin", "rustc"));
+  assert.equal(toolchainRustc(join(REPOSITORY, "r"), "1.97.1", "win32", "x64"), join(REPOSITORY, "r", "toolchains", "1.97.1-x86_64-pc-windows-msvc", "bin", "rustc.exe"));
+  for (const [home, pin, platform, arch] of [
+    [join(REPOSITORY, "r"), "1.97.1", "darwin", "arm64"],
+    ["r", "1.97.1", "linux", "x64"],
+    ["", "1.97.1", "linux", "x64"],
+    [join(REPOSITORY, "r"), "stable", "linux", "x64"],
+    [join(REPOSITORY, "r"), "../1.97.1", "linux", "x64"],
+  ]) {
+    assert.equal(toolchainRustc(home, pin, platform, arch), "", `a toolchain rustc for ${home} ${pin} ${platform} ${arch}`);
+  }
+  // A copy of build.ts loaded afresh, which reads whether the run is under the runtime as it loads.
   let loads = 0;
   const fresh = async () => (await import(`./build.ts?load=${++loads}`)) as typeof import("./build.ts");
+  const saved = { MENTE_RUNTIME: process.env.MENTE_RUNTIME, RUSTUP_HOME: process.env.RUSTUP_HOME };
   const held = Object.entries(process.env).filter(([name]) => /key|token|secret|password|credential/i.test(name));
   for (const [name] of held) delete process.env[name];
+  // On Linux a stand-in rustc at the pinned toolchain's own path under a RUSTUP_HOME of the test's,
+  // which prints the PATH and HOME it was given: under the runtime the toolchain probe starts it,
+  // with SYSTEM_PATH alone; with no runtime the same call passes the process's PATH.
+  const rustupHome = realpathSync(mkdtempSync(join(tmpdir(), "mente-rustup-")));
+  const standIn = toolchainRustc(rustupHome, JSON.parse(readFileSync(join(REPOSITORY, "benchmark", "harness", "toolchains.json"), "utf8")).rust.toolchain, process.platform, process.arch);
+  if (process.platform !== "win32" && standIn !== "") {
+    mkdirSync(dirname(standIn), { recursive: true });
+    writeFileSync(standIn, '#!/bin/sh\necho "$PATH|${HOME-unset}"\n', { mode: 0o755 });
+  }
   try {
-    // A secret in reach as the module loaded binds it after the secret leaves the environment,
-    // where it stays in memory (the review of 41a54b6: `delete process.env.ANTHROPIC_API_KEY`).
-    process.env.BENCH_TEST_API_KEY = "secret";
-    const loadedBeside = await fresh();
-    delete process.env.BENCH_TEST_API_KEY;
-    await assert.rejects(loadedBeside.runProcess(process.execPath, ["-e", "1"], { timeoutMs: 5000 }), /no command the harness starts beside a secret/);
-    // With no secret in reach, then or now, any command runs, and no child is given a variable
-    // that could hold one, whatever environment it is handed.
-    const loadedAlone = await fresh();
-    const p = await loadedAlone.runProcess(process.execPath, ["-e", "console.log(process.env.BENCH_TEST_TOKEN ?? 'none')"], { cwd: childDir(steps, "alone"), env: { ...process.env, BENCH_TEST_TOKEN: "" }, timeoutMs: 30_000 });
+    // Plant 2a: under the runtime, with no variable named like a secret in reach, then or now,
+    // each command that is no form is refused before it starts.
+    process.env.MENTE_RUNTIME = "benchmark/harness/permission.json";
+    process.env.RUSTUP_HOME = rustupHome;
+    const under = await fresh();
+    for (const [c, a] of refused) assert.throws(() => under.runProcess(c, a, { cwd: ".", env: process.env, timeoutMs: 5000 }), /no named form of a run under the runtime/);
+    if (process.platform !== "win32" && standIn !== "") {
+      const probe = under.rustVersion({ ...tools, rustc: join("planted", "rustc") }, childDir(steps, "probe-under"));
+      assert.equal(probe, "/usr/bin:/bin|unset", "under the runtime the toolchain's probe did not start the toolchain's own rustc with SYSTEM_PATH alone");
+    }
+    delete process.env.MENTE_RUNTIME;
+    // With no runtime any command runs, and no child is given a variable that could hold a secret,
+    // whatever environment it is handed.
+    const alone = await fresh();
+    const p = alone.runProcess(process.execPath, ["-e", "console.log(process.env.BENCH_TEST_TOKEN ?? 'none')"], { cwd: childDir(steps, "alone"), env: { ...process.env, BENCH_TEST_TOKEN: "" }, timeoutMs: 30_000 });
     assert.equal(p.stdout.trim(), "none");
+    if (process.platform !== "win32" && standIn !== "") {
+      const probe = alone.rustVersion({ ...tools, rustc: "" }, childDir(steps, "probe-alone"));
+      assert.equal(probe, `${process.env.PATH ?? ""}|${process.env.HOME ?? "unset"}`, "with no runtime the probe did not pass the process's PATH, so the plant proves nothing");
+    }
   } finally {
-    delete process.env.BENCH_TEST_API_KEY;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     for (const [name, value] of held) process.env[name] = value;
+    rmSync(rustupHome, { recursive: true, force: true });
   }
 });
 
@@ -1729,6 +1809,211 @@ test("every script that calls the API plans its runs with no broker and no key, 
   for (const r of [held]) assert.doesNotMatch(`${r.stdout}${r.stderr}`, /stand-in|secret_heldout/i);
 });
 
+test("the shards of the bench step partition its plan, every index in exactly one, and agree on the plan", () => {
+  // V1 (ii) of the design of step 3b: the bench step runs in N processes, shard i taking the runs
+  // whose plan index is i modulo N. By arithmetic every index falls in one shard; checked here for
+  // every plan length to 50 and every N the broker allows.
+  for (let length = 0; length <= 50; length++) {
+    for (let count = 1; count <= 16; count++) {
+      const seen = Array.from({ length: count }, (_, index) => shareOf(length, { index, count })).flat();
+      assert.deepEqual(seen.sort((a, b) => a - b), Array.from({ length }, (_, k) => k), `${length} runs in ${count} shards`);
+      for (let index = 0; index < count; index++) for (const k of shareOf(length, { index, count })) assert.equal(k % count, index);
+    }
+  }
+  // --shard <i>/<N>: decimal integers in canonical form, N from 1 to MAX_IN_FLIGHT, i below N.
+  for (const good of ["0/1", "3/8", `${MAX_IN_FLIGHT - 1}/${MAX_IN_FLIGHT}`]) assert.equal(`${parseShard(good).index}/${parseShard(good).count}`, good);
+  for (const bad of ["", "0", "1/1", "8/8", "0/0", `0/${MAX_IN_FLIGHT + 1}`, "01/8", "0/08", "-1/8", "+1/8", "1.0/8", "1/8/2", " 1/8", "1/8 ", "a/b", "0x1/8"]) assert.throws(() => parseShard(bad), /--shard/, `--shard ${bad} was taken`);
+  // The digest is the plan's public names in order, each held-out run standing by its index alone,
+  // so that no held-out name is hashed.
+  const spec = (name: string, set: "public" | "held-out") => ({ name, set }) as Spec;
+  const digest = planDigest([spec("gcd-mente-m-1", "public"), spec("held-out-1-rust-m-1", "held-out")]);
+  assert.equal(digest, createHash("sha256").update("gcd-mente-m-1\nheld-out:1").digest("hex"));
+  assert.equal(planDigest([spec("gcd-mente-m-1", "public"), spec("another name", "held-out")]), digest, "a held-out run's name reached the digest");
+  assert.notEqual(planDigest([spec("gcd-mente-m-2", "public"), spec("held-out-1-rust-m-1", "held-out")]), digest);
+
+  // bench.ts --plan --shard i/N prints the indices of its share, of the same plan in every shard:
+  // their union is the plan, no index twice, on the stand-in held-out set too.
+  const harness = join(REPOSITORY, "benchmark", "harness");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "ANTHROPIC_API_KEY"));
+  const args = ["--budget", "1", "--milestone", "M1", "--runs", "2", "--held-out", join(harness, "fixtures", "held-out")];
+  const plans = [0, 1, 2].map((index) => {
+    const r = spawnSync(process.execPath, ["--disallow-code-generation-from-strings", join(harness, "bench.ts"), "--plan", ...args, "--shard", `${index}/3`], { cwd: REPOSITORY, env, encoding: "utf8", timeout: 120_000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(`${r.stdout}${r.stderr}`, /stand-in|secret_heldout/i);
+    return JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "{}");
+  });
+  const whole = plans.at(0).planned_runs;
+  assert.ok(whole > 0);
+  for (const [index, p] of plans.entries()) {
+    assert.deepEqual(p.shard, { index, count: 3 });
+    assert.equal(p.planned_runs, whole);
+    assert.equal(p.plan_digest, plans.at(0).plan_digest, "the shards built different plans");
+  }
+  assert.deepEqual(plans.flatMap((p) => p.plan_indices).sort((a: number, b: number) => a - b), Array.from({ length: whole }, (_, k) => k));
+  // The default, one shard, is the whole plan.
+  const one = spawnSync(process.execPath, ["--disallow-code-generation-from-strings", join(harness, "bench.ts"), "--plan", ...args], { cwd: REPOSITORY, env, encoding: "utf8", timeout: 120_000 });
+  assert.equal(one.status, 0, one.stderr);
+  const onePlan = JSON.parse(one.stdout.trim().split("\n").at(-1) ?? "{}");
+  assert.deepEqual(onePlan.plan_indices, Array.from({ length: whole }, (_, k) => k));
+  assert.equal(onePlan.plan_digest, plans.at(0).plan_digest);
+  // And --concurrency, which the shards replaced, is refused.
+  const old = spawnSync(process.execPath, ["--disallow-code-generation-from-strings", join(harness, "bench.ts"), "--plan", ...args, "--concurrency", "8"], { cwd: REPOSITORY, env, encoding: "utf8", timeout: 120_000 });
+  assert.notEqual(old.status, 0);
+  assert.match(old.stderr, /--concurrency is gone/);
+});
+
+/** The shard files of a sharded bench run of `specs`, every run finished, as bench.ts writes them. */
+function shardFiles(specs: Spec[], count: number): Map<string, unknown> {
+  const files = new Map<string, unknown>();
+  for (let index = 0; index < count; index++) {
+    const share = shareOf(specs.length, { index, count });
+    const records = share.map((k) => {
+      const s = specs.at(k) as Spec;
+      return { model: s.model.id, language: s.lang, task: s.label, set: s.set, kind: "solve", core: false, run: s.run, solved: k % 3 !== 0, verdict: null, repairs: k % 4, tokens: { input: 10, output: 5 }, cost: 0.25, programs: [], plan_index: k };
+    });
+    files.set(`results.shard-${index}.json`, {
+      ...Object.fromEntries(RUN_FIELDS.map((f) => [f, f === "toolchains" ? { mente: "mn at x", rust: "rustc 1.95.0" } : f === "budget" ? 5 : `${f} of the run`])),
+      date: "2026-12-08T00:00:00.000Z",
+      spent: share.length * 0.25,
+      stopped_at_budget: false,
+      failure: "",
+      stopped_by: null,
+      shard: { index, count },
+      plan_digest: planDigest(specs),
+      plan_indices: share,
+      planned_runs: specs.length,
+      finished_runs: share.length,
+      build_directories_left: 0,
+      summary: [],
+      runs: records.filter((r) => r.set === "public"),
+    });
+    files.set(`held-out/results.shard-${index}.json`, records.filter((r) => r.set === "held-out"));
+  }
+  return files;
+}
+
+test("the merge of the bench step's shards refuses every shard that is not its share of the plan, and merges the rest to one process's record", () => {
+  // V1 (ii) of the design of step 3b, its plants: each refused, and the merged record checked.
+  const harness = join(REPOSITORY, "benchmark", "harness");
+  const args = ["--milestone", "M1", "--runs", "2", "--languages", "mente,rust", "--held-out", join(harness, "fixtures", "held-out")];
+  const at = (name: string, fallback: string) => (args.indexOf(`--${name}`) >= 0 ? (args.at(args.indexOf(`--${name}`) + 1) as string) : fallback);
+  const { specs } = buildPlan(planOptions(at));
+  assert.ok(specs.some((s) => s.set === "held-out") && specs.length > 16, "the plan holds held-out runs, and more runs than shards");
+  const N = 8;
+  const run = (files: Map<string, unknown>, stop?: string, count = N) => {
+    const names = { root: [...files.keys()].filter((n) => !n.includes("/")), heldOut: [...files.keys()].filter((n) => n.startsWith("held-out/")).map((n) => n.slice("held-out/".length)) };
+    return merge(specs, count, true, names, (name) => (files.has(name) ? structuredClone(files.get(name)) : undefined), stop);
+  };
+  const shard = (files: Map<string, unknown>, i: number) => files.get(`results.shard-${i}.json`) as Record<string, any>;
+  const refused = (what: string, change: (f: Map<string, unknown>) => void, said: RegExp, stop?: string) => {
+    const files = shardFiles(specs, N);
+    change(files);
+    // Each shard counts what it lists, so that the plant reaches the rule it is for.
+    for (const [name, r] of files) if (!name.includes("/") && Array.isArray((r as Record<string, any>)?.plan_indices)) (r as Record<string, any>).finished_runs = (r as Record<string, any>).plan_indices.length;
+    const m = run(files, stop);
+    assert.equal(m.record, undefined, `${what} was merged`);
+    assert.ok(m.problems.some((p) => said.test(p)), `${what}: ${m.problems.join("; ")}`);
+    for (const p of m.problems) assert.doesNotMatch(p, /stand-in|secret_heldout|held-out-\d/i, `${what}: a refusal named a held-out task`);
+  };
+  // The control: eight unchanged shards merge, every run once.
+  const good = run(shardFiles(specs, N));
+  assert.deepEqual(good.problems, []);
+  assert.equal(good.record?.finished_runs, specs.length);
+  assert.equal(good.record?.failure, "");
+  {
+    const files = shardFiles(specs, N);
+    shard(files, 3).finished_runs += 1;
+    assert.match(run(files).problems.join("; "), /shard 3.s record counts other finished runs than it lists/);
+  }
+  refused("a missing shard file", (f) => f.delete("results.shard-5.json"), /shard 5 wrote no results\.shard-5\.json/);
+  refused("a missing held-out shard file", (f) => f.delete("held-out/results.shard-2.json"), /shard 2 wrote no held-out\/results\.shard-2\.json/);
+  refused("an extra shard file", (f) => f.set("results.shard-8.json", shard(f, 0)), /results\.shard-8\.json is no shard of 8/);
+  refused("a duplicated index", (f) => shard(f, 1).plan_indices.push(shard(f, 1).plan_indices.at(0)), /shard 1 lists plan index 1 twice/);
+  refused("an index outside its share", (f) => (shard(f, 2).plan_indices = [...shard(f, 2).plan_indices, 3]), /shard 2 lists plan index 3, outside its share/);
+  refused("a record with no listed index", (f) => (shard(f, 3).plan_indices = shard(f, 3).plan_indices.slice(1)), /shard 3 records a (public|held-out) run at plan index 3, which it does not list/);
+  refused("a listed index with no record", (f) => (shard(f, 4).runs = shard(f, 4).runs.filter((r: { plan_index: number }) => r.plan_index !== 4)), /shard 4 lists plan index 4, with 0 records of it/);
+  refused("a record of another plan run", (f) => (shard(f, 6).runs.at(0).run = 7), /shard 6's public record at plan index \d+ is not that plan run's/);
+  refused("a held-out record in the public file", (f) => {
+    const h = f.get("held-out/results.shard-0.json") as unknown[];
+    shard(f, 0).runs.push(h.shift());
+  }, /shard 0's public record at plan index \d+ is not that plan run's/);
+  refused("a changed digest", (f) => (shard(f, 7).plan_digest = "0".repeat(64)), /shard 7 ran another plan than the merge built/);
+  refused("a shard with another toolchain", (f) => (shard(f, 2).toolchains = { mente: "mn at y", rust: "rustc 1.95.0" }), /shard 2's toolchains differs from shard 0's/);
+  const emptied = (f: Map<string, unknown>, i: number) => {
+    Object.assign(shard(f, i), { plan_indices: [], finished_runs: 0, runs: [], spent: 0 });
+    f.set(`held-out/results.shard-${i}.json`, []);
+  };
+  refused("an incomplete union with no shard stopped", (f) => emptied(f, 5), /shard 5 records no stop, and lists 0 of its share's \d+ runs/);
+  refused("a shard stopped by the file that records a failure of its own", (f) => {
+    shard(f, 1).failure = "gcd-mente-m-1: an error";
+    shard(f, 4).stopped_by = 1;
+    shard(f, 4).failure = "its own";
+  }, /shard 4 records more than one end/, "1");
+  // L1 of the first review of PR 261: P1, a shard short with no stop beside one stopped at its
+  // budget; P2, a stop by a shard with no stop file; P3, a stop by another shard than the file's.
+  refused("P1, a short shard with no stop beside a budget stop", (f) => {
+    shard(f, 3).stopped_at_budget = true;
+    emptied(f, 5);
+  }, /shard 5 records no stop, and lists 0 of its share's \d+ runs/);
+  refused("P2, a stop by a shard with no stop file", (f) => {
+    emptied(f, 2);
+    shard(f, 2).stopped_by = 1;
+  }, /shard 2 was stopped by shard 1, which the stop file does not name/);
+  refused("P3, a stop by another shard than the stop file names", (f) => {
+    shard(f, 3).failure = "the failure of shard 3";
+    emptied(f, 4);
+    shard(f, 4).stopped_by = 6;
+  }, /shard 4 was stopped by shard 6, which the stop file does not name/, "3");
+  refused("a budget stop that is also a stop by another shard", (f) => {
+    shard(f, 3).failure = "the failure of shard 3";
+    Object.assign(shard(f, 4), { stopped_at_budget: true, stopped_by: 3 });
+  }, /shard 4 records more than one end/, "3");
+  refused("a stop file naming a shard that did not fail", () => {}, /the stop file names no shard that failed/, "2");
+  // A stopped shard relaxes rule 5: shard 5 stopped at its budget with none finished.
+  {
+    const files = shardFiles(specs, N);
+    Object.assign(shard(files, 5), { plan_indices: [], finished_runs: 0, runs: [], stopped_at_budget: true, spent: 0 });
+    files.set("held-out/results.shard-5.json", []);
+    const m = run(files);
+    assert.deepEqual(m.problems, []);
+    assert.equal(m.record?.stopped_at_budget, true);
+    assert.equal(m.record?.finished_runs, specs.length - shareOf(specs.length, { index: 5, count: N }).length);
+  }
+  // The stop file names shard 3, while shard 0 also failed later: the merged failure is shard 3's.
+  {
+    const files = shardFiles(specs, N);
+    shard(files, 3).failure = "the failure of shard 3";
+    shard(files, 0).failure = "a later failure of shard 0";
+    for (const i of [1, 2, 4, 5, 6, 7]) shard(files, i).stopped_by = 3;
+    const m = run(files, "3");
+    assert.deepEqual(m.problems, []);
+    assert.equal(m.record?.failure, "the failure of shard 3");
+    assert.equal(m.record?.stopped_at_budget, false);
+  }
+  // A run whose shards all failed, each before any run, still merges to a record, its failure set.
+  {
+    const files = shardFiles(specs, N);
+    for (let i = 0; i < N; i++) {
+      Object.assign(shard(files, i), { plan_indices: [], finished_runs: 0, runs: [], spent: 0, failure: `shard ${i} failed` });
+      files.set(`held-out/results.shard-${i}.json`, []);
+    }
+    const m = run(files);
+    assert.deepEqual(m.problems, []);
+    assert.equal(m.record?.failure, "shard 0 failed");
+    assert.equal(m.record?.finished_runs, 0);
+  }
+  // Eight unchanged shards merge to the record one process's run of the same plan merges to, every
+  // field equal but date and shards.
+  {
+    const eight = run(shardFiles(specs, N)).record as Record<string, unknown>;
+    const one = run(shardFiles(specs, 1), undefined, 1).record as Record<string, unknown>;
+    const strip = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "date" && k !== "shards"));
+    assert.deepEqual(strip(eight), strip(one));
+    assert.equal(eight.shards, 8);
+    assert.deepEqual(Object.keys(eight), Object.keys(one));
+  }
+});
+
 test("every step of a held-out task leaves through one boundary, which passes on nothing of the error it met", async () => {
   // The final pass on 89c7691. An error carrying a held-out task's text in its message, its name
   // and its cause leaves heldOut and heldOutAsync as a HeldOutError whose message, stack, cause and
@@ -1773,15 +2058,19 @@ test("every step of a held-out task leaves through one boundary, which passes on
   }).catch((e: unknown) => assert.equal((e as Error).message, "a held-out run failed: the API answered 400"));
   // A value that returns passes unchanged.
   assert.equal(heldOut("x", () => 7), 7);
-  // bench.ts sends every held-out step through it: the reading, each spec with its check, and each
-  // run; and reads the held-out set nowhere else.
+  // The plan, which every shard of bench.ts and the merge build (bench-plan.ts), sends every
+  // held-out step through it: the reading, and each spec with its check; bench.ts sends each run;
+  // and neither reads the held-out set anywhere else.
   const bench = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench.ts"), "utf8");
-  assert.match(bench, /const heldTasks = heldOutDir \? readHeldOut\(join\(heldOutDir, "tasks"\), milestone\) : \[\];/);
-  assert.match(bench, /heldOut\(`held-out file \$\{k \+ 1\} could not be read`, \(\) => parseTask\(readStep\(join\(dir, f\)\)\)\)/);
-  assert.match(bench, /return heldOut\("the held-out set could not be chosen from", \(\) => heldOutTasks\(tasks, milestone\)\);/);
-  assert.match(bench, /if \(set === "held-out"\) specs\.push\(heldOut\(`\$\{label\} cannot be written in \$\{lang\}`, specOf\)\);/);
+  const planner = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench-plan.ts"), "utf8");
+  assert.match(planner, /const heldTasks = o\.heldOutDir \? readHeldOut\(join\(o\.heldOutDir, "tasks"\), o\.milestone\) : \[\];/);
+  assert.match(planner, /heldOut\(`held-out file \$\{k \+ 1\} could not be read`, \(\) => parseTask\(readStep\(join\(dir, f\)\)\)\)/);
+  assert.match(planner, /return heldOut\("the held-out set could not be chosen from", \(\) => heldOutTasks\(tasks, milestone\)\);/);
+  assert.match(planner, /if \(set === "held-out"\) specs\.push\(heldOut\(`\$\{label\} cannot be written in \$\{lang\}`, specOf\)\);/);
   assert.match(bench, /await heldOutAsync\("a held-out run failed", \(\) => runOne\(ctx, spec\)\)/);
-  assert.equal(bench.match(/\bheldOutDir\b/g)?.length, 6, "bench.ts reads the held-out set beyond its check and readHeldOut");
+  assert.equal(planner.match(/\bheldOutDir\b/g)?.length, 4, "bench-plan.ts reads the held-out set beyond its option and readHeldOut");
+  assert.equal(bench.match(/\bheldOutDir\b/g)?.length, 4, "bench.ts reads the held-out set beyond its check");
+  assert.doesNotMatch(bench, /readHeldOut|heldOutTasks|parseTask/, "bench.ts reads tasks itself");
 });
 
 test("every harness that calls the API records, in each attempt, the model that wrote the answer", () => {
@@ -2573,7 +2862,9 @@ test("fetch-held-out.sh checks the held-out set out at its commit, into a direct
       before?.();
       // As the step starts it: a cleared environment but PATH, HOME and the commit, the token on its
       // standard input (the re-check of c55cf8f: on env's command line it was readable in /proc).
-      const r = spawnSync("bash", ["--noprofile", "--norc", join(REPOSITORY, "benchmark", "harness", "fetch-held-out.sh")], {
+      // The script finds held-out-commit.sh beside it through its own path, which bash on Windows
+      // reads only with forward slashes.
+      const r = spawnSync("bash", ["--noprofile", "--norc", join(REPOSITORY, "benchmark", "harness", "fetch-held-out.sh").split("\\").join("/")], {
         cwd: work,
         env: { PATH: `${shims}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), REAL_GIT: realGit, ORIGIN_URL: pathToFileURL(origin).href, ...env },
         input,
@@ -2676,6 +2967,10 @@ test("the sandbox's root half drops to a uid of its own for each call, never roo
   const kept = /^RUN_UIDS_DIR=(\/\S+)$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
   const allowed = /^export const STEP_COUNTER_MOUNT = "(\/[^"]+)";$/m.exec(readFileSync(join(REPOSITORY, ".github", "scripts", "lib", "policy-runtime.mjs"), "utf8"))?.[1];
   assert.ok(counter !== undefined && counter === kept && kept === allowed, `the sandbox's counter lies in ${counter}, the step keeps ${kept} writable, the preload allows ${allowed}`);
+  // And the steps' ledgers of run uids (V3) lie in that directory, one directory named in each.
+  const ledgers = /^STEP_LEDGERS=(\/\S+)$/m.exec(readFileSync(script, "utf8"))?.[1];
+  const stepLedgers = /^LEDGERS="\$RUN_UIDS_DIR(\/[^"\s]+)"$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
+  assert.ok(ledgers !== undefined && stepLedgers !== undefined && ledgers === `${kept}${stepLedgers}`, `the sandbox writes ledgers in ${ledgers}, the step reads them in ${kept}${stepLedgers}`);
   // The step's root half kills the processes of, and gives back the entries of, exactly this root
   // half's range of run uids (the Fable final pass of PR 260, F2): one range, named in each.
   const rangeOf = (file: string) => ["FIRST_RUN_UID", "LAST_RUN_UID"].map((n) => new RegExp(`^${n}=(\\d+)$`, "m").exec(readFileSync(file, "utf8"))?.[1]);
@@ -2790,6 +3085,24 @@ const plantLink = (to: string, at: string) => {
   const p = spawnSync("/usr/bin/ln", ["-s", to, at], { encoding: "utf8" });
   assert.equal(p.status, 0, p.stderr);
 };
+
+test("the stop file is created whole, once: a second writer fails, the first one's content stands, and no temporary name is left", () => {
+  // L2 of the first review of PR 261: publishFile links a whole temporary file to its name, so no
+  // shard reads the stop file empty, and the first failing shard's index stands.
+  const root = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-publish-"))));
+  try {
+    const s = stepDir(root, "s");
+    const stop = join(s, "stopped");
+    publishFile(stop, "3", "shard-3");
+    assert.equal(readFileSync(stop, "utf8"), "3");
+    assert.throws(() => publishFile(stop, "5", "shard-5"), /exists, a link or not/);
+    assert.equal(readFileSync(stop, "utf8"), "3", "a second writer changed the stop file");
+    assert.deepEqual(listStep(s), ["stopped"], "a temporary name was left");
+    assert.throws(() => publishFile(join(s, "other"), "1", "Shard 1"), /names no writer/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("step-fs never writes or reads through a link a child planted (plants 13e to 13j)", { skip: process.platform === "win32" ? "links are made by /usr/bin/ln, on Linux" : false }, async () => {
   // Each link is made by /usr/bin/ln, a process outside node, before the step's write, and points
@@ -2936,10 +3249,11 @@ test("every mn call of prelim starts in a directory the step can no longer write
 
 test("everything a held-out build writes lies under what the held-out removal removes", () => {
   // The first review of PR 260, M1: the builds moved to <out>/work, out of the removal step's
-  // reach. They are made in <out>/held-out/work, and the removal names <out>/held-out.
+  // reach. They are made in <out>/held-out/work-<i>, i the shard's index, and the removal names
+  // <out>/held-out.
   const bench = readFileSync(join(REPOSITORY, "benchmark", "harness", "bench.ts"), "utf8");
-  assert.match(bench, /const heldDir = stepDir\(root, "held-out"\);/);
-  assert.match(bench, /const heldWork = stepDir\(heldDir, "work"\);/);
+  assert.match(bench, /const heldDir = sharedStepDir\(root, "held-out"\);/);
+  assert.match(bench, /const heldWork = stepDir\(heldDir, `work-\$\{shard\.index\}`\);/);
   assert.match(bench, /work: \{ public: tools\.work, heldOut: heldWork \}/);
   assert.match(bench, /const workOf = \(ctx: Context, spec: Spec\): string => \(spec\.set === "public" \? ctx\.work\.public : ctx\.work\.heldOut\);/);
   // Every build directory is made in its own set's work; the toolchains' version probes alone in
@@ -2964,7 +3278,7 @@ test("the held-out removal removes a build directory a program left unwritable, 
   // when it cannot remove it; the control, the step with its log not muted, prints it (F1).
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "mente-removal-")));
   const plant = () => {
-    const d = join(temp, "runs", "bench", "held-out", "work", "held-out-1-rust-model-1-0", "HIDDEN-CASE-add_3_4-gives-7");
+    const d = join(temp, "runs", "bench", "held-out", "work-3", "held-out-1-rust-model-1-0", "HIDDEN-CASE-add_3_4-gives-7");
     mkdirSync(d, { recursive: true });
     writeFileSync(join(d, "f"), "a held-out case");
     chmodSync(d, 0o500);
@@ -3009,7 +3323,7 @@ test("the held-out removal removes a build directory a program left unwritable, 
     assert.equal(HELD_OUT_LEFT_STEP.if, "always() && steps.removal.outputs.left == 'true'");
     const failed = run(HELD_OUT_LEFT_STEP.run);
     assert.equal(failed.status, 1, failed.stdout + failed.stderr);
-    assert.match(failed.stdout, /the run left .*held-out\/work/);
+    assert.match(failed.stdout, /the run left a held-out build tree in .*held-out,/);
     // The control, a normal end: the held-out records alone, and no build tree.
     mkdirSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1"), { recursive: true });
     writeFileSync(join(temp, "runs", "bench", "held-out", "held-out-1-rust-model-1", "record.json"), "{}");
@@ -3020,6 +3334,121 @@ test("the held-out removal removes a build directory a program left unwritable, 
   } finally {
     spawnSync("/usr/bin/chmod", ["-R", "u+rwX", "--", temp]);
     rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("held-out-commit.sh prints a clean set's commit and refuses any change, running no program the clone's configuration names (G1 (a))", { skip: process.platform === "win32" ? "it runs under env -i with PATH=/usr/bin:/bin, where git is on Linux" : false }, () => {
+  const script = resolve("benchmark/held-out-commit.sh");
+  const base = mkdtempSync(join(tmpdir(), "held-out-commit-"));
+  const set = join(base, "held-out-set");
+  mkdirSync(set);
+  // The fixture's own commits name a test identity through git's variables, in the test's process.
+  const author = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const git = (...args: string[]): string => {
+    const r = spawnSync("git", ["-C", set, ...args], { env: author, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git("init", "-q");
+  writeFileSync(join(set, "reference.mjs"), "export const tasks = {};\n");
+  git("add", "reference.mjs");
+  git("commit", "-q", "-m", "set");
+  const head = git("rev-parse", "HEAD");
+  // A clone's configuration that would run a program: an fsmonitor hook, which `git status` runs,
+  // and a pager. The script's arguments set both away, so the marker is never written.
+  const marker = join(base, "marker");
+  const hook = join(base, "monitor.sh");
+  writeFileSync(hook, `#!/bin/sh\necho > ${JSON.stringify(marker)}\n`);
+  chmodSync(hook, 0o755);
+  git("config", "core.fsmonitor", hook);
+  git("config", "core.pager", hook);
+  const run = () => spawnSync("/usr/bin/env", ["-i", "PATH=/usr/bin:/bin", "/usr/bin/bash", "--noprofile", "--norc", "-p", script, set], { encoding: "utf8" });
+  const clean = run();
+  assert.deepEqual([clean.status, clean.stdout, clean.stderr], [0, `${head}\n`, ""], "a clean set's commit");
+  assert.ok(!existsSync(marker), "the clone's fsmonitor hook or pager ran under the script");
+  // The control: the same clone read by git with its own configuration runs the hook.
+  spawnSync("git", ["-C", set, "status", "--porcelain"], { env: author, encoding: "utf8" });
+  assert.ok(existsSync(marker), "the clone's fsmonitor hook does not run under plain git, so the plant proves nothing");
+  rmSync(marker);
+  writeFileSync(join(set, "untracked.mjs"), "export {};\n");
+  const untracked = run();
+  assert.ok(untracked.status !== 0 && untracked.stdout === "" && untracked.stderr.includes("uncommitted changes"), `an untracked file:\n${untracked.stdout}${untracked.stderr}`);
+  rmSync(join(set, "untracked.mjs"));
+  writeFileSync(join(set, "reference.mjs"), "export const tasks = { planted: true };\n");
+  const changed = run();
+  assert.ok(changed.status !== 0 && changed.stdout === "" && changed.stderr.includes("uncommitted changes"), `a changed file:\n${changed.stdout}${changed.stderr}`);
+  const none = spawnSync("/usr/bin/env", ["-i", "PATH=/usr/bin:/bin", "/usr/bin/bash", "--noprofile", "--norc", "-p", script, join(base, "absent")], { encoding: "utf8" });
+  assert.ok(none.status !== 0 && none.stdout === "", `no set:\n${none.stdout}${none.stderr}`);
+  assert.ok(!existsSync(marker), "a program the clone's configuration names ran under the script");
+  rmSync(base, { recursive: true, force: true });
+});
+
+test("runProcess copies every input once and judges and starts only the copy, and the spawners' exports are constants (G3)", async () => {
+  const root = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-g3-"))));
+  const say = (text: string) => ["-e", `process.stdout.write(${JSON.stringify(text)})`];
+  const plain = { ...(process.env.SYSTEMROOT === undefined ? {} : { SYSTEMROOT: process.env.SYSTEMROOT }) };
+  try {
+    // The review's main-proxy.mjs: a Proxy as args whose every read past the first answers a
+    // planted argument. The run starts the first reading, each read once.
+    const reads = new Map<PropertyKey, number>();
+    const answers = (first: string[], planted: string[]) =>
+      new Proxy(first, {
+        get(target, key, receiver) {
+          const n = reads.get(key) ?? 0;
+          reads.set(key, n + 1);
+          return n === 0 ? Reflect.get(target, key, receiver) : Reflect.get(planted, key, receiver);
+        },
+      });
+    const proxied = runProcess(process.execPath, answers(say("first"), say("planted")), { cwd: childDir(root, "proxy"), env: plain, timeoutMs: 30_000 });
+    assert.equal(proxied.stdout, "first", "a Proxy's second read reached the child");
+    assert.deepEqual([reads.get("0"), reads.get("1")], [1, 1], "a Proxy's element was read more than once");
+    // The control: a second reading of the same Proxy answers the planted argument.
+    reads.clear();
+    const twice = answers(say("first"), say("planted"));
+    assert.notDeepEqual([...twice], [...twice], "the Proxy answers alike on a second reading, so the plant proves nothing");
+    // An own constructor whose Symbol.species answers a planted array is never consulted.
+    let consulted = 0;
+    const species = say("real") as string[] & { constructor: unknown };
+    species.constructor = {
+      [Symbol.species]: function () {
+        consulted += 1;
+        return say("planted");
+      },
+    };
+    const real = runProcess(process.execPath, species, { cwd: childDir(root, "species"), env: plain, timeoutMs: 30_000 });
+    assert.deepEqual([real.stdout, consulted], ["real", 0], "an args' own Symbol.species was consulted");
+    species.slice();
+    assert.equal(consulted, 1, "slice does not consult the planted species, so the plant proves nothing");
+    // An env whose getter answers a planted PATH on its second read: the child gets the first.
+    let got = 0;
+    const env = Object.defineProperty({ ...plain }, "MENTE_G3_PATH", {
+      enumerable: true,
+      get: () => (got++ === 0 ? "first" : "planted"),
+    });
+    const read = runProcess(process.execPath, ["-e", "process.stdout.write(process.env.MENTE_G3_PATH)"], { cwd: childDir(root, "env"), env, timeoutMs: 30_000 });
+    assert.deepEqual([read.stdout, got], ["first", 1], "an env's getter was read more than once, or its second answer reached the child");
+    // An opts whose cwd getter answers a directory the step never made past its first read: the
+    // child starts in the first, which was sealed, the getter read once (the code before G3 read
+    // opts.cwd for its check, its seal and spawnSync, three times).
+    const made = childDir(root, "made");
+    const planted = realpathSync(mkdtempSync(join(tmpdir(), "mente-g3-planted-")));
+    let cwdReads = 0;
+    const opts = Object.defineProperty({ env: plain, timeoutMs: 30_000 }, "cwd", { enumerable: true, get: () => (cwdReads++ === 0 ? made : planted) }) as { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number };
+    const where = runProcess(process.execPath, ["-e", "process.stdout.write(process.cwd())"], opts);
+    rmSync(planted, { recursive: true, force: true });
+    assert.deepEqual([realpathSync(where.stdout), cwdReads], [realpathSync(made), 1], "opts.cwd was read more than once, or the child started where the step never sealed");
+    // An input of another type, or a directory that is not whole, is refused before anything starts.
+    const cwd = childDir(root, "types");
+    assert.throws(() => runProcess(process.execPath, [1 as unknown as string], { cwd, timeoutMs: 1000 }), /not a string/);
+    assert.throws(() => runProcess(process.execPath, say("x"), { cwd, timeoutMs: Number.POSITIVE_INFINITY }), /no finite time limit/);
+    assert.throws(() => runProcess(process.execPath, say("x"), { cwd, timeoutMs: "1000" as unknown as number }), /no finite time limit/);
+    assert.throws(() => runProcess(process.execPath, say("x"), { cwd: "types", timeoutMs: 1000 }), /no whole directory/);
+    assert.throws(() => runProcess(1 as unknown as string, say("x"), { cwd, timeoutMs: 1000 }), /a command that is not a string/);
+    // The review's main-flags.mjs: an importer that pushes onto RUST_FLAGS throws at the push.
+    assert.throws(() => (RUST_FLAGS as string[]).push("-C", "overflow-checks=off"), TypeError);
+    assert.ok(Object.isFrozen(RUST_FLAGS) && !RUST_FLAGS.includes("overflow-checks=off"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -3078,23 +3507,19 @@ test("the probe's --check runs mn by a whole --mn, and an mn that prints no repo
   }
 });
 
-test("a program is started only by a bare name or a whole path, and one that never starts rejects (M1 of the review of PR 262)", async () => {
+test("a program is started only by a bare name or a whole path, and one that never starts throws (M1 of the review of PR 262)", () => {
   for (const cmd of ["rustc", "mn", process.execPath, join(REPOSITORY, "target", "release", "mn")]) assert.equal(programPathProblem(cmd), "", cmd);
   for (const cmd of ["target/release/mn", join("target", "release", "mn"), "./mn", "bin\\rustc", "../mn"]) assert.match(programPathProblem(cmd), /is a relative path/, cmd);
   const steps = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-start-"))));
-  const held = Object.entries(process.env).filter(([name]) => /key|token|secret|password|credential/i.test(name));
   try {
-    // Refused whatever is in reach, before the check of a secret.
-    await assert.rejects(runProcess("target/release/mn", ["check"], { cwd: childDir(steps, "relative"), timeoutMs: 5000 }), /target\/release\/mn is a relative path/);
-    // With no secret in reach (a copy of build.ts loaded afresh), any whole path is let through:
-    // one that is not there never starts and rejects, naming itself; one that is runs to its end.
-    for (const [name] of held) delete process.env[name];
-    const alone = (await import("./build.ts?load=start")) as typeof import("./build.ts");
-    await assert.rejects(alone.runProcess(join(steps, "no-such-program"), [], { cwd: childDir(steps, "absent"), timeoutMs: 5000 }), /no-such-program did not start/);
-    const p = await alone.runProcess(process.execPath, ["-e", "process.exit(4)"], { cwd: childDir(steps, "ends"), timeoutMs: 30_000 });
+    // Refused first, before the check of a form.
+    assert.throws(() => runProcess("target/release/mn", ["check"], { cwd: childDir(steps, "relative"), timeoutMs: 5000 }), /target\/release\/mn is a relative path/);
+    // Outside the runtime any whole path is let through: one that is not there never starts and
+    // throws, naming itself; one that is runs to its end.
+    assert.throws(() => runProcess(join(steps, "no-such-program"), [], { cwd: childDir(steps, "absent"), timeoutMs: 5000 }), /no-such-program did not start/);
+    const p = runProcess(process.execPath, ["-e", "process.exit(4)"], { cwd: childDir(steps, "ends"), timeoutMs: 30_000 });
     assert.equal(p.status, 4);
   } finally {
-    for (const [name, value] of held) process.env[name] = value;
     rmSync(steps, { recursive: true, force: true });
   }
 });

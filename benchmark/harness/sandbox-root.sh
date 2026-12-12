@@ -61,6 +61,12 @@ MOUNTS_SHA256=1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d
 # The runs' uids, one for each call, never one twice in a job: the next is in RUN_UIDS, root's,
 # which lock-sudo.sh writes with the first. lock-sudo.sh reads the range from these two lines.
 RUN_UIDS=/var/lib/mente/next-run-uid
+# The steps' ledgers of run uids, LEDGERS in step-root.sh: a call inside a step's root half writes
+# the uid it takes into that step's ledger, named by the inode of the PID namespace it is called in,
+# under the counter's lock and before any process runs as the uid, so that the step's take-back
+# ends and gives back this run and no step beside it does (V3). A call under no step, whose
+# namespace has no ledger, writes nothing.
+STEP_LEDGERS=/var/lib/mente/step-uids
 FIRST_RUN_UID=1900000000
 LAST_RUN_UID=1900999999
 
@@ -165,6 +171,11 @@ read -r next <&9 || true
 [[ "$next" =~ ^[0-9]+$ ]] && [ "$next" -ge "$FIRST_RUN_UID" ] && [ "$next" -le "$LAST_RUN_UID" ] || refuse "the runs' uids are spent, or $RUN_UIDS names none of them"
 run_uid="$next"
 printf '%s\n' "$((next + 1))" > "$RUN_UIDS"
+step_key="$(stat -L -c %i /proc/self/ns/pid)"
+[[ "$step_key" =~ ^[0-9]+$ ]] || refuse "its PID namespace names no inode"
+if [ -d "$STEP_LEDGERS/$step_key" ] && ! [ -L "$STEP_LEDGERS/$step_key" ]; then
+  : > "$STEP_LEDGERS/$step_key/uid.$run_uid" || refuse "the run's uid could not be written into its step's ledger"
+fi
 exec 9>&-
 
 # No process of the command outlives its run (the first review of PR 257). The caller's time

@@ -59,7 +59,7 @@ function m1Tasks(dir: string): Task[] {
  * reader of mn's report (`mnReport`).
  */
 async function check(mn: string, file: string, cwd: string): Promise<string[]> {
-  const run = await runProcess(mn, ["check", "--json", file], { cwd, timeoutMs: 120_000 });
+  const run = runProcess(mn, ["check", "--json", file], { cwd, timeoutMs: 120_000 });
   return mnReport(run, mn, file).map((d) => `${d.primary.line}:${d.primary.column} ${d.code} ${d.message}`);
 }
 

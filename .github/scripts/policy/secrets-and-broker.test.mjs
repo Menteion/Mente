@@ -9,15 +9,16 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, STEP_CALLER, HOST_NS, SHARD_LOOP, isSharded, unsharded, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
+import { GIT_ISOLATION } from "../lib/git-isolation.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 9;
+const FLOOR = 11;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -67,23 +68,37 @@ const NODE_MODULES = new Set(["node:fs", "node:path", "node:url", "node:crypto",
 /// The modules of a secret job that may start a process: each by its exact import of
 /// child_process, and every use of what it imports a call on a line named or counted, so that what
 /// they start is read where they start it: the harness's runProcess and the preliminary run's
-/// mnSync, one call each, and the corpus checker's git, whose two calls are named whole, arguments
-/// and all (the review of b2be87b: `git -c core.pager=...` would have run anything). No other module
-/// of those jobs imports child_process (the review of 35bbe0f: `execSync as sh` in tasks.ts ran mn
-/// beside the key).
+/// mnSync, one call each. No other module of those jobs imports child_process (the review of
+/// 35bbe0f: `execSync as sh` in tasks.ts ran mn beside the key); the corpus checker, which loads
+/// the held-out set's code, starts no process at all, and takes the set's commit from
+/// benchmark/held-out-commit.sh, which the step's shell runs (G1 (a) of the gate classes' design).
+/// Each one call stands inside the module's top-level function `within`, which copies its inputs
+/// once and starts only the copy, and every export of a spawner is a constant (G3).
 const SPAWNERS = new Map([
-  ["benchmark/harness/build.ts", { line: 'import { spawn } from "node:child_process";', word: "spawn", calls: 1 }],
-  ["benchmark/harness/prelim.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1 }],
-  [
-    "benchmark/check.mjs",
-    {
-      line: 'import { execFileSync } from "node:child_process";',
-      word: "execFileSync",
-      calls: ['function git(dir, ...args) { return execFileSync(process.platform === "win32" ? "git" : "/usr/bin/git", ["-C", dir, ...args], { encoding: "utf8" }).trim(); }'],
-      through: { word: "git", calls: ['    const dirty = git(heldOutDir, "status", "--porcelain");', '    const commit = git(heldOutDir, "rev-parse", "HEAD");'] },
-    },
-  ],
+  ["benchmark/harness/build.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1, within: "runProcess" }],
+  ["benchmark/harness/prelim.ts", { line: 'import { spawnSync } from "node:child_process";', word: "spawnSync", calls: 1, within: "mnSync" }],
 ]);
+
+/// The script that reads the held-out set's commit, and the one line of it that calls git: the
+/// shell function isolated_git, which passes git exactly GIT_ISOLATION's arguments, in order, then
+/// the set's directory (G1 (a)). GIT_ISOLATION has two spellings, the module and this line, and
+/// heldOutCommitProblems holds them equal.
+export const HELD_OUT_COMMIT_SCRIPT = "benchmark/held-out-commit.sh";
+export const ISOLATED_GIT_LINE = `isolated_git() { git ${GIT_ISOLATION.join(" ")} -C "$dir" "$@"; }`;
+/// What is wrong with held-out-commit.sh's text, its comments aside: its one line that names git is
+/// ISOLATED_GIT_LINE, whole, every other call of git going through isolated_git; it exports the one
+/// line of git's variables that keeps out every system and global configuration and every fetch of
+/// a missing object, and sets no other variable of git's.
+export function heldOutCommitProblems(text) {
+  const lines = text.split("\n").filter((l) => !/^\s*#/.test(l));
+  const exported = "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1";
+  const naming = lines.filter((l) => /\bgit\b/.test(l.replaceAll("isolated_git", "")));
+  const found = [];
+  if (naming.length !== 1 || naming[0] !== ISOLATED_GIT_LINE) found.push(`${HELD_OUT_COMMIT_SCRIPT} calls git otherwise than by its one line ${ISOLATED_GIT_LINE}: ${naming.join(" | ")}`);
+  if (!lines.includes(exported)) found.push(`${HELD_OUT_COMMIT_SCRIPT} lets git read a system or global configuration, or fetch a missing object`);
+  if (lines.some((l) => l !== exported && /\bGIT_/.test(l))) found.push(`${HELD_OUT_COMMIT_SCRIPT} sets a variable of git's beside ${exported}`);
+  return found;
+}
 /// The modules a secret job may run or import: ES modules alone, which the root package.json's
 /// `"type": "module"` makes of `.js` and `.ts` as of `.mjs`.
 const SECRET_MODULE = /\.(mjs|js|ts)$/;
@@ -101,7 +116,7 @@ const SECRET_MODULE = /\.(mjs|js|ts)$/;
 /// route is the runtime's, by design and not yet built: an allowlist over `process`'s members in
 /// the preload, and `--frozen-intrinsics` (step 3b, F2). Until it lands, the known-limit plant
 /// below shows the route admitted.
-const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "getuid", "platform"]);
+const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "getuid", "platform", "arch"]);
 /// The names by which a module reaches the global object, and through it `process`.
 const GLOBAL_NAMES = new Set(["globalThis", "global"]);
 /// The names a module of a secret job may not use, as a name or a string, each a way to run or
@@ -280,9 +295,196 @@ export function readSecretModule(file, text) {
     };
     uses(spawner.word, importAt, spawner.calls);
     if (spawner.through) uses(spawner.through.word, lineNo(spawner.calls[0]), spawner.through.calls);
+    // The call stands inside the one top-level function `within` (G3).
+    const home = ast.body.map((x) => (x.type === "ExportNamedDeclaration" ? x.declaration : x)).filter((x) => x?.type === "FunctionDeclaration" && x.id?.name === spawner.within);
+    const outside = refs.filter((n) => n.node.name === spawner.word && !importAt.includes(n.node.loc.start.line) && !(home.length === 1 && n.node.start > home[0].start && n.node.end < home[0].end));
+    if (home.length !== 1 || outside.length > 0) problems.push(`${file}: its call of ${spawner.word} is not inside its one function ${spawner.within}`);
+    problems.push(...spawnEnvProblems(file, ast, refs, spawner.word));
+    problems.push(...spawnerExportProblems(file, ast));
   }
   return { problems, imports, builtins: [...new Set(builtins)].sort() };
 }
+/// The module that defines spawnEnv, the one builder of a child's environment; every other spawner
+/// imports it from there by its own name.
+const SPAWN_ENV_HOME = "benchmark/harness/build.ts";
+/// What is wrong with how a spawner's calls of `word` take their environment (M1 of the first review
+/// of PR 261): each call's third argument is an object literal with no spread and no computed key,
+/// whose one `env` is a direct call of spawnEnv; and spawnEnv is SPAWN_ENV_HOME's top-level
+/// function, or imported from it under its own name, and bound nowhere else in the module. So no
+/// call hands node an environment with a prototype, whose enumerable names node's spawn would read.
+/// Under the runtime, the substituted child_process refuses one of any other shape as well.
+export function spawnEnvProblems(file, ast, refs, word) {
+  const problems = [];
+  const calls = refs.filter((n) => n.node.name === word && n.parent?.type === "CallExpression" && n.key === "callee").map((n) => n.parent);
+  const keyOf = (p) => (p.computed ? null : p.key.type === "Identifier" ? p.key.name : p.key.type === "Literal" ? String(p.key.value) : null);
+  for (const c of calls) {
+    const o = c.arguments[2];
+    const props = o?.type === "ObjectExpression" ? o.properties : null;
+    const envs = props?.filter((p) => p.type === "Property" && keyOf(p) === "env") ?? [];
+    const ok =
+      c.arguments.length === 3 &&
+      props !== null &&
+      props.every((p) => p.type === "Property" && !p.computed && keyOf(p) !== null && p.kind === "init") &&
+      envs.length === 1 &&
+      envs[0].value.type === "CallExpression" &&
+      envs[0].value.callee.type === "Identifier" &&
+      envs[0].value.callee.name === "spawnEnv";
+    if (!ok) problems.push(`${file}:${c.loc.start.line}: its call of ${word} takes its environment otherwise than as \`env: spawnEnv(...)\` in an options literal with no spread or computed key`);
+  }
+  const top = ast.body.map((x) => (x.type === "ExportNamedDeclaration" ? x.declaration : x));
+  const defined = top.filter((x) => x?.type === "FunctionDeclaration" && x.id?.name === "spawnEnv").length;
+  const imported = ast.body.filter((x) => x.type === "ImportDeclaration" && x.source.value === "./build.ts").flatMap((x) => x.specifiers).filter((s) => s.local.name === "spawnEnv");
+  const importedOwn = imported.length === 1 && imported[0].type === "ImportSpecifier" && imported[0].imported.type === "Identifier" && imported[0].imported.name === "spawnEnv";
+  // Every other binding of the name: a declaration, a parameter, a pattern or an assignment.
+  const bindings = refs.filter((n) => n.node.name === "spawnEnv" && !(n.parent?.type === "CallExpression" && n.key === "callee") && !(n.parent?.type === "FunctionDeclaration" && n.key === "id" && top.includes(n.parent)) && !(n.parent?.type === "ImportSpecifier"));
+  const home = file === SPAWN_ENV_HOME ? defined === 1 && imported.length === 0 : defined === 0 && importedOwn;
+  if (!home || bindings.length > 0) problems.push(`${file}: spawnEnv is not ${file === SPAWN_ENV_HOME ? "its one top-level function" : `imported from ${SPAWN_ENV_HOME} under its own name`}, bound nowhere else`);
+  return problems;
+}
+
+/// What is wrong with a spawner's exports, on acorn's tree of its text stripped of types (G3 of the
+/// gate classes' design): an export is a function declaration, or a `const` whose value is a
+/// constant no importer can change. A type-only export erases with its types. The `const` forms,
+/// each named by its own test: a string, number or boolean literal; a template literal whose
+/// every expression is `<frozen array constant>.join(<string literal>)`; a call of node:path's
+/// join, resolve or dirname whose arguments are string literals, `fileURLToPath(import.meta.url)`,
+/// such calls or the module's own constants of those forms; and `Object.freeze` of an array or
+/// object literal whose elements and values are literals or such templates. Everything else is
+/// refused: `let` or `var`, a class, a default export, an unfrozen array or object, a re-export,
+/// and `export { name }` of any binding that is not such a constant. An allowlist, so that a
+/// form no rule names is refused, never read as admitted.
+export function spawnerExportProblems(file, ast) {
+  const problems = [];
+  const importedFrom = new Map();
+  for (const s of ast.body) {
+    if (s.type !== "ImportDeclaration") continue;
+    for (const sp of s.specifiers) if (sp.type === "ImportSpecifier" && sp.imported.type === "Identifier" && sp.imported.name === sp.local.name) importedFrom.set(sp.local.name, s.source.value);
+  }
+  const PATH_CALLS = new Set(["join", "resolve", "dirname"]);
+  const strings = new Set();
+  const frozenArrays = new Set();
+  const constants = new Set();
+  const primitive = (n) => n.type === "Literal" && n.regex === undefined && n.bigint === undefined && ["string", "number", "boolean"].includes(typeof n.value);
+  const stringLiteral = (n) => n.type === "Literal" && typeof n.value === "string";
+  const joined = (n) =>
+    n.type === "CallExpression" &&
+    !n.optional &&
+    n.callee.type === "MemberExpression" &&
+    !n.callee.computed &&
+    !n.callee.optional &&
+    n.callee.property.type === "Identifier" &&
+    n.callee.property.name === "join" &&
+    n.callee.object.type === "Identifier" &&
+    frozenArrays.has(n.callee.object.name) &&
+    n.arguments.length === 1 &&
+    stringLiteral(n.arguments[0]);
+  const template = (n) => n.type === "TemplateLiteral" && n.expressions.every(joined);
+  const ownUrl = (n) =>
+    n.type === "CallExpression" &&
+    !n.optional &&
+    n.callee.type === "Identifier" &&
+    n.callee.name === "fileURLToPath" &&
+    importedFrom.get("fileURLToPath") === "node:url" &&
+    n.arguments.length === 1 &&
+    n.arguments[0].type === "MemberExpression" &&
+    !n.arguments[0].computed &&
+    n.arguments[0].object.type === "MetaProperty" &&
+    n.arguments[0].object.meta.name === "import" &&
+    n.arguments[0].property.type === "Identifier" &&
+    n.arguments[0].property.name === "url";
+  const pathCall = (n) =>
+    n.type === "CallExpression" &&
+    !n.optional &&
+    n.callee.type === "Identifier" &&
+    PATH_CALLS.has(n.callee.name) &&
+    importedFrom.get(n.callee.name) === "node:path" &&
+    n.arguments.every((a) => stringLiteral(a) || ownUrl(a) || pathCall(a) || (a.type === "Identifier" && strings.has(a.name)));
+  const frozen = (n) => {
+    if (n.type !== "CallExpression" || n.optional || n.arguments.length !== 1) return null;
+    const c = n.callee;
+    if (c.type !== "MemberExpression" || c.computed || c.optional || c.object.type !== "Identifier" || c.object.name !== "Object" || c.property.type !== "Identifier" || c.property.name !== "freeze") return null;
+    const value = (v) => primitive(v) || template(v);
+    const [x] = n.arguments;
+    if (x.type === "ArrayExpression" && x.elements.every((e) => e !== null && value(e))) return "array";
+    if (x.type === "ObjectExpression" && x.properties.every((p) => p.type === "Property" && p.kind === "init" && !p.method && !p.shorthand && !p.computed && (p.key.type === "Identifier" || stringLiteral(p.key)) && value(p.value))) return "object";
+    return null;
+  };
+  // The module's constants, in their order: each later form may name only an earlier constant.
+  for (const s of ast.body) {
+    const d = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+    if (d?.type !== "VariableDeclaration" || d.kind !== "const") continue;
+    for (const v of d.declarations) {
+      if (v.id.type !== "Identifier" || v.init === null) continue;
+      const name = v.id.name;
+      if (primitive(v.init) || template(v.init) || pathCall(v.init)) {
+        constants.add(name);
+        if (typeof v.init.value !== "number" && typeof v.init.value !== "boolean") strings.add(name);
+      } else {
+        const kind = frozen(v.init);
+        if (kind !== null) constants.add(name);
+        if (kind === "array") frozenArrays.add(name);
+      }
+    }
+  }
+  // No binding or assignment of the module may name Object, or the names the forms read as
+  // node's, but their one import: else `Object.freeze` could be the module's own function.
+  const SHADOWED = new Set(["Object", "fileURLToPath", ...PATH_CALLS]);
+  const parents = new Map();
+  for (const { node, parent } of nodes(ast)) parents.set(node, parent);
+  const binds = (node, parent, key) => {
+    switch (parent.type) {
+      case "VariableDeclarator":
+      case "ClassDeclaration":
+      case "ClassExpression":
+        return key === "id";
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        return key === "id" || key === "params";
+      case "CatchClause":
+        return key === "param";
+      case "ImportSpecifier":
+        return key === "local" && importedFrom.get(node.name) !== (node.name === "fileURLToPath" ? "node:url" : "node:path");
+      case "ImportDefaultSpecifier":
+      case "ImportNamespaceSpecifier":
+        return key === "local";
+      case "AssignmentPattern":
+      case "AssignmentExpression":
+        return key === "left";
+      case "RestElement":
+        return key === "argument";
+      case "ArrayPattern":
+        return key === "elements";
+      case "Property":
+        return key === "value" && parents.get(parent)?.type === "ObjectPattern";
+      default:
+        return false;
+    }
+  };
+  for (const { node, parent, key } of nodes(ast)) {
+    if (node.type === "Identifier" && SHADOWED.has(node.name) && parent !== null && binds(node, parent, key)) problems.push(`${file}:${node.loc.start.line}: binds or assigns ${node.name}, a name the forms of its exports read as node's`);
+  }
+  for (const s of ast.body) {
+    const at = `${file}:${s.loc.start.line}`;
+    if (s.type === "ExportAllDeclaration") problems.push(`${at}: export * re-exports another module, which no export of a spawner may`);
+    else if (s.type === "ExportDefaultDeclaration") problems.push(`${at}: a default export, which no export of a spawner may be`);
+    else if (s.type === "ExportNamedDeclaration") {
+      if (s.source !== null) problems.push(`${at}: re-exports another module, which no export of a spawner may`);
+      const d = s.declaration;
+      if (d === null) {
+        for (const sp of s.specifiers) {
+          const local = sp.local.type === "Identifier" ? sp.local.name : null;
+          if (s.source !== null || local === null || !constants.has(local)) problems.push(`${at}: export { ${local ?? String(sp.local.value)} } of a binding that is no constant of the forms G3 admits`);
+        }
+      } else if (d.type === "FunctionDeclaration") continue;
+      else if (d.type === "VariableDeclaration" && d.kind === "const") {
+        for (const v of d.declarations) if (v.id.type !== "Identifier" || !constants.has(v.id.name)) problems.push(`${at}: export const ${v.id.type === "Identifier" ? v.id.name : "(a pattern)"} is no constant of the forms G3 admits: a literal, a template of frozen joins, a path call of constants, or a frozen literal`);
+      } else problems.push(`${at}: exports a ${d.type === "VariableDeclaration" ? d.kind : d.type}, which no export of a spawner may be`);
+    }
+  }
+  return problems;
+}
+
 export const secretModuleProblems = (file, text) => readSecretModule(file, text).problems;
 /// The environment that holds the secrets.
 const SECRET_ENVIRONMENT = "benchmark";
@@ -782,6 +984,7 @@ check("the broker, the one process that holds the key, starts under permission.j
     assert.notEqual(digest(text), PINNED_FILES.get("benchmark/harness/start-broker.sh"), `a start-broker.sh with ${what} keeps its pin`);
   }
   for (const file of ["start-broker.sh", "stop-broker.sh", "lock-sudo.sh", "sandbox-root.sh", "fetch-held-out.sh"]) assert.ok(PINNED_FILES.has(`benchmark/harness/${file}`), `${file}, on the key's path, the held-out token's or the lock's, is not pinned whole`);
+  assert.ok(PINNED_FILES.has(HELD_OUT_COMMIT_SCRIPT), `${HELD_OUT_COMMIT_SCRIPT}, which reads the held-out set beside the checker, is not pinned whole`);
   // The held-out step's script is held by its pin, whose digest is its exact text: no rule over its
   // lines stands for that (the review of aafe59b found a denylist of them easy to pass).
   // held-out-set, where it checks the set out, is no path of the repository in any form: a link
@@ -922,6 +1125,7 @@ export const WRITE_ALLOWLIST = new Map([
   ["sandbox-check", ["$RUNNER_TEMP/runs/sandbox-check/*", "$RUNNER_TEMP/runs/write-probe/*"]],
   ["check", []],
   ["bench", ["$RUNNER_TEMP/runs/bench/*"]],
+  ["bench-merge", ["$RUNNER_TEMP/runs/bench/*"]],
   ["prelim", ["$RUNNER_TEMP/runs/prelim/*"]],
   ["probe", ["$RUNNER_TEMP/runs/probe/*"]],
 ]);
@@ -1127,6 +1331,14 @@ export const STEP_RULES = [
     problems: ({ entry, s }) => (strings(s.reads) && strings(s.writes) ? readCoverProblems(entry, s.reads, s.writes) : []),
     plant: (c) => ({ ...c, s: { ...c.s, reads: c.s.reads.filter((r) => r !== "$RUNNER_TEMP/*") } }),
   },
+  {
+    // A variable the step's line passes as a literal (S2 of the design of step 3b: the canary's,
+    // which the frozen environment no longer lets sandbox-check write) is one its own modules read,
+    // so that no line carries a name nothing of the step uses.
+    key: "the step's own variables",
+    problems: ({ entry, s, derived }) => Object.keys(s.env ?? {}).filter((n) => !derived.env.includes(n)).map((n) => `permission.json's step ${entry} passes ${n}, which no module of it reads`),
+    plant: (c) => ({ ...c, s: { ...c.s, env: { MENTE_PLANT_UNREAD: "x" } } }),
+  },
 ];
 
 /// What is wrong with the entry `entry` of permission.json's `steps`: its keys; its configuration,
@@ -1135,7 +1347,7 @@ export const STEP_RULES = [
 /// given, everywhere for READS_EVERYWHERE's alone, covering every file it loads.
 export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
   const s = permission.steps?.[entry];
-  const keys = Object.keys(s ?? {}).filter((k) => k !== "host").sort();
+  const keys = Object.keys(s ?? {}).filter((k) => k !== "host" && k !== "env" && k !== "childWrites").sort();
   if (JSON.stringify(keys) !== JSON.stringify(STEP_KEYS)) return [`permission.json's step ${entry} has the keys ${keys.join(", ")}, not ${STEP_KEYS.join(", ")}`];
   if (Object.hasOwn(s, "host") && s.host !== true) return [`permission.json's step ${entry} has host ${JSON.stringify(s.host)}, not true or absent`];
   const found = [];
@@ -1159,8 +1371,14 @@ export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
     if (JSON.stringify(s[k]) !== JSON.stringify(derived[k])) found.push(`permission.json's step ${entry}: its ${k} is not what ${s.script}'s imports derive, ${JSON.stringify(derived[k])}`);
   }
   for (const r of rules) found.push(...r.problems(stepRuleContext(entry, s, derived)));
-  for (const k of ["reads", "writes"]) {
+  for (const k of ["reads", "writes", ...(Object.hasOwn(s, "childWrites") ? ["childWrites"] : [])]) {
     if (!(Array.isArray(s[k]) && s[k].every((x) => typeof x === "string") && new Set(s[k]).size === s[k].length)) found.push(`permission.json's step ${entry}: its ${k} is no list of distinct strings`);
+  }
+  // A directory only the step's children write is bound by its root half alone: a host step has
+  // none, and no write of the step's node lies over it or beneath it (V1 (i)).
+  if (Object.hasOwn(s, "childWrites") && s.host === true) found.push(`permission.json's step ${entry} runs on the host, so no root half binds its childWrites`);
+  for (const c of Array.isArray(s.childWrites) && Array.isArray(s.writes) ? s.childWrites : []) {
+    if (s.writes.some((w) => overGrant(w, c))) found.push(`permission.json's step ${entry} writes over ${c}, which only its children may write`);
   }
   if (found.length > 0) return found;
   for (const g of s.reads) if (!readPlace(g)) found.push(`permission.json's step ${entry} grants ${g}, which is none of the places a step may be granted`);
@@ -1183,9 +1401,12 @@ export function permissionStepProblems(permission, entry, rules = STEP_RULES) {
 }
 
 /// What is wrong with the environment and the writes of the line `line` in the job `job`: each name
-/// its scripts read is pinned by the job's file, passed by PASSED_FILE, or a secret's, which the
-/// scripts read only to refuse to run beside one; and its `--out` derives exactly the writes its
-/// entry declares (writesOf), which stepOptions grants and permissionStepProblems judges.
+/// its scripts read is pinned by the job's file, passed by PASSED_FILE, its entry's own `env` (and
+/// then neither of the others), a secret's, which the
+/// scripts read only to refuse to run beside one, or MENTE_RUNTIME, which every line sets itself
+/// (nodeWords) and build.ts reads to know the run is under the runtime; and its `--out` derives
+/// exactly the writes its entry declares (writesOf), which stepOptions grants and
+/// permissionStepProblems judges, and its `--canary` the writes of its children (childWritesOf).
 export function lineEnvProblems(permission, job, [entry, args], passed = PASSED, pinnedText = read(jobEnvFile(job))) {
   const found = [];
   let pinned;
@@ -1195,10 +1416,40 @@ export function lineEnvProblems(permission, job, [entry, args], passed = PASSED,
     return [`${jobEnvFile(job)}: ${e.message}`];
   }
   for (const n of closureOf(permission.steps[entry].script).env) {
-    if (!pinned.some(([p]) => p === n) && !passed.has(n) && !SECRET_NAME.test(n)) found.push(`${job}'s step ${entry} reads ${n}, which neither ${PASSED_FILE} nor ${jobEnvFile(job)} holds`);
+    if (n === "MENTE_RUNTIME") continue;
+    const own = Object.hasOwn(permission.steps[entry].env ?? {}, n);
+    if (own && (pinned.some(([p]) => p === n) || passed.has(n))) found.push(`${job}'s step ${entry} passes ${n} both as its own and as the job's`);
+    if (!own && !pinned.some(([p]) => p === n) && !passed.has(n) && !SECRET_NAME.test(n)) found.push(`${job}'s step ${entry} reads ${n}, which neither ${PASSED_FILE}, ${jobEnvFile(job)} nor its entry's env holds`);
   }
   const derived = writesOf(entry, args);
   if (JSON.stringify(derived) !== JSON.stringify(permission.steps[entry].writes)) found.push(`${job}'s line of ${entry} writes ${JSON.stringify(derived)} by its --out, not the ${JSON.stringify(permission.steps[entry].writes)} its entry declares`);
+  const children = childWritesOf(entry, args);
+  if (JSON.stringify(children) !== JSON.stringify(permission.steps[entry].childWrites ?? [])) found.push(`${job}'s line of ${entry} names ${JSON.stringify(children)} for its children by its --canary, not the ${JSON.stringify(permission.steps[entry].childWrites ?? [])} its entry declares`);
+  return found;
+}
+
+/// Whether the grant `grant` (`<dir>/*` or `*`) lies over the place `place` (a path or `<dir>/*`),
+/// or beneath it: everywhere does, and so does a directory that holds the place or that the place holds.
+export function overGrant(grant, place) {
+  if (grant === "*" || place === "*") return true;
+  const g = grant.replace(/\/\*$/, "");
+  const p = place.replace(/\/\*$/, "");
+  return g === p || p.startsWith(`${g}/`) || g.startsWith(`${p}/`);
+}
+
+/// What is wrong with the writes of the secret jobs' lines against the places the named forms of
+/// build.ts start or read outside the sandbox (V1 (i) and row 13 of the design of step 3b): no
+/// write of a secret step's node lies over FORM_PATHS, so that no module of a step replaces what a
+/// form starts or finds on its PATH, nor over a directory only the step's children write.
+export function formPathProblems(permission, lines = SECRET_NODE_LINES) {
+  const found = [];
+  for (const [key, list] of lines) {
+    for (const [entry] of list) {
+      for (const w of permission.steps[entry].writes) {
+        for (const p of FORM_PATHS) if (overGrant(w, p)) found.push(`${key}'s line of ${entry} writes ${w}, over ${p}, which a named form starts or reads outside the sandbox`);
+      }
+    }
+  }
   return found;
 }
 
@@ -1224,7 +1475,7 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
   const consumers = all ? new Set() : new Set(consumerSteps().map((c) => c.run));
   const starting = held.filter(([l]) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f)) && !consumers.has(l)));
   const expected = want.map(([envJob, line]) => [nodeLine(permission, envOf(envJob, line[0]), line), line[0], line[1]]);
-  const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
+  const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l.endsWith(SHARD_LOOP.suffix) ? l.slice(0, -SHARD_LOOP.suffix.length) : l);
   const found = [];
   for (const [l] of starting) if (!expected.some(([e]) => e === base(l))) found.push(`${key} starts node by a line no entry of permission.json's steps derives: ${l}`);
   // In a secret job every line a run step holds is one the policy derives (a node line, the prelude
@@ -1240,14 +1491,15 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
       ...expected.flatMap(([e, entry, args]) => [
         e,
         ...(CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []),
-        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE, ENTRY_GUARD_END]),
+        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE]),
+        ...(isSharded(args) ? [...SHARD_LOOP.before, ...SHARD_LOOP.after] : []),
         ...(STATUS_REPORTS.has(entry) ? [STATUS_REPORTS.get(entry)] : []),
       ]),
       ...pinnedLines(),
       ...SECRET_LINES,
     ]);
     for (const [l] of held) {
-      if (l !== "" && !l.startsWith("#") && !allowed.has(base(l))) found.push(`${key} holds a line that is neither one the policy derives nor one of SECRET_LINES: ${l}`);
+      if (l !== "" && !l.startsWith("#") && !allowed.has(l) && !allowed.has(base(l))) found.push(`${key} holds a line that is neither one the policy derives nor one of SECRET_LINES: ${l}`);
     }
   }
   for (const [e, entry, args] of expected) {
@@ -1264,16 +1516,19 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
     // after it, the epilogue, which starts them again. Around the sandbox check's line, before and
     // after those, its plants and their removal. Each such line keeps its status, so that what
     // follows it runs whatever its status.
+    // A shard of the bench step's loop (SHARD_LOOP) stands in that loop, right after the prelude,
+    // and in the background: the wait after it keeps the status.
     const canary = CANARY_ENTRIES.has(entry);
-    const before = [...(canary ? canaryPlant(args) : []), ...(host ? [] : entryPrelude(writeDirs(permission, entry)))];
-    const after = [...(host ? [] : [ENTRY_EPILOGUE, ENTRY_GUARD_END]), ...(canary ? canaryClean(args) : [])];
+    const sharded = isSharded(args);
+    const before = [...(canary ? canaryPlant(args) : []), ...(host ? [] : entryPrelude(writeDirs(permission, entry))), ...(sharded ? SHARD_LOOP.before : [])];
+    const after = [...(sharded ? SHARD_LOOP.after : []), ...(host ? [] : [ENTRY_EPILOGUE]), ...(canary ? canaryClean(args) : [])];
     const lines = logicalLines(run).map((x) => x.trim());
     const i = lines.indexOf(l);
-    if ((before.length > 0 || after.length > 0) && !l.endsWith(KEEP_STATUS)) found.push(`${key}'s line of ${entry} does not keep its status, so the lines after it would not run`);
+    if (sharded ? !l.endsWith(SHARD_LOOP.suffix) : (before.length > 0 || after.length > 0) && !l.endsWith(KEEP_STATUS)) found.push(`${key}'s line of ${entry} does not keep its status, so the lines after it would not run`);
     if (i < before.length || JSON.stringify(lines.slice(i - before.length, i)) !== JSON.stringify(before)) found.push(`${key}'s line of ${entry} is not right after ${JSON.stringify(before)}`);
     if (JSON.stringify(lines.slice(i + 1, i + 1 + after.length)) !== JSON.stringify(after)) found.push(`${key}'s line of ${entry} is not right before ${JSON.stringify(after)}`);
     const report = STATUS_REPORTS.get(entry);
-    if (all && report !== undefined && !(l.endsWith(KEEP_STATUS) && logicalLines(run).some((x) => x.trim() === report) && logicalLines(run).some((x) => x.trim() === 'exit "$status"'))) {
+    if (all && report !== undefined && !((sharded || l.endsWith(KEEP_STATUS)) && logicalLines(run).some((x) => x.trim() === report) && logicalLines(run).some((x) => x.trim() === 'exit "$status"'))) {
       found.push(`${key}'s line of ${entry} does not keep its status, report it by STATUS_REPORTS' line and end with it`);
     }
   }
@@ -1283,21 +1538,21 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
 /// The command that enters the root half of a step.
 const ROOT_HALF = "/usr/local/sbin/mente-step ";
 
-/// What is wrong with the root-half lines of one step's script: each line that starts mente-step
-/// stands right after ENTRY_GUARD and right before ENTRY_EPILOGUE and ENTRY_GUARD_END, and the guard
-/// stands nowhere else, so that a runner's timeout or cancel, which signals the step's shell alone,
-/// still reaches the root half and its stop, in every workflow, the harness's plants included (the
-/// Fable final pass of PR 260, F2).
+/// What is wrong with the root-half lines of one step's script: every place a line names mente-step
+/// is sudo's command, which names the step's shell as its caller first, `--caller "$$"`, so that a
+/// runner's timeout or cancel, which signals the step's shell alone, still ends the root half and
+/// gives its grants back, in every workflow, the harness's plants included (the Fable final pass of
+/// PR 260, F2; B of V3's guard). The root half itself refuses a line with no caller, or one that is
+/// not its ancestor; this holds the name to the shell's own, `$$`, and not any ancestor's.
 export function rootHalfProblems(where, run) {
   const lines = logicalLines(String(run)).map((x) => x.trim());
   const found = [];
-  lines.forEach((l, i) => {
-    if (l.includes(ROOT_HALF)) {
-      if (lines[i - 1] !== ENTRY_GUARD) found.push(`${where} enters the root half with no entry guard right before it: ${l}`);
-      if (lines[i + 1] !== ENTRY_EPILOGUE || lines[i + 2] !== ENTRY_GUARD_END) found.push(`${where} does not end the entry guard right after the root half: ${l}`);
-    }
-    if (l === ENTRY_GUARD && !(lines[i + 1] ?? "").includes(ROOT_HALF)) found.push(`${where} holds an entry guard not right before a root half`);
-  });
+  const named = `/usr/bin/sudo -n ${ROOT_HALF}${STEP_CALLER} `;
+  for (const l of lines) {
+    const all = l.split(ROOT_HALF.trim()).length - 1;
+    const right = l.split(named).length - 1;
+    if (all !== right) found.push(`${where} enters the root half otherwise than through sudo with ${STEP_CALLER} first: ${l}`);
+  }
   return found;
 }
 
@@ -1309,10 +1564,10 @@ export function harnessRunProblems(harness) {
   const found = [];
   for (const [job, lines] of SECRET_NODE_LINES) {
     for (const line of lines.filter(([e]) => e !== "sandbox-check" && e !== "check")) {
-      for (const [what, want] of [
-        ["plan", planOf(line)],
-        ["real run", line],
-      ]) {
+      // The merge of the bench step's shards calls no API, and so has no plan: its real run, on the
+      // stub run's shards, stands.
+      const wants = line[0] === "bench-merge" ? [["real run", line]] : [["plan", planOf(unsharded(line))], ["real run", line]];
+      for (const [what, want] of wants) {
         if (!harness.some(([j, l]) => j === job && JSON.stringify(l) === JSON.stringify(want))) found.push(`the harness runs no ${what} of ${job}'s ${line[0]}`);
       }
     }
@@ -1409,6 +1664,146 @@ export function consumerSteps(jobs = allJobs()) {
   return consumerJobs(jobs).flatMap(({ file, id, job }) => steps(job).filter((x) => typeof x.run === "string" && /^node\s/.test(x.run.trim())).map((x) => ({ where: `${file}#${id}`, name: x.name, run: x.run.trim() })));
 }
 
+/// The root halves' rules of the steps' ledgers of run uids (V3 of the gate classes' design, the
+/// Fable final pass of PR 260), each read from the two root halves' text, with its plant: the text
+/// with that rule alone broken. The live plants are step-check.sh's 13w, 13x and 13y and lock-sudo.sh's
+/// two controls, on the runner; these hold the text those plants ran, so that a change that drops a
+/// rule fails on every change, not first on a runner, and the meta-test below requires a plant for
+/// each rule (condition 5 of V3).
+const LEDGER_KILL = '          if [ -n "${mine[$u]:-}" ]; then';
+const LEDGER_RANGE_FIND = '-uid +"$((FIRST_RUN_UID - 1))"';
+const LEDGER_FIND = 'find -P "$g" -xdev -mindepth 1 \\( "${batch[@]:1}" \\) -execdir chown -h -- "$uid:$gid" {} + || given=false';
+/// The give-back's uids, the step's own alone, as ranges, in batches of at most 200 (L6 of the first
+/// review of PR 261).
+const LEDGER_UIDS = '  mapfile -t uids <<< "$(printf \'%s\\n\' "${!mine[@]}" | sort -n)"';
+const LEDGER_BATCH = '        batch=("${ranges[@]:i:1000}")';
+/// The ledgers taken out of the key space once the namespace has ended (L3 of the first review of
+/// PR 261): the step's own, its entry in its parent's, and those it names by a key.
+const LEDGER_RETIRE = '    if [ -d "$LEDGERS/$key" ] && ! [ -L "$LEDGERS/$key" ] && mv -T -- "$LEDGERS/$key" "$LEDGERS/ended.$key.$tag"; then';
+const LEDGER_RETIRE_TREE = '      if { ! [ -e "$LEDGERS/$parent_key/step.$key" ] || mv -T -- "$LEDGERS/$parent_key/step.$key" "$LEDGERS/$parent_key/step.ended.$key.$tag"; } && retire_tree "ended.$key.$tag" 0; then';
+const LEDGER_RETIRE_CHILD = '    mv -T -- "$LEDGERS/$k" "$LEDGERS/ended.$k.$tag" || return 1';
+const LEDGER_CHILD = '      step.*) ledger_walk "${name#step.}" "$((depth + 1))" || return 1 ;;';
+const LEDGER_OTHER = "      *) return 1 ;;";
+const LEDGER_READ = '  if [ -n "$key" ] && ! listing="$(ledger_walk "$key" 0)"; then';
+const LEDGER_MADE = '      if mkdir -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then break; fi';
+const LEDGER_RECORD = '  : > "$STEP_LEDGERS/$step_key/uid.$run_uid" || refuse "the run\'s uid could not be written into its step\'s ledger"';
+const CALLER_FIRST = '[ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \\"\\$\\$\\" first, the shell its line runs in, with which it ends"';
+const CALLER_WALK_FROM = 'p="$PPID"';
+const CALLER_WALK_FOUND = '  if [ "$p" = "$caller" ]; then';
+const CALLER_REFUSED = '[[ "$caller_start" =~ ^[0-9]+$ ]] || refuse "the caller $caller is not a process this root half was started from"';
+const WATCHER_OPEN = "my $c = syscall(434, $caller + 0, 0);";
+const WATCHER_SAME = "defined $now && $now eq $start && !ready($c) or die";
+const WATCHER_USER = 'ruid($caller) eq $uid or die';
+const WATCHER_TARGET = "my $t = syscall(434, $target + 0, 0);";
+const WATCHER_STOP = "syscall(424, $t, 15, 0, 0)";
+const WATCHER_START = 'watcher="$(perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")" || exit 2';
+const watcherOf = (step) => step.split("\n").find((l) => l.startsWith("WATCHER='")) ?? "";
+const functionBody = (text, name) => {
+  const lines = text.split("\n");
+  const start = lines.indexOf(`${name}() {`);
+  const end = lines.findIndex((l, i) => i > start && l.startsWith("}"));
+  return start < 0 || end < 0 ? "" : lines.slice(start + 1, end).join("\n");
+};
+const once = (text, line) => text.split("\n").filter((l) => l === line).length === 1;
+export const ROOT_HALF_RULES = [
+  {
+    key: "the take-back kills only the step's own run uids",
+    problems: ({ step }) => [
+      ...(once(step, LEDGER_KILL) ? [] : ["step-root.sh's run_uid_pids does not test a process's uids against the step's own, once"]),
+      ...(step.includes(LEDGER_RANGE_FIND) || /FIRST_RUN_UID|LAST_RUN_UID/.test(functionBody(step, "run_uid_pids")) ? ["step-root.sh reads the whole range of run uids where it kills or gives back"] : []),
+      ...(step.includes(LEDGER_FIND) && once(step, LEDGER_UIDS) && once(step, LEDGER_BATCH) ? [] : ["step-root.sh's take-back gives back entries of other uids than the step's own, or tests them otherwise than by their ranges in batches"]),
+    ],
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_KILL, '          if [ "$u" -ge "$FIRST_RUN_UID" ] && [ "$u" -le "$LAST_RUN_UID" ]; then') }),
+  },
+  {
+    key: "the take-back walks the ledgers of the root halves inside the step, and fails on what it does not read",
+    problems: ({ step }) => [
+      ...(once(step, LEDGER_CHILD) ? [] : ["step-root.sh's ledger_walk does not walk the ledgers a ledger names"]),
+      ...(once(step, LEDGER_OTHER) ? [] : ["step-root.sh's ledger_walk does not fail on an entry it does not read"]),
+      ...(once(step, LEDGER_READ) ? [] : ["step-root.sh's take-back does not read its uids by walking its own ledger, or goes on when the walk fails"]),
+    ],
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_CHILD, "      step.*) ;;") }),
+  },
+  {
+    key: "a step's ledger is made exclusively, so that none left is inherited",
+    problems: ({ step }) => (once(step, LEDGER_MADE) ? [] : ["step-root.sh does not make the step's ledger by a mkdir that fails on any entry of its name"]),
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_MADE, '      if mkdir -p -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then break; fi') }),
+  },
+  {
+    key: "a step's ledgers leave the key space once its namespace has ended, so that the next namespace of its inode makes its own",
+    problems: ({ step }) => (once(step, LEDGER_RETIRE) && once(step, LEDGER_RETIRE_TREE) && once(step, LEDGER_RETIRE_CHILD) ? [] : ["step-root.sh does not rename the step's ledgers, and their entries, out of the key space once its namespace has ended"]),
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_RETIRE_CHILD, "    true") }),
+  },
+  {
+    key: "a run's uid is written into its step's ledger under the counter's lock, before any process runs as it",
+    problems: ({ sandbox }) => {
+      const lines = sandbox.split("\n");
+      const lock = lines.indexOf("flock 9");
+      const record = lines.indexOf(LEDGER_RECORD);
+      const unlock = lines.indexOf("exec 9>&-");
+      const start = lines.findIndex((l) => /^unshare\b/.test(l));
+      return lock >= 0 && lock < record && record < unlock && (start < 0 || unlock < start) && lines.filter((l) => l === "exec 9>&-").length === 1 ? [] : ["sandbox-root.sh does not write the run's uid into its step's ledger between its lock of the counter and its release"];
+    },
+    plant: (t) => {
+      const lines = t.sandbox.split("\n").filter((l) => l !== "exec 9>&-");
+      lines.splice(lines.findIndex((l) => l.startsWith('step_key="$(stat')), 0, "exec 9>&-");
+      return { ...t, sandbox: lines.join("\n") };
+    },
+  },
+  // B of V3's guard: the root half ends with the shell its line names. step-check.sh's 13z and
+  // lock-sudo.sh's two controls run these live.
+  {
+    key: "a root half takes its caller first, before anything else of it",
+    problems: ({ step }) => {
+      const lines = step.split("\n");
+      const at = lines.indexOf(CALLER_FIRST);
+      const options = lines.indexOf("keep=false");
+      const mounts = lines.indexOf('source "$MOUNTS"');
+      return at >= 0 && once(step, CALLER_FIRST) && at < options && at < mounts ? [] : ["step-root.sh does not refuse a line with no --caller first, before its options and its mount code"];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(`${CALLER_FIRST}\n`, "") }),
+  },
+  {
+    key: "the caller is one of the root half's ancestors, walked from its own parent",
+    problems: ({ step }) => [
+      ...(once(step, CALLER_WALK_FROM) ? [] : ["step-root.sh does not walk the caller's ancestry from its own parent"]),
+      ...(once(step, CALLER_WALK_FOUND) ? [] : ["step-root.sh does not find the caller among its ancestors"]),
+      ...(once(step, CALLER_REFUSED) ? [] : ["step-root.sh does not refuse a caller it did not find among its ancestors"]),
+    ],
+    plant: (t) => ({ ...t, step: t.step.replace(CALLER_WALK_FROM, 'p="$caller"') }),
+  },
+  {
+    key: "the caller is known by its pid and its start time, read again once its pidfd is open, and one gone, or not the runner's, is refused",
+    problems: ({ step }) => (watcherOf(step).includes(WATCHER_SAME) && watcherOf(step).includes(WATCHER_USER) && watcherOf(step).includes(WATCHER_OPEN) ? [] : ["step-root.sh's watcher does not hold its caller by a pidfd, its start time and its user"]),
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_SAME, "!ready($c) or die") }),
+  },
+  {
+    key: "the watcher stops its root half through a pidfd once the caller's is readable",
+    problems: ({ step }) => (watcherOf(step).includes(WATCHER_STOP) && watcherOf(step).includes(WATCHER_TARGET) && once(step, WATCHER_START) ? [] : ["step-root.sh's watcher does not send SIGTERM to its root half through a pidfd once its caller is gone, or is not started"]),
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_STOP, "0") }),
+  },
+];
+export const rootHalfTextProblems = (texts, rules = ROOT_HALF_RULES) => rules.flatMap((r) => r.problems(texts));
+
+check("each rule of a step's root half, its ledgers of run uids and its caller, refuses its plant, and with that rule alone taken out the plant passes (V3)", () => {
+  const base = { step: read("benchmark/harness/step-root.sh"), sandbox: read("benchmark/harness/sandbox-root.sh") };
+  assert.deepEqual(rootHalfTextProblems(base), [], "the root halves' own text");
+  assert.equal(new Set(ROOT_HALF_RULES.map((r) => r.key)).size, ROOT_HALF_RULES.length);
+  for (const r of ROOT_HALF_RULES) {
+    const planted = r.plant(base);
+    assert.notDeepEqual(planted, base, `${r.key}: its plant changes nothing`);
+    assert.notDeepEqual(rootHalfTextProblems(planted, [r]), [], `${r.key}: its plant passes it`);
+    assert.deepEqual(rootHalfTextProblems(planted, ROOT_HALF_RULES.filter((x) => x !== r)), [], `${r.key}: another rule refuses its plant, so it is not shown to guard anything`);
+  }
+  // lock-sudo.sh's controls build their copies from the very lines these rules read: the whole
+  // range in place of the step's own, and a fixed key in place of the namespace's.
+  const lock = read("benchmark/harness/lock-sudo.sh");
+  assert.ok(lock.includes(String.raw`s/          if \[ -n "\${mine\[\$u\]:-}" \]; then/`), "lock-sudo.sh's V3 control does not replace the test ROOT_HALF_RULES reads");
+  assert.ok(lock.includes(String.raw`s/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/`), "lock-sudo.sh's plant of condition 2 does not replace the step's key");
+  assert.ok(lock.includes(String.raw`s/syscall(424, \$t, 15, 0, 0)/0/`), "lock-sudo.sh's control of B does not take out the signal ROOT_HALF_RULES reads");
+  assert.ok(once(base.step, '    key="$(stat -L -c %i /proc/self/ns/pid)"'), "step-root.sh reads the step's key otherwise than lock-sudo.sh's plant replaces it");
+});
+
 check("each rule of a secret step's grants and doors refuses its plant, and with that rule alone taken out the plant passes", () => {
   const s = PERMISSION.steps.bench;
   const base = stepRuleContext("bench", s, closureOf(s.script));
@@ -1443,16 +1838,20 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     }
   }
   assert.ok(roots > 0, "no workflow enters a root half, so the guard's rule reads nothing");
-  const root = `< /dev/null /usr/bin/sudo -n ${ROOT_HALF}-- /usr/bin/true || status=$?`;
-  assert.deepEqual(rootHalfProblems("p", [ENTRY_GUARD, root, ENTRY_EPILOGUE, ENTRY_GUARD_END].join("\n")), []);
+  const root = (caller) => `< /dev/null /usr/bin/sudo -n ${ROOT_HALF}${caller}-- /usr/bin/true || status=$?`;
+  assert.deepEqual(rootHalfProblems("p", [root(`${STEP_CALLER} `), ENTRY_EPILOGUE].join("\n")), []);
+  assert.deepEqual(rootHalfProblems("p", `${root(`${STEP_CALLER} `)} &\n${root(`${STEP_CALLER} --keep-sudo `)}`), [], "two root halves of one shell");
   for (const plant of [
-    [root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
-    [ENTRY_GUARD, "true", root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
-    [ENTRY_GUARD, root, ENTRY_EPILOGUE],
-    [ENTRY_GUARD, root, ENTRY_GUARD_END, ENTRY_EPILOGUE],
-    [ENTRY_GUARD, "true", ENTRY_GUARD, root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
+    root(""),
+    root('--caller "$PPID" '),
+    root('--caller "$BASHPID" '),
+    root("--caller 1 "),
+    root(`--keep-sudo ${STEP_CALLER} `),
+    `${root(`${STEP_CALLER} `)} && ${root("")}`,
+    `/usr/bin/sudo ${ROOT_HALF}${STEP_CALLER} -- /usr/bin/true`,
+    `/usr/bin/env ${ROOT_HALF}${STEP_CALLER} -- /usr/bin/true`,
   ]) {
-    assert.notDeepEqual(rootHalfProblems("p", plant.join("\n")), [], plant.join(" / "));
+    assert.notDeepEqual(rootHalfProblems("p", plant), [], plant);
   }
   // Every derived line's words between its node and its script are exactly the options stepOptions
   // builds from its entry, which the preload requires node's options to equal, so an option a line
@@ -1542,6 +1941,16 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["another node line", { ...bench, steps: [...steps(bench), { run: "node -e 1" }] }],
     ["the run twice", { ...bench, steps: [...steps(bench), run] }],
     ["its status not kept", swap(" || status=$?", "")],
+    // The shard loop (SHARD_LOOP): each of its parts changed. Its wait keeps the first failing
+    // shard's status, as one process's run kept its first failure (L4 of the first review of PR 261).
+    ["the shards' status not kept", swap(SHARD_LOOP.after[3], 'wait "$pid"')],
+    ["the last failing shard's status kept, not the first", swap(SHARD_LOOP.after[3], 'wait "$pid" || status=$?')],
+    ["the shards not waited for", swap(SHARD_LOOP.after[3], "true")],
+    ["one shard fewer", swap("for shard in 0 1 2 3 4 5 6 7; do", "for shard in 0 1 2 3 4 5 6; do")],
+    ["a shard of another count", swap('--shard "$shard/8" &', '--shard "$shard/7" &')],
+    ["the shards one after another", swap('--shard "$shard/8" &', '--shard "$shard/8" || status=$?')],
+    ["a shard's pid not kept", swap('pids+=("$!")', "true")],
+    ["the merge of another count", swap("bench-merge.ts --shards 8", "bench-merge.ts --shards 1")],
     ["its status not reported", swap(STATUS_REPORTS.get("bench"), "true")],
   ]) {
     assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true), [], what);
@@ -1549,12 +1958,14 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   // The root half (Step 3b, K1): each part of a line through it, and of the lines around it,
   // changed, each in the step's text with its folds undone, so that a fold never hides a plant.
   const unfolded = (from, to) => ({ ...bench, steps: steps(bench).map((s) => (typeof s.run === "string" ? { ...s, run: s.run.replace(/ \\\n[ \t]*/g, " ").split(from).join(to) } : s)) });
-  const benchEntry = `< /dev/null /usr/bin/sudo -n ${STEP_ENTRY} --keep-sudo --write "$RUNNER_TEMP/runs/bench" -- `;
+  const benchEntry = `< /dev/null /usr/bin/sudo -n ${STEP_ENTRY} ${STEP_CALLER} --keep-sudo --write "$RUNNER_TEMP/runs/bench" -- `;
   assert.ok(steps(bench).some((s) => String(s.run ?? "").replace(/ \\\n[ \t]*/g, " ").includes(benchEntry)), "the bench line does not start through the root half as the plants expect");
   for (const [what, job] of [
     ["the bench line outside the root half", unfolded(benchEntry, "")],
     ["sudo not kept where the sandbox runs", unfolded(benchEntry, benchEntry.replace(" --keep-sudo", ""))],
-    ["sudo kept for the held-out check", unfolded(`${STEP_ENTRY} -- `, `${STEP_ENTRY} --keep-sudo -- `)],
+    ["sudo kept for the held-out check", unfolded(`${STEP_ENTRY} ${STEP_CALLER} -- `, `${STEP_ENTRY} ${STEP_CALLER} --keep-sudo -- `)],
+    ["the root half named with no caller", unfolded(`${STEP_ENTRY} ${STEP_CALLER} `, `${STEP_ENTRY} `)],
+    ["the root half named with an ancestor of the shell as its caller", unfolded(`${STEP_ENTRY} ${STEP_CALLER} `, `${STEP_ENTRY} --caller "$PPID" `)],
     ["a directory bound wider than the step's writes", unfolded('--write "$RUNNER_TEMP/runs/bench"', '--write "$RUNNER_TEMP/runs"')],
     ["a directory bound beside the step's writes", unfolded('--write "$RUNNER_TEMP/runs/bench"', '--write "$RUNNER_TEMP/runs/bench" --write "$RUNNER_TEMP/runs/x"')],
     ["standard input not /dev/null", unfolded("< /dev/null /usr/bin/sudo", "/usr/bin/sudo")],
@@ -2059,8 +2470,8 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["benchmark/harness/api.ts", 'const m = await import(new URL("../" + "reference.mjs", import.meta.url));'],
     ["benchmark/harness/tasks.ts", 'import { execSync as sh } from "child_process";\nsh(`${mn} explain ${code}`);'],
     ["benchmark/harness/tasks.ts", 'const cp = await import("node:child_process");'],
-    ["benchmark/harness/build.ts", 'import { spawn, execSync } from "node:child_process";\nspawn(c, a);'],
-    ["benchmark/harness/build.ts", 'import { spawn } from "node:child_process";\nspawn(c, a);\nspawn(mn, b);'],
+    ["benchmark/harness/build.ts", 'import { spawnSync, execSync } from "node:child_process";\nspawnSync(c, a);'],
+    ["benchmark/harness/build.ts", 'import { spawnSync } from "node:child_process";\nspawnSync(c, a);\nspawnSync(mn, b);'],
     ["benchmark/check.mjs", 'import { execFileSync } from "node:child_process";\nexecFileSync("node", ["x.mjs"]);'],
     // The review of b2be87b: a loader's hook imported, a computed import behind a comment, an import
     // with no space, and specifiers neither relative nor of NODE_MODULES.
@@ -2114,10 +2525,67 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["benchmark/harness/api.ts", 'const m = "child_process";'],
     // A spawner past its named uses: an alias of what it imports, or the checker's git with other
     // arguments, or by another name.
-    ["benchmark/harness/build.ts", 'import { spawn } from "node:child_process";\nconst s = spawn;\ns(mn, b);'],
+    ["benchmark/harness/build.ts", 'import { spawnSync } from "node:child_process";\nconst s = spawnSync;\ns(mn, b);'],
     ["benchmark/harness/prelim.ts", 'import { spawnSync } from "node:child_process";\nconst r = [spawnSync][0](mn, b);'],
+    // G3 of the gate classes' design: a spawner's export that is no constant, a binding that makes
+    // Object.freeze the module's own, a second call of spawnSync, and its one call moved out of
+    // runProcess or runProcess renamed.
+    ...[
+      "export let X = 1;",
+      "export var X = 1;",
+      "export const X = [];",
+      "export const X = {};",
+      "export class C {}",
+      "const mutable = [];\nexport { mutable };",
+      'export * from "./tasks.ts";',
+      'export { join } from "node:path";',
+      "export default 1;",
+      "export const X = Object.freeze([String(1)]);",
+      "export const X = Object.freeze([[1]]);",
+      "export const X = Object.freeze({ a: [] });",
+      "export const X = `${process.platform}`;",
+      "export const X = `${[\"a\"].join(\" \")}`;",
+      'export const X = join(process.cwd(), "x");',
+      "export const X = BUILD_MODES;",
+      "export const X = -1;",
+      "const Object = { freeze: (x) => x };",
+      "function f(Object) { return Object; }",
+      'export function again() { return spawnSync("x", []); }',
+    ].map((planted) => ["benchmark/harness/build.ts", `${moduleSource("benchmark/harness/build.ts")}\n${planted}\n`]),
+    ["benchmark/harness/build.ts", `${moduleSource("benchmark/harness/build.ts").replace("const r = spawnSync(", "const r = launch(")}\nfunction launch(c, a, o) { return spawnSync(c, a, o); }\n`],
+    ["benchmark/harness/build.ts", moduleSource("benchmark/harness/build.ts").replace("export function runProcess(", "export function runProcessRenamed(")],
+    ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("function mnSync(", "function mnSyncRenamed(")],
+    // M1 of the first review of PR 261: a call of spawnSync whose environment is not spawnEnv's,
+    // by a plain object, a variable, a spread after it, a computed key, a second env, or a
+    // spawnEnv of another binding.
+    ...[
+      ["env: spawnEnv(entries)", "env: Object.fromEntries(entries)"],
+      ["env: spawnEnv(entries)", "env: entries"],
+      ["env: spawnEnv(entries), stdio:", "env: spawnEnv(entries), ...extraOptions, stdio:"],
+      ["env: spawnEnv(entries), stdio:", '["env"]: spawnEnv(entries), stdio:'],
+      ["env: spawnEnv(entries), stdio:", "env: spawnEnv(entries), env: given, stdio:"],
+    ].map(([from, to]) => ["benchmark/harness/build.ts", moduleSource("benchmark/harness/build.ts").replace(from, to)]),
+    ["benchmark/harness/build.ts", `${moduleSource("benchmark/harness/build.ts")}\nfunction g(spawnEnv) { return spawnEnv; }\n`],
+    ["benchmark/harness/build.ts", moduleSource("benchmark/harness/build.ts").replace("export function spawnEnv(", "export function spawnEnvRenamed(")],
+    ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("return spawnSync(cmd, cmdArgs, { encoding: \"utf8\", cwd: dir, env: spawnEnv(Object.entries(childEnv()))", "return spawnSync(cmd, cmdArgs, { encoding: \"utf8\", cwd: dir, env: childEnv()")],
+    ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("  spawnEnv,\n} from \"./build.ts\";", "} from \"./build.ts\";\nconst spawnEnv = (e) => Object.fromEntries(e);")],
+    ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("  spawnEnv,\n} from \"./build.ts\";", "  childEnv as spawnEnv,\n} from \"./build.ts\";")],
   ]) {
     assert.ok(secretModuleProblems(file, text).length > 0, `the rule for a secret job's modules lets through, in ${file}: ${text}`);
+  }
+  // The forms G3 admits, each in build.ts beside its own: a function, a literal, a template of a
+  // frozen array's join, a path call of constants, a frozen literal, and export { name } of a
+  // constant.
+  const build = moduleSource("benchmark/harness/build.ts");
+  for (const admitted of [
+    "export function f() { return 1; }",
+    'export const A = "a";\nexport const B = 2;\nexport const C = true;',
+    'export const T = `x ${RUST_FLAGS.join(" ")} y`;',
+    'export const P = join(REPOSITORY, "x", SANDBOX_CONF);\nexport const Q = dirname(fileURLToPath(import.meta.url));',
+    'export const F = Object.freeze(["a", 1, false]);\nexport const G = Object.freeze({ a: "b", "c-d": `${F.join(",")}` });',
+    'const L = "l";\nexport { L };',
+  ]) {
+    assert.deepEqual(secretModuleProblems("benchmark/harness/build.ts", `${build}\n${admitted}\n`), [], admitted);
   }
   // The reading follows an import however it is spaced, and a comment or a string holds none.
   assert.deepEqual(
@@ -2147,17 +2615,73 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
   for (const plant of [checker.replace(named, named.replace('path.join(dir, "reference.mjs")', 'path.join(dir, "tasks", "reference.mjs")')), `${checker}\nconst extra = await import(process.env.BENCH_EXTRA ?? "node:os");\n`, `${checker}\n${named}\n`]) {
     assert.ok(secretModuleProblems("benchmark/check.mjs", plant).length > 0, "the named load of check.mjs lets through a moved or a second load");
   }
-  // The checker's git, held to its two named calls: other arguments (`-c core.pager=...` runs
-  // anything), a third call, an alias, or a named call moved into a string.
-  const dirty = '    const dirty = git(heldOutDir, "status", "--porcelain");';
-  for (const plant of [
-    checker.replace(dirty, '    const dirty = git(heldOutDir, "-c", "core.pager=sh -c id", "log");'),
-    `${checker}\ngit(".", "-c", "core.fsmonitor=id", "status");\n`,
-    `${checker}\nconst g = git;\ng(".", "status");\n`,
-    checker.replace(dirty, `    const dirty = \`\n${dirty}\n\`;\n    const g = git;`),
-    checker.replace('"/usr/bin/git", ["-C", dir, ...args]', '"/bin/sh", ["-c", ...args]'),
-    checker.replace('"/usr/bin/git", ["-C"', '"git", ["-C"'),
-  ]) {
-    assert.ok(secretModuleProblems("benchmark/check.mjs", plant).length > 0, "the checker's git lets through a call it does not name");
+  // The checker starts no process (G1 (a)): an import of child_process, in any form, is refused.
+  for (const plant of [`import { execFileSync } from "node:child_process";\n${checker}`, `${checker}\nconst cp = await import("node:child_process");\n`]) {
+    assert.ok(secretModuleProblems("benchmark/check.mjs", plant).length > 0, "the checker starts a process");
   }
+  // held-out-commit.sh calls git by its one line, whose arguments are GIT_ISOLATION's, in order:
+  // a line that drops or reorders one, a second line that calls git, git by another spelling, a
+  // variable of git's, and git's configuration read from the system or the user, are each refused.
+  const script = read(HELD_OUT_COMMIT_SCRIPT);
+  assert.deepEqual(heldOutCommitProblems(script), []);
+  for (const plant of [
+    script.replace(" -c core.fsmonitor=false", ""),
+    script.replace("-c core.fsmonitor=false -c core.hooksPath=/dev/null", "-c core.hooksPath=/dev/null -c core.fsmonitor=false"),
+    `${script}git -C "$dir" log\n`,
+    `${script}/usr/bin/git -C "$dir" log\n`,
+    `${script}command git -C "$dir" log\n`,
+    `${script}x="$(env git -C "$dir" log)"\n`,
+    `${script}GIT_DIR=x isolated_git log\n`,
+    script.replace("export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1", "export GIT_CONFIG_NOSYSTEM=1"),
+  ]) {
+    assert.ok(heldOutCommitProblems(plant).length > 0, `held-out-commit.sh lets through a call of git it does not name:\n${plant}`);
+  }
+});
+
+check("no write of a secret step's node lies over a place a named form starts or reads outside the sandbox, nor over its children's writes", () => {
+  // V1 (i) and row 13 of the gate classes' design: each named form of build.ts starts a fixed
+  // binary with SYSTEM_PATH alone, so a step that could write one, or a directory of that PATH,
+  // could choose what runs outside the sandbox; and the directory only its children write holds
+  // what the control runs outside the sandbox, so its node writes none of it.
+  assert.deepEqual(formPathProblems(PERMISSION), []);
+  for (const entry of Object.keys(PERMISSION.steps)) assert.deepEqual(permissionStepProblems(PERMISSION, entry), [], entry);
+  assert.deepEqual(PERMISSION.steps["sandbox-check"].childWrites, ["$RUNNER_TEMP/runs/canary/*"]);
+  for (const [grant, place, over] of [
+    ["*", "/usr/bin", true],
+    ["$RUNNER_TEMP/odin/*", "$RUNNER_TEMP/odin", true],
+    ["$RUNNER_TEMP/*", "$RUNNER_TEMP/rustup", true],
+    ["$RUNNER_TEMP/rustup/toolchains/*", "$RUNNER_TEMP/rustup", true],
+    ["$RUNNER_TEMP/runs/canary/*", "$RUNNER_TEMP/runs/canary/*", true],
+    ["$RUNNER_TEMP/runs/bench/*", "$RUNNER_TEMP/rustup", false],
+    ["$RUNNER_TEMP/rustupx/*", "$RUNNER_TEMP/rustup", false],
+    ["$RUNNER_TEMP/runs/canary-host/*", "$RUNNER_TEMP/runs/canary/*", false],
+  ]) {
+    assert.equal(overGrant(grant, place), over, `${grant} over ${place}`);
+  }
+  // Planted: a secret step's write over each place, and over its children's writes, is refused.
+  const planted = (entry, change) => {
+    const p = structuredClone(PERMISSION);
+    change(p.steps[entry]);
+    return p;
+  };
+  for (const place of FORM_PATHS) {
+    const p = planted("bench", (s) => s.writes.push(place.startsWith("/") || place.endsWith(".sh") ? place : `${place}/*`));
+    assert.ok(formPathProblems(p).some((x) => x.includes(`over ${place}`)), `a write over ${place} was not refused`);
+  }
+  const over = planted("sandbox-check", (s) => s.writes.push("$RUNNER_TEMP/runs/canary/*"));
+  const overProblems = permissionStepProblems(over, "sandbox-check");
+  assert.ok(overProblems.some((x) => x.includes("which only its children may write")), `a write over the children's writes was not refused: ${overProblems.join("; ")}`);
+  const hosted = planted("sandbox-check-host", (s) => (s.childWrites = ["$RUNNER_TEMP/runs/canary-host/*"]));
+  assert.ok(permissionStepProblems(hosted, "sandbox-check-host").some((x) => x.includes("so no root half binds its childWrites")), "a host step's childWrites was not refused");
+  // The line's --canary derives exactly the entry's childWrites, and a line without it none.
+  const [entry, args] = SECRET_NODE_LINES.get("prelim.yml#prelim")[0];
+  assert.deepEqual(childWritesOf(entry, args), ["$RUNNER_TEMP/runs/canary/*"]);
+  assert.deepEqual(childWritesOf("sandbox-check-host", '--canary "$RUNNER_TEMP/runs/canary-host" --host'), []);
+  assert.deepEqual(childWritesOf("bench", '--out "$RUNNER_TEMP/runs/bench"'), []);
+  const job = "prelim.yml#prelim";
+  assert.deepEqual(lineEnvProblems(PERMISSION, job, [entry, args]), []);
+  assert.ok(lineEnvProblems(PERMISSION, job, [entry, args.replace(' --canary "$RUNNER_TEMP/runs/canary"', "")]).some((x) => x.includes("for its children by its --canary")), "a line with no --canary passed");
+  assert.ok(lineEnvProblems(PERMISSION, job, [entry, args.replace("runs/canary", "runs/elsewhere")]).some((x) => x.includes("for its children by its --canary")), "a line with another --canary passed");
+  // And the root half binds the children's writes beside the writes.
+  assert.deepEqual(writeDirs(PERMISSION, "sandbox-check"), ["$RUNNER_TEMP/runs/sandbox-check", "$RUNNER_TEMP/runs/write-probe", "$RUNNER_TEMP/runs/canary"]);
 });

@@ -8,7 +8,7 @@ import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missin
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
 import { read, tracked } from "./repo.mjs";
 import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runnersOf } from "./sandbox.mjs";
-import { KEEP_STATUS, SECRET_JOBS } from "./secrets.mjs";
+import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
 import { allJobs, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -335,6 +335,7 @@ check("every required job on Linux runs the change's code in the sandbox, or say
 /// change. A line is a plan exactly when it is a node line of a secret job, as that job holds it,
 /// followed by ` --plan`: nodeLine ends with the arguments, so that is nodeLine of planOf of the
 /// line, and the secrets check holds every node line of a secret job equal to its derived line.
+/// A shard of the bench step's loop (SHARD_LOOP) is planned once, as the line with no shard.
 /// Every other line that names bench.ts measures, the harness's run against the stub broker
 /// included, and so does any line a word `--plan` merely stands in.
 const withoutKept = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
@@ -342,7 +343,9 @@ const PLANS = new Set(
   allJobs()
     .filter(({ file, id }) => SECRET_JOBS.has(`${file}#${id}`))
     .flatMap(({ job }) => steps(job).flatMap((s) => (typeof s.run === "string" ? logicalLines(s.run) : [])))
-    .map((l) => `${withoutKept(l.trim())} --plan`),
+    .map((l) => withoutKept(l.trim()))
+    .map((l) => (l.endsWith(SHARD_LOOP.suffix) && l.slice(0, -SHARD_LOOP.suffix.length).endsWith(SHARD_ARG) ? l.slice(0, -SHARD_LOOP.suffix.length - SHARD_ARG.length) : l))
+    .map((l) => `${l} --plan`),
 );
 const measures = (s, plans = PLANS) => typeof s.run === "string" && logicalLines(s.run).some((l) => /benchmark\/harness\/bench\.ts/.test(l) && !plans.has(withoutKept(l.trim())));
 /// The one condition the sandbox check and a measured run may carry: the watch's, which skips both

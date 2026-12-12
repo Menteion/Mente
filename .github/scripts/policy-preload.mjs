@@ -23,7 +23,7 @@ import fs from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXITS, REFUSED_STATUS, REMOVED, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { EXITS, FROZEN_LISTS, LOCKED_VALUES, REFUSED_STATUS, REMOVED, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // Every refusal to start, of whatever kind, ends the run here with START_REFUSED_STATUS and its
@@ -52,12 +52,13 @@ const anchor = (name) => {
 
 // A secret step runs inside its root half's namespaces (Step 3b, K1 and K-b): what the kernel
 // reports of this process, read through the reads every step's options grant (STEP_PROC_READS).
-// Each write grant is the directory the root half bound for it: `<dir>/*` or `<dir>`, never `*`.
+// Each write grant, and each of the children's writes, which node is granted no write of, is the
+// directory the root half bound for it: `<dir>/*` or `<dir>`, never `*`.
 // Each refusal names itself as one of this reading (OUTSIDE_ROOT_HALF), a /proc it cannot read
 // among them, as on a system that has none.
 const OUTSIDE_ROOT_HALF = "the step runs outside its root half";
 const inNamespaces = () => {
-  const writes = config.writes.map((g) => {
+  const writes = [...config.writes, ...(config.childWrites ?? [])].map((g) => {
     const parts = parseGrant(g);
     if (parts === null || parts.everywhere) throw new Error("the step writes everywhere, which no root half grants");
     const base = parts.anchor === null ? parts.root : anchor(parts.anchor);
@@ -105,6 +106,22 @@ const rules = runtimeRules(config, fs.realpathSync.native(ROOT));
 
 for (const name of REMOVED) {
   Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });
+}
+
+// The line's own environment, arguments and platform, fixed before any module of the step runs:
+// the environment a frozen copy of its string entries with no prototype, the arguments frozen
+// copies, the platform and the architecture as they are, each non-writable and non-configurable,
+// so that no module that evaluates before another can change what that one reads, a tool's
+// directory, an option or the host it chooses a binary for (R3 of the design of step 3b, the
+// first part of G2).
+const snapshot = Object.create(null);
+for (const [name, value] of Object.entries(process.env)) if (typeof value === "string") snapshot[name] = value;
+Object.defineProperty(process, "env", { value: Object.freeze(snapshot), writable: false, configurable: false, enumerable: true });
+for (const name of FROZEN_LISTS) {
+  Object.defineProperty(process, name, { value: Object.freeze([...process[name]]), writable: false, configurable: false, enumerable: true });
+}
+for (const name of LOCKED_VALUES) {
+  Object.defineProperty(process, name, { value: process[name], writable: false, configurable: false, enumerable: true });
 }
 
 // The flag the hooks set when they refuse a load, read when the run ends, through a function taken

@@ -107,8 +107,8 @@ jobs:
         run: |
           status=0
           if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker exists: the sandbox check runs before the broker starts"; exit 1; fi
-          /usr/bin/rm -rf -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe"
-          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check/held-out/held-out-1-rust-model-1" "$RUNNER_TEMP/runs/write-probe" "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"
+          /usr/bin/rm -rf -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe" "$RUNNER_TEMP/runs/canary"
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check/held-out/held-out-1-rust-model-1" "$RUNNER_TEMP/runs/write-probe" "$RUNNER_TEMP/runs/canary" "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"
           for f in "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks/held-out-task.md" "$RUNNER_TEMP/runs/sandbox-check/held-out/held-out-1-rust-model-1/record.json"; do echo BENCH-DRIVER-MARKER-7f3a91c2 > "$f"; done
           /usr/bin/awk 'NR > 1 && substr($8, 1, 1) == "/" { print $8 }' /proc/net/unix > "$RUNNER_TEMP/runs/sandbox-check/host-sockets.txt"
           /usr/bin/mkdir -m 0755 -- "$RUNNER_TEMP/broker"
@@ -121,14 +121,13 @@ jobs:
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
-          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
-            "$RUNNER_TEMP/runs/sandbox-check" --write "$RUNNER_TEMP/runs/write-probe" -- \
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check" "$RUNNER_TEMP/runs/write-probe" "$RUNNER_TEMP/runs/canary"
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write \
+            "$RUNNER_TEMP/runs/sandbox-check" --write "$RUNNER_TEMP/runs/write-probe" --write "$RUNNER_TEMP/runs/canary" -- \
             /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
-            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true RUNNER_TEMP="$RUNNER_TEMP" \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true BENCH_CANARY_DRIVER=BENCH-DRIVER-MARKER-7f3a91c2 RUNNER_TEMP="$RUNNER_TEMP" \
             MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
             MENTE_RUNTIME_ENTRY=sandbox-check "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
             --disallow-code-generation-from-strings --permission --allow-worker \
@@ -141,13 +140,12 @@ jobs:
             --allow-fs-write="$RUNNER_TEMP/runs/write-probe/*" --allow-child-process \
             --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
             benchmark/harness/sandbox-check.ts --odin "$ODIN" --sandbox "$SANDBOX" --out \
-            "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" \
+            "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" --canary "$RUNNER_TEMP/runs/canary" \
             || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           kill "$listener" 2> /dev/null || true
           wait "$listener" 2> /dev/null || true
-          /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe"
+          /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe" "$RUNNER_TEMP/runs/canary"
           if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker is still there"; exit 1; fi
           exit "$status"
       - name: Prove the sandbox denies the key and the network, on the host
@@ -159,8 +157,8 @@ jobs:
         run: |
           status=0
           if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker exists: the sandbox check runs before the broker starts"; exit 1; fi
-          /usr/bin/rm -rf -- "$RUNNER_TEMP/runs/sandbox-check-host" "$RUNNER_TEMP/runs/write-probe-host"
-          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check-host/held-out/held-out-1-rust-model-1" "$RUNNER_TEMP/runs/write-probe-host" "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"
+          /usr/bin/rm -rf -- "$RUNNER_TEMP/runs/sandbox-check-host" "$RUNNER_TEMP/runs/write-probe-host" "$RUNNER_TEMP/runs/canary-host"
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/sandbox-check-host/held-out/held-out-1-rust-model-1" "$RUNNER_TEMP/runs/write-probe-host" "$RUNNER_TEMP/runs/canary-host" "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"
           for f in "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks/held-out-task.md" "$RUNNER_TEMP/runs/sandbox-check-host/held-out/held-out-1-rust-model-1/record.json"; do echo BENCH-DRIVER-MARKER-7f3a91c2 > "$f"; done
           /usr/bin/awk 'NR > 1 && substr($8, 1, 1) == "/" { print $8 }' /proc/net/unix > "$RUNNER_TEMP/runs/sandbox-check-host/host-sockets.txt"
           /usr/bin/mkdir -m 0755 -- "$RUNNER_TEMP/broker"
@@ -172,7 +170,7 @@ jobs:
           /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
-            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true RUNNER_TEMP="$RUNNER_TEMP" \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true BENCH_CANARY_DRIVER=BENCH-DRIVER-MARKER-7f3a91c2 RUNNER_TEMP="$RUNNER_TEMP" \
             MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=sandbox-check-host \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
             --permission --allow-worker --disable-warning=PERM0006 \
@@ -184,10 +182,10 @@ jobs:
             --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs \
             benchmark/harness/sandbox-check.ts --odin "$ODIN" --sandbox "$SANDBOX" --out \
             "$RUNNER_TEMP/runs/sandbox-check-host" --write-probe \
-            "$RUNNER_TEMP/runs/write-probe-host" --host || status=$?
+            "$RUNNER_TEMP/runs/write-probe-host" --canary "$RUNNER_TEMP/runs/canary-host" --host || status=$?
           kill "$listener" 2> /dev/null || true
           wait "$listener" 2> /dev/null || true
-          /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe-host"
+          /usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" "$RUNNER_TEMP/runs/write-probe-host" "$RUNNER_TEMP/runs/canary-host"
           if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker is still there"; exit 1; fi
           exit "$status"
       - name: Plan the benchmark's run under the line of its secret step
@@ -214,8 +212,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write \
             "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
@@ -237,7 +234,6 @@ jobs:
             "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
             --plan || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Plan the preliminary run under the line of its secret step
@@ -253,8 +249,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/prelim"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write \
             "$RUNNER_TEMP/runs/prelim" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
@@ -275,7 +270,6 @@ jobs:
             "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
             "$RUNNER_TEMP/broker/socket" --plan || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Plan the probe under the line of its secret step
@@ -290,11 +284,10 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/probe"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --write \
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write \
             "$RUNNER_TEMP/runs/probe" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            HOME=/home/runner GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" \
+            HOME=/home/runner RUSTUP_HOME=/home/runner/work/_temp/rustup GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" \
             MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
             MENTE_RUNTIME_ENTRY=probe "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
             --disallow-code-generation-from-strings --permission --allow-worker \
@@ -309,7 +302,6 @@ jobs:
             benchmark/harness/probe.ts --runs "$RUNS" --budget "$BUDGET" --out \
             "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket" --plan || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Check the public corpus under the line of the benchmark's corpus check
@@ -320,8 +312,7 @@ jobs:
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step -- /usr/bin/env -i \
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true MENTE_HOST_NS="$host_ns" \
@@ -332,17 +323,17 @@ jobs:
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
             --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" \
-            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-child-process --disable-warning=PERM0002 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" \
             --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           exit "$status"
       - name: Check a stand-in for the held-out set under the line of its secret step
         # A set of the real one's shape with fake content (benchmark/harness/fixtures/held-out-set),
-        # committed where a measured run checks the real one out. The checker must stop at its last
-        # stage, the commit corpus.lock names, so that both of its computed imports, every task's
-        # check and both of its git calls ran under the runtime: never a refusal (96 of its start, 97
-        # of a load), nor an earlier error, which a missing directory gives too.
+        # committed where a measured run checks the real one out, its commit read as a measured run
+        # reads it (benchmark/held-out-commit.sh). The checker must stop at its last stage, the commit
+        # corpus.lock names, so that both of its computed imports and every task's check ran under
+        # the runtime: never a refusal (96 of its start, 97 of a load), nor an earlier error, which a
+        # missing directory gives too.
         if: steps.watch.outputs.run != 'false'
         run: |
           set="$GITHUB_WORKSPACE/held-out-set"
@@ -350,6 +341,7 @@ jobs:
           git -C "$set" init -q
           git -C "$set" add -A
           git -C "$set" -c user.name=harness -c user.email=harness@localhost commit -q -m "A stand-in for the held-out set"
+          HELD_OUT_COMMIT="$(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -p benchmark/held-out-commit.sh "$set")"
           # The check's standard error through a FIFO, which the root half takes, read by a copy this
           # shell starts and waits for (HELD_OUT_CHECK_FIFO in .github/scripts/policy/secrets.mjs).
           /usr/bin/rm -f -- "$RUNNER_TEMP/held-out-check.fifo"
@@ -361,8 +353,7 @@ jobs:
           token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step -- /usr/bin/env -i \
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true MENTE_HOST_NS="$host_ns" \
@@ -373,13 +364,12 @@ jobs:
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
             --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" \
-            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-child-process --disable-warning=PERM0002 \
+            --allow-fs-read="$GITHUB_WORKSPACE/*" \
             --import ./.github/scripts/policy-preload.mjs benchmark/check.mjs --held-out \
-            held-out-set 2> "$RUNNER_TEMP/held-out-check.fifo" || status=$?
+            held-out-set --held-out-commit "$HELD_OUT_COMMIT" 2> "$RUNNER_TEMP/held-out-check.fifo" || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           wait "$reader"
-          want="check:benchmark: corpus.lock names held-out commit $(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock), but $set is at $(git -C "$set" rev-parse HEAD)"
+          want="check:benchmark: corpus.lock names held-out commit $(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock), but $set is at $HELD_OUT_COMMIT"
           if [ "$status" = 1 ] && [ "$(cat "$RUNNER_TEMP/held-out-check.err")" = "$want" ]; then status=0; else
             echo "::error::the held-out check of the stand-in ended with status $status, not 1 at its last stage, the commit:"
             cat "$RUNNER_TEMP/held-out-check.err"
@@ -418,14 +408,58 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
+          pids=()
+          for shard in 0 1 2 3 4 5 6 7; do
+            < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write \
+              "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
+              PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+              HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+              RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
+              RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
+              MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
+              "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+              --permission --allow-worker --disable-warning=PERM0006 \
+              --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
+              --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
+              --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
+              --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" \
+              --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
+              --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
+              --allow-child-process --disable-warning=PERM0002 --import \
+              ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
+              --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
+              --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
+              "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" --shard "$shard/8" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do
+            wait "$pid" || { s=$?; [ "$status" != 0 ] || status=$s; }
+          done
+          echo "::$token::"
+          case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
+          exit "$status"
+      - name: Merge the benchmark's shards, under the line of its secret step
+        if: steps.watch.outputs.run != 'false'
+        env:
+          MODELS: claude-haiku-5-5
+          LANGUAGES: mente,rust,odin
+          MILESTONE: M1
+          RUNS: "1"
+          TASKS: clamp
+        run: |
+          held_out=(--held-out held-out-set)
+          status=0
+          host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"
+          token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"
+          token="${token//[!0-9a-f]/}"
+          echo "::stop-commands::$token"
+          /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write \
             "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
-            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
-            RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
-            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
+            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
+            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench-merge \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
             --permission --allow-worker --disable-warning=PERM0006 \
             --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
@@ -433,15 +467,12 @@ jobs:
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
             --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" \
             --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
-            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
-            --allow-child-process --disable-warning=PERM0002 --import \
-            ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
+            --allow-fs-write="$RUNNER_TEMP/runs/bench/*" --import \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/bench-merge.ts --shards 8 \
             --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
-            --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
-            "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
+            --tasks "$TASKS" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" \
             || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Run the preliminary run against the stub broker, under the line of its secret step
@@ -457,8 +488,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/prelim"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write \
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write \
             "$RUNNER_TEMP/runs/prelim" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
@@ -479,7 +509,6 @@ jobs:
             "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker \
             "$RUNNER_TEMP/broker/socket" || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: Run the probe against the stub broker, under the line of its secret step
@@ -497,11 +526,10 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/probe"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --write \
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write \
             "$RUNNER_TEMP/runs/probe" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            HOME=/home/runner GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" \
+            HOME=/home/runner RUSTUP_HOME=/home/runner/work/_temp/rustup GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" \
             MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
             MENTE_RUNTIME_ENTRY=probe "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
             --disallow-code-generation-from-strings --permission --allow-worker \
@@ -516,7 +544,6 @@ jobs:
             benchmark/harness/probe.ts --runs "$RUNS" --budget "$BUDGET" --out \
             "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket" || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: No sandboxed process outlived the runs
@@ -526,10 +553,13 @@ jobs:
         run: /usr/bin/bash --noprofile --norc -p benchmark/harness/no-sandbox-left.sh
       - name: A run the runner times out mid-run, through the root half
         # The Fable final pass of PR 260, F2: on a timeout or a cancellation the runner signals the
-        # step's shell alone. The step's guard, the prelude's last line, relays the shell's end to
-        # the root half, which ends the namespace, kills every process of the runs' uids and gives
-        # back what they own under its grant (benchmark/harness/timeout-plant.sh). The step must
-        # time out; the next one fails the job unless it did and left nothing.
+        # step's shell alone. Each root half watches the shell its line names (--caller "$$") and,
+        # once it is gone, ends its namespace, kills its own runs' processes and gives back what
+        # they own under its grant (benchmark/harness/timeout-plant.sh). Two root halves of the one
+        # shell: the first in the background, the last started some ten seconds before the runner's
+        # timeout, so that a root half started right before the shell's end is ended with it too
+        # (condition 1 of V3). The step must time out; the next one fails the job unless it did and
+        # left nothing of either.
         id: timedout
         if: steps.watch.outputs.run != 'false'
         timeout-minutes: 1
@@ -542,10 +572,10 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/timeout"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write "$RUNNER_TEMP/runs/timeout" -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin MENTE_HOST_NS="$host_ns" /usr/bin/bash benchmark/harness/timeout-plant.sh run "$RUNNER_TEMP/runs/timeout" || status=$?
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$RUNNER_TEMP/runs/timeout" -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin MENTE_HOST_NS="$host_ns" /usr/bin/bash benchmark/harness/timeout-plant.sh run "$RUNNER_TEMP/runs/timeout" first &
+          bash benchmark/harness/timeout-plant.sh wait "$RUNNER_TEMP/runs/timeout" first "$SECONDS"
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$RUNNER_TEMP/runs/timeout" -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin MENTE_HOST_NS="$host_ns" /usr/bin/bash benchmark/harness/timeout-plant.sh run "$RUNNER_TEMP/runs/timeout" last || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           exit "$status"
       - name: The run the runner timed out left no process, gave its grant back and kept its record
         if: steps.watch.outputs.run != 'false'

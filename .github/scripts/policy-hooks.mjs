@@ -13,16 +13,16 @@
 // step), so the path judged is the path read.
 
 import { pathToFileURL } from "node:url";
-import { judgedByImporter, realPath, refusal } from "./lib/policy-runtime.mjs";
+import { judgedByImporter, realPath, refusal, substitution } from "./lib/policy-runtime.mjs";
 
-let rules = { admitted: new Set(), builtins: new Set(), spawners: new Set(), fsFiles: new Set(), netFiles: new Set() };
+let rules = { admitted: new Set(), builtins: new Set(), spawners: new Set(), substitute: null, fsFiles: new Set(), netFiles: new Set() };
 let flag = null;
 
 /// The rules the preload derived from its configuration (runtimeRules), and the flag a refusal
 /// sets, which the preload reads when the run ends (REFUSED_STATUS).
 export function initialize(data) {
   const only = (files) => (files === null || files === undefined ? null : new Set(files));
-  rules = { admitted: new Set(data.admitted), builtins: new Set(data.builtins), spawners: new Set(data.spawners), fsFiles: only(data.fsFiles), netFiles: only(data.netFiles) };
+  rules = { admitted: new Set(data.admitted), builtins: new Set(data.builtins), spawners: new Set(data.spawners), substitute: data.substitute ?? null, fsFiles: only(data.fsFiles), netFiles: only(data.netFiles) };
   flag = new Int32Array(data.flag);
 }
 
@@ -36,6 +36,10 @@ export async function resolve(specifier, context, nextResolve) {
   // node:child_process, and for a step the entries of node's file system and sockets, are judged
   // by the importer, by the importer's real path.
   const parent = context.parentURL?.startsWith("file:") ? realPath(context.parentURL) : null;
+  // A spawner's node:child_process is the substituted module, whose namespace is spawnSync and
+  // execFileSync alone (V1 (ii)); the spawner stands as its importer.
+  const swapped = substitution(resolved.url, rules, parent);
+  if (swapped !== null) return { url: swapped, format: "module", shortCircuit: true };
   const why = refusal(resolved.url, realPath, rules, parent);
   if (why !== null) refuse(why);
   return resolved;

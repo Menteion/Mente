@@ -46,7 +46,7 @@
 // design): a child cannot link a file it does not own into a directory it was given. On Windows no
 // secret is present.
 
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** The most a step reads of one file. */
@@ -104,7 +104,13 @@ export function adoptRoot(path: string): string {
   const root = unheld(resolve(path));
   if (lstatSync(root, { throwIfNoEntry: false }) === undefined) {
     checkDirectory(dirname(root), "the parent of the root");
-    mkdirSync(root);
+    // The shards of one bench step adopt one root at once, so another may make it first: the check
+    // below then holds it to a real directory, never a link.
+    try {
+      mkdirSync(root);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
   }
   checkDirectory(root, "the root");
   registry.set(root, { kind: "step" });
@@ -133,6 +139,29 @@ function made(parent: string, name: string, entry: Entry): string {
 /** A new step directory `name` in the step directory `parent`: it fails if the name exists, link or not. */
 export function stepDir(parent: string, name: string): string {
   return made(parent, name, { kind: "step" });
+}
+
+/**
+ * The step directory `name` in the step directory `parent`, which the processes of one step share,
+ * as the bench step's shards share its `runs` and `held-out` (V1 (ii) of the design of step 3b):
+ * made here if no process of the step made it first, and otherwise taken only as a root is, a real
+ * directory of the step's user named as its real path. No child is ever given it, so only a process
+ * of the step made it, the same way; and never a directory this process already holds, so that no
+ * child directory, sealed or not, is taken again as a step directory.
+ */
+export function sharedStepDir(parent: string, name: string): string {
+  const p = resolve(parent);
+  if (registry.get(p)?.kind !== "step") throw new Error(`step-fs: ${p} is no step directory, so the step shares no directory in it`);
+  const dir = join(p, component(name));
+  if (registry.has(dir)) throw new Error(`step-fs: ${dir} is a directory step-fs already holds, so it is not taken again as shared`);
+  try {
+    mkdirSync(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  checkDirectory(dir, "the shared directory");
+  registry.set(dir, { kind: "step" });
+  return dir;
 }
 
 /** A new child directory `name` in the step directory `parent`, open until `seal`: it fails if the name exists, link or not. */
@@ -168,6 +197,26 @@ function vacant(p: string): string {
 /** Writes a new file; it fails if the name exists, link or not. */
 export function createFile(path: string, data: string): void {
   writeFileSync(vacant(writable(path)), data, { flag: "wx" });
+}
+
+/**
+ * Creates a file with its whole content at once (L2 of the first review of PR 261): the data goes
+ * to a new temporary file named for its writer, which is then linked to `path`, a link that fails
+ * if anything stands there; the temporary name goes either way. So no reader sees the file at
+ * `path` empty or half written, and of writers that race, the first one's content stands.
+ * `writer` tells the writers apart, as each shard of the bench step is: lowercase letters, digits
+ * and hyphens.
+ */
+export function publishFile(path: string, data: string, writer: string): void {
+  if (!/^[a-z0-9-]+$/.test(writer)) throw new Error(`step-fs: ${writer} names no writer`);
+  const p = vacant(writable(path));
+  const staged = vacant(join(dirname(p), `.${basename(p)}.${writer}.tmp`));
+  writeFileSync(staged, data, { flag: "wx" });
+  try {
+    linkSync(staged, p);
+  } finally {
+    rmSync(staged, { force: true });
+  }
 }
 
 /**

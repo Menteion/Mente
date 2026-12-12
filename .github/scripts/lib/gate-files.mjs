@@ -27,6 +27,7 @@ export const GATE_FILES = [
   "/benchmark/corpus.lock",
   "/benchmark/reference.mjs",
   "/benchmark/own.mjs",
+  "/benchmark/held-out-commit.sh",
   "/benchmark/harness/",
   "/compiler/mente-cli/tests/gates.rs",
   "/compiler/mente-cli/tests/lints.rs",
