@@ -24970,6 +24970,125 @@ t0: stack-overflow @67:8 ["the call stack ran out"]
 t1: unreachable @67:8 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/core-calculus/match_on_an_array.mn == (exit 2)
+== conformance/core-calculus/match_on_an_operation_of_mixed_types_checked_at_its_operator.mn ==
+mente-dump 3 mir
+f0: fn of_two_types(u16, u128, effect) -> u8 frame 133 {
+block0(v0: u16, v1: u128, v2: effect):
+  v3: u128 = cast v0 @6:52
+  v4: u128 = sub t0 v3, v1, v2 @6:52
+  v7: i64 = int 0 @6:52
+  v8: i64 = int 0 @6:52
+  v9: bool = lt v7, v8 @6:52
+  branch v9, block2(v4), block3(v4)
+block1(v5: i64, v6: effect):
+  v21: i64 = assume within 0..=255 v5, v6 @8:8
+  v22: u8 = cast v21 @8:8
+  return v22 after v21
+block2(v10: effect):
+  v14: bool = bool false @6:52
+  jump block4(v14, v10)
+block3(v11: effect):
+  v15: u128 = cast v7 @6:52
+  v16: bool = eq v4, v15 @6:52
+  jump block4(v16, v11)
+block4(v12: bool, v13: effect):
+  branch v12, block5(v13), block6(v13)
+block5(v17: effect):
+  v19: i64 = int 1 @7:8
+  jump block1(v19, v17)
+block6(v18: effect):
+  v20: i64 = int 2 @8:8
+  jump block1(v20, v18)
+block7(v23: effect):
+  trap t1 after v23
+t0: narrowing @6:52 ["", " does not fit in `u128`"]
+t1: unreachable @8:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn of_one_type(u128, u128, effect) -> u8 frame 161 {
+block0(v0: u128, v1: u128, v2: effect):
+  v3: u128 = sub t0 v0, v1, v2 @11:52
+  v6: i64 = int 0 @11:52
+  v7: i64 = int 0 @11:52
+  v8: bool = lt v6, v7 @11:52
+  branch v8, block2(v3), block3(v3)
+block1(v4: i64, v5: effect):
+  v20: i64 = assume within 0..=255 v4, v5 @13:8
+  v21: u8 = cast v20 @13:8
+  return v21 after v20
+block2(v9: effect):
+  v13: bool = bool false @11:52
+  jump block4(v13, v9)
+block3(v10: effect):
+  v14: u128 = cast v6 @11:52
+  v15: bool = eq v3, v14 @11:52
+  jump block4(v15, v10)
+block4(v11: bool, v12: effect):
+  branch v11, block5(v12), block6(v12)
+block5(v16: effect):
+  v18: i64 = int 1 @12:8
+  jump block1(v18, v16)
+block6(v17: effect):
+  v19: i64 = int 2 @13:8
+  jump block1(v19, v17)
+block7(v22: effect):
+  trap t1 after v22
+t0: narrowing @11:52 ["", " does not fit in `u128`"]
+t1: unreachable @13:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn of_a_product(i16, i128, effect) -> u8 frame 165 {
+block0(v0: i16, v1: i128, v2: effect):
+  v3: i128 = mul t0 v1, v1, v2 @16:56
+  v4: i128 = cast v0 @16:52
+  v5: i128 = sub t1 v4, v3, v3 @16:52
+  v8: i64 = int 0 @16:52
+  v9: i128 = cast v8 @16:52
+  v10: bool = eq v5, v9 @16:52
+  branch v10, block2(v5), block3(v5)
+block1(v6: i64, v7: effect):
+  v15: i64 = assume within 0..=255 v6, v7 @18:8
+  v16: u8 = cast v15 @18:8
+  return v16 after v15
+block2(v11: effect):
+  v13: i64 = int 1 @17:8
+  jump block1(v13, v11)
+block3(v12: effect):
+  v14: i64 = int 2 @18:8
+  jump block1(v14, v12)
+block4(v17: effect):
+  trap t2 after v17
+t0: narrowing @16:56 ["", " does not fit in `i128`"]
+t1: narrowing @16:52 ["", " does not fit in `i128`"]
+t2: unreachable @18:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn enter of_two_types(u16, u128, effect) -> u8 {
+block0(v0: u16, v1: u128, v2: effect):
+  v3: unit = enter f0 t0 v0, v1, v2 @6:8
+  v4: u8 = call f0 v0, v1, v3 @6:8
+  return v4 after v4
+t0: stack-overflow @6:8 ["the call stack ran out"]
+t1: unreachable @6:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn enter of_one_type(u128, u128, effect) -> u8 {
+block0(v0: u128, v1: u128, v2: effect):
+  v3: unit = enter f1 t0 v0, v1, v2 @11:8
+  v4: u8 = call f1 v0, v1, v3 @11:8
+  return v4 after v4
+t0: stack-overflow @11:8 ["the call stack ran out"]
+t1: unreachable @11:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn enter of_a_product(i16, i128, effect) -> u8 {
+block0(v0: i16, v1: i128, v2: effect):
+  v3: unit = enter f2 t0 v0, v1, v2 @16:8
+  v4: u8 = call f2 v0, v1, v3 @16:8
+  return v4 after v4
+t0: stack-overflow @16:8 ["the call stack ran out"]
+t1: unreachable @16:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/match_over_a_full_u8.mn ==
 mente-dump 3 mir
 f0: fn class(u8, effect) -> u8 frame 83 {

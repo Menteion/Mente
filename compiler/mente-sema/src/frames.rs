@@ -159,7 +159,7 @@ impl Count<'_> {
     /// literals alone ([`Count::value_ty`]).
     fn size(&self, t: &Ty) -> u128 {
         match t {
-            Ty::Int(i) => i.own().map_or(16, bytes),
+            Ty::Int(i) => i.type_of_its_own().map_or(16, bytes),
             Ty::Bool => 1,
             Ty::Array(n, elem) => n.saturating_mul(self.size(elem)),
             Ty::Struct(_) | Ty::Enum(_) => self.structs.layout_of(t).map_or(0, |(s, _)| s),
@@ -618,7 +618,7 @@ impl Count<'_> {
 /// type or of no one type, or an array whose elements do. A refinement is no other type.
 fn narrows(from: &Ty, to: &Ty) -> bool {
     match (from, to) {
-        (Ty::Int(a), Ty::Int(b)) => match (a.own(), b.own()) {
+        (Ty::Int(a), Ty::Int(b)) => match (a.type_of_its_own(), b.type_of_its_own()) {
             (Some(a), Some(b)) => a != b,
             (None, _) => true,
             (Some(_), None) => false,

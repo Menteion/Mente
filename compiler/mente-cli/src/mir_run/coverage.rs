@@ -1353,7 +1353,7 @@ fn reached_shifts(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         };
         let wide_type = matches!(
             &f.typing.exprs[lhs.0 as usize],
-            Ty::Int(i) if i.operand_type().is_some_and(|t| t.bits == 128)
+            Ty::Int(i) if Int::checked_at_operator([*i]).is_some()
         );
         let kept_narrow = ranges[lhs.0 as usize].is_some_and(|i| narrow(i.lo) && narrow(i.hi));
         let far = matches!(
@@ -1927,7 +1927,8 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         let mixed = matches!(outer, Ty::Array(_, inner) if matches!(**inner, Ty::Array(..)))
             && leaf(outer).is_some_and(|i| i.holder().is_none());
         let one = items.iter().any(|&i| {
-            tree.expr(i).kind.is_array_literal() && leaf(ty(i)).is_some_and(|i| i.own().is_some())
+            tree.expr(i).kind.is_array_literal()
+                && leaf(ty(i)).is_some_and(|i| i.type_of_its_own().is_some())
         });
         if mixed && one {
             seen.insert("row of one integer type beside rows of others".to_string());

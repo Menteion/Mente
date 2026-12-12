@@ -1076,7 +1076,7 @@ enum Outside {
 fn own_element_type(t: &Ty) -> Option<IntTy> {
     match t {
         Ty::Array(_, elem) => match **elem {
-            Ty::Int(i) => i.own(),
+            Ty::Int(i) => i.type_of_its_own(),
             Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
         },
         Ty::Int(_) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
@@ -1088,7 +1088,9 @@ fn own_element_type(t: &Ty) -> Option<IntTy> {
 /// of such a type narrows each element into the place's type as it is built.
 fn same_plain(t: &Ty, shape: &Shape) -> bool {
     match (t, shape) {
-        (Ty::Int(a), Shape::Int { int: Some(b), .. }) => a.own().is_some_and(|a| a.name == b.name),
+        (Ty::Int(a), Shape::Int { int: Some(b), .. }) => {
+            a.type_of_its_own().is_some_and(|a| a.name == b.name)
+        }
         (Ty::Array(n, a), Shape::Array(m, b)) => n == m && same_plain(a, b),
         // The checker gives a value the struct of the place it lands in.
         (Ty::Struct(_), Shape::Struct(_)) => true,
@@ -6342,12 +6344,42 @@ impl<'a> Fx<'a> {
             | ExprKind::If { .. }
             | ExprKind::Error => false,
         };
-        // An operation on operands of one 128-bit type is checked at its operator against that
-        // type (`core-calculus.md`, item 4), so its value, and an `if`'s or a `match`'s of that
-        // type, already lies within it.
-        let checked = match &self.typing.exprs[scrutinee.0 as usize] {
-            Ty::Int(i) => i.own().is_some_and(|t| t.bits == 128),
-            Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => false,
+        // An operation checked at its operator against a 128-bit type (`core-calculus.md`,
+        // item 4) gives a value that already lies within it, as any value of one 128-bit type
+        // does; an operation of no such operand is computed exactly and narrowed here.
+        let int = |e: ExprId| match &self.typing.exprs[e.0 as usize] {
+            Ty::Int(i) => Some(*i),
+            Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
+        };
+        let checked = match &self.tree.expr(scrutinee).kind {
+            ExprKind::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem,
+                lhs,
+                rhs,
+            } => Int::checked_at_operator([*lhs, *rhs].into_iter().filter_map(int)).is_some(),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => Int::checked_at_operator(int(*operand)).is_some(),
+            ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Int { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Name(_)
+            | ExprKind::Todo(_)
+            | ExprKind::Unreachable(_)
+            | ExprKind::Index { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Variant { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Array(_)
+            | ExprKind::Repeat { .. }
+            | ExprKind::Error => int(scrutinee)
+                .and_then(Int::type_of_its_own)
+                .is_some_and(|t| t.bits == 128),
         };
         let settled = st.is_empty() || stored || checked;
         let what = self.guarded(scrutinee);
@@ -8688,14 +8720,18 @@ mod tests {
             diagnostics(neg)[0].fixes
         );
         // A value of one 128-bit type is checked at its operator (`core-calculus.md`, item 4),
-        // so it lies within its type already: nothing to prove, nothing recorded. A mixed one
-        // of narrower operands is not checked there, and may leave the type that joins them.
+        // so it lies within its type already: nothing to prove, nothing recorded, and so is an
+        // operation with such an operand. One of narrower operands is not checked there, and
+        // may leave the type that joins them.
         for src in [
             "pub fn f(x: i128, c: bool) -> u8 = match (if c { x } else { 0 }) {\n  0 => 1\n  _ => 2\n}",
             "pub fn f(x: i128) -> u8 = match x / 3 {\n  0 => 1\n  _ => 2\n}",
             "pub fn f(x: i128) -> u8 = match x - 1 {\n  0 => 1\n  _ => 2\n}",
             "pub fn f(x: u128) -> u8 = match x + 1 {\n  0 => 1\n  _ => 2\n}",
             "pub fn f(x: u128) -> u8 = match -x {\n  0 => 1\n  _ => 2\n}",
+            // Operands only a 128-bit type holds, one of them of it: checked there too.
+            "pub fn f(x: u16, w: u128) -> u8 = match x - w {\n  0 => 1\n  _ => 2\n}",
+            "pub fn f(x: i16, w: i128) -> u8 = match x - w * w {\n  0 => 1\n  _ => 2\n}",
         ] {
             assert!(codes(src).is_empty(), "{}: {:?}", src, messages(src));
             assert!(

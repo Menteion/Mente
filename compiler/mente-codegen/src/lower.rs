@@ -2998,6 +2998,22 @@ impl<'a> Lower<'a> {
             .ok_or_else(|| format!("{} of integers no standard type holds together", what))
     }
 
+    /// The 128-bit type an operation on `operands` is checked against at its operator, if any,
+    /// as Tier 1 reads it (`Int::checked_at_operator`).
+    fn checked_at_operator(&self, operands: &[ExprId]) -> Option<SemaIntTy> {
+        SemaInt::checked_at_operator(operands.iter().filter_map(|e| {
+            match &self.s.f.typing.exprs[e.0 as usize] {
+                SemaTy::Int(i) => Some(*i),
+                SemaTy::Bool
+                | SemaTy::Array(..)
+                | SemaTy::Struct(_)
+                | SemaTy::Enum(_)
+                | SemaTy::Unit
+                | SemaTy::Any => None,
+            }
+        }))
+    }
+
     /// The integer type of an expression, as the interpreter's operations take it.
     fn int_of(&self, e: ExprId) -> Option<SemaIntTy> {
         match &self.s.f.typing.exprs[e.0 as usize] {
@@ -3311,7 +3327,7 @@ impl<'a> Lower<'a> {
         let Some((x, t)) = v.int_node("an operand of `-`")? else {
             return Ok(V::Never);
         };
-        if let Some(w) = self.int_of(operand).filter(|w| w.bits == 128) {
+        if let Some(w) = self.checked_at_operator(&[operand]) {
             // On an i128 or u128, checked at the operator.
             let w = mir(w);
             let x = self.cast(x, t, w);
@@ -3491,7 +3507,7 @@ impl<'a> Lower<'a> {
                     | BinaryOp::Shl
                     | BinaryOp::Shr => return Err(format!("an operation {:?} on integers", op)),
                 };
-                let wide = [lt, rt].into_iter().flatten().find(|t| t.bits == 128);
+                let wide = self.checked_at_operator(&[le, re]);
                 let m = match wide {
                     Some(w) => mir(w),
                     None => self.op_type(&[li, ri, ctx])?,

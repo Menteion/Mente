@@ -68,7 +68,7 @@ pub fn facts(f: &CheckedFn) -> Facts {
 /// Whether each integer of type `t`, at every depth of its arrays, has one type of its own.
 fn one_typed(t: &Ty) -> bool {
     match t {
-        Ty::Int(i) => i.own().is_some(),
+        Ty::Int(i) => i.type_of_its_own().is_some(),
         Ty::Any => false,
         Ty::Array(_, e) => one_typed(e),
         Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit => true,

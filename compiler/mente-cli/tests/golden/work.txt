@@ -140,6 +140,7 @@ core-calculus/match_on_a_bool.mn 512 0 21 0
 core-calculus/match_on_a_bool_missing_a_value.mn 0 0 - -
 core-calculus/match_on_a_value_an_if_gives.mn 26838 40 475 52
 core-calculus/match_on_an_array.mn 0 0 - -
+core-calculus/match_on_an_operation_of_mixed_types_checked_at_its_operator.mn 13050 3 80 0
 core-calculus/match_over_a_full_u8.mn 10297 4 56 0
 core-calculus/match_over_a_full_u8_without_wildcard.mn 0 0 - -
 core-calculus/match_over_a_refined_u8.mn 11763 5 74 0

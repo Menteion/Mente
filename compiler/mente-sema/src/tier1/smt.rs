@@ -400,7 +400,7 @@ impl<'f, 'a> Writer<'f, 'a> {
         for &b in &fx.scope {
             // The binding's variable, then each field path of it Tier 1 follows.
             let int = match fx.typing.bindings[b] {
-                Ty::Int(i) => i.own(),
+                Ty::Int(i) => i.type_of_its_own(),
                 Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
             };
             let own = fx.vars[b].map(|v| (v, int));

@@ -1,0 +1,19 @@
+// expect: pass
+module conformance
+// An operation whose operands only a 128-bit type holds together is checked at its operator
+// against that type (core-calculus.md, item 4), as one on operands of that one type is: a
+// `match` on it reads a value that already lies within the type, and needs no proof of it.
+pub fn of_two_types(x: u16, w: u128) -> u8 = match x - w {
+  0 => 1
+  _ => 2
+}
+
+pub fn of_one_type(v: u128, w: u128) -> u8 = match v - w {
+  0 => 1
+  _ => 2
+}
+
+pub fn of_a_product(x: i16, w: i128) -> u8 = match x - w * w {
+  0 => 1
+  _ => 2
+}
