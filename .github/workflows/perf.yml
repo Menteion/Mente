@@ -2,10 +2,14 @@
 # code, with hardware counters where the runner exposes them, and the gap to C, C++ and Rust
 # ("Measurement protocols" in ROADMAP.md). The base branch's compiler and this change's build
 # every kernel on one runner and are measured side by side, since only a comparison on one
-# machine means anything on shared runners. Where the runner counts instructions (AArch64), a
-# change that executes more than the base beyond the tolerance in perf/run.mjs fails, and so does
-# a run that counted none; wall time, the only measure on x86-64, is reported and never fails a
-# run. The gaps are reported, not enforced. Benchmarks run here, never on a laptop.
+# machine means anything on shared runners. Wherever perf counts instructions, on both runners
+# since December 2026, a change that executes more than the base beyond the tolerance in
+# perf/run.mjs fails; on AArch64, which passes --require-instructions, so does a run that counted
+# none. Wall time is reported and never fails a run. The gaps are reported, not enforced.
+# Benchmarks run here, never on a laptop. A `Kernel-Slower` trailer of a commit between the base
+# and this run lets one kernel on one architecture execute more instructions than the base, up to
+# the limit it names, once this change adds its record to perf/waivers, which is the code owner's;
+# the report prints each one it applied (perf/README.md, "The instruction gate's waivers").
 #
 # A required check of `main` on both platforms, for the checksums every kernel must agree on and
 # for the instruction gate: it runs on every pull request, in the merge queue and on `main`, and
@@ -36,7 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The x86-64 runner's virtual machine exposes no performance counters (perf/README.md).
+          # The x86-64 runner counts instructions since December 2026, but did not before, so a
+          # run there that counts none is not failed for it (perf/README.md).
           - name: x86-64 Linux
             os: ubuntu-24.04
             counters: ""
@@ -112,6 +117,9 @@ jobs:
             *) base="HEAD~1" ;;
           esac
           if [ -z "$base" ]; then echo "::error::the $GITHUB_EVENT_NAME event names no base"; exit 1; fi
+          # The commits between the base and this run, whose Kernel-Slower trailers the measuring
+          # step reads, so that a waiver expires with its pull request.
+          git log --format='%(trailers:key=Kernel-Slower,valueonly,unfold)' "$base..HEAD" > "$RUNNER_TEMP/kernel-waivers.txt"
           git worktree add ../base "$base"
           # A target directory of its own: in a shared one, cargo found the base's build, whose
           # sources the worktree had just written, newer than this change's checkout, and reused
@@ -148,7 +156,7 @@ jobs:
           counters=()
           if [ -n "$COUNTERS" ]; then counters=("$COUNTERS"); fi
           node perf/run.mjs --mn "$RUNNER_TEMP/mn" --base-mn "$RUNNER_TEMP/mn-base" --base-tree ../base "${counters[@]}" \
-            --out "$RUNNER_TEMP/perf-results.json" --work "$RUNNER_TEMP/perf-work"
+            --waivers "$RUNNER_TEMP/kernel-waivers.txt" --out "$RUNNER_TEMP/perf-results.json" --work "$RUNNER_TEMP/perf-work"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.watch.outputs.run != 'false'
         with:
