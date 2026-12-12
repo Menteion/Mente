@@ -32408,6 +32408,7 @@ block0(v0: effect):
 t0: stack-overflow @79:8 ["the call stack ran out"]
 t1: unreachable @79:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/core-calculus/signed_index_of_an_array_of_none.mn == (exit 2)
 == conformance/core-calculus/slots_of_branches_share_the_stack.mn ==
 mente-dump 3 mir
 f0: fn f(u8, effect) -> u8 frame 786505 {

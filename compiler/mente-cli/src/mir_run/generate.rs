@@ -7639,51 +7639,26 @@ enum Needs {
 
 impl Claim {
     /// The claim of an `E0508`'s `message`, whose span holds `source`: none for a message of
-    /// another form, which is then Tier 1's to keep in step with this reading. The message is
-    /// `Tier 1 proves <what> is <claim> here, <rule>, so this <operation> always traps`.
+    /// another form. Tier 1 writes the message, and this reads it, through one definition
+    /// (`mente_sema::always_traps`), whose rules and claims are matched here exhaustively: a
+    /// rule Tier 1 adds does not compile until it is read here.
     fn read(message: &str, source: &str) -> Option<Claim> {
-        let rest = message.strip_prefix("Tier 1 proves ")?;
-        let (left, right) = rest.split_once(" here, ")?;
-        let (what, said) = match left.strip_prefix('`') {
-            Some(quoted) => {
-                let (what, said) = quoted.rsplit_once("` is ")?;
-                (Some(what), said)
-            }
-            None => (None, left.strip_prefix("the value is ")?),
+        use mente_sema::always_traps::{Refusal, Rule, Said};
+        let Refusal { what, said, rule } = Refusal::read(message)?;
+        let (side, bound) = match said {
+            Said::AtMost(h) => (Side::AtMost, h),
+            Said::AtLeast(l) => (Side::AtLeast, l),
+            Said::Either(h, l) => (Side::Either(l), h),
+            Said::Is(n) => (Side::Is, n),
         };
-        let (side, bound) = match said.split_once(" or at least ") {
-            Some((most, least)) => (
-                Side::Either(least.parse().ok()?),
-                most.strip_prefix("at most ")?.parse().ok()?,
-            ),
-            None => match said.split_once(' ') {
-                Some(("at", rest)) => match rest.split_once(' ')? {
-                    ("most", n) => (Side::AtMost, n.parse().ok()?),
-                    ("least", n) => (Side::AtLeast, n.parse().ok()?),
-                    _ => return None,
-                },
-                Some(_) => return None,
-                None => (Side::Is, said.parse().ok()?),
-            },
-        };
-        let (rule, _) = right.split_once(", so this ")?;
-        let needs = if rule == "which no divisor may be" {
-            Needs::NonZero
-        } else if rule == "where an array of 0 holds no index" {
+        let needs = match rule {
+            Rule::Narrowing(t) => Needs::Type(t),
+            Rule::Shift(t) => Needs::Within(0, i128::from(t.bits) - 1),
             // No index lies within an array of 0: every value is outside the bounds it needs.
-            Needs::Within(0, -1)
-        } else if let Some(within) = rule
-            .strip_prefix("outside the shift amounts of `")
-            .or_else(|| rule.strip_prefix("outside the indexes of an array of "))
-        {
-            let (_, range) = within.rsplit_once(" (")?;
-            let (lo, hi) = range.strip_suffix(')')?.split_once(" to ")?;
-            Needs::Within(lo.parse().ok()?, hi.parse().ok()?)
-        } else {
-            let (ty, _) = rule.strip_prefix("outside `")?.split_once('`')?;
-            Needs::Type(*mente_sema::types::INT_TYPES.iter().find(|t| t.name == ty)?)
+            Rule::Index(len) => Needs::Within(0, i128::try_from(len).ok()? - 1),
+            Rule::Division | Rule::Remainder => Needs::NonZero,
         };
-        let seen = what.is_none_or(|w| w == source);
+        let seen = what.as_deref().is_none_or(|w| w == source);
         Some(Claim {
             side,
             bound,
@@ -7965,9 +7940,9 @@ fn always_traps(
 ) -> AlwaysTraps {
     let name = &program.functions[k].0;
     let at = d.primary;
-    let operation = d.message.rsplit_once("so this ").map_or("", |(_, rest)| {
-        rest.strip_suffix(" always traps").unwrap_or("")
-    });
+    // The operation, read through the one definition of the wording, as `Claim::read` reads it.
+    let operation =
+        mente_sema::always_traps::Refusal::read(&d.message).map_or("", |r| r.rule.operation());
     let mut out = AlwaysTraps {
         function: name.clone(),
         line: at.line,
@@ -9448,10 +9423,10 @@ pub fn f(a: u8, c: bool) -> i16
         assert_eq!(Claim::read("Tier 1 proves nothing here", "x"), None);
     }
 
-    /// Every `E0508` the conformance suite expects is a claim this reader reads: a wording Tier 1
-    /// adds comes with its conformance program, and is read here before a nightly meets it
-    /// unread, as it met an index of an array of 0 every night from 2026-11-30
-    /// (`docs/escapes/claim-of-an-empty-array-unread.md`).
+    /// Every `E0508` the conformance suite expects is a claim this reader reads, as Tier 1 writes
+    /// it there. That a rule Tier 1 adds is read at all is held by the one definition of the
+    /// wording, `mente_sema::always_traps`, which `Claim::read` matches exhaustively; this holds
+    /// what the suite's programs reach (`docs/escapes/claim-of-an-empty-array-unread.md`).
     #[test]
     fn test_every_always_trap_claim_of_the_conformance_suite_is_read() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");

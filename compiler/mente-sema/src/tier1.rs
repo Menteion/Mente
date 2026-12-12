@@ -28,6 +28,7 @@ use mente_syntax::tree::{
 };
 use mente_syntax::{Attr, Span};
 
+use crate::always_traps::Rule;
 use crate::bounds;
 use crate::check::Typing;
 use crate::literals;
@@ -719,8 +720,7 @@ fn mul_vals(st: &Octagon, l: &Val, r: &Val) -> Val {
 /// suggestion writes `unreachable` in, and the reason that `unreachable` gives.
 struct Trap {
     operand: Span,
-    rule: String,
-    op: &'static str,
+    rule: Rule,
     whole: Span,
     reason: &'static str,
 }
@@ -739,6 +739,7 @@ mod refusal {
     use mente_syntax::Span;
 
     use super::{Check, Fx, Needs, Octagon, Outside};
+    use crate::always_traps::{Refusal, Rule, Said};
 
     /// What one state shows of a run-time check (`verdict`): no path reaches it there; it may
     /// pass; or it traps for every value the state allows, with what Tier 1 proves of the value.
@@ -779,6 +780,9 @@ mod refusal {
         Verdict(match needs {
             Needs::Within(a, _) if hi < a => Outcome::Traps(Outside::Below(hi)),
             Needs::Within(_, b) if lo > b => Outcome::Traps(Outside::Above(lo)),
+            // No value lies within bounds that hold none, an index's into an array of 0: values
+            // on both sides of them all trap.
+            Needs::Within(a, b) if a > b => Outcome::Traps(Outside::Either(a - 1, b + 1)),
             Needs::NonZero if (lo, hi) == (0, 0) => Outcome::Traps(Outside::Zero),
             Needs::Within(..) | Needs::NonZero => Outcome::Passes,
         })
@@ -838,8 +842,9 @@ mod refusal {
     /// first state where the check traps builds it for all of them.
     pub(super) struct Wording {
         pub(super) span: Span,
-        pub(super) before: String,
-        pub(super) after: String,
+        /// The value's text, none for a value no text names.
+        pub(super) what: Option<String>,
+        pub(super) rule: Rule,
         pub(super) fix: Option<Fix>,
     }
 
@@ -860,6 +865,7 @@ mod refusal {
             match bound {
                 Outside::Below(hi) => Hull::Below(hi),
                 Outside::Above(lo) => Hull::Above(lo),
+                Outside::Either(hi, lo) => Hull::Both(hi, lo),
                 Outside::Zero => Hull::Zero,
             }
         }
@@ -868,23 +874,26 @@ mod refusal {
         /// other check only past its bounds, so `Zero` meets no other bound.
         fn join(self, bound: Outside) -> Hull {
             match (self, bound) {
+                (Hull::Zero, _) | (_, Outside::Zero) => Hull::Zero,
+                (hull, Outside::Either(hi, lo)) => {
+                    hull.join(Outside::Below(hi)).join(Outside::Above(lo))
+                }
                 (Hull::Below(h), Outside::Below(hi)) => Hull::Below(h.max(hi)),
                 (Hull::Above(l), Outside::Above(lo)) => Hull::Above(l.min(lo)),
                 (Hull::Below(h), Outside::Above(lo)) => Hull::Both(h, lo),
                 (Hull::Above(l), Outside::Below(hi)) => Hull::Both(hi, l),
                 (Hull::Both(h, l), Outside::Below(hi)) => Hull::Both(h.max(hi), l),
                 (Hull::Both(h, l), Outside::Above(lo)) => Hull::Both(h, l.min(lo)),
-                (Hull::Zero, _) | (_, Outside::Zero) => Hull::Zero,
             }
         }
 
         /// The hull as an `E0508` states it.
-        fn claim(self) -> String {
+        fn said(self) -> Said {
             match self {
-                Hull::Below(h) => format!("at most {}", h),
-                Hull::Above(l) => format!("at least {}", l),
-                Hull::Both(h, l) => format!("at most {} or at least {}", h, l),
-                Hull::Zero => "0".to_string(),
+                Hull::Below(h) => Said::AtMost(h),
+                Hull::Above(l) => Said::AtLeast(l),
+                Hull::Both(h, l) => Said::Either(h, l),
+                Hull::Zero => Said::Is(0),
             }
         }
     }
@@ -1016,7 +1025,12 @@ mod refusal {
                 else {
                     continue;
                 };
-                let message = format!("{}{}{}", wording.before, hull.claim(), wording.after);
+                let message = Refusal {
+                    what: wording.what,
+                    said: hull.said(),
+                    rule: wording.rule,
+                }
+                .message();
                 let k = self.told.tell(E0508, wording.span, message);
                 for (span, note) in notes {
                     self.told.relate(k, span, note);
@@ -1047,6 +1061,8 @@ enum Needs {
 enum Outside {
     Below(i128),
     Above(i128),
+    /// Bounds that hold no value: at most the first or at least the second, which is any value.
+    Either(i128, i128),
     Zero,
 }
 
@@ -4623,16 +4639,12 @@ impl<'a> Fx<'a> {
         &self,
         (t, refine): (IntTy, Option<&Refine>),
         span: Span,
-        what: &str,
+        what: Option<String>,
     ) -> Wording {
         Wording {
             span,
-            before: format!("Tier 1 proves {} is ", what),
-            after: format!(
-                " here, outside `{}` ({}), so this narrowing always traps",
-                t.name,
-                t.range_text()
-            ),
+            what,
+            rule: Rule::Narrowing(t),
             fix: self.suffix_fix(span, t, refine),
         }
     }
@@ -4658,7 +4670,7 @@ impl<'a> Fx<'a> {
         {
             format!("in place of `{}`", text)
         } else {
-            format!("in the {}'s place", trap.op)
+            format!("in the {}'s place", trap.rule.operation())
         };
         let fix = Fix {
             message: format!(
@@ -4673,8 +4685,8 @@ impl<'a> Fx<'a> {
         };
         Wording {
             span: trap.operand,
-            before: format!("Tier 1 proves `{}` is ", text),
-            after: format!(" here, {}, so this {} always traps", trap.rule, trap.op),
+            what: Some(text.to_string()),
+            rule: trap.rule,
             fix: Some(fix),
         }
     }
@@ -4692,9 +4704,9 @@ impl<'a> Fx<'a> {
     ) {
         let check = Check::new(ObligationKind::Range, span, Tag::Into(t.name));
         let found = self.fits(st, v, Some(t), span);
-        let shown = what.map_or("the value".to_string(), |w| format!("`{}`", w.0));
+        let shown = what.map(|w| w.0.to_string());
         self.settle(st, check, found, |fx| {
-            fx.narrowing_wording((t, refine), span, &shown)
+            fx.narrowing_wording((t, refine), span, shown)
         });
     }
 
@@ -5031,22 +5043,12 @@ impl<'a> Fx<'a> {
         self.record_check(o, |fx| {
             vec![(st.copy(fx.steps), Goal::Index(i.clone(), len))]
         });
-        let rule = if len == 0 {
-            "where an array of 0 holds no index".to_string()
-        } else {
-            format!(
-                "outside the indexes of an array of {} (0 to {})",
-                len,
-                n - 1
-            )
-        };
         let check = Check::new(ObligationKind::Index, span, Tag::None);
         let found = verdict(st, (lo, hi), Needs::Within(0, n - 1));
         self.settle(st, check, found, |fx| {
             fx.operation_wording(Trap {
                 operand: span,
-                rule,
-                op: "index",
+                rule: Rule::Index(len),
                 whole,
                 reason: "indexes past its array",
             })
@@ -6005,26 +6007,18 @@ impl<'a> Fx<'a> {
                     vec![(st.copy(fx.steps), Goal::Shift(r.clone(), bits))]
                 });
                 // A shift of no type has no width it may pass, and is no error here.
-                let needs = match lt {
-                    Some(_) => Needs::Within(0, width - 1),
-                    None => Needs::Within(i128::MIN, i128::MAX),
-                };
-                let name = lt.map_or("", |t| t.name);
-                let check = Check::new(ObligationKind::Shift, rspan, Tag::None);
-                let found = verdict(st, (lo, hi), needs);
-                self.settle(st, check, found, |fx| {
-                    fx.operation_wording(Trap {
-                        operand: rspan,
-                        rule: format!(
-                            "outside the shift amounts of `{}` (0 to {})",
-                            name,
-                            width - 1
-                        ),
-                        op: "shift",
-                        whole: span,
-                        reason: "shifts past the width",
-                    })
-                });
+                if let Some(t) = lt {
+                    let check = Check::new(ObligationKind::Shift, rspan, Tag::None);
+                    let found = verdict(st, (lo, hi), Needs::Within(0, width - 1));
+                    self.settle(st, check, found, |fx| {
+                        fx.operation_wording(Trap {
+                            operand: rspan,
+                            rule: Rule::Shift(t),
+                            whole: span,
+                            reason: "shifts past the width",
+                        })
+                    });
+                }
                 // A predicted trap ends no proof (`refusal::mark`): the shift goes on as one
                 // that may pass, its result narrowed into its type, a check after it that keeps
                 // its run-time check.
@@ -6055,18 +6049,17 @@ impl<'a> Fx<'a> {
                     Tag::None,
                     |fx| vec![(st.copy(fx.steps), Goal::NonZero(r.clone()))],
                 );
-                let (name, reason) = if op == BinaryOp::Div {
-                    ("division", "divides by 0")
+                let (rule, reason) = if op == BinaryOp::Div {
+                    (Rule::Division, "divides by 0")
                 } else {
-                    ("remainder", "takes a remainder by 0")
+                    (Rule::Remainder, "takes a remainder by 0")
                 };
                 let check = Check::new(ObligationKind::Divisor, rspan, Tag::None);
                 let found = verdict(st, (lo, hi), Needs::NonZero);
                 self.settle(st, check, found, |fx| {
                     fx.operation_wording(Trap {
                         operand: rspan,
-                        rule: "which no divisor may be".to_string(),
-                        op: name,
+                        rule,
                         whole: span,
                         reason,
                     })
@@ -6319,9 +6312,9 @@ impl<'a> Fx<'a> {
             (false, false) => self.fits(st, value, Some(t), span),
         };
         let check = Check::new(ObligationKind::Range, span, Tag::Into(t.name));
-        let shown = format!("`{}`", what.0);
+        let shown = Some(what.0.to_string());
         self.settle(st, check, found, |fx| {
-            fx.narrowing_wording((t, None), span, &shown)
+            fx.narrowing_wording((t, None), span, shown)
         });
         // Decided on the value alone, never on what the narrowing shows, as `narrow` checks a
         // refinement. Where no value of it lies in the type, the refinement, the type's own, is
@@ -6886,8 +6879,8 @@ impl<'a> Fx<'a> {
                         Shape::Int { refine, .. } => refine,
                         Shape::Array(..) | Shape::Struct(_) | Shape::Other => None,
                     };
-                    let shown = format!("`{}`", fx.guarded(args[k].value).0);
-                    fx.narrowing_wording((*int, refine.as_deref()), at, &shown)
+                    let shown = Some(fx.guarded(args[k].value).0.to_string());
+                    fx.narrowing_wording((*int, refine.as_deref()), at, shown)
                 });
             }
             Shape::Int { int: None, .. } | Shape::Array(..) | Shape::Struct(_) | Shape::Other => {
@@ -11951,6 +11944,11 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             (
                 "pub fn f(xs: [0]u8, i: usize) -> u8 = xs[i]",
                 "Tier 1 proves `i` is at least 0 here, where an array of 0 holds no index, so this index always traps",
+            ),
+            // Whatever the index's sign: values on both sides of bounds that hold none trap.
+            (
+                "pub fn f(xs: [0]u8, i: i8) -> u8 = xs[i]",
+                "Tier 1 proves `i` is at most -1 or at least 0 here, where an array of 0 holds no index, so this index always traps",
             ),
             // A compound assignment's operation, whose right side the suggestion replaces.
             (

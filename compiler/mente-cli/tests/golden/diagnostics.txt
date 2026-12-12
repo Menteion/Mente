@@ -416,6 +416,8 @@
 {"version":1,"diagnostics":[{"code":"E0202","severity":"error","message":"`x` is already declared in this function; Mente has no shadowing, so give this one a new name","primary":{"file":"shadowing.mn","start":66,"end":67,"line":4,"column":7},"related":[{"message":"first declared here","span":{"file":"shadowing.mn","start":45,"end":46,"line":3,"column":10}}],"fixes":[{"message":"rename this `x` and its uses to `x2`","applicability":"suggestion","edits":[{"span":{"file":"shadowing.mn","start":66,"end":67,"line":4,"column":7},"replacement":"x2"},{"span":{"file":"shadowing.mn","start":74,"end":75,"line":5,"column":3},"replacement":"x2"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
+== core-calculus/signed_index_of_an_array_of_none.mn ==
+{"version":1,"diagnostics":[{"code":"E0508","severity":"error","message":"Tier 1 proves `i` is at most -1 or at least 0 here, where an array of 0 holds no index, so this index always traps","primary":{"file":"signed_index_of_an_array_of_none.mn","start":418,"end":419,"line":8,"column":44},"related":[],"fixes":[{"message":"where the trap is meant, write `unreachable` in the index's place; otherwise change `i`","applicability":"suggestion","edits":[{"span":{"file":"signed_index_of_an_array_of_none.mn","start":415,"end":420,"line":8,"column":41},"replacement":"unreachable(\"indexes past its array\")"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/slots_of_branches_share_the_stack.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/slots_review_arrays.mn ==
