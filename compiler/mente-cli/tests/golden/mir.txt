@@ -40485,6 +40485,10 @@ t1: unreachable @25:4 ["unreachable reached: control left the code the checker a
 == conformance/diagnostics/function_before_struct.mn == (exit 2)
 == conformance/diagnostics/layout_after_a_function.mn == (exit 2)
 == conformance/diagnostics/names_and_types_in_source_order.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/break_in_a_decreases.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/break_in_a_requires.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/break_in_an_ensures.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/break_in_an_invariant.mn == (exit 2)
 == conformance/ghost-contracts-and-totality/clause_outside_the_fragment.mn == (exit 2)
 == conformance/ghost-contracts-and-totality/clause_routed_by_checked.mn ==
 mente-dump 3 mir
@@ -40904,6 +40908,10 @@ t1: refinement @7:8 ["", " lies outside the refinement `[", "..=", "]`"]
 t2: unreachable @7:8 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/ghost-contracts-and-totality/compound_remainder_proves_only_what_holds.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/continue_in_a_decreases.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/continue_in_a_requires.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/continue_in_an_ensures.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/continue_in_an_invariant.mn == (exit 2)
 == conformance/ghost-contracts-and-totality/decreases_negative_at_a_call.mn == (exit 2)
 == conformance/ghost-contracts-and-totality/decreases_not_smaller.mn == (exit 2)
 == conformance/ghost-contracts-and-totality/decreases_proven.mn ==
@@ -42307,6 +42315,10 @@ block0(v0: u8, v1: effect):
 t0: stack-overflow @11:8 ["the call stack ran out"]
 t1: unreachable @11:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/ghost-contracts-and-totality/return_in_a_decreases.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/return_in_a_requires.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/return_in_an_ensures.mn == (exit 2)
+== conformance/ghost-contracts-and-totality/return_in_an_invariant.mn == (exit 2)
 == conformance/ghost-contracts-and-totality/routed_clauses_called_inside.mn ==
 mente-dump 3 mir
 f0: fn half(u8, effect) -> u8 frame 73 {
@@ -43460,6 +43472,124 @@ block0(v0: u32, v1: effect):
   return v3 after v3
 t0: stack-overflow @4:8 ["the call stack ran out"]
 t1: unreachable @4:8 ["unreachable reached: control left the code the checker allows"]
+}
+== conformance/ghost-contracts-and-totality/trap_or_inner_loop_leave_in_a_clause.mn ==
+mente-dump 3 mir
+f0: fn f(bool, u8, effect) -> u8 frame 71 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  trap t0 after v3
+block2(v4: effect):
+  v8: bool = eq v1, v1 @17:15
+  jump block3(v8, v4)
+block3(v5: bool, v6: effect):
+  v9: unit = check t1 v5, v6 @20:3
+  return v1 after v9
+block4(v7: effect):
+  trap t2 after v7
+block5(v10: effect):
+  trap t2 after v10
+t0: todo @15:5 ["todo reached: the case of b"]
+t1: ensures @20:3 ["`ensures (if b {(todo \"the case of b\")} {(== result n)})` is false at this return"]
+t2: unreachable @20:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn g(bool, effect) -> u8 frame 75 {
+block0(v0: bool, v1: effect):
+  v2: i64 = int 0 @25:15
+  v3: i64 = assume within 0..=255 v2, v1 @25:15
+  v4: u8 = cast v3 @25:15
+  v5: addr = slot 1 @25:15
+  v6: unit = store v5, v4, v3 @25:15
+  jump block1(v6)
+block1(v7: effect):
+  branch v0, block4(v7), block5(v7)
+block2(v8: effect):
+  v39: u8 = load v5, v8 @37:5
+  v40: i64 = int 1 @37:10
+  v41: i64 = cast v39 @37:10
+  v42: i64 = add v41, v40, v39 @37:10
+  v43: i64 = assume within 0..=255 v42, v39 @37:10
+  v44: u8 = cast v43 @37:10
+  v45: unit = store v5, v44, v43 @37:10
+  jump block1(v45)
+block3(v9: effect):
+  v46: u8 = load v5, v9 @39:3
+  return v46 after v46
+block4(v10: effect):
+  jump block7(v10)
+block5(v11: effect):
+  v30: u8 = load v5, v11 @35:5
+  v31: i64 = int 3 @35:10
+  v32: i64 = cast v30 @35:10
+  v33: bool = le v32, v31 @35:10
+  jump block6(v33, v30)
+block6(v12: bool, v13: effect):
+  v34: unit = check t0 v12, v13 @26:26
+  v35: u8 = load v5, v34 @26:9
+  v36: i64 = int 3 @26:13
+  v37: i64 = cast v35 @26:13
+  v38: bool = lt v37, v36 @26:13
+  branch v38, block2(v35), block3(v35)
+block7(v14: effect):
+  branch v0, block8(v14), block9(v14)
+block8(v15: effect):
+  v17: u8 = load v5, v15 @28:10
+  v18: i64 = int 1 @28:14
+  v19: i64 = cast v17 @28:14
+  v20: bool = gt v19, v18 @28:14
+  branch v20, block10(v17), block11(v17)
+block9(v16: effect):
+  v26: u8 = load v5, v16 @33:5
+  v27: i64 = int 3 @33:10
+  v28: i64 = cast v26 @33:10
+  v29: bool = le v28, v27 @33:10
+  jump block6(v29, v26)
+block10(v21: effect):
+  jump block9(v21)
+block11(v22: effect):
+  jump block12(v22)
+block12(v23: effect):
+  jump block9(v23)
+block13(v24: effect):
+  trap t1 after v24
+block14(v25: effect):
+  trap t1 after v25
+block15(v47: effect):
+  trap t1 after v47
+t0: invariant @26:26 ["`invariant (if b {(while b {(if (> i 1) {break}); break}); (<= i 3)} {(<= i 3)})` is false at the loop head"]
+t1: unreachable @39:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn enter f(bool, u8, effect) -> u8 {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f0 t0 v0, v1, v2 @8:8
+  branch v0, block1(v3), block2(v3)
+block1(v4: effect):
+  trap t1 after v4
+block2(v5: effect):
+  v9: bool = bool true @12:5
+  jump block3(v9, v5)
+block3(v6: bool, v7: effect):
+  v10: unit = check t2 v6, v7 @8:8
+  v11: u8 = call f0 v0, v1, v10 @8:8
+  return v11 after v11
+block4(v8: effect):
+  trap t3 after v8
+t0: stack-overflow @8:8 ["the call stack ran out"]
+t1: unreachable @10:5 ["unreachable reached: b is never set here"]
+t2: requires @8:8 ["`requires (if b {(unreachable \"b is never set here\")} {true})` is false at this call"]
+t3: unreachable @8:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn enter g(bool, effect) -> u8 {
+block0(v0: bool, v1: effect):
+  v2: unit = enter f1 t0 v0, v1 @24:8
+  v3: u8 = call f1 v0, v2 @24:8
+  return v3 after v3
+t0: stack-overflow @24:8 ["the call stack ran out"]
+t1: unreachable @24:8 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/grammar/arm_holding_an_assignment.mn == (exit 2)
 == conformance/grammar/assignment_to_a_sum.mn == (exit 2)

@@ -5441,7 +5441,7 @@ impl<'a> Fx<'a> {
             // Inside a routed `ensures` walked at a return, a `return` ends the clause's path and
             // walks nothing more: walking the `ensures` again at it would never end, and main
             // walks nothing of the clause. A `break` or a `continue` there leaves no loop outside
-            // the clause, which the checker refuses (`E0208`).
+            // the clause, which the checker refuses (`E0237`).
             StmtKind::Return(_) if self.clause => st.set_empty(),
             StmtKind::Return(value) => {
                 let span = value.map_or(tree.stmt(s).span, |e| self.span(e));

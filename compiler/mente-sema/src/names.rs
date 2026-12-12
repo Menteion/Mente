@@ -133,6 +133,7 @@ pub fn resolve(
         reads: Vec::new(),
         writes: Vec::new(),
         loops: 0,
+        clause: false,
         errors: Vec::new(),
     };
     r.function(f);
@@ -170,8 +171,13 @@ struct Resolver<'a> {
     /// For each binding, how often it is read and how often it is written.
     reads: Vec<u32>,
     writes: Vec<u32>,
-    /// How many loops enclose the statement being read.
+    /// How many loops enclose the statement being read, counted from the contract clause it
+    /// stands in, if any.
     loops: u32,
+    /// Whether the statement being read stands in a contract clause, where a `break` or a
+    /// `continue` of no loop inside the clause leaves it, which `conditions` refuses as `E0237`
+    /// (`ghost-contracts-and-totality.md`, item 2, `clauses-leave-nothing`), and not `E0208`.
+    clause: bool,
     errors: Vec<Diagnostic>,
 }
 
@@ -206,10 +212,10 @@ impl Resolver<'_> {
                     f.result,
                 );
                 self.scopes.push(vec![id]);
-                self.expr(tree, c.expr);
+                self.clause(tree, c.expr);
                 self.scopes.pop();
             } else {
-                self.expr(tree, c.expr);
+                self.clause(tree, c.expr);
             }
         }
         match f.body {
@@ -365,7 +371,7 @@ impl Resolver<'_> {
                 } => {
                     self.expr(tree, *cond);
                     for &e in invariants.iter().chain(decreases) {
-                        self.expr(tree, e);
+                        self.clause(tree, e);
                     }
                     self.loops += 1;
                     self.block(tree, *body);
@@ -381,7 +387,7 @@ impl Resolver<'_> {
                     }
                 }
                 StmtKind::Break | StmtKind::Continue => {
-                    if self.loops == 0 {
+                    if self.loops == 0 && !self.clause {
                         let word = if stmt.kind == StmtKind::Break {
                             "break"
                         } else {
@@ -398,6 +404,15 @@ impl Resolver<'_> {
             }
         }
         self.scopes.pop();
+    }
+
+    /// The contract clause `e`: its loops are counted from the clause, so that a `break` or a
+    /// `continue` there of a loop outside it is left to `E0237`.
+    fn clause(&mut self, tree: &Tree, e: ExprId) {
+        let outside = (self.loops, self.clause);
+        (self.loops, self.clause) = (0, true);
+        self.expr(tree, e);
+        (self.loops, self.clause) = outside;
     }
 
     fn expr(&mut self, tree: &Tree, e: ExprId) {

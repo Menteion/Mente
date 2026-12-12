@@ -472,6 +472,14 @@ pub enum StmtKind {
     Expr(ExprId),
 }
 
+/// How a statement leaves what holds it other than by a trap ([`Tree::leaves`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    Return,
+    Break,
+    Continue,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stmt {
     pub kind: StmtKind,
@@ -735,6 +743,52 @@ impl Tree {
             self.children(n, &mut kids);
             stack.extend(kids.iter().copied());
         }
+        out
+    }
+
+    /// The statements that leave the subtree `root` heads other than by a trap, in the order
+    /// they stand: each `return`, and each `break` or `continue` of no loop inside the subtree.
+    /// A `break` or a `continue` in a loop's body inside it leaves only that loop; one in the
+    /// condition or a clause of such a loop leaves the loop around it. Computed without
+    /// recursion, as [`Tree::subtree`] is.
+    pub fn leaves(&self, root: ExprId) -> Vec<(StmtId, Leave)> {
+        let mut out = Vec::new();
+        let mut stack = vec![(Node::E(root.0), false)];
+        let mut kids = Vec::new();
+        while let Some((n, in_loop)) = stack.pop() {
+            if let Node::S(i) = n {
+                match &self.stmts[i as usize].kind {
+                    StmtKind::Return(_) => out.push((StmtId(i), Leave::Return)),
+                    StmtKind::Break if !in_loop => out.push((StmtId(i), Leave::Break)),
+                    StmtKind::Continue if !in_loop => out.push((StmtId(i), Leave::Continue)),
+                    StmtKind::While {
+                        cond,
+                        invariants,
+                        decreases,
+                        body,
+                    } => {
+                        stack.extend(
+                            std::iter::once(cond)
+                                .chain(invariants)
+                                .chain(decreases)
+                                .map(|e| (Node::E(e.0), in_loop)),
+                        );
+                        stack.push((Node::B(body.0), true));
+                        continue;
+                    }
+                    StmtKind::Break
+                    | StmtKind::Continue
+                    | StmtKind::Binding { .. }
+                    | StmtKind::Assign { .. }
+                    | StmtKind::Guard { .. }
+                    | StmtKind::Discard(_)
+                    | StmtKind::Expr(_) => {}
+                }
+            }
+            self.children(n, &mut kids);
+            stack.extend(kids.iter().map(|&k| (k, in_loop)));
+        }
+        out.sort_by_key(|(s, _)| self.stmts[s.0 as usize].span.start);
         out
     }
 

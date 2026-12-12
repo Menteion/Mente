@@ -1,0 +1,40 @@
+// expect: pass
+module conformance
+// A contract clause leaves only by a trap (ghost-contracts-and-totality.md, item 2,
+// clauses-leave-nothing): `unreachable` and `todo` trap, which a clause may, and a `break` or a
+// `continue` of a loop inside the clause leaves only that loop.
+
+@checked
+pub fn f(b: bool, n: u8) -> u8
+  requires (if b {
+    unreachable("b is never set here")
+  } else {
+    true
+  })
+  ensures (if b {
+    todo("the case of b")
+  } else {
+    result == n
+  })
+{
+  n
+}
+
+@checked
+pub fn g(b: bool) -> u8 {
+  var i: u8 = 0
+  while i < 3 invariant (if b {
+    while b {
+      if i > 1 {
+        break
+      }
+      break
+    }
+    i <= 3
+  } else {
+    i <= 3
+  }) {
+    i += 1
+  }
+  i
+}
