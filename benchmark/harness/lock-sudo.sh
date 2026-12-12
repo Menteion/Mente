@@ -364,8 +364,9 @@ lock() {
   [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "V2's plant: a ledger is left after its clean-up"
   echo "V2 plant: a step whose ledger names a ledger of key 1 never made ended whole, and another root half's ledger of key 1 kept its name"
   # B of V3's guard, its control: a copy of the step's root half whose watcher sends no signal, its
-  # shell killed right after its run starts (step-check.sh's orphan, 13z), leaves its run alive, which the
-  # real entry ends. Its root half is then stopped here, as sudo still allows, and gives back.
+  # shell killed right after its run starts (step-check.sh's orphan, 13z), the shell alone and then
+  # the shell's whole process group with every sudo of it, leaves its run alive, which the real entry
+  # ends. Its root half is then stopped here, as sudo still allows, and gives back.
   control_text="$(sed -e 's/syscall(424, \$t, 15, 0, 0)/0/' "$here/step-root.sh")"
   if [ "$(grep -c 'syscall(424' <<< "$control_text")" != 0 ] || [ "$(grep -c 'syscall(424, \$t, 15, 0, 0)' "$here/step-root.sh")" != 1 ]; then
     fail "B's control was not built: step-root.sh's watcher does not signal its root half where the control looks"
@@ -373,22 +374,24 @@ lock() {
   printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
   sudo -n chown root:root "$CONTROL"
   sudo -n chmod 0755 "$CONTROL"
-  local orphaned
-  orphaned="$(bash "$here/step-check.sh" --orphan "$CONTROL" 1 started)"
-  sudo -n pkill -TERM -f -- "^/bin/bash $CONTROL --caller " || true
-  for _ in $(seq 150); do
-    if ! pgrep -f -- "$CONTROL --caller " > /dev/null; then break; fi
-    sleep 0.1
+  local orphaned how
+  for how in shell group; do
+    orphaned="$(bash "$here/step-check.sh" --orphan "$CONTROL" 1 started "$how")"
+    sudo -n pkill -TERM -f -- "^/bin/bash $CONTROL --caller " || true
+    for _ in $(seq 150); do
+      if ! pgrep -f -- "$CONTROL --caller " > /dev/null; then break; fi
+      sleep 0.1
+    done
+    case "$orphaned" in
+      alive\ *) ;;
+      *) fail "B's control: a root half whose watcher sends nothing did not outlive the kill of its $how ($orphaned), so 13z would show nothing" ;;
+    esac
+    ! pgrep -f -- "$CONTROL --caller " > /dev/null || fail "B's control: its root half did not end on SIGTERM"
+    [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B's control: its root half left its ledger once stopped"
+    rm -rf "$RUNNER_TEMP/runs/orphan"
+    echo "B control: a root half whose watcher sends nothing outlived the kill of its $how, its run alive"
   done
   sudo -n rm -f "$CONTROL"
-  case "$orphaned" in
-    alive\ *) ;;
-    *) fail "B's control: a root half whose watcher sends nothing did not outlive its killed shell ($orphaned), so 13z would show nothing" ;;
-  esac
-  ! pgrep -f -- "$CONTROL --caller " > /dev/null || fail "B's control: its root half did not end on SIGTERM"
-  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B's control: its root half left its ledger once stopped"
-  rm -rf "$RUNNER_TEMP/runs/orphan"
-  echo "B control: a root half whose watcher sends nothing outlived its killed shell, its run alive"
   # And a caller's pid the kernel hands out again at once keeps no root half alive (condition 1 of
   # B): in a PID namespace of its own, where root sets the next pid, a shell of the runner's starts
   # the root half and ends; root reaps it and at once starts a process that takes its pid, with

@@ -172,17 +172,21 @@ fi
 # each to write before it starts the next, and the shell then killed, SIGKILL, right after the
 # last root half's run writes, as a runner ends a step's shell on its timeout; with $3 at-once, the
 # shell does not wait for the last, and is killed right after it starts it, before the root half
-# has read its caller. It prints, of
+# has read its caller. With $4 group, the shell's whole process group is killed instead, SIGKILL,
+# every sudo of the shell with it, as a runner that ends the step's process tree does, so that no
+# process the runner's user holds relays anything to a root half, and the root half's own watcher
+# of its caller is the one route by which it ends (the escape runner-group-kill-outlived-the-guard).
+# The shell runs in a session of its own, so that its group is its own. It prints, of
 # each root half, whether its run still writes once the root halves have had fifteen seconds to end
 # (alive or ended); then whether every entry under the halves' grants is the caller's again,
 # whether any step's ledger is left, and whether any root half of the shell's is left.
 orphan() {
-  local entry="$1" n="$2" last="${3:-started}" d="$runs/orphan" i n1 n2 out="" me
+  local entry="$1" n="$2" last="${3:-started}" how="${4:-shell}" d="$runs/orphan" i n1 n2 out="" me
   me="$(/usr/bin/id -u)"
   /usr/bin/rm -rf -- "$d"
   for i in $(/usr/bin/seq "$n"); do /usr/bin/mkdir -p -- "$d/$i/run"; done
-  /usr/bin/bash --noprofile --norc -c '
-    entry="$1" d="$2" n="$3" last="$4"
+  /usr/bin/setsid -w /usr/bin/bash --noprofile --norc -c '
+    entry="$1" d="$2" n="$3" last="$4" how="$5"
     for i in $(/usr/bin/seq "$n"); do
       /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$d/$i" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$d/$i/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done" < /dev/null > /dev/null 2>&1 &
       if [ "$i" -lt "$n" ] || [ "$last" != at-once ]; then
@@ -192,8 +196,8 @@ orphan() {
         done
       fi
     done
-    kill -KILL "$$"
-  ' orphan "$entry" "$d" "$n" "$last" < /dev/null > /dev/null 2>&1 || true
+    if [ "$how" = group ]; then kill -KILL -- "-$$"; else kill -KILL "$$"; fi
+  ' orphan "$entry" "$d" "$n" "$last" "$how" < /dev/null > /dev/null 2>&1 || true
   for _ in $(/usr/bin/seq 150); do
     if ! /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then break; fi
     /usr/bin/sleep 0.1
@@ -210,7 +214,7 @@ orphan() {
   echo "$out"
 }
 if [ "${1:-}" = --orphan ]; then
-  orphan "${2:?the entry}" "${3:?how many root halves}" "${4:-started}"
+  orphan "${2:?the entry}" "${3:?how many root halves}" "${4:-started}" "${5:-shell}"
   exit 0
 fi
 
@@ -535,6 +539,7 @@ is "13x', a step's ledger left by the two" "" "$(/usr/bin/ls -A -- "$ledgers")"
 is "13z, a root half whose shell is killed right after its run starts: its run, the grant, the ledgers, the root half" "ended given no-ledger no-half" "$(orphan "$step" 1)"
 is "13z, two root halves of one shell, the shell killed right after the last one's run starts" "ended ended given no-ledger no-half" "$(orphan "$step" 2)"
 is "13z, a root half whose shell is killed at once, before it has read its caller" "ended given no-ledger no-half" "$(orphan "$step" 1 at-once)"
+is "13z, two root halves whose shell's whole process group, every sudo with it, is killed right after the last one's run starts" "ended ended given no-ledger no-half" "$(orphan "$step" 2 started group)"
 /usr/bin/rm -rf -- "$runs/orphan"
 # A line that names no caller, a live process that is not one of its ancestors, or an ancestor not
 # the runner's user's, starts nothing; the control, its own shell, starts.
