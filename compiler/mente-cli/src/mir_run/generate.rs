@@ -7669,6 +7669,9 @@ impl Claim {
         let (rule, _) = right.split_once(", so this ")?;
         let needs = if rule == "which no divisor may be" {
             Needs::NonZero
+        } else if rule == "where an array of 0 holds no index" {
+            // No index lies within an array of 0: every value is outside the bounds it needs.
+            Needs::Within(0, -1)
         } else if let Some(within) = rule
             .strip_prefix("outside the shift amounts of `")
             .or_else(|| rule.strip_prefix("outside the indexes of an array of "))
@@ -9407,6 +9410,13 @@ mod tests {
             read("pub fn f(xs: [3]u8, i: i8[-9..=-2]) -> u8 = xs[i]"),
             [claim(Side::AtMost, -2, Needs::Within(0, 2), true)]
         );
+        // An index of an array of 0, whose rule Tier 1 words apart, as no bounds: the nightly
+        // met it unread from 2026-11-30 (seed 124727318).
+        let empty = claim(Side::AtLeast, 0, Needs::Within(0, -1), true);
+        assert_eq!(read("pub fn f(xs: [0]u8, i: usize) -> u8 = xs[i]"), [empty]);
+        assert!(empty.traps());
+        assert!(empty.broken_by(Int::from_i128(-1)).is_some());
+        assert_eq!(empty.broken_by(Int::from_i128(0)), None);
         // Of a check that traps at two returns, on either side of what it needs.
         let either = claim(Side::Either(300), -5, Needs::Type(ty("u8")), true);
         assert_eq!(
@@ -9436,6 +9446,47 @@ pub fn f(a: u8, c: bool) -> i16
         // A claim of either side that does not leave the operation every value says nothing.
         assert!(!claim(Side::Either(200), -5, Needs::Type(ty("u8")), true).traps());
         assert_eq!(Claim::read("Tier 1 proves nothing here", "x"), None);
+    }
+
+    /// Every `E0508` the conformance suite expects is a claim this reader reads: a wording Tier 1
+    /// adds comes with its conformance program, and is read here before a nightly meets it
+    /// unread, as it met an index of an array of 0 every night from 2026-11-30
+    /// (`docs/escapes/claim-of-an-empty-array-unread.md`).
+    #[test]
+    fn test_every_always_trap_claim_of_the_conformance_suite_is_read() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+        let mut files = Vec::new();
+        for dir in std::fs::read_dir(&root).unwrap().flatten() {
+            if dir.path().is_dir() {
+                for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                    if file.path().extension().is_some_and(|e| e == "mn") {
+                        files.push(file.path());
+                    }
+                }
+            }
+        }
+        files.sort();
+        let (mut read, mut unread) = (0, Vec::new());
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let expects = text
+                .lines()
+                .next()
+                .is_some_and(|l| l.starts_with("// expect:") && l.contains("E0508"));
+            if !expects {
+                continue;
+            }
+            let diagnostics = mente_sema::check_program(&text).err().unwrap_or_default();
+            for d in diagnostics.iter().filter(|d| d.code == "E0508") {
+                let source = text.get(d.primary.start..d.primary.end).unwrap_or("");
+                match Claim::read(&d.message, source) {
+                    Some(_) => read += 1,
+                    None => unread.push(format!("{}: {}", path.display(), d.message)),
+                }
+            }
+        }
+        assert!(read > 0, "no E0508 of the conformance suite was read");
+        assert!(unread.is_empty(), "claims not read:\n{}", unread.join("\n"));
     }
 
     /// Seed 124678361 of the nightly of 2026-11-22: its routed function `r4` divided by the

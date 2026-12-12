@@ -194,6 +194,8 @@
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/if_within_128_bits.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
+== core-calculus/index_of_an_array_of_none.mn ==
+{"version":1,"diagnostics":[{"code":"E0508","severity":"error","message":"Tier 1 proves `i` is at least 0 here, where an array of 0 holds no index, so this index always traps","primary":{"file":"index_of_an_array_of_none.mn","start":363,"end":364,"line":7,"column":48},"related":[],"fixes":[{"message":"where the trap is meant, write `unreachable` in the index's place; otherwise change `i`","applicability":"suggestion","edits":[{"span":{"file":"index_of_an_array_of_none.mn","start":360,"end":365,"line":7,"column":45},"replacement":"unreachable(\"indexes past its array\")"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/intermediate_beyond_128_bits.mn ==
 {"version":1,"diagnostics":[{"code":"E0222","severity":"error","message":"the exact value of `a * a * a` might need more than 128 bits, and an intermediate is computed exactly only within `i128` or `u128`","primary":{"file":"intermediate_beyond_128_bits.mn","start":82,"end":91,"line":4,"column":17},"related":[],"fixes":[{"message":"bind `a * a` to `product: u128` first","applicability":"suggestion","edits":[{"span":{"file":"intermediate_beyond_128_bits.mn","start":66,"end":66,"line":4,"column":1},"replacement":"  val product: u128 = a * a\n"},{"span":{"file":"intermediate_beyond_128_bits.mn","start":82,"end":87,"line":4,"column":17},"replacement":"product"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/later_error_type.mn ==

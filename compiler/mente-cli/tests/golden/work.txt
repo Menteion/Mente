@@ -96,6 +96,7 @@ core-calculus/if_beyond_128_bits.mn 0 0 - -
 core-calculus/if_expression_condition_that_assigns.mn 0 0 - -
 core-calculus/if_values_kept_beside_mut_arguments.mn 54590 53 540 57
 core-calculus/if_within_128_bits.mn 3591 0 24 4
+core-calculus/index_of_an_array_of_none.mn 1867 1 - -
 core-calculus/intermediate_beyond_128_bits.mn 0 0 - -
 core-calculus/later_error_type.mn 0 0 - -
 core-calculus/later_for_loop.mn 0 0 - -

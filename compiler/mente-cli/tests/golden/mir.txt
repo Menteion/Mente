@@ -21842,6 +21842,7 @@ block0(v0: bool, v1: i64, v2: u64, v3: effect):
 t0: stack-overflow @3:8 ["the call stack ran out"]
 t1: unreachable @3:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/core-calculus/index_of_an_array_of_none.mn == (exit 2)
 == conformance/core-calculus/intermediate_beyond_128_bits.mn == (exit 2)
 == conformance/core-calculus/later_error_type.mn == (exit 2)
 == conformance/core-calculus/later_for_loop.mn == (exit 2)
