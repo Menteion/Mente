@@ -7138,9 +7138,7 @@ f0: fn matched(bool, u8, effect) -> u8 frame 71 {
 block0(v0: bool, v1: u8, v2: effect):
   branch v0, block2(v2), block3(v2)
 block1(v3: i64, v4: effect):
-  v9: i64 = assume within 0..=255 v3, v4 @9:18
-  v10: u8 = cast v9 @9:18
-  return v10 after v9
+  trap t2 after v4
 block2(v5: effect):
   trap t0 after v5
 block3(v6: effect):
@@ -7149,11 +7147,9 @@ block4(v7: effect):
   trap t2 after v7
 block5(v8: effect):
   trap t2 after v8
-block6(v11: effect):
-  trap t2 after v11
 t0: todo @8:17 ["todo reached: a"]
 t1: todo @9:18 ["todo reached: b"]
-t2: unreachable @11:3 ["unreachable reached: control left the code the checker allows"]
+t2: unreachable @9:18 ["unreachable reached: control left the code the checker allows"]
 }
 
 f1: fn chosen(bool, u8, effect) -> u8 frame 70 {
@@ -7164,18 +7160,14 @@ block1(v3: effect):
 block2(v4: effect):
   trap t1 after v4
 block3(v5: i64, v6: effect):
-  v9: i64 = assume within 0..=255 v5, v6 @15:45
-  v10: u8 = cast v9 @15:45
-  return v10 after v9
+  trap t2 after v6
 block4(v7: effect):
   trap t2 after v7
 block5(v8: effect):
   trap t2 after v8
-block6(v11: effect):
-  trap t2 after v11
 t0: todo @15:22 ["todo reached: a"]
 t1: todo @15:45 ["todo reached: b"]
-t2: unreachable @16:3 ["unreachable reached: control left the code the checker allows"]
+t2: unreachable @15:45 ["unreachable reached: control left the code the checker allows"]
 }
 
 f2: fn element(bool, u8, effect) -> u8 frame 77 {
@@ -7187,40 +7179,14 @@ block1(v4: effect):
 block2(v5: effect):
   trap t1 after v5
 block3(v6: i64, v7: effect):
-  v10: i64 = assume within 0..=255 v6, v7 @20:53
-  v11: u8 = cast v10 @20:53
-  v12: u64 = int 0 @20:53
-  v13: addr = elem 1 v3, v12 @20:53
-  v14: unit = store v13, v11, v10 @20:53
-  v15: i64 = int 1 @20:66
-  v16: i64 = assume within 0..=255 v15, v14 @20:66
-  v17: u8 = cast v16 @20:66
-  v18: u64 = int 1 @20:66
-  v19: addr = elem 1 v3, v18 @20:66
-  v20: unit = store v19, v17, v16 @20:66
-  v21: addr = slot 2 @20:66
-  v22: unit = copy 2 v21, v3, v20 @20:66
-  v23: i64 = int 1 @21:5
-  v24: i64 = int 0 @21:3
-  v25: bool = ge v23, v24 @21:3
-  v26: i64 = int 2 @21:3
-  v27: bool = lt v23, v26 @21:3
-  v28: bool = and v25, v27 @21:3
-  v29: i64 = guard t2 within 0..=1 v28, v23, v23, v22 @21:3
-  v30: u64 = cast v29 @21:3
-  v31: addr = elem 1 v21, v30 @21:3
-  v32: u8 = load v31, v29 @21:3
-  return v32 after v32
+  trap t2 after v7
 block4(v8: effect):
-  trap t3 after v8
+  trap t2 after v8
 block5(v9: effect):
-  trap t3 after v9
-block6(v33: effect):
-  trap t3 after v33
+  trap t2 after v9
 t0: todo @20:30 ["todo reached: a"]
 t1: todo @20:53 ["todo reached: b"]
-t2: index-out-of-bounds @21:3 ["index ", " is outside an array of length 2"]
-t3: unreachable @21:3 ["unreachable reached: control left the code the checker allows"]
+t2: unreachable @20:53 ["unreachable reached: control left the code the checker allows"]
 }
 
 f3: fn enter matched(bool, u8, effect) -> u8 {
@@ -8012,6 +7978,66 @@ t0: stack-overflow @51:8 ["the call stack ran out"]
 t1: unreachable @51:8 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/core-calculus/branches_of_two_aggregates_that_leave.mn == (exit 2)
+== conformance/core-calculus/branches_that_all_leave_in_their_operands.mn ==
+mente-dump 3 mir
+f0: fn by_if(bool, effect) -> u8 frame 68 {
+block0(v0: bool, v1: effect):
+  branch v0, block1(v1), block2(v1)
+block1(v2: effect):
+  trap t0 after v2
+block2(v3: effect):
+  trap t1 after v3
+block3(v4: bool, v5: effect):
+  trap t2 after v5
+block4(v6: effect):
+  trap t2 after v6
+block5(v7: effect):
+  trap t2 after v7
+t0: todo @14:18 ["todo reached: a"]
+t1: todo @14:41 ["todo reached: b"]
+t2: unreachable @14:41 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn by_match(addr, effect) -> u8 frame 83 {
+block0(v0: addr, v1: effect):
+  v2: u64 = int 0 @19:17
+  v3: addr = elem 1 v0, v2 @19:17
+  v4: u8 = load v3, v1 @19:17
+  v7: u8 = int 0 @19:17
+  v8: bool = eq v4, v7 @19:17
+  branch v8, block2(v4), block3(v4)
+block1(v5: bool, v6: effect):
+  trap t2 after v6
+block2(v9: effect):
+  trap t0 after v9
+block3(v10: effect):
+  trap t1 after v10
+block4(v11: effect):
+  trap t2 after v11
+block5(v12: effect):
+  trap t2 after v12
+t0: todo @20:12 ["todo reached: a"]
+t1: todo @21:16 ["todo reached: b"]
+t2: unreachable @21:16 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn enter by_if(bool, effect) -> u8 {
+block0(v0: bool, v1: effect):
+  v2: unit = enter f0 t0 v0, v1 @13:8
+  v3: u8 = call f0 v0, v2 @13:8
+  return v3 after v3
+t0: stack-overflow @13:8 ["the call stack ran out"]
+t1: unreachable @13:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn enter by_match(addr, effect) -> u8 {
+block0(v0: addr, v1: effect):
+  v2: unit = enter f1 t0 v0, v1 @18:8
+  v3: u8 = call f1 v0, v2 @18:8
+  return v3 after v3
+t0: stack-overflow @18:8 ["the call stack ran out"]
+t1: unreachable @18:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/break_outside_a_loop.mn == (exit 2)
 == conformance/core-calculus/call_in_a_routed_ensures_proven.mn ==
 mente-dump 3 mir

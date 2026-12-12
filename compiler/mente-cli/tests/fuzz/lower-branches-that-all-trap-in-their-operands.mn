@@ -1,0 +1,2 @@
+fn d(c:bool)->u8{val y=if c{todo("")}else{not todo("")}
+y}fn p(x:i32)->i32{x}

@@ -3077,7 +3077,7 @@ impl<'a> Lower<'a> {
         self.switch(yes);
         let v = self.body(then)?;
         let v = self.joining(v, self.tail(then), &shape)?;
-        self.meet(v, join, join_ty);
+        let mut reached = self.meet(v, join, join_ty);
         self.switch(no);
         let (v, tail) = match otherwise {
             Some(Else::Block(b)) => (self.body(b)?, self.tail(b)),
@@ -3085,10 +3085,12 @@ impl<'a> Lower<'a> {
             None => (V::Unit, None),
         };
         let v = self.joining(v, tail, &shape)?;
-        self.meet(v, join, join_ty);
+        reached |= self.meet(v, join, join_ty);
         self.switch(join);
-        // An `if` of no type has branches that all leave, so nothing reaches its end.
-        if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
+        // Nothing reaches the end of an `if` whose every branch leaves where it runs: one of
+        // no type, and one of a type whose branches leave in an operand, as `not todo("r")`
+        // does (`core-calculus.md`, item 6).
+        if !reached {
             return Ok(V::Never);
         }
         self.joined(join, join_ty)
@@ -3146,6 +3148,7 @@ impl<'a> Lower<'a> {
         let shape = self.shape(e)?;
         let join_ty = self.join_ty(&shape);
         let join = self.block(join_ty.as_slice());
+        let mut reached = false;
         for (k, arm) in arms.iter().enumerate() {
             let last = k + 1 == arms.len();
             let test = match (&arm.pattern.kind, tested) {
@@ -3212,15 +3215,16 @@ impl<'a> Lower<'a> {
                 ArmBody::Block(b) => (self.body(b)?, self.tail(b)),
             };
             let v = self.joining(v, tail, &shape)?;
-            self.meet(v, join, join_ty);
+            reached |= self.meet(v, join, join_ty);
             match next {
                 Some(next) => self.switch(next),
                 None => break,
             }
         }
         self.switch(join);
-        // A `match` of no type has arms that all leave, so nothing reaches its end.
-        if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
+        // Nothing reaches the end of a `match` whose every arm leaves where it runs, as of an
+        // `if`.
+        if !reached {
             return Ok(V::Never);
         }
         self.joined(join, join_ty)
@@ -3297,15 +3301,18 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Jumps from a branch of an `if` to `join` with its value.
-    fn meet(&mut self, v: V, join: BlockId, ty: Option<Ty>) {
+    /// Jumps from a branch of an `if` to `join` with its value. Whether it did: a branch
+    /// that leaves reaches no `join`.
+    #[must_use]
+    fn meet(&mut self, v: V, join: BlockId, ty: Option<Ty>) -> bool {
         let args = match (v, ty) {
-            (V::Never, _) => return,
+            (V::Never, _) => return false,
             (V::Int(n, t), Some(Ty::Int(to))) => vec![self.cast(n, t, to)],
             (V::Bool(n) | V::Mem(n), Some(_)) => vec![n],
             _ => vec![],
         };
         self.jump(join, args);
+        true
     }
 
     fn negate(&mut self, e: ExprId, operand: ExprId, span: Span) -> Result<V, String> {
@@ -4423,6 +4430,47 @@ pub fn g(c: bool) -> i32 {
             .filter(|b| matches!(b.term, Term::Return(..)))
             .count();
         assert_eq!(returns, 2, "{}", g);
+    }
+
+    /// An `if` or a `match` whose every branch leaves where it runs gives no value, though a
+    /// branch that leaves only in an operand, as `not todo("b")` does, gives the type the others
+    /// share: nothing reaches its end, nor what follows it, which the checker does not hold to
+    /// the function's result type, since no path reaches it (`core-calculus.md`, item 6).
+    #[test]
+    fn test_branches_that_all_leave_in_their_operands_lower_to_no_value() {
+        let source = "module m
+enum E {
+  A
+  B
+}
+pub fn by_if(c: bool) -> u8 {
+  val y = if c { todo(\"a\") } else { not todo(\"b\") }
+  y
+}
+pub fn by_match(e: E) -> u8 {
+  val y = match e {
+    E.A => todo(\"a\")
+    E.B => not todo(\"b\")
+  }
+  y
+}
+";
+        let module = mente_sema::check_program(source).unwrap();
+        let lowered = lower(&module).unwrap();
+        for name in ["by_if", "by_match"] {
+            let f = lowered
+                .module
+                .functions
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap();
+            let returns = f
+                .blocks
+                .iter()
+                .filter(|b| matches!(b.term, Term::Return(..)))
+                .count();
+            assert_eq!(returns, 0, "{}", f);
+        }
     }
 
     /// An array of no type gives no value wherever it stands, and needs no shape there: as a
