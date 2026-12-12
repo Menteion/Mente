@@ -1,6 +1,6 @@
 ---
 date: 2026-12-12
-fixed-by: https://github.com/Menteion/Mente/pull/263
+fixed-by: https://github.com/Menteion/Mente/pull/264
 area: Tier 1
 missed-by: The unit tests of compound assignments in Tier 1, whose right sides all had one type, and the lowering's tests, which never put a compound operation's check beside its right side's at one key; Tier 1 and the lowering each defined the type of an operand of mixed types, and only the lowering took it as the type that holds them. The generated programs caught it on 2026-12-01 and 2026-12-07, and the nightly alarm's issue said so, but its comments carried only the exit code and nobody read them for eleven days.
 guard: fn test_a_compound_assignment_by_a_mixed_right_side_checks_its_operation in mente-sema
