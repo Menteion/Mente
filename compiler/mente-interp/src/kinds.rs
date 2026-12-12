@@ -9,7 +9,7 @@
 //! the ranges of the types; so a slip in the checker's join, or in which operators make one
 //! expression, shows as a difference when the paths are compared.
 
-use mente_sema::types::{Int as IntType, IntTy, Ty, INT_TYPES};
+use mente_sema::types::{IntTy, Ty, INT_TYPES};
 use mente_sema::CheckedFn;
 use mente_syntax::tree::{
     ArmBody, BinaryOp, BlockId, Else, ExprId, ExprKind, StmtKind, Tree, UnaryOp,
@@ -40,9 +40,9 @@ impl Kind {
     /// The kind of a leaf of static type `t`, an array's through its elements.
     pub(crate) fn of(t: &Ty) -> Kind {
         match t {
-            Ty::Int(IntType::Literal) | Ty::Any => Kind::Literal,
-            Ty::Int(IntType::One(t)) => Kind::Typed(Some(*t)),
-            Ty::Int(IntType::Mixed(t)) => Kind::Typed(*t),
+            Ty::Int(i) if i.is_literal() => Kind::Literal,
+            Ty::Any => Kind::Literal,
+            Ty::Int(i) => Kind::Typed(i.holder()),
             Ty::Array(_, elem) => Kind::of(elem),
             Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit => Kind::Other,
         }

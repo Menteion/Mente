@@ -49,6 +49,8 @@ const CARD: &str = include_str!("../../../docs/language-card.md");
 #[cfg(test)]
 const CARD_WORD_BUDGET: usize = 2_000;
 #[cfg(test)]
+mod identity;
+#[cfg(test)]
 mod latency;
 mod mir_mutants;
 mod mir_run;
@@ -583,7 +585,7 @@ fn run_time_checks(src: &str) -> String {
         let (erased, mut left): (Vec<_>, Vec<_>) = report
             .obligations
             .iter()
-            .filter(|o| !o.must)
+            .filter(|o| o.kind.may_stay())
             .partition(|o| o.proven);
         left.sort_by_key(|o| o.span.start);
         for o in left {

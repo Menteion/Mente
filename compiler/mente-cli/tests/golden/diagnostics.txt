@@ -106,6 +106,8 @@
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/compound_assignment_by_a_mixed_right_side.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
+== core-calculus/compound_assignment_by_a_right_side_no_type_holds.mn ==
+{"version":1,"diagnostics":[{"code":"E0222","severity":"error","message":"the exact value of `y += v + 3_u128` might need more than 128 bits, and an intermediate is computed exactly only within `i128` or `u128`","primary":{"file":"compound_assignment_by_a_right_side_no_type_holds.mn","start":412,"end":427,"line":9,"column":3},"related":[],"fixes":[{"message":"bind `v + 3_u128` to `sum: u128` first","applicability":"suggestion","edits":[{"span":{"file":"compound_assignment_by_a_right_side_no_type_holds.mn","start":410,"end":410,"line":9,"column":1},"replacement":"  val sum: u128 = v + 3_u128\n"},{"span":{"file":"compound_assignment_by_a_right_side_no_type_holds.mn","start":417,"end":427,"line":9,"column":8},"replacement":"sum"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/compound_assignment_joins_its_value.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/compound_assignment_reads_its_place_first.mn ==

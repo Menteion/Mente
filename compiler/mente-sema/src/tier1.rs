@@ -34,6 +34,7 @@ use crate::literals;
 use crate::names::{BindingKind, Resolution};
 use crate::octagon::{Exact, Octagon, Steps, Term, BIG, INF, RELATIONAL_LIMIT};
 use crate::types::{Int, IntTy, Ty, I64, INT_TYPES, USIZE};
+use mente_syntax::checks::{CheckId, Performer, Point, Role};
 
 pub mod smt;
 pub mod states;
@@ -182,6 +183,23 @@ pub enum ObligationKind {
 }
 
 impl ObligationKind {
+    /// Whether a check of this kind may stay a run-time check where Tier 1 does not prove it,
+    /// as each kind's comment says; one that may not is refused unless proven. Defined here
+    /// alone, for Tier 1, `mn verify` and the guard of `check-identity` to read.
+    pub fn may_stay(self) -> bool {
+        match self {
+            ObligationKind::Range
+            | ObligationKind::Index
+            | ObligationKind::Divisor
+            | ObligationKind::Shift => true,
+            ObligationKind::Refinement
+            | ObligationKind::Requires
+            | ObligationKind::Ensures
+            | ObligationKind::Invariant
+            | ObligationKind::Decreases => false,
+        }
+    }
+
     /// The kind as one word, as `mn smt` names a query: `index`, `requires`.
     pub fn name(self) -> &'static str {
         match self {
@@ -202,31 +220,15 @@ impl ObligationKind {
 pub struct Obligation {
     pub kind: ObligationKind,
     pub span: Span,
-    pub must: bool,
     pub proven: bool,
     /// What a run-time check checks against, as `mn view --checks` prints it: `into `u8``,
     /// `into an array of 4`, `below 8`; empty when there is nothing to say.
     pub detail: String,
-    /// What tells it apart from other obligations of its kind at its place; the lowering leaves
-    /// out a check only where every obligation of its kind, place and tag is proven.
-    pub tag: Tag,
-}
-
-/// What tells apart obligations of one kind at one place, so that the lowering leaves out of
-/// MIR exactly the checks Tier 1 proves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tag {
-    /// Nothing more than the kind and the place.
-    None,
-    /// A narrowing: the type the value enters.
-    Into(&'static str),
-    /// A `requires`, `ensures` or `invariant` clause, or a `decreases` measure that is never
-    /// negative: the clause's own span. Each conjunct of an invariant carries its clause's.
-    Clause(Span),
-    /// The `decreases` measures together, smaller than at the previous round or on entry.
-    Smaller,
-    /// A `mut` place's refinement, with what the callee left in it.
-    Back,
+    /// The check it is of (`check-identity`): what performs it, its role there and the
+    /// evaluation it belongs to. Tier 1 records at most one obligation of an identity, and the
+    /// lowering leaves out a check only where the obligation of its identity is proven. The span
+    /// is where it is reported, never what identifies it.
+    pub id: CheckId,
 }
 
 /// Every obligation of a function, proven or not, the errors for those it must prove, and the
@@ -939,6 +941,8 @@ mod refusal {
             verdict: Verdict,
             word: impl FnOnce(&mut Self) -> Wording,
         ) {
+            // One site of the source whatever return evaluates it (`CheckId::site`).
+            let check = check.site();
             // A false prediction the tests plant at the n-th state that reaches the check
             // (`test_a_false_trap_prediction_erases_no_check`).
             let verdict = match self.planted {
@@ -1056,14 +1060,8 @@ enum Outside {
 fn own_element_type(t: &Ty) -> Option<IntTy> {
     match t {
         Ty::Array(_, elem) => match **elem {
-            Ty::Int(Int::One(t)) => Some(t),
-            Ty::Int(Int::Literal | Int::Mixed(_))
-            | Ty::Bool
-            | Ty::Array(..)
-            | Ty::Struct(_)
-            | Ty::Enum(_)
-            | Ty::Unit
-            | Ty::Any => None,
+            Ty::Int(i) => i.own(),
+            Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
         },
         Ty::Int(_) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
     }
@@ -1074,7 +1072,7 @@ fn own_element_type(t: &Ty) -> Option<IntTy> {
 /// of such a type narrows each element into the place's type as it is built.
 fn same_plain(t: &Ty, shape: &Shape) -> bool {
     match (t, shape) {
-        (Ty::Int(Int::One(a)), Shape::Int { int: Some(b), .. }) => a.name == b.name,
+        (Ty::Int(a), Shape::Int { int: Some(b), .. }) => a.own().is_some_and(|a| a.name == b.name),
         (Ty::Array(n, a), Shape::Array(m, b)) => n == m && same_plain(a, b),
         // The checker gives a value the struct of the place it lands in.
         (Ty::Struct(_), Shape::Struct(_)) => true,
@@ -1122,25 +1120,8 @@ fn joined(st: &Octagon, vals: &[Val]) -> Val {
     each.unwrap_or(Val::Other)
 }
 
-/// A run-time check's identity, as MIR's lowering tells checks apart (`Lowerer::proven`): its
-/// kind, its place and its tag, so that two checks at one place, a compound division's divisor
-/// and its narrowing, are two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Check {
-    kind: ObligationKind,
-    at: (usize, usize),
-    tag: Tag,
-}
-
-impl Check {
-    fn new(kind: ObligationKind, span: Span, tag: Tag) -> Check {
-        Check {
-            kind,
-            at: (span.start, span.end),
-            tag,
-        }
-    }
-}
+/// A run-time check's identity, as MIR's lowering tells checks apart (`check-identity`).
+type Check = CheckId;
 
 fn div_vals(st: &Octagon, l: &Val, r: &Val) -> Val {
     // A linear dividend over a positive constant keeps its form, which the facts of such a
@@ -1882,14 +1863,8 @@ type Guarded = (String, u8, IntTy);
 /// beside one of literals alone or of types no one type holds (`core-calculus.md`, item 5).
 fn compared_type(t: &Ty) -> IntTy {
     match t {
-        Ty::Int(Int::One(t) | Int::Mixed(Some(t))) => *t,
-        Ty::Int(Int::Literal | Int::Mixed(None))
-        | Ty::Bool
-        | Ty::Array(..)
-        | Ty::Struct(_)
-        | Ty::Enum(_)
-        | Ty::Unit
-        | Ty::Any => I64,
+        Ty::Int(i) => i.operand_type().unwrap_or(I64),
+        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => I64,
     }
 }
 
@@ -2368,13 +2343,13 @@ fn side_value(
 fn operand_int(tree: &Tree, e: ExprId, leaf: &dyn Fn(ExprId) -> Option<Int>) -> Option<Int> {
     let of = |x: ExprId| operand_int(tree, x, leaf);
     match &tree.expr(e).kind {
-        ExprKind::Int { suffix: None, .. } => Some(Int::Literal),
+        ExprKind::Int { suffix: None, .. } => Some(Int::LITERAL),
         ExprKind::Int {
             suffix: Some(s), ..
         } => INT_TYPES
             .iter()
             .find(|t| t.name == s.as_str())
-            .map(|t| Int::One(*t)),
+            .map(|t| Int::one(*t)),
         ExprKind::Name(_) | ExprKind::Field { .. } => leaf(e),
         ExprKind::Unary { op, operand } => match op {
             UnaryOp::Neg | UnaryOp::BitNot => of(*operand),
@@ -2779,6 +2754,14 @@ struct Fx<'a> {
     unfollowed: bool,
     /// The declared shape of each pattern binding: its payload field's, in its enum's tree.
     pattern_shapes: Vec<Option<Shape>>,
+    /// The evaluation being walked, where the node it walks is evaluated at several points
+    /// (`CheckId::at`): an `ensures` clause at a return.
+    point: Option<Point>,
+    /// Whether the obligations recorded are parts of one check, the landing of a built array
+    /// literal, which the lowering checks once over every element ([`Self::land_built`]): each
+    /// joins the obligation of its identity already recorded, which is proven only where each
+    /// part is.
+    parts: bool,
 }
 
 /// An `E0502` that declaring a `var` refined might fix: the diagnostic's index in the report,
@@ -3203,6 +3186,8 @@ impl<'a> Fx<'a> {
             arm: None,
             unfollowed: false,
             pattern_shapes: pattern_shapes(f),
+            point: None,
+            parts: false,
         };
         let shape = f.syntax.result.map(|t| fx.own_shape(t));
         fx.result_shape = shape;
@@ -3528,7 +3513,7 @@ impl<'a> Fx<'a> {
         // value, exactly.
         let exact = |b: &Bound| match b {
             Bound::Name(n) => param(n).and_then(|k| args.get(k)).and_then(|a| {
-                let literal = self.typing.exprs[a.value.0 as usize] == Ty::Int(Int::Literal);
+                let literal = self.typing.exprs[a.value.0 as usize] == Ty::Int(Int::LITERAL);
                 let v = literals::value(self.tree, &self.typing.literals, a.value)
                     .filter(|_| literal)?;
                 Some(Exact::new(v.negative, v.magnitude))
@@ -3723,7 +3708,7 @@ impl<'a> Fx<'a> {
                 t = match &t {
                     Ty::Struct(s) => self.structs.get(s)?.field(n)?.1.ty.clone(),
                     // An array's one field, `.len`: the checker allows no other.
-                    Ty::Array(..) => Ty::Int(Int::One(USIZE)),
+                    Ty::Array(..) => Ty::Int(Int::one(USIZE)),
                     Ty::Int(_) | Ty::Bool | Ty::Enum(_) | Ty::Unit | Ty::Any => return None,
                 };
             }
@@ -3907,7 +3892,7 @@ impl<'a> Fx<'a> {
     /// The value of `e` when it is an expression of literals alone of one value, as the checker
     /// computes it in the type its literals take (`literals::value`), within the octagon's reach.
     fn literal_value(&self, e: ExprId) -> Option<Val> {
-        if self.typing.exprs[e.0 as usize] != Ty::Int(Int::Literal) {
+        if self.typing.exprs[e.0 as usize] != Ty::Int(Int::LITERAL) {
             return None;
         }
         let v = literals::value(self.tree, &self.typing.literals, e)?;
@@ -3977,6 +3962,16 @@ impl<'a> Fx<'a> {
         self.tree.expr(e).span
     }
 
+    /// The check of `role` that `by` performs in the evaluation being walked.
+    fn id(&self, by: Performer, role: Role) -> CheckId {
+        CheckId::new(by, role, self.point)
+    }
+
+    /// The check of `role` that the expression `e` performs in the evaluation being walked.
+    fn id_of(&self, e: ExprId, role: Role) -> CheckId {
+        self.id(Performer::Expr(e), role)
+    }
+
     // -- diagnostics -------------------------------------------------------------------------
 
     /// Records an obligation, proven or not. `paths` gives the states Tier 1 decided it on, each
@@ -3988,18 +3983,16 @@ impl<'a> Fx<'a> {
         &mut self,
         kind: ObligationKind,
         span: Span,
-        must: bool,
         proven: bool,
-        tag: Tag,
+        id: CheckId,
         paths: impl FnOnce(&mut Self) -> Vec<Path>,
     ) {
         let o = Obligation {
             kind,
             span,
-            must,
             proven,
             detail: String::new(),
-            tag,
+            id,
         };
         self.record_check(o, paths);
     }
@@ -4011,17 +4004,27 @@ impl<'a> Fx<'a> {
         if !self.recording {
             return;
         }
+        // A part of one check joins the obligation of its identity, recorded by the part before.
+        let joined = self
+            .report
+            .obligations
+            .iter()
+            .rposition(|p| self.parts && p.id == o.id && p.kind == o.kind);
+        let obligation = joined.unwrap_or(self.report.obligations.len());
         if o.proven && self.queries.is_some() {
             let paths = self.quietly(paths);
             let query = smt::Query {
-                obligation: self.report.obligations.len(),
+                obligation,
                 text: smt::query(self, &o, paths),
             };
             if let Some(queries) = &mut self.queries {
                 queries.push(query);
             }
         }
-        self.report.obligations.push(o);
+        match joined {
+            Some(k) => self.report.obligations[k].proven &= o.proven,
+            None => self.report.obligations.push(o),
+        }
     }
 
     /// Runs `f` with nothing recorded: what it evaluates again records no obligation and emits
@@ -4590,7 +4593,13 @@ impl<'a> Fx<'a> {
     /// A value entering a plain integer type: a run-time check unless its bounds fit. What this
     /// state shows of it ([`verdict`]): where the value always lies outside the type, `at most -1`
     /// or `at least 256`.
-    fn fits(&mut self, st: &Octagon, v: &Val, t: Option<IntTy>, span: Span) -> Verdict {
+    fn fits(
+        &mut self,
+        st: &Octagon,
+        v: &Val,
+        t: Option<IntTy>,
+        (span, id): (Span, CheckId),
+    ) -> Verdict {
         let (lo, hi) = interval(st, v);
         let range = t.map(int_range);
         let proven = t.is_some_and(|t| within(st, v, t));
@@ -4600,10 +4609,9 @@ impl<'a> Fx<'a> {
         let o = Obligation {
             kind: ObligationKind::Range,
             span,
-            must: false,
             proven: st.is_empty() || proven,
             detail,
-            tag: t.map_or(Tag::None, |t| Tag::Into(t.name)),
+            id,
         };
         self.record_check(o, |fx| vec![(st.copy(fx.steps), Goal::Fits(v.clone(), t))]);
         // An empty interval is a value no path computes, after an operation that always traps.
@@ -4684,11 +4692,10 @@ impl<'a> Fx<'a> {
         st: &mut Octagon,
         v: &Val,
         (t, refine): (IntTy, Option<&Refine>),
-        span: Span,
+        (span, check): (Span, CheckId),
         what: Option<&Guarded>,
     ) {
-        let check = Check::new(ObligationKind::Range, span, Tag::Into(t.name));
-        let found = self.fits(st, v, Some(t), span);
+        let found = self.fits(st, v, Some(t), (span, check));
         let shown = what.map_or("the value".to_string(), |w| format!("`{}`", w.0));
         self.settle(st, check, found, |fx| {
             fx.narrowing_wording((t, refine), span, &shown)
@@ -4712,7 +4719,7 @@ impl<'a> Fx<'a> {
         let e = (0..tree.exprs.len())
             .map(|i| ExprId(i as u32))
             .find(|&e| tree.expr(e).span == span)?;
-        if self.typing.exprs[e.0 as usize] != Ty::Int(Int::Literal) {
+        if self.typing.exprs[e.0 as usize] != Ty::Int(Int::LITERAL) {
             return None;
         }
         // Its operations and literals, through operators alone; the first literal in the text
@@ -4766,13 +4773,14 @@ impl<'a> Fx<'a> {
     }
 
     /// A value narrowed into a place of shape `shape`: its plain range may stay a run-time
-    /// check, its refinement must be proven. `what` is the value as a `guard` writes it.
+    /// check, its refinement must be proven. `what` is the value as a `guard` writes it. `by`
+    /// performs the narrowing (`Role::Lands`) and the refinement, in the role `refines`.
     fn narrow(
         &mut self,
         st: &mut Octagon,
         v: &Val,
         shape: &Shape,
-        (span, tag): (Span, Tag),
+        (span, by, refines): (Span, Performer, Role),
         place: &str,
         what: Option<Guarded>,
     ) {
@@ -4784,10 +4792,18 @@ impl<'a> Fx<'a> {
                 // recorded in this state too, a trapped one included, where it writes nothing,
                 // since another state's proof alone would erase its check.
                 if let Some(t) = int {
-                    self.settle_narrowing(st, v, (*t, refine.as_deref()), span, what.as_ref());
+                    let id = self.id(by, Role::Lands);
+                    self.settle_narrowing(
+                        st,
+                        v,
+                        (*t, refine.as_deref()),
+                        (span, id),
+                        what.as_ref(),
+                    );
                 }
                 if let Some(r) = refine {
-                    self.refinement(st, v, r, (span, tag), place, what);
+                    let id = self.id(by, refines);
+                    self.refinement(st, v, r, (span, id), place, what);
                 }
             }
             Shape::Array(_, elem) => {
@@ -4796,7 +4812,7 @@ impl<'a> Fx<'a> {
                     Val::Lin(..) | Val::Quot { .. } | Val::Itv(..) | Val::Other => TOP,
                 };
                 let place = format!("each element of {}", place);
-                self.narrow(st, &each, elem, (span, tag), &place, None);
+                self.narrow(st, &each, elem, (span, by, refines), &place, None);
             }
             // A value of a struct already holds its fields' refinements.
             Shape::Struct(_) | Shape::Other => {}
@@ -4808,7 +4824,7 @@ impl<'a> Fx<'a> {
         st: &Octagon,
         v: &Val,
         r: &Refine,
-        (span, tag): (Span, Tag),
+        (span, id): (Span, CheckId),
         place: &str,
         what: Option<Guarded>,
     ) {
@@ -4831,9 +4847,8 @@ impl<'a> Fx<'a> {
         self.record(
             ObligationKind::Refinement,
             span,
-            true,
             failing.is_none(),
-            tag,
+            id,
             |fx| {
                 let within = Cond::And(Box::new(low), Box::new(high));
                 vec![(st.copy(fx.steps), Goal::Holds(within))]
@@ -5013,17 +5028,23 @@ impl<'a> Fx<'a> {
     /// The check of the index `i`, at `span`, into an array of `len`: a run-time check unless
     /// Tier 1 proves it within the array, and `E0508` where it proves it outside wherever the
     /// index is reached, which marks the state for the refusals alone (`refusal::mark`). `whole`
-    /// is the span the suggestion writes `unreachable` in.
-    fn index_check(&mut self, st: &mut Octagon, i: &Val, len: u128, (span, whole): (Span, Span)) {
+    /// is the span the suggestion writes `unreachable` in. `id` is the check's; only an index's
+    /// first check (`Role::Index`) may be refused, so that one index is refused once.
+    fn index_check(
+        &mut self,
+        st: &mut Octagon,
+        i: &Val,
+        len: u128,
+        (span, whole, id): (Span, Span, CheckId),
+    ) {
         let (lo, hi) = interval(st, i);
         let n = i128::try_from(len).unwrap_or(INF);
         let o = Obligation {
             kind: ObligationKind::Index,
             span,
-            must: false,
             proven: st.is_empty() || (lo >= 0 && hi < n),
             detail: format!("into an array of {}", len),
-            tag: Tag::None,
+            id,
         };
         self.record_check(o, |fx| {
             vec![(st.copy(fx.steps), Goal::Index(i.clone(), len))]
@@ -5037,9 +5058,11 @@ impl<'a> Fx<'a> {
                 n - 1
             )
         };
-        let check = Check::new(ObligationKind::Index, span, Tag::None);
+        if id.role != Role::Index {
+            return;
+        }
         let found = verdict(st, (lo, hi), Needs::Within(0, n - 1));
-        self.settle(st, check, found, |fx| {
+        self.settle(st, id, found, |fx| {
             fx.operation_wording(Trap {
                 operand: span,
                 rule,
@@ -5070,11 +5093,18 @@ impl<'a> Fx<'a> {
         span: Span,
         value: Option<ExprId>,
         anchor: Anchor,
-        at: &str,
+        ret: Option<StmtId>,
     ) {
         if st.is_empty() {
             return;
         }
+        // The `return` it is at, or none at the end of the body.
+        let (at, by, point) = match ret {
+            Some(r) => ("at this return", Performer::Stmt(r), Point::Return(r)),
+            None => ("at its end", Performer::End, Point::End),
+        };
+        // What the clauses evaluate is evaluated at this return (`CheckId::at`).
+        let outer = self.point.replace(point);
         let mut out = st.copy(self.steps);
         let mut extra = Vec::new();
         if let (Some(r), Some(shape)) = (self.result, self.result_shape.clone()) {
@@ -5103,10 +5133,11 @@ impl<'a> Fx<'a> {
         // assumed to hold after it, since `@prove` trusts a clause it does not check. The state is
         // copied at the first of them, so a function with none copies nothing.
         let mut routed: Option<Octagon> = None;
-        for c in &syntax.contracts {
+        for (k, c) in syntax.contracts.iter().enumerate() {
             if c.kind != ContractKind::Ensures {
                 continue;
             }
+            let n = u16::try_from(k).unwrap_or(u16::MAX);
             if !self.proves_at_returns(c) {
                 // The oracle makes no claim inside it (`Self::unwalked`), so nothing of it is
                 // written for the oracle either.
@@ -5125,15 +5156,10 @@ impl<'a> Fx<'a> {
             let mut s = out.copy(self.steps);
             let k = self.cond(&mut s, c.expr);
             let failing = self.refute(&s, &k);
-            let tag = Tag::Clause(self.span(c.expr));
-            self.record(
-                ObligationKind::Ensures,
-                span,
-                true,
-                failing.is_none(),
-                tag,
-                |_| vec![(s, Goal::Holds(k))],
-            );
+            let id = CheckId::new(by, Role::Ensures(n), None);
+            self.record(ObligationKind::Ensures, span, failing.is_none(), id, |_| {
+                vec![(s, Goal::Holds(k))]
+            });
             let Some(failing) = failing else {
                 continue;
             };
@@ -5155,7 +5181,7 @@ impl<'a> Fx<'a> {
                 let v = value?;
                 let (_, names) = field_chain(self.tree, self.resolution, id)?;
                 read(id).filter(|_| names.is_empty())?;
-                if self.typing.exprs[v.0 as usize] != Ty::Int(Int::Literal) {
+                if self.typing.exprs[v.0 as usize] != Ty::Int(Int::LITERAL) {
                     return None;
                 }
                 let x = literals::value(self.tree, &self.typing.literals, v)?;
@@ -5184,6 +5210,7 @@ impl<'a> Fx<'a> {
             let (guard, message) = Fx::usable_guard(here, followed, at, message);
             self.emit(st, E0505, span, message, guard, anchor);
         }
+        self.point = outer;
     }
 
     // -- the containment oracle's records ([`states`]) ----------------------------------------
@@ -5313,7 +5340,7 @@ impl<'a> Fx<'a> {
                     Some(s) => self.eval_into(st, e, s, &place),
                     None => self.eval(st, e),
                 };
-                self.ensures(st, &v, self.span(e), Some(e), Anchor::Body(e), "at its end");
+                self.ensures(st, &v, self.span(e), Some(e), Anchor::Body(e), None);
             }
             Some(Body::Block(b)) => {
                 let v = self.block(st, b, shape.as_ref());
@@ -5330,18 +5357,13 @@ impl<'a> Fx<'a> {
                     | StmtKind::Discard(_) => None,
                 });
                 match (&shape, tail, last) {
-                    (Some(_), Some(e), Some(s)) => self.ensures(
-                        st,
-                        &v,
-                        self.span(e),
-                        Some(e),
-                        Anchor::Before(s),
-                        "at its end",
-                    ),
+                    (Some(_), Some(e), Some(s)) => {
+                        self.ensures(st, &v, self.span(e), Some(e), Anchor::Before(s), None)
+                    }
                     (Some(_), _, _) => {}
                     (None, _, _) => {
                         let span = last.map_or(self.tree.block(b).span, |s| self.tree.stmt(s).span);
-                        self.ensures(st, &v, span, None, Anchor::After(b), "at its end");
+                        self.ensures(st, &v, span, None, Anchor::After(b), None);
                     }
                 }
             }
@@ -5430,7 +5452,7 @@ impl<'a> Fx<'a> {
                     (Some(e), None) => self.eval(st, *e),
                     (None, _) => Val::Other,
                 };
-                self.ensures(st, &v, span, *value, Anchor::Before(s), "at this return");
+                self.ensures(st, &v, span, *value, Anchor::Before(s), Some(s));
                 st.set_empty();
             }
             StmtKind::Break | StmtKind::Continue => {
@@ -5482,18 +5504,24 @@ impl<'a> Fx<'a> {
     }
 
     /// The checks of a place's indexes, each against the array it indexes, in order. A place
-    /// takes no `unreachable`; its index does.
+    /// takes no `unreachable`; its index does. A compound assignment checks each index again
+    /// where it stores its result (`core-calculus.md`, item 10), a check of its own
+    /// (`Role::IndexAgain`): it checks the same value against the same fixed length, so it is
+    /// recorded here, beside the first, with the same proof.
     fn index_checks(
         &mut self,
         st: &mut Octagon,
         root: Option<usize>,
         steps: &[Step],
-        indexes: &[(usize, ExprId, Val)],
+        (indexes, again): (&[(usize, ExprId, Val)], bool),
     ) {
         for (k, i, iv) in indexes {
             if let Shape::Array(n, _) = self.place_shape(root, &steps[..*k]) {
                 let at = self.span(*i);
-                self.index_check(st, iv, n, (at, at));
+                self.index_check(st, iv, n, (at, at, self.id_of(*i, Role::Index)));
+                if again {
+                    self.index_check(st, iv, n, (at, at, self.id_of(*i, Role::IndexAgain)));
+                }
             }
         }
     }
@@ -5521,7 +5549,7 @@ impl<'a> Fx<'a> {
             }
         }
         match op {
-            AssignOp::Compound(_) => self.index_checks(st, root, &steps, &indexes),
+            AssignOp::Compound(_) => self.index_checks(st, root, &steps, (&indexes, true)),
             AssignOp::Set => self.read_before(st, value, indexes.iter_mut().map(|(_, _, v)| v)),
         }
         let shape = self.place_shape(root, &steps);
@@ -5534,7 +5562,7 @@ impl<'a> Fx<'a> {
         let v = match op {
             AssignOp::Set => {
                 let v = self.eval_into(st, value, &shape, &place_name);
-                self.index_checks(st, root, &steps, &indexes);
+                self.index_checks(st, root, &steps, (&indexes, false));
                 v
             }
             AssignOp::Compound(bop) => {
@@ -5543,7 +5571,11 @@ impl<'a> Fx<'a> {
                 self.read_before(st, value, [&mut current]);
                 let r = self.eval(st, value);
                 // The operation is the statement's, not `value`'s own (`Fx::binary`).
-                let at = (self.span(value), self.compounds[s.0 as usize]);
+                let at = (
+                    self.span(value),
+                    self.compounds[s.0 as usize],
+                    Performer::Stmt(s),
+                );
                 let v = self.binary(st, at, bop, (place, &current), (value, &r));
                 let p = prec(&ExprKind::Binary {
                     op: bop,
@@ -5569,7 +5601,7 @@ impl<'a> Fx<'a> {
                     st,
                     &v,
                     &shape,
-                    (self.span(value), Tag::None),
+                    (self.span(value), Performer::Stmt(s), Role::Refines),
                     &place_name,
                     Some((what, p, compared_type(&ty))),
                 );
@@ -5633,7 +5665,9 @@ impl<'a> Fx<'a> {
                 let built = self.built_elements(st, e);
                 // A place of no elements narrows nothing, though a repeat's value was built.
                 if *n > 0 {
-                    self.land_built(st, &built, elem, &place);
+                    let parts = std::mem::replace(&mut self.parts, true);
+                    self.land_built(st, &built, elem, (&place, Performer::Expr(e)));
+                    self.parts = parts;
                 }
                 Val::Arr(Box::new(joined_built(st, &built)))
             }
@@ -5650,12 +5684,26 @@ impl<'a> Fx<'a> {
 
     /// The value `v` of `e` narrowed into a place of shape `shape`, as `e` reads in a `guard`.
     fn land_value(&mut self, st: &mut Octagon, e: ExprId, v: &Val, shape: &Shape, place: &str) {
+        self.land_value_by(st, (e, Performer::Expr(e)), v, shape, place);
+    }
+
+    /// The value `v` of `e` narrowed into a place of shape `shape` by `by`: `e` itself, or an
+    /// array literal landing whole, of which `e` is an element.
+    fn land_value_by(
+        &mut self,
+        st: &mut Octagon,
+        (e, by): (ExprId, Performer),
+        v: &Val,
+        shape: &Shape,
+        place: &str,
+    ) {
         let what = self.guarded(e);
         // A `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one's
         // value, whose variable is given anew where it is evaluated.
         let control = self.tree.expr(e).kind.is_choice();
         let was = std::mem::replace(&mut self.unfollowed, control);
-        self.narrow(st, v, shape, (self.span(e), Tag::None), place, Some(what));
+        let at = (self.span(e), by, Role::Refines);
+        self.narrow(st, v, shape, at, place, Some(what));
         self.unfollowed = was;
     }
 
@@ -5712,20 +5760,27 @@ impl<'a> Fx<'a> {
     }
 
     /// Each element of `built` landed in a place whose elements have shape `elem`: each integer
-    /// at its own place, through the literals nested in it.
-    fn land_built(&mut self, st: &mut Octagon, built: &[Built], elem: &Shape, place: &str) {
+    /// at its own place, through the literals nested in it, each a part of the one check of the
+    /// literal's landing, which `by` performs.
+    fn land_built(
+        &mut self,
+        st: &mut Octagon,
+        built: &[Built],
+        elem: &Shape,
+        (place, by): (&str, Performer),
+    ) {
         for b in built {
             match (b, elem) {
-                (Built::Value(i, v), _) => self.land_value(st, *i, v, elem, place),
+                (Built::Value(i, v), _) => self.land_value_by(st, (*i, by), v, elem, place),
                 // A place of no elements narrows nothing.
                 (Built::Literal(..), Shape::Array(0, _)) => {}
                 (Built::Literal(_, inner), Shape::Array(_, e2)) => {
                     let place = format!("an element of {}", place);
-                    self.land_built(st, inner, e2, &place);
+                    self.land_built(st, inner, e2, (&place, by));
                 }
                 (Built::Literal(i, inner), Shape::Int { .. } | Shape::Struct(_) | Shape::Other) => {
                     let v = Val::Arr(Box::new(joined_built(st, inner)));
-                    self.land_value(st, *i, &v, elem, place);
+                    self.land_value_by(st, (*i, by), &v, elem, place);
                 }
             }
         }
@@ -5881,7 +5936,7 @@ impl<'a> Fx<'a> {
                     let mut l = self.eval(st, *lhs);
                     self.read_before(st, *rhs, [&mut l]);
                     let r = self.eval(st, *rhs);
-                    let at = (self.span(e), self.site_var(e));
+                    let at = (self.span(e), self.site_var(e), Performer::Expr(e));
                     self.binary(st, at, *op, (*lhs, &l), (*rhs, &r))
                 }
             },
@@ -5889,7 +5944,11 @@ impl<'a> Fx<'a> {
                 let b = self.eval(st, *base);
                 let i = self.eval(st, *index);
                 if let Ty::Array(n, _) = &typing.exprs[base.0 as usize] {
-                    let at = (tree.expr(*index).span, tree.expr(e).span);
+                    let at = (
+                        tree.expr(*index).span,
+                        tree.expr(e).span,
+                        self.id_of(*index, Role::Index),
+                    );
                     self.index_check(st, &i, *n, at);
                 }
                 let each = match b {
@@ -5975,7 +6034,7 @@ impl<'a> Fx<'a> {
     fn binary(
         &mut self,
         st: &mut Octagon,
-        (span, site): (Span, Option<usize>),
+        (span, site, by): (Span, Option<usize>, Performer),
         op: BinaryOp,
         (le, l): (ExprId, &Val),
         (re, r): (ExprId, &Val),
@@ -5992,10 +6051,9 @@ impl<'a> Fx<'a> {
                 let o = Obligation {
                     kind: ObligationKind::Shift,
                     span: rspan,
-                    must: false,
                     proven: st.is_empty() || (lo >= 0 && hi < width),
                     detail: lt.map_or(String::new(), |t| format!("below {}", t.bits)),
-                    tag: Tag::None,
+                    id: self.id(by, Role::Shift),
                 };
                 let bits = lt.map_or(0, |t| t.bits);
                 self.record_check(o, |fx| {
@@ -6007,7 +6065,7 @@ impl<'a> Fx<'a> {
                     None => Needs::Within(i128::MIN, i128::MAX),
                 };
                 let name = lt.map_or("", |t| t.name);
-                let check = Check::new(ObligationKind::Shift, rspan, Tag::None);
+                let check = self.id(by, Role::Shift);
                 let found = verdict(st, (lo, hi), needs);
                 self.settle(st, check, found, |fx| {
                     fx.operation_wording(Trap {
@@ -6031,15 +6089,16 @@ impl<'a> Fx<'a> {
                 // narrowing after it of the same value is refused nowhere, as on main, and the value
                 // past it is the whole of its type (`whole`), on which the proofs past it are
                 // decided.
-                refusal::mark(st, self.fits(st, &v, lt, span));
+                let id = self.id(by, Role::Result);
+                refusal::mark(st, self.fits(st, &v, lt, (span, id)));
                 return clamp_to(v, lt, st);
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 let t = lt.or(rt).or(self.bits_of(le));
                 // A narrowing Tier 1 leaves to run time, even where it always traps: its path goes on,
                 // as the narrowing after it of the same value, which Tier 1 refuses, needs.
-                let _ = self.fits(st, l, t, self.span(le));
-                let _ = self.fits(st, r, t, rspan);
+                let _ = self.fits(st, l, t, (self.span(le), self.id_of(le, Role::Lands)));
+                let _ = self.fits(st, r, t, (rspan, self.id_of(re, Role::Lands)));
                 return bits_vals(st, op, l, r, t);
             }
             BinaryOp::Div | BinaryOp::Rem => {
@@ -6047,9 +6106,8 @@ impl<'a> Fx<'a> {
                 self.record(
                     ObligationKind::Divisor,
                     rspan,
-                    false,
                     st.is_empty() || lo > 0 || hi < 0,
-                    Tag::None,
+                    self.id(by, Role::Divisor),
                     |fx| vec![(st.copy(fx.steps), Goal::NonZero(r.clone()))],
                 );
                 let (name, reason) = if op == BinaryOp::Div {
@@ -6057,7 +6115,7 @@ impl<'a> Fx<'a> {
                 } else {
                     ("remainder", "takes a remainder by 0")
                 };
-                let check = Check::new(ObligationKind::Divisor, rspan, Tag::None);
+                let check = self.id(by, Role::Divisor);
                 let found = verdict(st, (lo, hi), Needs::NonZero);
                 self.settle(st, check, found, |fx| {
                     fx.operation_wording(Trap {
@@ -6107,7 +6165,7 @@ impl<'a> Fx<'a> {
         match [lt, rt].into_iter().flatten().find(|t| t.bits == 128) {
             Some(t) => {
                 // Left to run time, as a shift's result is.
-                let _ = self.fits(st, &v, Some(t), span);
+                let _ = self.fits(st, &v, Some(t), (span, self.id(by, Role::Result)));
                 v
             }
             None => v,
@@ -6262,15 +6320,12 @@ impl<'a> Fx<'a> {
     /// [`match-scrutinee-narrowing`]: ../../docs/design-review.md#match-scrutinee-narrowing
     fn scrutinee_fits(&mut self, st: &mut Octagon, scrutinee: ExprId, value: &Val) {
         let t = match &self.typing.exprs[scrutinee.0 as usize] {
-            Ty::Int(Int::One(t)) | Ty::Int(Int::Mixed(Some(t))) => *t,
-            Ty::Int(Int::Literal) => crate::types::I64,
-            Ty::Int(Int::Mixed(None))
-            | Ty::Bool
-            | Ty::Array(..)
-            | Ty::Struct(_)
-            | Ty::Enum(_)
-            | Ty::Unit
-            | Ty::Any => return,
+            // The type an operation takes it as, `i64` for literals alone (`Int::holder`).
+            Ty::Int(i) => match i.holder() {
+                Some(t) => t,
+                None => return,
+            },
+            Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => return,
         };
         let span = self.span(scrutinee);
         let kind = &self.tree.expr(scrutinee).kind;
@@ -6298,14 +6353,8 @@ impl<'a> Fx<'a> {
         // type (`core-calculus.md`, item 4), so its value, and an `if`'s or a `match`'s of that
         // type, already lies within it.
         let checked = match &self.typing.exprs[scrutinee.0 as usize] {
-            Ty::Int(Int::One(t)) => t.bits == 128,
-            Ty::Int(Int::Literal | Int::Mixed(_))
-            | Ty::Bool
-            | Ty::Array(..)
-            | Ty::Struct(_)
-            | Ty::Enum(_)
-            | Ty::Unit
-            | Ty::Any => false,
+            Ty::Int(i) => i.own().is_some_and(|t| t.bits == 128),
+            Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => false,
         };
         let settled = st.is_empty() || stored || checked;
         let what = self.guarded(scrutinee);
@@ -6313,9 +6362,14 @@ impl<'a> Fx<'a> {
         let found = match (st.is_empty(), settled) {
             (true, _) => Verdict::UNREACHED,
             (false, true) => Verdict::PASSES,
-            (false, false) => self.fits(st, value, Some(t), span),
+            (false, false) => self.fits(
+                st,
+                value,
+                Some(t),
+                (span, self.id_of(scrutinee, Role::Lands)),
+            ),
         };
-        let check = Check::new(ObligationKind::Range, span, Tag::Into(t.name));
+        let check = self.id_of(scrutinee, Role::Lands);
         let shown = format!("`{}`", what.0);
         self.settle(st, check, found, |fx| {
             fx.narrowing_wording((t, None), span, &shown)
@@ -6333,7 +6387,7 @@ impl<'a> Fx<'a> {
                 st,
                 value,
                 &type_refine(t),
-                (span, Tag::Into(t.name)),
+                (span, self.id_of(scrutinee, Role::Refines)),
                 "what the `match` reads",
                 Some(what),
             );
@@ -6876,8 +6930,8 @@ impl<'a> Fx<'a> {
             // The text and the refinement a report needs are found only for a narrowing that
             // always traps: Tier 1 narrows every argument of every call it visits.
             Shape::Int { int: Some(int), .. } => {
-                let check = Check::new(ObligationKind::Range, at, Tag::Into(int.name));
-                let found = self.fits(st, v, Some(*int), at);
+                let check = self.id_of(args[k].value, Role::Lands);
+                let found = self.fits(st, v, Some(*int), (at, check));
                 self.settle(st, check, found, |fx| {
                     let refine = match fx.callee_shape(c, site, args, t) {
                         Shape::Int { refine, .. } => refine,
@@ -6888,7 +6942,8 @@ impl<'a> Fx<'a> {
                 });
             }
             Shape::Int { int: None, .. } | Shape::Array(..) | Shape::Struct(_) | Shape::Other => {
-                self.narrow(st, v, &plain, (at, Tag::None), "", None);
+                let by = Performer::Expr(args[k].value);
+                self.narrow(st, v, &plain, (at, by, Role::Refines), "", None);
             }
         }
         plain
@@ -6937,7 +6992,7 @@ impl<'a> Fx<'a> {
             }
             self.arg_paths(st, &site, k, a.value);
         }
-        self.enter_call(st, (c, &site), args, &vals, span)
+        self.enter_call(st, (c, &site), args, &vals, (e, span))
     }
 
     /// A call once its arguments are evaluated, to `vals`: each enters its parameter, the
@@ -6951,7 +7006,7 @@ impl<'a> Fx<'a> {
         (c, site): (Callee<'a>, &CallSite),
         args: &[Arg],
         vals: &[Val],
-        span: Span,
+        (e, span): (ExprId, Span),
     ) -> Val {
         let site = site.clone();
         let callee = c;
@@ -6978,7 +7033,7 @@ impl<'a> Fx<'a> {
                 st,
                 &v,
                 &shape,
-                (self.span(a.value), Tag::None),
+                (self.span(a.value), Performer::Expr(a.value), Role::Refines),
                 &place,
                 Some(what),
             );
@@ -6986,21 +7041,21 @@ impl<'a> Fx<'a> {
                 self.facts(st, var, &shape);
             }
         }
-        for clause in contracts {
+        for (n, clause) in contracts.iter().enumerate() {
             if clause.kind != ContractKind::Requires
                 || self.callee_outside(&c, clause.expr).is_some()
             {
                 continue;
             }
+            let n = u16::try_from(n).unwrap_or(u16::MAX);
             let k = self.callee_cond(st, &c, &site, clause.expr, false);
             let failing = self.refute(st, &k);
-            let tag = Tag::Clause(ctree.expr(clause.expr).span);
+            let id = self.id_of(e, Role::Requires(n));
             self.record(
                 ObligationKind::Requires,
                 span,
-                true,
                 failing.is_none(),
-                tag,
+                id,
                 |fx| vec![(st.copy(fx.steps), Goal::Holds(k))],
             );
             let Some(failing) = failing else {
@@ -7024,7 +7079,7 @@ impl<'a> Fx<'a> {
                     .position(|p| p.name == *root)
                     .filter(|_| names.is_empty())?;
                 let arg = args.get(k)?.value;
-                if self.typing.exprs[arg.0 as usize] != Ty::Int(Int::Literal) {
+                if self.typing.exprs[arg.0 as usize] != Ty::Int(Int::LITERAL) {
                     return None;
                 }
                 let x = literals::value(self.tree, &self.typing.literals, arg)?;
@@ -7046,7 +7101,7 @@ impl<'a> Fx<'a> {
             let anchor = self.anchor();
             self.emit(st, E0504, span, message, guard, anchor);
         }
-        self.call_measures(st, &c, &site, args, span);
+        self.call_measures(st, &c, &site, args, (e, span));
         // After the call: the result and the `mut` parameters' final values, then `ensures`.
         if let (Some(r), Some(t)) = (site.result, callee.result()) {
             let shape = self.callee_shape(&c, &site, args, t);
@@ -7092,7 +7147,7 @@ impl<'a> Fx<'a> {
                 st,
                 &back,
                 &shape.refinements(),
-                (self.span(a.value), Tag::Back),
+                (self.span(a.value), Performer::Expr(a.value), Role::Back),
                 &place,
                 None,
             );
@@ -7578,9 +7633,10 @@ impl<'a> Fx<'a> {
         let measures = self.loop_measures(s);
         let outer = self.tracks.len();
         let mut tracked = Vec::new();
-        for &(e, start, _) in &measures {
+        for (k, &(e, start, _)) in measures.iter().enumerate() {
             let v = self.eval(&mut b, e);
-            self.measure_never_negative(&b, &v, e, (s, cond, body), entry);
+            let k = u16::try_from(k).unwrap_or(u16::MAX);
+            self.measure_never_negative(&b, &v, (k, e), (s, cond, body), entry);
             let terms = match &v {
                 Val::Lin(t, _) if t.iter().all(|t| self.vars.contains(&Some(t.var))) => {
                     Some(t.clone())
@@ -7605,7 +7661,7 @@ impl<'a> Fx<'a> {
         self.tracks.truncate(outer);
         let frame = self.loops.pop().unwrap_or_default();
         ends.extend(frame.continues);
-        self.measure_decreases(&ends, cond, &measures, &tracked);
+        self.measure_decreases(&ends, (s, cond), &measures, &tracked);
         let back = ends
             .iter()
             .skip(1)
@@ -7643,7 +7699,7 @@ impl<'a> Fx<'a> {
         &mut self,
         b: &Octagon,
         v: &Val,
-        e: ExprId,
+        (k, e): (u16, ExprId),
         (s, cond, body): (StmtId, ExprId, BlockId),
         entry: &Octagon,
     ) {
@@ -7655,9 +7711,8 @@ impl<'a> Fx<'a> {
         self.record(
             ObligationKind::Decreases,
             self.span(e),
-            true,
             failing.is_none(),
-            Tag::Clause(self.span(e)),
+            self.id(Performer::Stmt(s), Role::Measure(k)),
             |fx| vec![(b.copy(fx.steps), Goal::Holds(never_negative))],
         );
         let Some(failing) = failing else {
@@ -7828,7 +7883,7 @@ impl<'a> Fx<'a> {
     fn measure_decreases(
         &mut self,
         ends: &[Octagon],
-        cond: ExprId,
+        (s, cond): (StmtId, ExprId),
         measures: &[(ExprId, usize, usize)],
         tracked: &[bool],
     ) {
@@ -7845,9 +7900,8 @@ impl<'a> Fx<'a> {
         self.record(
             ObligationKind::Decreases,
             span,
-            true,
             found.is_none(),
-            Tag::Smaller,
+            self.id(Performer::Stmt(s), Role::Smaller),
             |fx| {
                 ends.iter()
                     .map(|end| {
@@ -7905,7 +7959,7 @@ impl<'a> Fx<'a> {
         c: &Callee,
         site: &CallSite,
         args: &[Arg],
-        span: Span,
+        (e, span): (ExprId, Span),
     ) {
         let callee = *c;
         let named = self.call_named(callee, site);
@@ -7920,13 +7974,13 @@ impl<'a> Fx<'a> {
             let what = format!("the measure `{}` of `{}`", text, callee.name());
             let never_negative = cmp(Rel::Ge, v.clone(), lin(Vec::new(), 0));
             let failing = self.refute(st, &never_negative);
-            let tag = Tag::Clause(callee.tree().expr(clause.expr).span);
+            // The measure's index among the callee's measures, as a loop's are counted.
+            let k = u16::try_from(values.len()).unwrap_or(u16::MAX);
             self.record(
                 ObligationKind::Decreases,
                 span,
-                true,
                 failing.is_none(),
-                tag,
+                self.id_of(e, Role::Measure(k)),
                 |fx| vec![(st.copy(fx.steps), Goal::Holds(never_negative))],
             );
             if let Some(failing) = failing {
@@ -7974,9 +8028,8 @@ impl<'a> Fx<'a> {
         self.record(
             ObligationKind::Decreases,
             span,
-            true,
             failing.is_none(),
-            Tag::Smaller,
+            self.id_of(e, Role::Smaller),
             |fx| vec![(st.copy(fx.steps), Goal::Holds(smaller))],
         );
         let Some(mut failing) = failing else {
@@ -8125,14 +8178,15 @@ impl<'a> Fx<'a> {
         // condition's conjuncts with the non-strict form of each strict one, then the guards.
         let mut cands = Vec::new();
         let mut axioms = Vec::new();
-        // The written clause each conjunct of a written invariant comes from.
-        let mut clause_of = Vec::new();
-        for &i in invariants {
+        // The written clause each conjunct of a written invariant comes from, by its index among
+        // the loop's invariants.
+        let mut clause_of: Vec<usize> = Vec::new();
+        for (j, &i) in invariants.iter().enumerate() {
             if self.outside(i).is_some() {
                 axioms.push(i);
             } else {
                 self.conjuncts(i, &mut cands);
-                clause_of.resize(cands.len(), self.span(i));
+                clause_of.resize(cands.len(), j);
             }
         }
         let written = cands.len();
@@ -8244,20 +8298,36 @@ impl<'a> Fx<'a> {
             failures.push(failing);
         }
         self.recording = was;
+        // The lowering checks each written clause once, at the loop's head (`check-identity`), so
+        // each is one obligation, proven where each of its conjuncts holds on entry and after a
+        // round; each conjunct that fails is reported on its own below.
+        // It is reported at its first conjunct, as each conjunct is named on its own below.
+        for j in 0..invariants.len() {
+            let parts: Vec<usize> = (0..written).filter(|&k| clause_of[k] == j).collect();
+            let Some(&first) = parts.first() else {
+                continue;
+            };
+            let proven = parts.iter().all(|&k| failures[k].is_none());
+            let n = u16::try_from(j).unwrap_or(u16::MAX);
+            let (Cand::Expr(at) | Cand::Weak(at)) = cands[first];
+            self.record(
+                ObligationKind::Invariant,
+                self.span(at),
+                proven,
+                self.id(Performer::Stmt(s), Role::Invariant(n)),
+                |fx| {
+                    parts
+                        .iter()
+                        .flat_map(|&k| fx.invariant_paths(st, &back, cands[k]))
+                        .collect()
+                },
+            );
+        }
         for (k, failing) in failures.into_iter().enumerate() {
             let c = cands[k];
             let span = self.span(match c {
                 Cand::Expr(e) | Cand::Weak(e) => e,
             });
-            let tag = Tag::Clause(clause_of[k]);
-            self.record(
-                ObligationKind::Invariant,
-                span,
-                true,
-                failing.is_none(),
-                tag,
-                |fx| fx.invariant_paths(st, &back, c),
-            );
             let Some((state, on_entry)) = failing else {
                 continue;
             };
@@ -8553,7 +8623,7 @@ mod tests {
         report(src)
             .obligations
             .iter()
-            .map(|o| (o.kind, o.must, o.proven))
+            .map(|o| (o.kind, !o.kind.may_stay(), o.proven))
             .collect()
     }
 
@@ -8843,7 +8913,7 @@ mod tests {
             assert!(report(src)
                 .obligations
                 .iter()
-                .any(|o| (o.kind, o.must, o.proven) == (Refinement, true, false)));
+                .any(|o| (o.kind, !o.kind.may_stay(), o.proven) == (Refinement, true, false)));
         }
         // Their near misses: a fact from a guard, a refined parameter, a literal, a condition.
         for src in [
@@ -8863,7 +8933,7 @@ mod tests {
                 report(src)
                     .obligations
                     .iter()
-                    .filter(|o| o.must)
+                    .filter(|o| !o.kind.may_stay())
                     .all(|o| o.proven),
                 "{}",
                 src
@@ -9623,20 +9693,30 @@ mod tests {
                 "pub fn f(x: u16) -> u8 {{\n  var y: u8 = 1\n  val w: u128 = x\n  y {} x + w\n  y\n}}",
                 op
             );
-            let wide: Vec<bool> = report(&src)
+            let r = report(&src);
+            let wide: Vec<&Obligation> = r
                 .obligations
                 .iter()
                 .filter(|o| {
                     o.kind == ObligationKind::Range
                         && (o.span.line, o.span.col) == (5, 8)
-                        && o.tag == Tag::Into("u128")
+                        && o.detail == "into `u128`"
                 })
-                .map(|o| o.proven)
                 .collect();
-            // The right side's check and the operation's, both at the right side's span, on the
-            // fourth line of the function and the fifth of its module.
+            // The right side's check and the operation's, both reported at the right side's
+            // span, on the fourth line of the function and the fifth of its module: two
+            // identities, the operation's performed by the statement (`check-identity`).
             assert_eq!(wide.len(), 2, "{}: {:?}", op, wide);
-            assert_eq!(wide.iter().all(|p| *p), proven, "{}: {:?}", op, wide);
+            assert_ne!(wide[0].id, wide[1].id, "{}", op);
+            assert!(
+                wide.iter()
+                    .any(|o| matches!(o.id.by, Performer::Stmt(_)) && o.id.role == Role::Result),
+                "{}: {:?}",
+                op,
+                wide
+            );
+            let all = wide.iter().all(|o| o.proven);
+            assert_eq!(all, proven, "{}: {:?}", op, wide);
         }
     }
 
@@ -11622,7 +11702,7 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         assert!(matches!(Shape::Other.element(), Shape::Other));
         assert!(matches!(Shape::plain(&Ty::Bool), Shape::Other));
         assert!(matches!(
-            Shape::plain(&Ty::Int(Int::Literal)),
+            Shape::plain(&Ty::Int(Int::LITERAL)),
             Shape::Int {
                 int: None,
                 refine: None
@@ -12347,25 +12427,27 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
     /// (`refusal::mark`), so a false one, planted at each state of each check of each program in
     /// turn, one return of two among them, erases no check the unplanted run keeps. A plant at
     /// every state of a check at once leaves no other state to prove what the plant skipped
-    /// (the verification of 4918b1e, G). A check is erased only where every obligation of its
-    /// kind, place and tag is proven (`Lowerer::proven`); with a trap planted, the checks so
+    /// (the verification of 4918b1e, G). A check is erased only where exactly one obligation has
+    /// its identity and it is proven (`Lower::proven`); with a trap planted, the checks so
     /// erased are among those the run without it erases. Before the separation of proof from
     /// refusal, a planted trap ended the state and proved what followed (the verifications of
     /// 229 found three such erasures from traps no run has).
     #[test]
     fn test_a_false_trap_prediction_erases_no_check() {
-        type Key = (ObligationKind, (usize, usize), Tag);
-        // Each check of a report, with whether it is erased: every obligation of it proven.
+        type Key = CheckId;
+        // Each check of a report, with whether it is erased: its one obligation proven.
         let erased = |r: &Report| -> Vec<(Key, bool)> {
-            let mut all: Vec<(Key, bool)> = Vec::new();
+            let mut all: Vec<(Key, usize, bool)> = Vec::new();
             for o in &r.obligations {
-                let key = (o.kind, (o.span.start, o.span.end), o.tag);
-                match all.iter_mut().find(|(k, _)| *k == key) {
-                    Some((_, e)) => *e = *e && o.proven,
-                    None => all.push((key, o.proven)),
+                match all.iter_mut().find(|(k, _, _)| *k == o.id) {
+                    Some((_, n, e)) => {
+                        *n += 1;
+                        *e = *e && o.proven;
+                    }
+                    None => all.push((o.id, 1, o.proven)),
                 }
             }
-            all
+            all.into_iter().map(|(k, n, e)| (k, n == 1 && e)).collect()
         };
         // Code of one path, no check of which traps without the plant: a planted trap there is
         // refused at its own place and nowhere else, since nothing before it traps and nothing
@@ -12408,23 +12490,25 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
             let (base, base_refused) = (erased(&whole), refused(&whole));
 
             let mut landed = 0;
-            let sites: Vec<Key> = base
-                .iter()
-                .map(|(k, _)| *k)
-                .filter(|(kind, _, _)| {
-                    matches!(
-                        kind,
-                        ObligationKind::Range
-                            | ObligationKind::Index
-                            | ObligationKind::Divisor
-                            | ObligationKind::Shift
-                    )
-                })
-                .collect();
+            // Each site once, whatever return evaluates it (`CheckId::site`), where it reports;
+            // an operation's result, which Tier 1 leaves to run time and never refuses, aside.
+            let mut sites: Vec<(ObligationKind, Key, (usize, usize))> = Vec::new();
+            for o in &whole.obligations {
+                let refusable = matches!(
+                    o.kind,
+                    ObligationKind::Range
+                        | ObligationKind::Index
+                        | ObligationKind::Divisor
+                        | ObligationKind::Shift
+                ) && o.id.role != Role::Result;
+                if refusable && sites.iter().all(|s| s.1 != o.id.site()) {
+                    sites.push((o.kind, o.id.site(), (o.span.start, o.span.end)));
+                }
+            }
             assert!(sites.len() >= 2, "{}", src);
-            for (kind, at, tag) in sites {
+            for (kind, check, at) in sites {
                 for n in 0..4 {
-                    let plant = Some((Check { kind, at, tag }, n));
+                    let plant = Some((check, n));
                     let planted = each_function(src, |f, callees, text| {
                         let mut steps = Steps::default();
                         walk(f, callees, text, (Ask::default(), plant), &mut steps).0
@@ -12440,8 +12524,8 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
                         let want = if n == 0 { vec![at] } else { Vec::new() };
                         assert_eq!(
                             planted_refused, want,
-                            "a trap planted at {:?}, state {}",
-                            kind, n
+                            "a trap planted at {:?} {:?}, state {}",
+                            kind, check, n
                         );
                     }
                     landed += usize::from(planted_refused.contains(&at));

@@ -38,13 +38,14 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use mente_syntax::tree::{ContractKind, ExprId, StmtKind};
+use mente_syntax::tree::{ContractKind, ExprId, StmtId, StmtKind, Tree};
 use mente_syntax::Span;
 
-use super::{Cond, Fx, Obligation, Rel, Site, Tag, Val};
+use super::{Cond, Fx, Obligation, Rel, Site, Val};
 use crate::names::BindingKind;
 use crate::octagon::{Exact, Octagon, Term, INF};
-use crate::types::{Int, IntTy, Ty};
+use crate::types::{IntTy, Ty};
+use mente_syntax::checks::{Performer, Role};
 
 /// What an obligation states, for its query to deny.
 #[derive(Clone, Debug)]
@@ -320,7 +321,66 @@ impl<'f, 'a> Writer<'f, 'a> {
         if !o.detail.is_empty() {
             what = format!("{} {}", what, o.detail);
         }
-        if let Tag::Clause(s) = o.tag {
+        // The clause the obligation is of, by its index (`CheckId`): among the function's
+        // contracts, a loop's clauses or, at a call, the callee's.
+        let callee = |e: ExprId| match fx.sites.get(e.0 as usize) {
+            Some(Site::Call(site)) => fx.callees.get(site.callee).copied().flatten(),
+            Some(Site::None | Site::Value(_)) | None => None,
+        };
+        let loop_clauses = |s: StmtId| {
+            let StmtKind::While {
+                invariants,
+                decreases,
+                ..
+            } = &fx.tree.stmt(s).kind
+            else {
+                return None;
+            };
+            Some((invariants, decreases))
+        };
+        let clause: Option<(&Tree, ExprId)> = match (o.id.role, o.id.by) {
+            (Role::Ensures(n), _) => fx
+                .syntax
+                .contracts
+                .get(usize::from(n))
+                .map(|c| (fx.tree, c.expr)),
+            (Role::Requires(n), Performer::Expr(e)) => callee(e).and_then(|c| {
+                let clause = c.contracts().get(usize::from(n))?;
+                Some((c.tree(), clause.expr))
+            }),
+            (Role::Invariant(n), Performer::Stmt(s)) => loop_clauses(s)
+                .and_then(|(inv, _)| inv.get(usize::from(n)))
+                .map(|&e| (fx.tree, e)),
+            (Role::Measure(k), Performer::Stmt(s)) => loop_clauses(s)
+                .and_then(|(_, dec)| dec.get(usize::from(k)))
+                .map(|&e| (fx.tree, e)),
+            // A callee's measures are counted among its `decreases` alone.
+            (Role::Measure(k), Performer::Expr(e)) => callee(e).and_then(|c| {
+                let clause = c
+                    .contracts()
+                    .iter()
+                    .filter(|c| c.kind == ContractKind::Decreases)
+                    .nth(usize::from(k))?;
+                Some((c.tree(), clause.expr))
+            }),
+            (Role::Requires(_), Performer::Stmt(_) | Performer::End)
+            | (Role::Invariant(_), Performer::Expr(_) | Performer::End)
+            | (Role::Measure(_), Performer::End) => None,
+            (
+                Role::Result
+                | Role::Divisor
+                | Role::Shift
+                | Role::Index
+                | Role::IndexAgain
+                | Role::Lands
+                | Role::Refines
+                | Role::Back
+                | Role::Smaller,
+                _,
+            ) => None,
+        };
+        if let Some((tree, e)) = clause {
+            let s = tree.expr(e).span;
             if let Some(clause) = fx.src.get(s.start..s.end) {
                 what = format!("{}, `{}`", what, one_line(clause));
             }
@@ -340,14 +400,8 @@ impl<'f, 'a> Writer<'f, 'a> {
         for &b in &fx.scope {
             // The binding's variable, then each field path of it Tier 1 follows.
             let int = match fx.typing.bindings[b] {
-                Ty::Int(Int::One(t)) => Some(t),
-                Ty::Int(Int::Literal | Int::Mixed(_))
-                | Ty::Bool
-                | Ty::Array(..)
-                | Ty::Struct(_)
-                | Ty::Enum(_)
-                | Ty::Unit
-                | Ty::Any => None,
+                Ty::Int(i) => i.own(),
+                Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
             };
             let own = fx.vars[b].map(|v| (v, int));
             let paths = fx.paths[b].iter().map(|p| {
@@ -604,7 +658,7 @@ mod tests {
                         if let Some(t) = &q.text {
                             well_formed(t);
                         }
-                        (o.kind, o.must, q.text)
+                        (o.kind, !o.kind.may_stay(), q.text)
                     })
                     .collect();
                 (name, listed)

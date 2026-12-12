@@ -26,7 +26,7 @@ use mente_syntax::tree::{
 use mente_syntax::{ItemDecl, ModuleFile, ParsedEnum, ParsedStruct, Span};
 
 use crate::names::closest;
-use crate::types::{Int, IntTy, Ty, INT_TYPES};
+use crate::types::{IntTy, Ty, INT_TYPES};
 
 /// The most bytes a value may hold: it is kept in one piece, in one stack slot, whose size
 /// native code holds in 32 bits (`core-calculus.md`, items 3 and 21).
@@ -272,11 +272,10 @@ impl Structs {
     /// declaration does not check.
     pub fn layout_of(&self, t: &Ty) -> Option<(u128, u128)> {
         match t {
-            Ty::Int(Int::One(i) | Int::Mixed(Some(i))) => {
-                let bytes = u128::from(i.bits / 8);
+            Ty::Int(i) => {
+                let bytes = i.operand_type().map_or(16, |i| u128::from(i.bits / 8));
                 Some((bytes, bytes))
             }
-            Ty::Int(Int::Literal | Int::Mixed(None)) => Some((16, 16)),
             Ty::Bool => Some((1, 1)),
             Ty::Array(n, elem) => {
                 let (size, align) = self.layout_of(elem)?;

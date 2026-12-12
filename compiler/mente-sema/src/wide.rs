@@ -25,7 +25,7 @@ use mente_syntax::Span;
 
 use crate::check::Typing;
 use crate::names::Resolution;
-use crate::types::{Int, IntTy, Ty};
+use crate::types::{IntTy, Ty};
 
 /// An integer whose magnitude lies below 2^128.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,14 +205,8 @@ fn arithmetic(op: Arith, a: Range, b: Range) -> Option<Range> {
 
 fn int_ty(t: &Ty) -> Option<IntTy> {
     match t {
-        Ty::Int(Int::One(t)) | Ty::Int(Int::Mixed(Some(t))) => Some(*t),
-        Ty::Int(Int::Literal | Int::Mixed(None))
-        | Ty::Bool
-        | Ty::Array(..)
-        | Ty::Struct(_)
-        | Ty::Enum(_)
-        | Ty::Unit
-        | Ty::Any => None,
+        Ty::Int(i) => i.operand_type(),
+        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
     }
 }
 
@@ -551,14 +545,11 @@ impl Wide<'_> {
         loop {
             match t {
                 Ty::Array(_, inner) => t = inner,
-                Ty::Int(Int::Mixed(None)) => return Some(true),
-                Ty::Int(Int::Literal) => return Some(false),
-                Ty::Int(Int::One(_) | Int::Mixed(Some(_)))
-                | Ty::Bool
-                | Ty::Struct(_)
-                | Ty::Enum(_)
-                | Ty::Unit
-                | Ty::Any => return None,
+                Ty::Int(i) if i.holder().is_none() => return Some(true),
+                Ty::Int(i) if i.is_literal() => return Some(false),
+                Ty::Int(_) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => {
+                    return None
+                }
             }
         }
     }

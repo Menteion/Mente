@@ -1,0 +1,11 @@
+// expect: E0222
+module conformance
+// A right side whose integers no standard type holds together, an `i8` beside a `u128`, gives
+// the compound operation around it no type: `v + 3_u128` is checked against `u128` at its own
+// operator, so it may be any `u128`, and the exact sum `y + (v + 3_u128)` may need more than 128
+// bits (`core-calculus.md`, item 4).
+pub fn no_holder(v: i8) -> u8 {
+  var y: u8 = 1
+  y += v + 3_u128
+  y
+}

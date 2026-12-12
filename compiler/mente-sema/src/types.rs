@@ -170,9 +170,14 @@ pub fn smallest_holding(a: IntTy, b: IntTy) -> Option<IntTy> {
     INT_TYPES.iter().copied().find(|t| t.holds(a) && t.holds(b))
 }
 
-/// The integer type of an expression.
+/// The integer type of an expression. Its representation is this module's alone: every other
+/// reads it through the questions below, each defined once, so that no two readers can take an
+/// expression of mixed types as two types (`check-identity`, the review of pull request 264).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Int {
+pub struct Int(Repr);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Repr {
     /// Literals alone, without a suffix: the type of what they meet, or `i64`.
     Literal,
     /// Operands of one type.
@@ -183,14 +188,49 @@ pub enum Int {
 }
 
 impl Int {
+    /// Literals alone, without a suffix.
+    pub const LITERAL: Int = Int(Repr::Literal);
+
+    /// Operands of the one type `t`.
+    pub const fn one(t: IntTy) -> Int {
+        Int(Repr::One(t))
+    }
+
+    /// Operands of different types, which `holder` holds all, if any standard type does.
+    pub const fn mixed(holder: Option<IntTy>) -> Int {
+        Int(Repr::Mixed(holder))
+    }
+
+    /// Whether these are literals alone, of no type of their own.
+    pub fn is_literal(self) -> bool {
+        self.0 == Repr::Literal
+    }
+
+    /// The one type of operands that have one.
+    pub fn own(self) -> Option<IntTy> {
+        match self.0 {
+            Repr::One(t) => Some(t),
+            Repr::Literal | Repr::Mixed(_) => None,
+        }
+    }
+
+    /// Whether these are operands of different types.
+    pub fn is_mixed(self) -> bool {
+        match self.0 {
+            Repr::Mixed(_) => true,
+            Repr::Literal | Repr::One(_) => false,
+        }
+    }
+
     /// The type of an operation on operands of these types (item 5).
     pub fn join(self, other: Int) -> Int {
-        match (self, other) {
-            (Int::Literal, x) | (x, Int::Literal) => x,
-            (Int::One(a), Int::One(b)) if a == b => Int::One(a),
-            (a, b) => Int::Mixed(
-                a.holder()
-                    .zip(b.holder())
+        match (self.0, other.0) {
+            (Repr::Literal, _) => other,
+            (_, Repr::Literal) => self,
+            (Repr::One(a), Repr::One(b)) if a == b => self,
+            (Repr::One(_) | Repr::Mixed(_), Repr::One(_) | Repr::Mixed(_)) => Int::mixed(
+                self.holder()
+                    .zip(other.holder())
                     .and_then(|(a, b)| smallest_holding(a, b)),
             ),
         }
@@ -202,18 +242,19 @@ impl Int {
     /// and types no standard type holds together, give none. Tier 1 and the lowering to MIR
     /// both read it, so that a check Tier 1 records is the one MIR keeps or leaves out.
     pub fn operand_type(self) -> Option<IntTy> {
-        match self {
-            Int::One(t) | Int::Mixed(Some(t)) => Some(t),
-            Int::Literal | Int::Mixed(None) => None,
+        match self.0 {
+            Repr::One(t) | Repr::Mixed(Some(t)) => Some(t),
+            Repr::Literal | Repr::Mixed(None) => None,
         }
     }
 
-    /// The smallest standard type that holds this one's values, if there is one.
-    fn holder(self) -> Option<IntTy> {
-        match self {
-            Int::Literal => Some(I64),
-            Int::One(t) => Some(t),
-            Int::Mixed(t) => t,
+    /// The smallest standard type that holds these values, `i64` for literals alone; none for
+    /// types no standard type holds together.
+    pub fn holder(self) -> Option<IntTy> {
+        match self.0 {
+            Repr::Literal => Some(I64),
+            Repr::One(t) => Some(t),
+            Repr::Mixed(t) => t,
         }
     }
 }
@@ -237,7 +278,7 @@ pub enum Ty {
 
 impl Ty {
     pub fn int(t: IntTy) -> Ty {
-        Ty::Int(Int::One(t))
+        Ty::Int(Int::one(t))
     }
 
     /// The type a type expression names, its refinement aside.
@@ -302,9 +343,9 @@ impl Ty {
     /// The type an unannotated binding takes: literals alone become `i64`.
     pub fn settled(&self) -> Ty {
         match self {
-            Ty::Int(Int::Literal) => Ty::int(I64),
+            Ty::Int(Int(Repr::Literal)) => Ty::int(I64),
             Ty::Array(n, e) => Ty::Array(*n, Box::new(e.settled())),
-            t @ (Ty::Int(Int::One(_) | Int::Mixed(_))
+            t @ (Ty::Int(Int(Repr::One(_) | Repr::Mixed(_)))
             | Ty::Bool
             | Ty::Struct(_)
             | Ty::Enum(_)
@@ -317,9 +358,9 @@ impl Ty {
     /// them all, if there is one.
     pub fn mixed(&self) -> Option<Option<IntTy>> {
         match self {
-            Ty::Int(Int::Mixed(t)) => Some(*t),
+            Ty::Int(Int(Repr::Mixed(t))) => Some(*t),
             Ty::Array(_, e) => e.mixed(),
-            Ty::Int(Int::Literal | Int::One(_))
+            Ty::Int(Int(Repr::Literal | Repr::One(_)))
             | Ty::Bool
             | Ty::Struct(_)
             | Ty::Enum(_)
@@ -340,7 +381,7 @@ impl Ty {
     /// How a diagnostic names the type: `` `u8` ``, `` `[4]u8` ``, "an integer", "no value".
     pub fn describe(&self) -> String {
         match self {
-            Ty::Int(Int::One(_)) | Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) => {
+            Ty::Int(Int(Repr::One(_))) | Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) => {
                 format!("`{}`", self.spelling())
             }
             Ty::Int(_) => "an integer".to_string(),
@@ -352,7 +393,7 @@ impl Ty {
     /// The type as Mente writes it.
     pub fn spelling(&self) -> String {
         match self {
-            Ty::Int(Int::One(t)) => t.name.to_string(),
+            Ty::Int(Int(Repr::One(t))) => t.name.to_string(),
             Ty::Int(_) => "integer".to_string(),
             Ty::Bool => "bool".to_string(),
             Ty::Array(n, e) => format!("[{}]{}", n, e.spelling()),
@@ -411,22 +452,22 @@ mod tests {
 
     #[test]
     fn test_an_expression_takes_the_one_type_of_its_operands() {
-        let one = |n: &str| Int::One(t(n));
-        assert_eq!(Int::Literal.join(one("u8")), one("u8"));
-        assert_eq!(one("u8").join(Int::Literal), one("u8"));
-        assert_eq!(Int::Literal.join(Int::Literal), Int::Literal);
+        let one = |n: &str| Int::one(t(n));
+        assert_eq!(Int::LITERAL.join(one("u8")), one("u8"));
+        assert_eq!(one("u8").join(Int::LITERAL), one("u8"));
+        assert_eq!(Int::LITERAL.join(Int::LITERAL), Int::LITERAL);
         assert_eq!(one("u8").join(one("u8")), one("u8"));
-        assert_eq!(one("u8").join(one("u32")), Int::Mixed(Some(t("u32"))));
+        assert_eq!(one("u8").join(one("u32")), Int::mixed(Some(t("u32"))));
         assert_eq!(
             one("u8").join(one("u32")).join(one("i8")),
-            Int::Mixed(Some(t("i64")))
+            Int::mixed(Some(t("i64")))
         );
         assert_eq!(
-            Int::Mixed(Some(t("u16"))).join(Int::Literal),
-            Int::Mixed(Some(t("u16")))
+            Int::mixed(Some(t("u16"))).join(Int::LITERAL),
+            Int::mixed(Some(t("u16")))
         );
-        assert_eq!(one("u128").join(one("i8")), Int::Mixed(None));
-        assert_eq!(Int::Mixed(None).join(one("u8")), Int::Mixed(None));
+        assert_eq!(one("u128").join(one("i8")), Int::mixed(None));
+        assert_eq!(Int::mixed(None).join(one("u8")), Int::mixed(None));
     }
 
     #[test]
@@ -438,7 +479,7 @@ mod tests {
         assert!(!u8_.accepts(&Ty::Unit));
         assert!(Ty::Unit.accepts(&Ty::Unit));
         assert!(u8_.accepts(&Ty::Any) && Ty::Any.accepts(&Ty::Bool));
-        assert!(arr(4, u8_.clone()).accepts(&arr(4, Ty::Int(Int::Literal))));
+        assert!(arr(4, u8_.clone()).accepts(&arr(4, Ty::Int(Int::LITERAL))));
         assert!(!arr(4, u8_.clone()).accepts(&arr(3, u8_.clone())));
         assert!(!arr(4, u8_.clone()).accepts(&arr(4, Ty::Bool)));
     }
@@ -461,7 +502,7 @@ mod tests {
     #[test]
     fn test_join_settle_and_spell_types() {
         let u8_ = Ty::int(t("u8"));
-        let lit = Ty::Int(Int::Literal);
+        let lit = Ty::Int(Int::LITERAL);
         let arr = |n: u128, e: Ty| Ty::Array(n, Box::new(e));
         assert_eq!(Ty::Any.join(&Ty::Bool), Some(Ty::Bool));
         assert_eq!(Ty::Bool.join(&Ty::Any), Some(Ty::Bool));
@@ -476,7 +517,7 @@ mod tests {
         assert_eq!(arr(2, Ty::Bool).join(&arr(2, u8_.clone())), None);
         assert_eq!(arr(2, lit.clone()).settled(), arr(2, Ty::int(I64)));
         assert_eq!(u8_.settled(), u8_);
-        let mixed = Ty::Int(Int::Mixed(Some(t("u32"))));
+        let mixed = Ty::Int(Int::mixed(Some(t("u32"))));
         assert_eq!(arr(3, mixed.clone()).mixed(), Some(Some(t("u32"))));
         assert_eq!(arr(3, u8_.clone()).mixed(), None);
         assert_eq!(

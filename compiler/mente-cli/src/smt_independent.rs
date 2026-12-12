@@ -19,21 +19,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mente_interp::{Int, Limits, Stop, Value};
-use mente_sema::tier1::{Obligation, ObligationKind, Tag as Tier1Tag};
-use mente_sema::types::{Int as IntKind, Ty};
+use mente_sema::tier1::{Obligation, ObligationKind};
+use mente_sema::types::Ty;
 use mente_sema::{CheckedFn, CheckedModule};
 use mente_smt::eval;
 use mente_smt::num::Big;
 use mente_smt::{Encoding, Facts, Function, IntType, Kind, Module, Shape, Tag};
+use mente_syntax::checks::{CheckId, Performer, Role};
+use mente_syntax::tree::StmtKind;
 use mente_syntax::Span;
 
 /// The shape of a type the checker gives.
 pub fn shape_of(t: &Ty) -> Shape {
     match t {
-        Ty::Int(IntKind::One(t) | IntKind::Mixed(Some(t))) => {
-            IntType::named(t.name).map_or(Shape::Untyped, Shape::Int)
-        }
-        Ty::Int(IntKind::Literal | IntKind::Mixed(None)) => Shape::Untyped,
+        Ty::Int(i) => i
+            .operand_type()
+            .and_then(|t| IntType::named(t.name))
+            .map_or(Shape::Untyped, Shape::Int),
         Ty::Bool => Shape::Bool,
         Ty::Array(n, e) => Shape::Array(*n, Box::new(shape_of(e))),
         Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => Shape::Other,
@@ -63,8 +65,19 @@ pub fn facts(f: &CheckedFn) -> Facts {
             .typing
             .exprs
             .iter()
-            .map(|t| matches!(t, Ty::Int(IntKind::Mixed(_))))
+            .map(|t| matches!(t, Ty::Int(i) if i.is_mixed()))
             .collect(),
+        exact: f.typing.exprs.iter().map(one_typed).collect(),
+    }
+}
+
+/// Whether each integer of type `t`, at every depth of its arrays, has one type of its own.
+fn one_typed(t: &Ty) -> bool {
+    match t {
+        Ty::Int(i) => i.own().is_some(),
+        Ty::Any => false,
+        Ty::Array(_, e) => one_typed(e),
+        Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit => true,
     }
 }
 
@@ -101,36 +114,105 @@ fn kind_of(k: ObligationKind) -> Kind {
     }
 }
 
-fn tag_of(t: Tier1Tag) -> Tag {
-    match t {
-        Tier1Tag::None => Tag::None,
-        Tier1Tag::Into(name) => Tag::Into(name),
-        Tier1Tag::Clause(s) => Tag::Clause(s),
-        Tier1Tag::Smaller => Tag::Smaller,
-        Tier1Tag::Back => Tag::Back,
-    }
-}
-
-/// An obligation's key: its kind, its place and its tag.
-pub type Key = (Kind, Span, Tag);
+/// A check: its kind and its identity (`check-identity`), by which an obligation of Tier 1's and
+/// a site of the encoding's are matched.
+pub type Key = (Kind, CheckId);
 
 /// The key of each of Tier 1's obligations.
 pub fn key_of(o: &Obligation) -> Key {
-    (kind_of(o.kind), o.span, tag_of(o.tag))
+    (kind_of(o.kind), o.id)
 }
 
-/// The checks Tier 1 erased: each key every record of which it proved, as the lowering leaves
-/// a check out.
+/// The checks Tier 1 erased: each identity exactly one obligation has, proven, as the lowering
+/// leaves a check out (`Lower::proven`).
 pub fn erased(obligations: &[Obligation]) -> Vec<Key> {
-    let mut keys: Vec<(Key, bool)> = Vec::new();
+    let mut keys: Vec<(Key, usize, bool)> = Vec::new();
     for o in obligations {
         let key = key_of(o);
-        match keys.iter_mut().find(|(k, _)| *k == key) {
-            Some(entry) => entry.1 &= o.proven,
-            None => keys.push((key, o.proven)),
+        match keys.iter_mut().find(|(k, _, _)| k.1 == key.1) {
+            Some(entry) => {
+                entry.1 += 1;
+                entry.2 &= o.proven && entry.0 == key;
+            }
+            None => keys.push((key, 1, o.proven)),
         }
     }
-    keys.into_iter().filter(|e| e.1).map(|e| e.0).collect()
+    keys.into_iter()
+        .filter(|e| e.1 == 1 && e.2)
+        .map(|e| e.0)
+        .collect()
+}
+
+/// An obligation as a query and the comparison with the base name it: its kind, its place and
+/// what it is to its check (`mente_smt::obligation_text`), a clause by the clause's place,
+/// read from `cf`, the function that records it, and from the callee `m` holds for a call's.
+pub fn name_of(o: &Obligation, cf: &CheckedFn, m: &CheckedModule) -> String {
+    let tree = &cf.syntax.tree;
+    let callee = |by: Performer| match by {
+        Performer::Expr(e) => cf
+            .resolution
+            .calls
+            .get(e.0 as usize)
+            .copied()
+            .flatten()
+            .and_then(|i| m.functions.get(i))
+            .and_then(Option::as_ref),
+        Performer::Stmt(_) | Performer::End => None,
+    };
+    // The clause of `kind` of index `n`, among a function's clauses or a loop's.
+    let clause = |by: Performer, n: u16, loop_clause: bool| -> Option<Span> {
+        let n = usize::from(n);
+        match (by, loop_clause) {
+            (Performer::Stmt(s), true) => match &tree.stmt(s).kind {
+                StmtKind::While {
+                    invariants,
+                    decreases,
+                    ..
+                } => match o.id.role {
+                    Role::Invariant(_) => invariants.get(n),
+                    _ => decreases.get(n),
+                }
+                .map(|&e| tree.expr(e).span),
+                _ => None,
+            },
+            (Performer::Expr(_), _) => {
+                let f = callee(by)?;
+                match o.id.role {
+                    // A callee's measures are counted among its `decreases` alone.
+                    Role::Measure(_) => f
+                        .syntax
+                        .contracts
+                        .iter()
+                        .filter(|c| c.kind == mente_syntax::tree::ContractKind::Decreases)
+                        .nth(n),
+                    _ => f.syntax.contracts.get(n),
+                }
+                .map(|c| f.syntax.tree.expr(c.expr).span)
+            }
+            (Performer::Stmt(_) | Performer::End, false) => {
+                cf.syntax.contracts.get(n).map(|c| tree.expr(c.expr).span)
+            }
+            (Performer::End, true) => None,
+        }
+    };
+    let tag = match o.id.role {
+        Role::Lands | Role::Result => o
+            .detail
+            .strip_prefix("into `")
+            .and_then(|d| d.strip_suffix('`'))
+            .and_then(IntType::named)
+            .map_or(Tag::None, |t| Tag::Into(t.name)),
+        Role::Back => Tag::Back,
+        Role::Smaller => Tag::Smaller,
+        Role::Requires(n) | Role::Ensures(n) => {
+            clause(o.id.by, n, false).map_or(Tag::None, Tag::Clause)
+        }
+        Role::Invariant(n) | Role::Measure(n) => {
+            clause(o.id.by, n, matches!(o.id.by, Performer::Stmt(_))).map_or(Tag::None, Tag::Clause)
+        }
+        Role::Refines | Role::Divisor | Role::Shift | Role::Index | Role::IndexAgain => Tag::None,
+    };
+    mente_smt::obligation_text((kind_of(o.kind), o.span, tag))
 }
 
 /// The constructs whose absence leaves a function with no site at all: a parameter the encoding
@@ -159,7 +241,7 @@ pub fn unmatched<'o>(obligations: &'o [Obligation], enc: &Encoding) -> Vec<&'o O
             .iter()
             .any(|(at, _)| at.start <= o.span.start && o.span.end <= at.end)
     };
-    let keys: Vec<Key> = enc.sites.iter().map(|s| s.key()).collect();
+    let keys: Vec<Key> = enc.sites.iter().filter_map(|s| s.check()).collect();
     obligations
         .iter()
         .filter(|o| !within(o) && !keys.contains(&key_of(o)))
@@ -171,7 +253,9 @@ pub fn unmatched<'o>(obligations: &'o [Obligation], enc: &Encoding) -> Vec<&'o O
 pub fn groups(enc: &Encoding, keep: impl Fn(&Key) -> bool) -> Vec<Vec<usize>> {
     let mut out: Vec<(Key, mente_smt::Trap, Vec<usize>)> = Vec::new();
     for (k, s) in enc.sites.iter().enumerate() {
-        let key = s.key();
+        let Some(key) = s.check() else {
+            continue;
+        };
         if !keep(&key) {
             continue;
         }
@@ -335,12 +419,16 @@ fn independent_with(
                 );
                 w.overflowed += 1;
             }
-            // What the encoding made of each trap of each erased check, in Tier 1's order.
-            let mut classes: Vec<(Key, Vec<Class>)> =
-                keys.iter().map(|k| (*k, Vec::new())).collect();
+            // What the encoding made of each trap of each erased check, in Tier 1's order, and
+            // the name its first site gives it, as queries and the base's export name it.
+            let mut classes: Vec<(Key, Vec<Class>, Option<String>)> =
+                keys.iter().map(|k| (*k, Vec::new(), None)).collect();
             for g in groups(&enc, |k| keys.contains(k)) {
                 let site = &enc.sites[g[0]];
-                let (key, kind, span) = (site.key(), site.kind, site.span);
+                let (kind, span, name) = (site.kind, site.span, site.obligation());
+                let Some(key) = site.check() else {
+                    continue;
+                };
                 let class = match enc.query(&g) {
                     None => match unqueried(&enc, &g) {
                         Unqueried::Unreachable => {
@@ -373,20 +461,25 @@ fn independent_with(
                         Class::Query(path.display().to_string())
                     }
                 };
-                if let Some(entry) = classes.iter_mut().find(|(k, _)| *k == key) {
+                if let Some(entry) = classes.iter_mut().find(|(k, _, _)| *k == key) {
                     entry.1.push(class);
+                    entry.2.get_or_insert(name);
                 }
             }
-            for (key, mut found) in classes {
+            for (key, mut found, named) in classes {
                 if found.is_empty() {
                     w.no_site += 1;
                     found.push(Class::NoSite);
                 }
+                // A check with no site is named from its obligation, as a site would name it.
+                let o = cf.obligations.iter().find(|o| key_of(o) == key);
+                let obligation = named
+                    .unwrap_or_else(|| o.map_or_else(String::new, |o| name_of(o, cf, &checked)));
                 w.export.checks.push(Erased {
                     file: shown.clone(),
                     hash: hash.clone(),
                     function: cf.syntax.name.clone(),
-                    obligation: mente_smt::obligation_text(key),
+                    obligation,
                     classes: found,
                 });
             }
@@ -1582,6 +1675,49 @@ pub fn cmd_confirm(args: &[String]) {
     }
 }
 
+/// The modules of the corpus the CI job runs on, as files, its agent programs aside: the
+/// conformance programs that must pass, the examples, the kernels and the construct
+/// programs. The job itself fails on an obligation with no site in any of its modules.
+#[cfg(test)]
+pub(crate) fn corpus() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut out = Vec::new();
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "mn") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for dir in ["conformance", "examples", "perf/kernels"] {
+        walk(&root.join(dir), &mut files);
+    }
+    files.sort();
+    for f in files {
+        let src = fs::read_to_string(&f).unwrap();
+        if f.starts_with(root.join("conformance")) && !src.starts_with("// expect: pass") {
+            continue;
+        }
+        out.push((f.display().to_string(), src));
+    }
+    for (k, (program, _)) in crate::mir_run::CONSTRUCTS.iter().enumerate() {
+        out.push((
+            format!("construct {}", k),
+            format!(
+                "module m
+{}
+",
+                program
+            ),
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2043,48 +2179,6 @@ mod tests {
         );
     }
 
-    /// The modules of the corpus the CI job runs on, as files, its agent programs aside: the
-    /// conformance programs that must pass, the examples, the kernels and the construct
-    /// programs. The job itself fails on an obligation with no site in any of its modules.
-    fn corpus() -> Vec<(String, String)> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut out = Vec::new();
-        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if p.extension().is_some_and(|e| e == "mn") {
-                    out.push(p);
-                }
-            }
-        }
-        let mut files = Vec::new();
-        for dir in ["conformance", "examples", "perf/kernels"] {
-            walk(&root.join(dir), &mut files);
-        }
-        files.sort();
-        for f in files {
-            let src = fs::read_to_string(&f).unwrap();
-            if f.starts_with(root.join("conformance")) && !src.starts_with("// expect: pass") {
-                continue;
-            }
-            out.push((f.display().to_string(), src));
-        }
-        for (k, (program, _)) in crate::mir_run::CONSTRUCTS.iter().enumerate() {
-            out.push((
-                format!("construct {}", k),
-                format!(
-                    "module m
-{}
-",
-                    program
-                ),
-            ));
-        }
-        out
-    }
-
     /// Every obligation Tier 1 records has a site of the same kind, place and tag, in every
     /// function, those within a construct the encoding lacks aside: so each check Tier 1 erases
     /// has its query, and a site's key says truly whether Tier 1 proved it.
@@ -2113,7 +2207,7 @@ mod tests {
                         cf.syntax.name,
                         o.span.line,
                         o.span.col,
-                        o.tag,
+                        o.id,
                         o.detail
                     ));
                 }
@@ -3117,7 +3211,9 @@ mod tests {
                 .find(|g| enc.sites[g[0]].obligation() == *obligation)
                 .unwrap_or_else(|| panic!("{} holds no check `{}`", function, obligation));
             assert!(
-                !keys.contains(&enc.sites[group[0]].key()),
+                !enc.sites[group[0]]
+                    .check()
+                    .is_some_and(|k| keys.contains(&k)),
                 "Tier 1 erases {}'s `{}` again: root cause 1 of the nightly triage",
                 function,
                 obligation
@@ -3391,31 +3487,39 @@ pub fn outer(x: u8) -> u8 = inner(x)
         }
     }
 
-    /// A key is erased only where every record of it is proven; the keys keep the order of
-    /// their first records.
+    /// A check is erased only where exactly one obligation has its identity and it is proven, as
+    /// the lowering leaves a check out; the checks keep the order of their first records.
     #[test]
-    fn test_a_key_is_erased_only_where_every_record_of_it_is_proven() {
-        let at = |line: u32, col: u32| Span {
-            start: (line * 100 + col) as usize,
-            end: (line * 100 + col + 1) as usize,
-            line,
-            col,
+    fn test_a_check_is_erased_only_where_its_one_obligation_is_proven() {
+        let span = Span {
+            start: 0,
+            end: 1,
+            line: 1,
+            col: 1,
         };
-        let o = |span: Span, proven: bool| Obligation {
+        let id = |e: u32| {
+            CheckId::new(
+                Performer::Expr(mente_syntax::tree::ExprId(e)),
+                Role::Divisor,
+                None,
+            )
+        };
+        let o = |id: CheckId, proven: bool| Obligation {
             kind: ObligationKind::Divisor,
             span,
-            must: true,
             proven,
             detail: String::new(),
-            tag: Tier1Tag::None,
+            id,
         };
-        let (a, b, c) = (at(3, 9), at(4, 9), at(5, 9));
-        let records = [o(a, true), o(b, true), o(a, false), o(c, false), o(b, true)];
-        assert_eq!(erased(&records), [(Kind::Divisor, b, Tag::None)]);
+        let (a, b, c) = (id(3), id(4), id(5));
+        let records = [o(a, true), o(b, true), o(a, false), o(c, false)];
+        assert_eq!(erased(&records), [(Kind::Divisor, b)]);
         assert_eq!(
             erased(&[o(c, true), o(a, true)]),
-            [(Kind::Divisor, c, Tag::None), (Kind::Divisor, a, Tag::None)]
+            [(Kind::Divisor, c), (Kind::Divisor, a)]
         );
+        // Two obligations of one identity are no proof of either, both proven though they are.
+        assert_eq!(erased(&[o(a, true), o(a, true)]), []);
     }
 
     /// The sites of one obligation and one trap are one group, in the order they first appear;
@@ -3433,7 +3537,7 @@ pub fn outer(x: u8) -> u8 = inner(x)
         let mut other_trap = first.clone();
         other_trap.trap.span.col += 1;
         let mut other_key = first.clone();
-        other_key.span.col += 1;
+        other_key.id = Some(CheckId::new(Performer::End, Role::Divisor, None));
         enc.sites.extend([first.clone(), other_trap, other_key]);
         let found = groups(&enc, |_| true);
         let of = |k: usize| found.iter().position(|g| g.contains(&k)).unwrap();
@@ -3543,23 +3647,25 @@ pub fn outer(x: u8) -> u8 = inner(x)
                 })
             );
             let checked = mente_sema::check_program(&source).unwrap();
-            let erased_keys: Vec<(String, String)> = checked
+            // Each erased check, in Tier 1's order, named (`name_of` where it has no site).
+            let erased_checks: Vec<String> = checked
                 .functions
                 .iter()
                 .flatten()
                 .flat_map(|cf| {
                     erased(&cf.obligations)
                         .into_iter()
-                        .map(|k| (cf.syntax.name.clone(), mente_smt::obligation_text(k)))
+                        .map(|_| cf.syntax.name.clone())
                 })
                 .collect();
-            let exported: Vec<(String, String)> = w
+            let exported: Vec<String> = w
                 .export
                 .of(&shown)
                 .iter()
-                .map(|e| (e.function.clone(), e.obligation.clone()))
+                .map(|e| e.function.clone())
                 .collect();
-            assert_eq!(exported, erased_keys, "{}", shown);
+            assert_eq!(exported, erased_checks, "{}", shown);
+            assert!(w.export.of(&shown).iter().all(|e| !e.obligation.is_empty()));
         }
         let unchecked = dir.join("unchecked.mn").display().to_string();
         assert_eq!(
@@ -3682,7 +3788,7 @@ pub fn outer(x: u8) -> u8 = inner(x)
             "{:?}",
             obligations
                 .iter()
-                .map(|o| (o.span.line, o.span.col, o.kind.name(), o.tag))
+                .map(|o| (o.span.line, o.span.col, o.kind.name(), o.id))
                 .collect::<Vec<_>>()
         );
         assert!(unmatched(&obligations, &enc).is_empty(), "{:?}", enc.sites);
