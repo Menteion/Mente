@@ -312,7 +312,28 @@ export const KEEP_STATUS = " || status=$?";
 const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" --canary "$RUNNER_TEMP/runs/canary"';
 const SANDBOX_CHECK_HOST_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check-host" --write-probe "$RUNNER_TEMP/runs/write-probe-host" --canary "$RUNNER_TEMP/runs/canary-host" --host';
 const BENCH_ARGS = '--budget "$BUDGET" --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket"';
-const MERGE_ARGS = '--shards 1 --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench"';
+/// The benchmark's shards (benchmark/harness/bench-plan.ts): the bench step runs its line once for
+/// each, in the one loop SHARD_LOOP pins, and the merge reads as many.
+export const BENCH_SHARDS = 8;
+/// The argument a sharded line ends with, its shard named by the loop's variable.
+export const SHARD_ARG = ` --shard "$shard/${BENCH_SHARDS}"`;
+/// The one form in which a node line through the root half runs in the background, each shard's
+/// root half beside the others (V3 of the gate classes' design, which lets two root halves of one
+/// shell run at once): the lines right before it, the suffix it ends with, and the lines right
+/// after it, each read with its indentation taken off. The step's status is the last failing
+/// shard's, kept by the wait, so that ENTRY_EPILOGUE and the report run whatever it is, and the
+/// step's last line ends with it. Each shard's root half names the step's shell as its caller, so
+/// a timeout that ends the shell ends every shard.
+export const SHARD_LOOP = {
+  before: ["pids=()", `for shard in ${[...Array(BENCH_SHARDS).keys()].join(" ")}; do`],
+  suffix: " &",
+  after: ['pids+=("$!")', "done", 'for pid in "${pids[@]}"; do', 'wait "$pid" || status=$?', "done"],
+};
+/// Whether a line's arguments make it a shard of the loop.
+export const isSharded = (args) => args.endsWith(SHARD_ARG);
+/// The line a sharded line stands for outside the loop: its plan runs once, with no shard.
+export const unsharded = ([entry, args]) => [entry, isSharded(args) ? args.slice(0, -SHARD_ARG.length) : args];
+const MERGE_ARGS = `--shards ${BENCH_SHARDS} --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" "\${held_out[@]}" --out "$RUNNER_TEMP/runs/bench"`;
 const PRELIM_ARGS = '--sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket"';
 const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket"';
 /// How a step that calls the API, or checks the held-out set, reads when it fails: its line ends
@@ -338,7 +359,7 @@ export const SECRET_NODE_LINES = new Map([
     [
       ["sandbox-check", SANDBOX_CHECK_ARGS],
       ["check", '--held-out held-out-set --held-out-commit "$HELD_OUT_COMMIT" > /dev/null 2>&1'],
-      ["bench", BENCH_ARGS],
+      ["bench", `${BENCH_ARGS}${SHARD_ARG}`],
       ["bench-merge", MERGE_ARGS],
     ],
   ],
@@ -399,7 +420,7 @@ export const HARNESS_NODE_LINES = new Map([
     [
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "sandbox-check")],
       ["benchmark.yml#bench", ["sandbox-check-host", SANDBOX_CHECK_HOST_ARGS]],
-      ["benchmark.yml#bench", planOf(secretLine("benchmark.yml#bench", "bench"))],
+      ["benchmark.yml#bench", planOf(unsharded(secretLine("benchmark.yml#bench", "bench")))],
       ["prelim.yml#prelim", planOf(secretLine("prelim.yml#prelim", "prelim"))],
       ["probe.yml#write", planOf(secretLine("probe.yml#write", "probe"))],
       ["benchmark.yml#bench", ["check", ""]],

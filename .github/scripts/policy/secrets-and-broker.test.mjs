@@ -9,7 +9,7 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, STEP_CALLER, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, STEP_CALLER, HOST_NS, SHARD_LOOP, isSharded, unsharded, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { GIT_ISOLATION } from "../lib/git-isolation.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
@@ -1436,7 +1436,7 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
   const consumers = all ? new Set() : new Set(consumerSteps().map((c) => c.run));
   const starting = held.filter(([l]) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f)) && !consumers.has(l)));
   const expected = want.map(([envJob, line]) => [nodeLine(permission, envOf(envJob, line[0]), line), line[0], line[1]]);
-  const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
+  const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l.endsWith(SHARD_LOOP.suffix) ? l.slice(0, -SHARD_LOOP.suffix.length) : l);
   const found = [];
   for (const [l] of starting) if (!expected.some(([e]) => e === base(l))) found.push(`${key} starts node by a line no entry of permission.json's steps derives: ${l}`);
   // In a secret job every line a run step holds is one the policy derives (a node line, the prelude
@@ -1453,13 +1453,14 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
         e,
         ...(CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []),
         ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE]),
+        ...(isSharded(args) ? [...SHARD_LOOP.before, ...SHARD_LOOP.after] : []),
         ...(STATUS_REPORTS.has(entry) ? [STATUS_REPORTS.get(entry)] : []),
       ]),
       ...pinnedLines(),
       ...SECRET_LINES,
     ]);
     for (const [l] of held) {
-      if (l !== "" && !l.startsWith("#") && !allowed.has(base(l))) found.push(`${key} holds a line that is neither one the policy derives nor one of SECRET_LINES: ${l}`);
+      if (l !== "" && !l.startsWith("#") && !allowed.has(l) && !allowed.has(base(l))) found.push(`${key} holds a line that is neither one the policy derives nor one of SECRET_LINES: ${l}`);
     }
   }
   for (const [e, entry, args] of expected) {
@@ -1476,16 +1477,19 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
     // after it, the epilogue, which starts them again. Around the sandbox check's line, before and
     // after those, its plants and their removal. Each such line keeps its status, so that what
     // follows it runs whatever its status.
+    // A shard of the bench step's loop (SHARD_LOOP) stands in that loop, right after the prelude,
+    // and in the background: the wait after it keeps the status.
     const canary = CANARY_ENTRIES.has(entry);
-    const before = [...(canary ? canaryPlant(args) : []), ...(host ? [] : entryPrelude(writeDirs(permission, entry)))];
-    const after = [...(host ? [] : [ENTRY_EPILOGUE]), ...(canary ? canaryClean(args) : [])];
+    const sharded = isSharded(args);
+    const before = [...(canary ? canaryPlant(args) : []), ...(host ? [] : entryPrelude(writeDirs(permission, entry))), ...(sharded ? SHARD_LOOP.before : [])];
+    const after = [...(sharded ? SHARD_LOOP.after : []), ...(host ? [] : [ENTRY_EPILOGUE]), ...(canary ? canaryClean(args) : [])];
     const lines = logicalLines(run).map((x) => x.trim());
     const i = lines.indexOf(l);
-    if ((before.length > 0 || after.length > 0) && !l.endsWith(KEEP_STATUS)) found.push(`${key}'s line of ${entry} does not keep its status, so the lines after it would not run`);
+    if (sharded ? !l.endsWith(SHARD_LOOP.suffix) : (before.length > 0 || after.length > 0) && !l.endsWith(KEEP_STATUS)) found.push(`${key}'s line of ${entry} does not keep its status, so the lines after it would not run`);
     if (i < before.length || JSON.stringify(lines.slice(i - before.length, i)) !== JSON.stringify(before)) found.push(`${key}'s line of ${entry} is not right after ${JSON.stringify(before)}`);
     if (JSON.stringify(lines.slice(i + 1, i + 1 + after.length)) !== JSON.stringify(after)) found.push(`${key}'s line of ${entry} is not right before ${JSON.stringify(after)}`);
     const report = STATUS_REPORTS.get(entry);
-    if (all && report !== undefined && !(l.endsWith(KEEP_STATUS) && logicalLines(run).some((x) => x.trim() === report) && logicalLines(run).some((x) => x.trim() === 'exit "$status"'))) {
+    if (all && report !== undefined && !((sharded || l.endsWith(KEEP_STATUS)) && logicalLines(run).some((x) => x.trim() === report) && logicalLines(run).some((x) => x.trim() === 'exit "$status"'))) {
       found.push(`${key}'s line of ${entry} does not keep its status, report it by STATUS_REPORTS' line and end with it`);
     }
   }
@@ -1523,7 +1527,7 @@ export function harnessRunProblems(harness) {
     for (const line of lines.filter(([e]) => e !== "sandbox-check" && e !== "check")) {
       // The merge of the bench step's shards calls no API, and so has no plan: its real run, on the
       // stub run's shards, stands.
-      const wants = line[0] === "bench-merge" ? [["real run", line]] : [["plan", planOf(line)], ["real run", line]];
+      const wants = line[0] === "bench-merge" ? [["real run", line]] : [["plan", planOf(unsharded(line))], ["real run", line]];
       for (const [what, want] of wants) {
         if (!harness.some(([j, l]) => j === job && JSON.stringify(l) === JSON.stringify(want))) found.push(`the harness runs no ${what} of ${job}'s ${line[0]}`);
       }
@@ -1884,6 +1888,14 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["another node line", { ...bench, steps: [...steps(bench), { run: "node -e 1" }] }],
     ["the run twice", { ...bench, steps: [...steps(bench), run] }],
     ["its status not kept", swap(" || status=$?", "")],
+    // The shard loop (SHARD_LOOP): each of its parts changed.
+    ["the shards' status not kept", swap('wait "$pid" || status=$?', 'wait "$pid"')],
+    ["the shards not waited for", swap('wait "$pid" || status=$?', "true")],
+    ["one shard fewer", swap("for shard in 0 1 2 3 4 5 6 7; do", "for shard in 0 1 2 3 4 5 6; do")],
+    ["a shard of another count", swap('--shard "$shard/8" &', '--shard "$shard/7" &')],
+    ["the shards one after another", swap('--shard "$shard/8" &', '--shard "$shard/8" || status=$?')],
+    ["a shard's pid not kept", swap('pids+=("$!")', "true")],
+    ["the merge of another count", swap("bench-merge.ts --shards 8", "bench-merge.ts --shards 1")],
     ["its status not reported", swap(STATUS_REPORTS.get("bench"), "true")],
   ]) {
     assert.notDeepEqual(nodeLineProblems(PERMISSION, key, job, secretWant.get(key), true), [], what);

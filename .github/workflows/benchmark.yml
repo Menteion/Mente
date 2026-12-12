@@ -268,27 +268,33 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/bench"
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write \
-            "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
-            PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
-            RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
-            RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
-            MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
-            "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
-            --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
-            --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
-            --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
-            --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" \
-            --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
-            --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
-            --allow-child-process --disable-warning=PERM0002 --import \
-            ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
-            --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
-            --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
-            "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" \
-            || status=$?
+          pids=()
+          for shard in 0 1 2 3 4 5 6 7; do
+            < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write \
+              "$RUNNER_TEMP/runs/bench" -- /usr/bin/env -i \
+              PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+              HOME=/home/runner CARGO_HOME=/home/runner/.cargo \
+              RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" \
+              RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
+              MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
+              "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
+              --permission --allow-worker --disable-warning=PERM0006 \
+              --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
+              --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
+              --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
+              --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" \
+              --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
+              --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/bench/*" \
+              --allow-child-process --disable-warning=PERM0002 --import \
+              ./.github/scripts/policy-preload.mjs benchmark/harness/bench.ts --budget "$BUDGET" \
+              --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
+              --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" \
+              "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket" --shard "$shard/8" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=$?
+          done
           echo "::$token::"
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
@@ -326,7 +332,7 @@ jobs:
             --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" \
             --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" \
             --allow-fs-write="$RUNNER_TEMP/runs/bench/*" --import \
-            ./.github/scripts/policy-preload.mjs benchmark/harness/bench-merge.ts --shards 1 \
+            ./.github/scripts/policy-preload.mjs benchmark/harness/bench-merge.ts --shards 8 \
             --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" \
             --tasks "$TASKS" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" \
             || status=$?

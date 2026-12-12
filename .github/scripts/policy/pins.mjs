@@ -248,7 +248,7 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "8a2287128848d032e34ca5b96fd10f1d64f8e4baeb0d318dade7f1c3cac627d6"],
+  ["benchmark.yml#bench", "cded1bdb7f48afadec2877076eb63c96cb748707a71010dd3e3632e12fb59bf5"],
   ["prelim.yml#prelim", "c78e037627f25e9067d96b40b9573595e06a2a2d02f90c9bb618d21de4ed7c36"],
   ["probe.yml#write", "581b6e76a25d0cda2311bd968e70a17ae7c1b8809282c9147d437103e2ef4335"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag
