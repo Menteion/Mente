@@ -1,0 +1,8 @@
+// expect: E0508
+module conformance
+// An array of 0 holds no index, so a signed index of one traps whatever its sign (core-calculus.md,
+// item 8; typed-operations-that-always-trap): its values lie on both sides of bounds that hold
+// none, which Tier 1 states as at most -1 or at least 0, and the program generator reads back
+// through the one definition of the wording.
+
+pub fn signed(xs: [0]u8, i: i8) -> u8 = xs[i]
