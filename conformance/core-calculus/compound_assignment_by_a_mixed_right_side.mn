@@ -1,0 +1,29 @@
+// expect: pass
+module conformance
+// A compound assignment whose right side mixes a `u128` with a narrower type is an operation
+// with a `u128` operand, checked against `u128` before its result is narrowed into the place:
+// `y - (x + w)` traps there for every `x` above 0. Tier 1 once proved that check away, keyed at
+// the right side's span with the right side's own, and MIR without it ran past `u128`.
+pub fn less(x: u16) -> u8 {
+  var y: u8 = 0
+  val w: u128 = x
+  y -= x + w
+  y
+}
+
+// The same with each element of an array as the place, whose index is read first.
+pub fn less_at(x: u16, k: usize[0..3]) -> u8 {
+  var ys: [3]u8 = [0, 1, 2]
+  val w: u128 = x
+  ys[k] -= x + w + w
+  ys[k]
+}
+
+// A sum that always fits: the operation's check is proven, and the narrowing into `u8` is left
+// to run time.
+pub fn more(x: u16) -> u8 {
+  var y: u8 = 1
+  val w: u128 = x
+  y += x + w
+  y
+}

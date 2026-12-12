@@ -1441,6 +1441,10 @@ struct Gen {
     /// The stream of the loop conjuncts and guards that are no candidates ([`Gen::no_candidate`]),
     /// apart from `rules`, so that the rules on it write what they wrote before.
     no_candidates: Rng,
+    /// The stream of the right sides of compound assignments that mix a 128-bit type with the
+    /// place's narrower one ([`Gen::mixed_side`]), apart from `rng`, so that every other
+    /// program and statement is written as it was before the rule.
+    mixed_sides: Rng,
     /// The functions those conjuncts call, written after the module's own.
     helpers: Vec<String>,
     /// The bindings those conjuncts declare so far, which name each.
@@ -1488,6 +1492,7 @@ impl Gen {
             names: 0,
             rules: Rng::new(seed),
             no_candidates: Rng::new(seed),
+            mixed_sides: Rng::new(seed),
             helpers: Vec::new(),
             helper_bindings: 0,
             routed: false,
@@ -2697,6 +2702,31 @@ impl Gen {
             81..=83 if want == Want::Any => self.edge(false, depth),
             _ => Some(self.int_leaf(want)),
         }
+    }
+
+    /// Now and then `v` plus a 128-bit literal, as the right side of a compound assignment to a
+    /// narrower place, `y -= x + 1_u128`: an operation with a 128-bit operand, checked at the
+    /// operator at the right side's span, beside the right side's own check, which Tier 1 once
+    /// proved away (`docs/escapes/compound-check-hidden-by-its-right-side.md`). Its own stream
+    /// decides, and the literal is written in decimal, so the rule draws nothing from `rng`.
+    fn mixed_side(&mut self, v: G) -> G {
+        if v.cls.wide().is_some() || !self.mixed_sides.chance(12) {
+            return v;
+        }
+        let w = if self.mixed_sides.chance(50) {
+            INTS[4]
+        } else {
+            INTS[10]
+        };
+        let n = Num::new(false, u128::from(self.mixed_sides.below(4)));
+        let wide = G {
+            lit: None,
+            e: E::Lit(format!("{}_{}", n.mag, w.name)),
+            cls: Cls::One(w),
+            r: R::point(n),
+            k: Some(n),
+        };
+        Self::combined(Op::Add, v.clone(), wide).unwrap_or(v)
     }
 
     fn arith(&mut self, want: Want, depth: u32) -> Option<G> {
@@ -5178,6 +5208,9 @@ impl Gen {
                             .rng
                             .pick(&[Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Rem]);
                         let mut v = self.int_expr(Want::Any, 1);
+                        if t.bits != 128 {
+                            v = self.mixed_side(v);
+                        }
                         if matches!(op, Op::Div | Op::Rem) {
                             v = self.divisor(v, false);
                         }
@@ -6045,6 +6078,7 @@ impl Gen {
         self.rng = stream(self.seed, index, lane + 1 + u64::from(attempt));
         self.rules = stream(self.seed, index, lane + (1 << 32) + u64::from(attempt));
         self.no_candidates = stream(self.seed, index, lane + (2 << 32) + u64::from(attempt));
+        self.mixed_sides = stream(self.seed, index, lane + (3 << 32) + u64::from(attempt));
         let mut first = Vec::new();
         if self.recursion.is_some() {
             let leave = S::Return(ret.as_ref().map(|t| self.default_of(t, ret_range)));

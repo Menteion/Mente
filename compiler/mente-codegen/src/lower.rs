@@ -399,11 +399,10 @@ const USIZE: IntTy = IntTy::new(64, false);
 /// The type a loop keeps its measure in, which is never negative there.
 const MEASURE: IntTy = IntTy::new(128, false);
 
+/// The type an operation takes an operand of these types as, which Tier 1 reads too, so that
+/// a check it records is keyed as this lowering keys it.
 fn int_ty(i: &SemaInt) -> Option<SemaIntTy> {
-    match i {
-        SemaInt::One(t) | SemaInt::Mixed(Some(t)) => Some(*t),
-        SemaInt::Literal | SemaInt::Mixed(None) => None,
-    }
+    i.operand_type()
 }
 
 /// The MIR type of an integer type.
