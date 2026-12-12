@@ -118,6 +118,15 @@ impl Said {
     }
 }
 
+/// Where the value's part of a message ends and what is proven of it begins (`IS`), and where
+/// that ends and the rule begins (`HERE`). The value's part is source text, which may hold either;
+/// what follows it is written by [`Said::text`] and [`Rule::text`] alone, which hold neither, so
+/// a reader splits at the last of each.
+const IS: &str = "` is ";
+const HERE: &str = " here, ";
+/// Where the rule ends and the operation begins.
+const SO_THIS: &str = ", so this ";
+
 /// An `E0508`'s message: the value it is about, the source text of an operand or of a name, or
 /// none for a value no text names; what Tier 1 proves of it; and the rule the operation breaks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,14 +141,16 @@ impl Refusal {
     /// traps`.
     pub fn message(&self) -> String {
         let what = match &self.what {
-            Some(w) => format!("`{}`", w),
-            None => "the value".to_string(),
+            Some(w) => format!("`{}{}", w, IS),
+            None => "the value is ".to_string(),
         };
         format!(
-            "Tier 1 proves {} is {} here, {}, so this {} always traps",
+            "Tier 1 proves {}{}{}{}{}{} always traps",
             what,
             self.said.text(),
+            HERE,
             self.rule.text(),
+            SO_THIS,
             self.rule.operation()
         )
     }
@@ -149,15 +160,15 @@ impl Refusal {
         let rest = message
             .strip_prefix("Tier 1 proves ")?
             .strip_suffix(" always traps")?;
-        let (left, right) = rest.split_once(" here, ")?;
+        let (left, right) = rest.rsplit_once(HERE)?;
         let (what, said) = match left.strip_prefix('`') {
             Some(quoted) => {
-                let (what, said) = quoted.rsplit_once("` is ")?;
+                let (what, said) = quoted.rsplit_once(IS)?;
                 (Some(what.to_string()), said)
             }
             None => (None, left.strip_prefix("the value is ")?),
         };
-        let (rule, operation) = right.rsplit_once(", so this ")?;
+        let (rule, operation) = right.rsplit_once(SO_THIS)?;
         let refusal = Refusal {
             what,
             said: Said::read(said)?,
@@ -193,19 +204,51 @@ mod tests {
         rules
     }
 
-    /// Each message Tier 1 can write reads back as what wrote it, and nothing else reads.
+    /// Every claim of each form, at its extremes. The `match` names each variant, so a new form
+    /// fails to compile here until its samples are added.
+    fn every_said() -> Vec<Said> {
+        let mut saids = Vec::new();
+        for n in [i128::MIN, -129, -1, 0, 128, i128::MAX] {
+            saids.extend([Said::AtMost(n), Said::AtLeast(n), Said::Is(n)]);
+            saids.push(Said::Either(n, n.saturating_add(257)));
+        }
+        for s in &saids {
+            match s {
+                Said::AtMost(_) | Said::AtLeast(_) | Said::Either(..) | Said::Is(_) => {}
+            }
+        }
+        saids
+    }
+
+    /// What follows the value's part of a message holds none of the marks the reader splits
+    /// at, so source text, which may hold them, never moves a split.
+    #[test]
+    fn test_no_said_or_rule_holds_a_mark_the_reader_splits_at() {
+        for text in every_said()
+            .into_iter()
+            .map(Said::text)
+            .chain(every_rule().into_iter().map(Rule::text))
+        {
+            for mark in [IS, HERE, SO_THIS] {
+                assert!(!text.contains(mark), "{:?} holds {:?}", text, mark);
+            }
+        }
+    }
+
+    /// Each message Tier 1 can write reads back as what wrote it, and nothing else reads, the
+    /// value's source text holding every mark the reader splits at among them.
     #[test]
     fn test_every_refusal_reads_back_as_it_was_written() {
-        let saids = [
-            Said::AtMost(-1),
-            Said::AtLeast(0),
-            Said::AtLeast(i128::MAX),
-            Said::Either(-129, 128),
-            Said::Is(0),
+        let whats = [
+            None,
+            Some("x + 1".to_string()),
+            Some("a` is b".to_string()),
+            Some("unreachable(\"stop here, now\")".to_string()),
+            Some("f(\"x, so this y\") + g(\"` is  here, \")".to_string()),
         ];
         for rule in every_rule() {
-            for said in saids {
-                for what in [None, Some("x + 1".to_string()), Some("a` is b".to_string())] {
+            for said in every_said() {
+                for what in whats.clone() {
                     let r = Refusal { what, said, rule };
                     assert_eq!(
                         Refusal::read(&r.message()),
