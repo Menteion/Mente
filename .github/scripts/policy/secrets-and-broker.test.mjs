@@ -1704,17 +1704,32 @@ const WATCHER_TARGET = "my $t = syscall(434, $target + 0, 0);";
 const WATCHER_SIGNAL = "sub signal { syscall(424, $_[0], $_[1], 0, 0) }";
 const WATCHER_STOP = "signal($t, 15);";
 const WATCHER_START = 'exec {watch_fd}< <(exec perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")';
-/// W1 of the third verification of PR 261: the watcher's SIGCONT with its SIGTERM, its bound and
-/// the kills past it, its write of oom_score_adj before it forks, and the root half's guard.
+/// W1 of the third verification of PR 261, and the design page of its final pass (A1 to A4, D1
+/// to D5): the watcher's SIGCONT with its SIGTERM, its bound and its kill of init past it, its
+/// write of oom_score_adj before it forks; init's reading of the watcher's pipe, its exec of the
+/// reaper before the drop, unshare's own parent-death signal, and the root half's wait for init.
+/// lock-sudo.sh's plants take out or put in these very texts.
 const WATCHER_CONT = "signal($t, 18); signal($t, 15);";
-const WATCHER_BOUND = "unless (ended($t, 30)) { signal($t, 19);";
-const WATCHER_KILL = "signal($_, 9) for @k; signal($t, 9)";
+const WATCHER_BOUND = "bound() unless ended($t, 30)";
+const WATCHER_KILL = "sub bound { signal($_, 9) for inits(); close(STDOUT) }";
+const WATCHER_INIT = "push @i, $k if defined $pp && $pp == $u";
+const REAPER_GONE = "my $n = select(my $out = $in, undef, undef, $_[0]); return $n > 0 }";
+const REAPER_FIRST = "exit 137 if gone(0);";
+const REAPER_EACH = "exit 137 if gone(1)";
+const PIPE_CHECK = 'if read -t 0 -u "$watch_fd"; then';
+const INIT_ROOT = '    mente_exec_keyless /usr/bin/perl -e "$STEP_REAPER" -- "$STEP_WATCH_FD" /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- "$@"';
+const LAUNCH_PRCTL = 'syscall($arch eq "x86_64" ? 157 : 167, 1, 9, 0, 0, 0) == 0 or die "mente-step: no parent-death signal: $!\\n"; ';
+const LAUNCH_PARENT = 'getppid() == $parent or die';
+const LAUNCH_START = '/usr/bin/perl -e "$LAUNCHER" -- "$$" unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \\';
+const CONT_UNSHARE = '    kill -CONT "$ns" 2> /dev/null || true';
+const EMPTY_GATE = "if ! $empty; then";
+const EMPTY_RETIRE = 'if $empty && exec 9<> "$RUN_UIDS" && flock 9; then';
+const EMPTY_INIT = '  [ "${f[19]:-}" != "$init_start" ] || [ "${f[0]:-}" = Z ] || [ "${f[0]:-}" = X ]';
 const WATCHER_OOM = 'my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\\n" }';
-const GUARD_START = 'cat <&"$watch_fd" > /dev/null 2>&1 &';
-const GUARD_WATCHED = 'watching=("$guard")';
-const GUARD_WAIT = '  wait -n -p ended "$ns" "${watching[@]}"';
-const GUARD_STOP = '    echo "mente-step: the watcher of its caller is gone, so the step stops" >&2';
-const watcherOf = (step) => step.split("\n").find((l) => l.startsWith("WATCHER='")) ?? "";
+const lineOf = (name) => (step) => step.split("\n").find((l) => l.startsWith(`${name}='`)) ?? "";
+const watcherOf = lineOf("WATCHER");
+const reaperOf = lineOf("REAPER");
+const launcherOf = lineOf("LAUNCHER");
 const functionBody = (text, name) => {
   const lines = text.split("\n");
   const start = lines.indexOf(`${name}() {`);
@@ -1822,9 +1837,12 @@ export const ROOT_HALF_RULES = [
     plant: (t) => ({ ...t, step: t.step.replace(WATCHER_CONT, WATCHER_STOP) }),
   },
   {
-    key: "the watcher kills its root half and its children once its bound has passed",
-    problems: ({ step }) => (watcherOf(step).includes(WATCHER_BOUND) && watcherOf(step).includes(WATCHER_KILL) ? [] : ["step-root.sh's watcher does not stop and kill its root half, and its children, once 30 seconds have passed"]),
-    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_KILL, "0") }),
+    key: "past its bound the watcher kills the namespace's init, looked for then, by a pidfd checked against its parent, closes its pipe, and kills nothing else",
+    problems: ({ step }) => {
+      const w = watcherOf(step);
+      return w.includes(WATCHER_BOUND) && w.includes(WATCHER_KILL) && w.includes(WATCHER_INIT) && !/signal\(\$t, (9|19)\)/.test(w) ? [] : ["step-root.sh's watcher does not kill init alone, found at its bound, and close its pipe, once 30 seconds have passed"];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_KILL, "sub bound { }") }),
   },
   {
     key: "the watcher is kept from the OOM killer before it forks, or refuses",
@@ -1835,9 +1853,38 @@ export const ROOT_HALF_RULES = [
     plant: (t) => ({ ...t, step: t.step.replace(WATCHER_OOM, "") }),
   },
   {
-    key: "the root half stops its step once its watcher is gone",
-    problems: ({ step }) => (once(step, GUARD_START) && once(step, GUARD_WATCHED) && once(step, GUARD_WAIT) && once(step, GUARD_STOP) ? [] : ["step-root.sh does not wait for its guard of the watcher beside its namespace, stopping the step once the guard ends"]),
-    plant: (t) => ({ ...t, step: t.step.replace(GUARD_WATCHED, "watching=()") }),
+    key: "init reads the watcher's pipe before it forks the command and as it reaps, ending once it ends, and the root half then fails",
+    problems: ({ step }) => {
+      const r = reaperOf(step);
+      return r.includes(REAPER_GONE) && r.includes(REAPER_FIRST) && r.indexOf(REAPER_FIRST) < r.indexOf("fork") && r.includes(REAPER_EACH) && once(step, PIPE_CHECK) ? [] : ["step-root.sh's init does not end once the watcher's pipe has ended, before its command and while it runs, or its root half does not fail then"];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(REAPER_GONE, "select(undef, undef, undef, $_[0]); return 0 }") }),
+  },
+  {
+    key: "the namespace's init stays root's, the reaper run before the drop, so that its parent-death signal holds",
+    problems: ({ step }) => (once(step, INIT_ROOT) && !step.includes('-- /usr/bin/env -C "$STEP_CWD" -- /usr/bin/perl') ? [] : ["step-root.sh's init does not run the reaper as root, before the drop to the caller"]),
+    plant: (t) => ({ ...t, step: t.step.replace(INIT_ROOT, '    mente_exec_keyless /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- /usr/bin/perl -e "$STEP_REAPER" -- "$STEP_WATCH_FD" "$@"') }),
+  },
+  {
+    key: "unshare is given a parent-death signal of its own, its root half then checked to be its parent",
+    problems: ({ step }) => {
+      const l = launcherOf(step);
+      return l.includes(LAUNCH_PRCTL) && l.includes(LAUNCH_PARENT) && l.indexOf(LAUNCH_PRCTL) < l.indexOf(LAUNCH_PARENT) && once(step, LAUNCH_START) ? [] : ["step-root.sh does not start unshare with a parent-death signal of its own, its parent checked after"];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(LAUNCH_PRCTL, "") }),
+  },
+  {
+    key: "a stop continues unshare before it kills init, so that a stopped unshare reaps it",
+    problems: ({ step }) => (once(step, CONT_UNSHARE) && functionBody(step, "stop").includes(CONT_UNSHARE) ? [] : ["step-root.sh's stop does not continue unshare"]),
+    plant: (t) => ({ ...t, step: t.step.replace(CONT_UNSHARE, "    true") }),
+  },
+  {
+    key: "nothing is given back before the namespace's init, named by its pid and its start time, has ended",
+    problems: ({ step }) => {
+      const body = functionBody(step, "ns_empty");
+      return once(step, EMPTY_GATE) && once(step, EMPTY_RETIRE) && body.includes(EMPTY_INIT) && !/ns\/pid|inode/.test(body) ? [] : ["step-root.sh gives back, or retires its ledgers, before init, named by its pid and start time, has ended"];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(EMPTY_GATE, "if false; then") }),
   },
 ];
 export const rootHalfTextProblems = (texts, rules = ROOT_HALF_RULES) => rules.flatMap((r) => r.problems(texts));
@@ -1859,8 +1906,9 @@ check("each rule of a step's root half, its ledgers of run uids and its caller, 
   assert.ok(lock.includes(String.raw`s/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/`), "lock-sudo.sh's plant of condition 2 does not replace the step's key");
   assert.ok(lock.includes(String.raw`s/sub signal { syscall(424, \$_\[0\], \$_\[1\], 0, 0) }/sub signal { 0 }/`), "lock-sudo.sh's control of B does not take out the signal ROOT_HALF_RULES reads");
   assert.ok(lock.includes(String.raw`s/signal(\$t, 18); //`), "lock-sudo.sh's control of W1's stop does not take out the SIGCONT ROOT_HALF_RULES reads");
-  assert.ok(lock.includes(String.raw`s/signal(\$_, 9) for @k; signal(\$t, 9)/0/`), "lock-sudo.sh's control of W1's stop does not take out the bound's kill ROOT_HALF_RULES reads");
-  assert.ok(lock.includes(String.raw`s/^watching=("\$guard")$/watching=()/`), "lock-sudo.sh's control of W1's loss of the watcher does not take out the guard ROOT_HALF_RULES reads");
+  for (const [name, text] of [["REAPER_GONE", REAPER_GONE], ["BOUND", WATCHER_KILL], ["BOUND_INIT", WATCHER_INIT], ["INIT_ROOT", INIT_ROOT], ["PRCTL", LAUNCH_PRCTL], ["CONT_UNSHARE", CONT_UNSHARE]]) {
+    assert.ok(lock.split("\n").includes(`${name}='${text}'`), `lock-sudo.sh's plants do not take out ${name} as ROOT_HALF_RULES reads it`);
+  }
   assert.ok(once(base.step, '    key="$(stat -L -c %i /proc/self/ns/pid)"'), "step-root.sh reads the step's key otherwise than lock-sudo.sh's plant replaces it");
 });
 

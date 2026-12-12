@@ -2791,12 +2791,23 @@ test("step-root.sh's reaper runs the command as its child and ends with its stat
   const text = readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8");
   const reaper = /^REAPER='([^']*)'$/m.exec(text)?.[1];
   assert.ok(reaper, "step-root.sh defines REAPER");
-  const run = (...args: string[]) => spawnSync("/usr/bin/perl", ["-e", reaper, "--", ...args], { encoding: "utf8" });
+  // Its first argument is the descriptor of the watcher's pipe: here one whose writing end a sleep
+  // holds while the reaper runs, or one already at its end, where the reaper ends, 137, before it
+  // forks the command (D5 of the design review of PR 261).
+  const runWith = (pipe: string, ...args: string[]) => spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-c", `${pipe}; exec /usr/bin/perl -e "$1" -- 3 "\${@:2}"`, "reaper", reaper, ...args], { encoding: "utf8" });
+  const run = (...args: string[]) => runWith("exec 3< <(exec /usr/bin/sleep 60 2> /dev/null)", ...args);
   assert.equal(run("/bin/sh", "-c", "exit 3").status, 3);
   assert.equal(run("/bin/sh", "-c", 'kill -TERM "$$"').status, 143);
   assert.equal(run("/bin/sh", "-c", 'kill -ABRT "$$"').status, 134);
   const own = run("/bin/sh", "-c", 'echo "$PPID"');
   assert.notEqual(own.stdout.trim(), String(process.pid), "the command ran as the caller's child, not the reaper's");
+  const held = run("/bin/sh", "-c", "ls /proc/self/fd");
+  assert.deepEqual(held.stdout.trim().split("\n").sort(), ["0", "1", "2", "3"], `the command holds another descriptor than its own and the one ls reads: ${held.stdout}`);
+  const ended = runWith("exec 3< /dev/null", "/bin/sh", "-c", "echo ran");
+  assert.equal(ended.status, 137, ended.stderr);
+  assert.equal(ended.stdout, "", "the command ran although the watcher's pipe had ended");
+  const lost = runWith("exec 3< <(exec /usr/bin/sleep 1 2> /dev/null)", "/bin/sh", "-c", "exec /usr/bin/sleep 30 < /dev/null > /dev/null 2>&1");
+  assert.equal(lost.status, 137, "the reaper did not end once the watcher's pipe ended under a running command");
 });
 
 test("sandbox-root.sh's running() reads the job table through no pipe, and says whether the namespace's process is a running job", { skip: LINUX_ONLY }, () => {

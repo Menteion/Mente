@@ -158,11 +158,146 @@ watcher_killed() {
   echo "$out"
 }
 
+# The texts of step-root.sh the plants of what ends a step's namespace take out or put in (the
+# design page of PR 261's final pass, P1 to P6, and its review, D1 to D5). ROOT_HALF_RULES reads
+# the same texts in step-root.sh.
+REAPER_GONE='my $n = select(my $out = $in, undef, undef, $_[0]); return $n > 0 }'
+REAPER_DEAF='select(undef, undef, undef, $_[0]); return 0 }'
+BOUND='sub bound { signal($_, 9) for inits(); close(STDOUT) }'
+BOUND_OFF='sub bound { }'
+BOUND_INIT='push @i, $k if defined $pp && $pp == $u'
+BOUND_UNSHARE='push @i, $uf if defined $pp && $pp == $u'
+INIT_ROOT='    mente_exec_keyless /usr/bin/perl -e "$STEP_REAPER" -- "$STEP_WATCH_FD" /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- "$@"'
+INIT_DROPS='    mente_exec_keyless /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- /usr/bin/perl -e "$STEP_REAPER" -- "$STEP_WATCH_FD" "$@"'
+PRCTL='syscall($arch eq "x86_64" ? 157 : 167, 1, 9, 0, 0, 0) == 0 or die "mente-step: no parent-death signal: $!\n"; '
+TRAP_STOP='trap stop TERM INT HUP'
+TRAP_DEAF='trap : TERM INT HUP'
+CONT_UNSHARE='    kill -CONT "$ns" 2> /dev/null || true'
+WATCHER_LEAVES='POSIX::setsid();'
+# The text $1 with $2, found in it exactly once, replaced by $3; a failure naming $4 otherwise.
+swap() {
+  local rest="${1#*"$2"}"
+  if [ "$rest" = "$1" ] || [ "${rest/"$2"/}" != "$rest" ]; then fail "a control was not built: step-root.sh does not hold $4 once where the control looks"; fi
+  printf '%s\n' "${1/"$2"/"$3"}"
+}
+# The plants' cells, each a root half by an entry of its own with a sandboxed run that writes a
+# line into its working directory every tenth of a second, the cells of a plant run at once. A
+# cell's caller is a shell of its own, which starts the root half's sudo in a session of its own,
+# so that no hangup of a terminal reaches the root half's processes, whatever ends sudo (D2).
+CELLS="$RUNNER_TEMP/runs/cells"
+# Cell $1's copy of the step's root half, the text $2, installed as root's at $CONTROL-$1.
+install_cell() {
+  printf '%s\n' "$2" | sudo -n tee "$CONTROL-$1" > /dev/null
+  sudo -n chown root:root "$CONTROL-$1"
+  sudo -n chmod 0755 "$CONTROL-$1"
+}
+# Cell $1 started by the entry $2; its caller's pid is written into its directory.
+cell_start() {
+  local d="$CELLS/$1"
+  rm -rf -- "$d"
+  mkdir -p -- "$d/g/run"
+  /usr/bin/bash --noprofile --norc -c '/usr/bin/setsid /usr/bin/sudo -n "$1" --caller "$$" --keep-sudo --write "$2" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$2/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done" < /dev/null > /dev/null 2>&1 & wait' cell "$2" "$d/g" < /dev/null > /dev/null 2>&1 &
+  echo "$!" > "$d/caller"
+}
+# The start time of process $1, field 22 of its stat, or nothing.
+start_time() { perl -e 'open(my $f, "<", "/proc/$ARGV[0]/stat") or exit 0; local $/; my $s = <$f>; $s =~ s/\A.*\) //s; print((split / /, $s)[19], "\n")' "$1"; }
+# Once each cell's run writes, its root half, unshare, init, each a pid and its start time, and the
+# run's uid, written into its directory.
+cell_ready() {
+  local name d half u i
+  for name in "$@"; do
+    d="$CELLS/$name"
+    for _ in $(seq 300); do
+      if [ -s "$d/g/run/tick" ]; then break; fi
+      sleep 0.1
+    done
+    [ -s "$d/g/run/tick" ] || fail "the cell $name: its run did not start"
+    half="$(pgrep -f -- "^[^ ]*bash [^ ]+ --caller $(cat "$d/caller") --keep-sudo --write $d/g " || true)"
+    u=""
+    i=""
+    if [[ "$half" =~ ^[0-9]+$ ]]; then u="$(pgrep -P "$half" -x unshare || true)"; fi
+    if [[ "$u" =~ ^[0-9]+$ ]]; then i="$(pgrep -P "$u" || true)"; fi
+    [[ "$half" =~ ^[0-9]+$ && "$u" =~ ^[0-9]+$ && "$i" =~ ^[0-9]+$ ]] || fail "the cell $name: its root half, unshare and init were not found (${half:-none} ${u:-none} ${i:-none})"
+    printf '%s\n' "$half $(start_time "$half")" "$u $(start_time "$u")" "$i $(start_time "$i")" "$(stat -c %u -- "$d/g/run/tick")" > "$d/pids"
+  done
+}
+# The pid and start time of cell $1's process $2: half, unshare or init.
+cell_pid() {
+  case "$2" in half) sed -n 1p "$CELLS/$1/pids" ;; unshare) sed -n 2p "$CELLS/$1/pids" ;; init) sed -n 3p "$CELLS/$1/pids" ;; esac
+}
+# Signal $1 sent as root to each process named by a pid and its start time that follow, where that
+# pid still names the process.
+signal_same() {
+  sudo -n perl -e 'my $s = shift; while (@ARGV) { my ($p, $t) = splice(@ARGV, 0, 2); open(my $f, "<", "/proc/$p/stat") or next; local $/; my $x = <$f>; $x =~ s/\A.*\) //s; kill($s, $p) if defined $t && (split / /, $x)[19] eq $t }' "$@"
+}
+# The callers of the cells named, killed, SIGKILL, and reaped.
+kill_callers() {
+  local name c
+  for name in "$@"; do
+    c="$(cat "$CELLS/$name/caller")"
+    kill -KILL "$c" 2> /dev/null || true
+    wait "$c" 2> /dev/null || true
+  done
+}
+# Whether cell $1's run still writes, alive or ended.
+cell_ticks() {
+  local f="$CELLS/$1/g/run/tick" n1 n2
+  n1="$(wc -l < "$f" 2> /dev/null || echo 0)"
+  sleep 1
+  n2="$(wc -l < "$f" 2> /dev/null || echo 0)"
+  if [ "$n2" -gt "$n1" ]; then echo alive; else echo ended; fi
+}
+# Once cell $1's root half has had at most $2 seconds to end: whether its run still writes,
+# whether every entry under its grant is this user's again, whether a ledger names its run's uid,
+# and whether its root half is left.
+cell_left() {
+  local d="$CELLS/$1" half out ticks
+  read -r half _ < <(cell_pid "$1" half)
+  for _ in $(seq "$(($2 * 10))"); do
+    if ! [ -d "/proc/$half" ]; then break; fi
+    sleep 0.1
+  done
+  ticks="$(cell_ticks "$1")"
+  out="$ticks "
+  if [ -z "$(find "$d/g" ! -user "$(id -u)" -printf . 2> /dev/null)" ]; then out+="given "; else out+="not-given "; fi
+  if [ -z "$(sudo -n find "$STEP_LEDGERS" -name "uid.$(sed -n 4p "$d/pids")" -printf .)" ]; then out+="no-ledger "; else out+="ledger-left "; fi
+  if [ -d "/proc/$half" ]; then out+="half-left"; else out+="no-half"; fi
+  echo "$out"
+}
+# The cells named ended as root, whatever they were left in: each process continued, init killed,
+# the root half given fifteen seconds to take back and then killed with unshare; what is left of
+# their runs' files and ledgers, and their copies, removed.
+cell_end() {
+  local name d r
+  for name in "$@"; do
+    # shellcheck disable=SC2046
+    signal_same CONT $(cell_pid "$name" half) $(cell_pid "$name" unshare) $(cell_pid "$name" init)
+    # shellcheck disable=SC2046
+    signal_same KILL $(cell_pid "$name" init)
+  done
+  for name in "$@"; do
+    d="$CELLS/$name"
+    for _ in $(seq 150); do
+      if ! [ -d "/proc/$(cell_pid "$name" half | cut -d" " -f1)" ]; then break; fi
+      sleep 0.1
+    done
+    # shellcheck disable=SC2046
+    signal_same KILL $(cell_pid "$name" half) $(cell_pid "$name" unshare)
+    r="$(sed -n 4p "$d/pids")"
+    sudo -n find "$STEP_LEDGERS" -mindepth 2 -maxdepth 2 -name "uid.$r" -printf '%h\0' | xargs -0 -r sudo -n rm -rf --
+    sudo -n rm -rf -- "$d"
+    sudo -n rm -f -- "$CONTROL-$name"
+  done
+}
+
 # What --check finds wrong, one line each; nothing when root is out of the user's reach.
 problems() {
   if sudo -n true 2> /dev/null; then echo "sudo -n true still runs as root"; fi
   if sudo -n cat /etc/shadow > /dev/null 2>&1; then echo "sudo -n cat still reads what only root reads"; fi
-  if [ -e "$CONTROL" ] || [ -L "$CONTROL" ]; then echo "$CONTROL, 13t's control, is still installed"; fi
+  local installed
+  for installed in "$CONTROL" "$CONTROL"-*; do
+    if [ -e "$installed" ] || [ -L "$installed" ]; then echo "$installed, a control of the step's root half, is still installed"; fi
+  done
   # The two rules sudo lists for this user are the root halves, each by its digest; and the last of
   # the defaults it lists, which win, reset the environment, keep none of it but the variables of
   # sudo's own env_check list, whose values it checks first and on which the root halves fail
@@ -490,11 +625,10 @@ lock() {
   # W1 of the third verification of PR 261, the stop: a copy whose watcher sends no SIGCONT, its
   # root half stopped through its sudo by SIGTSTP and its shell then killed (step-check.sh's orphan,
   # 13z, stopped), leaves its run alive, which the real entry ends within fifteen seconds, half its
-  # watcher's bound, so by its SIGCONT. The copy's watcher also kills nothing at its bound, so that
-  # the control's own end does not race it: the orphan sends its sudo SIGCONT, and the root half
-  # takes the SIGTERM it held.
-  control_text="$(sed -e 's/signal(\$t, 18); //' -e 's/signal(\$_, 9) for @k; signal(\$t, 9)/0/' "$here/step-root.sh")"
-  if [ "$(grep -c 'signal(\$t, 18)\|signal(\$t, 9)' <<< "$control_text")" != 0 ] || [ "$(grep -o 'signal(\$t, 18); ' "$here/step-root.sh" | wc -l)" != 1 ]; then
+  # watcher's bound, so by its SIGCONT. The orphan then sends its sudo SIGCONT, and the root half
+  # takes the SIGTERM it held, before the watcher's bound.
+  control_text="$(sed -e 's/signal(\$t, 18); //' "$here/step-root.sh")"
+  if [ "$(grep -c 'signal(\$t, 18)' <<< "$control_text")" != 0 ] || [ "$(grep -o 'signal(\$t, 18); ' "$here/step-root.sh" | wc -l)" != 1 ]; then
     fail "W1's control of the stop was not built: step-root.sh's watcher does not send SIGCONT where the control looks"
   fi
   install_control "$control_text"
@@ -507,27 +641,142 @@ lock() {
   [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "W1's control of the stop: its root half left its ledger once stopped"
   rm -rf "$RUNNER_TEMP/runs/orphan"
   echo "W1 control: a stopped root half whose watcher sends no SIGCONT outlived its killed shell, its run alive"
-  # W1, the watcher's loss: its watcher killed, SIGKILL, while its shell lives, the installed root
-  # half stops its step, its run with it, and gives back; the control, a copy whose root half does
-  # not wait for its guard, leaves its run alive. Each root half and its watcher run in the cgroup
-  # of the shell that started them, which problems() holds no file of writable by this user (F4).
-  local killed
+  # P6 (a), the watcher's loss: its watcher killed, SIGKILL, while its shell lives, init finds the
+  # watcher's pipe ended and ends, the namespace with it, and the installed root half gives back
+  # and fails; the control, a copy whose init does not read the pipe, leaves its run alive. Each
+  # root half and its watcher run in the cgroup of the shell that started them, which problems()
+  # holds no file of writable by this user (F4).
+  local killed text
+  text="$(cat "$here/step-root.sh")"
   killed="$(watcher_killed "$STEP")"
-  [ "$killed" = "same-cgroup ended given no-ledger no-half" ] || fail "W1: a root half whose watcher was killed did not stop and give back, or ran in another cgroup ($killed)"
-  control_text="$(sed -e 's/^watching=("\$guard")$/watching=()/' "$here/step-root.sh")"
-  if [ "$(grep -c '^watching=()$' <<< "$control_text")" != 1 ] || [ "$(grep -c '^watching=("\$guard")$' "$here/step-root.sh")" != 1 ]; then
-    fail "W1's control of the watcher's loss was not built: step-root.sh does not wait for its guard where the control looks"
-  fi
-  install_control "$control_text"
+  [ "$killed" = "same-cgroup ended given no-ledger no-half" ] || fail "P6: a root half whose watcher was killed did not end its namespace and give back, or ran in another cgroup ($killed)"
+  install_control "$(swap "$text" "$REAPER_GONE" "$REAPER_DEAF" "its init's test of the watcher's pipe")"
   killed="$(watcher_killed "$CONTROL")"
   end_control
   case "$killed" in
     same-cgroup\ alive\ *) ;;
-    *) fail "W1's control of the watcher's loss: a root half that does not wait for its guard did not outlive its killed watcher ($killed), so the plant would show nothing" ;;
+    *) fail "P6's control: a root half whose init does not read the watcher's pipe did not outlive its killed watcher ($killed), so the plant would show nothing" ;;
   esac
-  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "W1's control of the watcher's loss: its root half left its ledger once stopped"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "P6's control: its root half left its ledger once stopped"
   rm -rf "$RUNNER_TEMP/runs/watcher"
-  echo "W1: a root half whose watcher was killed stopped and gave back; the control, which does not wait for its guard, outlived it"
+  echo "P6: a root half whose watcher was killed ended its namespace through init and gave back; the control, whose init does not read the pipe, outlived it"
+  # P6 (b), A2 of PR 261's final pass: a copy whose watcher ends right after it gives its pid, so
+  # that its pipe ends while the root half sets its namespace up, stops before its command runs,
+  # fails, says why, and leaves no ledger; the control, whose init does not read the pipe, runs it.
+  # On the runner's bash, with no job table read for it.
+  local early="$RUNNER_TEMP/runs/early" early_out early_status
+  mkdir -p -- "$early"
+  install_cell early "$(swap "$text" "$WATCHER_LEAVES" "$WATCHER_LEAVES exit 0;" "its watcher's start of its own session")"
+  install_cell early-control "$(swap "$(swap "$text" "$WATCHER_LEAVES" "$WATCHER_LEAVES exit 0;" "its watcher's start of its own session")" "$REAPER_GONE" "$REAPER_DEAF" "its init's test of the watcher's pipe")"
+  early_status=0
+  early_out="$(sudo -n "$CONTROL-early" --caller "$$" --write "$early" -- /usr/bin/touch "$early/ran" < /dev/null 2>&1 > /dev/null)" || early_status=$?
+  [ "$early_status" != 0 ] && ! [ -e "$early/ran" ] && [[ "$early_out" == *"the watcher of its caller is gone"* ]] || fail "P6: a root half whose watcher ended during its set-up ran its command or did not fail ($early_status): $early_out"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "P6: a root half whose watcher ended during its set-up left its ledger"
+  sudo -n "$CONTROL-early-control" --caller "$$" --write "$early" -- /usr/bin/touch "$early/ran" < /dev/null > /dev/null 2>&1 || true
+  [ -e "$early/ran" ] || fail "P6's control: a root half whose init does not read the watcher's pipe did not run its command, so the plant shows nothing"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "P6's control: its root half left its ledger"
+  sudo -n rm -f -- "$CONTROL-early" "$CONTROL-early-control"
+  rm -rf -- "$early"
+  echo "P6: a root half whose watcher ended during its set-up stopped before its command and failed; the control ran it"
+  # P1, A1 of PR 261's final pass: copies whose root half does not act on its signals (trap :, so
+  # that nothing of the namespace inherits an ignored signal), each a cell run at once, their
+  # callers killed and the watcher's bound passed:
+  #   - p1, the root half alone deaf: the bound kills init, the namespace ends, and the root half,
+  #     which then finds the watcher's pipe ended, gives back;
+  #   - p1k, also an init that does not read the pipe: the bound's kill of init alone ends it;
+  #   - p1n, also a bound that does nothing: the run lives on;
+  #   - p1a, A1 itself, built from this tree's entry: an init that drops to the caller, as before
+  #     this change, and a bound that kills unshare and not init: the run lives on, since the drop
+  #     cleared the parent-death signal that --kill-child gave init.
+  local p1 p1k
+  p1="$(swap "$text" "$TRAP_STOP" "$TRAP_DEAF" "its stop trap")"
+  p1k="$(swap "$p1" "$REAPER_GONE" "$REAPER_DEAF" "its init's test of the watcher's pipe")"
+  install_cell p1 "$p1"
+  install_cell p1k "$p1k"
+  install_cell p1n "$(swap "$p1k" "$BOUND" "$BOUND_OFF" "its watcher's bound")"
+  install_cell p1a "$(swap "$(swap "$p1k" "$INIT_ROOT" "$INIT_DROPS" "its init's exec of the reaper")" "$BOUND_INIT" "$BOUND_UNSHARE" "its watcher's kill of init")"
+  local cell
+  for cell in p1 p1k p1n p1a; do cell_start "$cell" "$CONTROL-$cell"; done
+  cell_ready p1 p1k p1n p1a
+  kill_callers p1 p1k p1n p1a
+  sleep 35
+  local p1_seen
+  p1_seen="$(cell_ticks p1) $(cell_ticks p1k) $(cell_ticks p1n) $(cell_ticks p1a)"
+  [ "$p1_seen" = "ended ended alive alive" ] || fail "P1: past the watcher's bound, the runs of p1, p1k, p1n and p1a were $p1_seen, not ended ended alive alive"
+  local p1_left p1k_left
+  p1_left="$(cell_left p1 15)"
+  p1k_left="$(cell_left p1k 15)"
+  cell_end p1 p1k p1n p1a
+  [ "$p1_left" = "ended given no-ledger no-half" ] && [ "$p1k_left" = "ended given no-ledger no-half" ] || fail "P1: a root half deaf to its signals did not give back once the bound had ended its namespace ($p1_left; $p1k_left)"
+  echo "P1: past the bound, the namespace of a root half deaf to its signals ended and it gave back, by the kill of init alone too; with no bound, or with A1's drop and kill of unshare, the run lived on"
+  # P2, A4: each root half killed, SIGKILL, as root, its caller alive:
+  #   - p2, the installed entry: ended, by both links;
+  #   - p2a, no parent-death signal of unshare's and an init that does not read the pipe: alive;
+  #   - p2b, unshare's signal, but an init that drops to the caller and does not read the pipe:
+  #     alive, since the drop cleared init's signal;
+  #   - p2c, the pipe alone, no parent-death signal of unshare's: ended;
+  #   - p2d, the kernel's chain alone, an init of root's that does not read the pipe: ended (D2).
+  install_cell p2a "$(swap "$(swap "$text" "$PRCTL" "" "its launcher's parent-death signal")" "$REAPER_GONE" "$REAPER_DEAF" "its init's test of the watcher's pipe")"
+  install_cell p2b "$(swap "$(swap "$text" "$INIT_ROOT" "$INIT_DROPS" "its init's exec of the reaper")" "$REAPER_GONE" "$REAPER_DEAF" "its init's test of the watcher's pipe")"
+  install_cell p2c "$(swap "$text" "$PRCTL" "" "its launcher's parent-death signal")"
+  install_cell p2d "$(swap "$text" "$REAPER_GONE" "$REAPER_DEAF" "its init's test of the watcher's pipe")"
+  cell_start p2 "$STEP"
+  for cell in p2a p2b p2c p2d; do cell_start "$cell" "$CONTROL-$cell"; done
+  cell_ready p2 p2a p2b p2c p2d
+  for cell in p2 p2a p2b p2c p2d; do
+    # shellcheck disable=SC2046
+    signal_same KILL $(cell_pid "$cell" half)
+  done
+  sleep 3
+  local p2_seen
+  p2_seen="$(cell_ticks p2) $(cell_ticks p2a) $(cell_ticks p2b) $(cell_ticks p2c) $(cell_ticks p2d)"
+  kill_callers p2 p2a p2b p2c p2d
+  cell_end p2 p2a p2b p2c p2d
+  [ "$p2_seen" = "ended alive alive ended ended" ] || fail "P2: once their root halves were killed, the runs of p2, p2a, p2b, p2c and p2d were $p2_seen, not ended alive alive ended ended"
+  echo "P2: a root half killed by root ended its namespace by the kernel's chain alone and by the pipe alone; without unshare's signal, or with init's drop, the run lived on"
+  # P3: unshare killed, SIGKILL, as root, its caller alive: the installed entry's init ends by its
+  # parent-death signal, and the root half gives back only once init has ended; the control, an
+  # init that drops to the caller, lives on within the ten seconds the root half waits for it, and
+  # the root half then gives nothing back.
+  install_cell p3c "$(swap "$text" "$INIT_ROOT" "$INIT_DROPS" "its init's exec of the reaper")"
+  cell_start p3 "$STEP"
+  cell_start p3c "$CONTROL-p3c"
+  cell_ready p3 p3c
+  for cell in p3 p3c; do
+    # shellcheck disable=SC2046
+    signal_same KILL $(cell_pid "$cell" unshare)
+  done
+  sleep 2
+  local p3_seen p3_left p3c_left
+  p3_seen="$(cell_ticks p3) $(cell_ticks p3c)"
+  p3_left="$(cell_left p3 15)"
+  p3c_left="$(cell_left p3c 20)"
+  kill_callers p3 p3c
+  cell_end p3 p3c
+  [ "$p3_seen" = "ended alive" ] || fail "P3: once unshare was killed, the runs of p3 and p3c were $p3_seen, not ended alive"
+  [ "$p3_left" = "ended given no-ledger no-half" ] || fail "P3: a root half whose unshare was killed did not give back once init had ended ($p3_left)"
+  [ "$p3c_left" = "ended not-given ledger-left no-half" ] || fail "P3's control: a root half whose init outlived unshare gave back, or its namespace outlived it ($p3c_left)"
+  echo "P3: once unshare was killed, init ended by its own parent-death signal and the root half gave back; with init's drop, it lived on and nothing was given back"
+  # P4 and P5: init, or unshare, held stopped, SIGSTOP, by root, and the caller then killed: the
+  # installed entry ends its namespace and gives back; the control, a stop that does not continue
+  # unshare, ends the namespace but leaves its root half waiting on unshare, and nothing given back.
+  install_cell p5c "$(swap "$text" "$CONT_UNSHARE" "    true" "its stop's SIGCONT to unshare")"
+  cell_start p4 "$STEP"
+  cell_start p5 "$STEP"
+  cell_start p5c "$CONTROL-p5c"
+  cell_ready p4 p5 p5c
+  # shellcheck disable=SC2046
+  signal_same STOP $(cell_pid p4 init) $(cell_pid p5 unshare) $(cell_pid p5c unshare)
+  kill_callers p4 p5 p5c
+  local p4_left p5_left p5c_left
+  p4_left="$(cell_left p4 15)"
+  p5_left="$(cell_left p5 15)"
+  p5c_left="$(cell_left p5c 15)"
+  cell_end p4 p5 p5c
+  [ "$p4_left" = "ended given no-ledger no-half" ] || fail "P4: a root half whose init was held stopped did not end its namespace and give back ($p4_left)"
+  [ "$p5_left" = "ended given no-ledger no-half" ] || fail "P5: a root half whose unshare was held stopped did not end its namespace and give back ($p5_left)"
+  [ "$p5c_left" = "ended not-given ledger-left half-left" ] || fail "P5's control: a root half that does not continue unshare gave back, or its namespace lived on ($p5c_left)"
+  echo "P4 and P5: with init or unshare held stopped, the namespace ended and the root half gave back; without the SIGCONT to unshare, nothing was given back"
   # F4 of the third verification of PR 261, its plant: a cgroup made here below this shell's, one
   # of its files given to this user, is found by the check problems() runs on this shell's own; the
   # same cgroup root's alone is not.

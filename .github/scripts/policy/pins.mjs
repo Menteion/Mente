@@ -132,15 +132,15 @@ export const PINNED_FILES = new Map([
   // start-broker.sh's shape).
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
-  ["benchmark/harness/lock-sudo.sh", "5154dba6ed92a66c7c4ca79fa69127212b8955863eadfdadcebd4aaae7d1aeb9"],
+  ["benchmark/harness/lock-sudo.sh", "058f2380ecec25105df3d14717529489f68adf5fae3bab85e963aa8c626db4c4"],
   ["benchmark/harness/sandbox-root.sh", "5173a71f5d09304604592efa57352ac6246f771c94aec1f2b97a59b1333ebea2"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
-  ["benchmark/harness/step-root.sh", "301951b62be157b0b3238797b4aa2fa981d3c4237dca5e96a42e9397e1544327"],
+  ["benchmark/harness/step-root.sh", "77adfc98e908ee4e182ec8c8aebfa611f0e70492abd120febe3abe79682c22f6"],
   ["benchmark/harness/mounts.sh", "1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
-  ["benchmark/harness/step-check.sh", "0991680ce035d0da75920dbd1229b0fb01be6d9300d4e681d6b3506c1acd4c0f"],
+  ["benchmark/harness/step-check.sh", "fc6b938c0663a0da6788b598df8ebac4ae6b2dd99d2b5a0ce8b7b2578a9bc09a"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
@@ -191,7 +191,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "39d6aef0484b64eca0897ed1de1b766efe74189f5b2ef1d461807589019b34f8"],
   ["benchmark/harness/step-fs.test.ts", "08d41c9d790c7d6208a357ab7b90935f646557004f731cb25e378d497a1e1f7a"],
-  ["benchmark/harness/harness.test.ts", "c729460252603255fd57b27cf8a14478e512ce2cbb05b13e3d9004088b077388"],
+  ["benchmark/harness/harness.test.ts", "10b058938bb634388ca07057ad81a19bf2b49a4253107697af3e8f01deb0796a"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

@@ -103,20 +103,35 @@ fi
 #     this root half through its pidfd, whose stop ends the namespace and gives the grants back.
 #     It ends once this root half has ended. A pidfd names one process for its life, so a pid the
 #     kernel hands out again after the caller keeps nothing alive, and a poll's window there is none.
-# Nothing but its own end stops that link (W1 of the third verification of PR 261):
-#   - the watcher sends SIGCONT with the SIGTERM, so that a root half stopped, as sudo's relay of
-#     SIGTSTP stops it, takes the SIGTERM; if this root half has not ended 30 seconds later, it
-#     stops it, SIGSTOP, so that it reaps no child, and sends SIGKILL to each of its children, by a
-#     pidfd opened while it is still their parent, unshare among them, whose end ends the namespace
-#     (--kill-child), and then to this root half: nothing is given back then, and the job's last
-#     check finds the ledger left;
+# What ends the step's namespace, whatever ends or stops a process of the chain (the design page
+# of PR 261's final pass, its findings A1 to A4, and its review, D1 to D5); each link is the
+# kernel's where one exists:
+#   - the namespace's init stays root's and never changes its credentials: it runs the reaper as
+#     root, and only the reaper's child drops to the caller. So the parent-death signal unshare's
+#     --kill-child gives it holds for its whole life, where a change of its user would clear it
+#     (prctl(2); A1), and no process of the caller's may signal it, but SIGCONT, or attach to it;
+#   - unshare is started by a launcher that gives it a parent-death signal of its own, SIGKILL,
+#     and then checks that this root half is still its parent: whatever ends this root half, root,
+#     the kernel, the OOM killer or its own error, ends unshare, then init, and init's end the
+#     kernel follows by SIGKILL to every other process of the namespace (A4);
+#   - the watcher sends SIGCONT with its SIGTERM, so that a root half stopped, as sudo's relay of
+#     SIGTSTP stops it, takes the SIGTERM; if this root half has not ended 30 seconds later, the
+#     watcher looks for init then, as the child of this root half's unshare, each by a pidfd
+#     checked against its parent, sends it SIGKILL, and closes its end of the pipe below. It kills
+#     nothing else, so that a take-back that is only slow runs on (A3);
 #   - the watcher's oom_score_adj is -1000, written before it forks, or it refuses, so that the
 #     OOM killer never picks it; but for a /proc mounted read-only, as a step's root half mounts it
 #     for every process in the step: a root half started inside a step, whose watcher cannot write
 #     it there, ends with that step, whose own root half's watcher holds -1000;
-#   - the watcher holds the one writing end of a pipe whose reading end this root half's guard,
-#     a cat of root's, reads; the guard ends once the watcher is gone, whatever ended it, and this
-#     root half waits for the guard's end beside the namespace's, stops the step and fails.
+#   - the watcher holds the one writing end of a pipe whose reading end init holds: init tests it
+#     before it forks the command, and then as it reaps, and ends once the watcher is gone,
+#     whatever ended it, and with it the namespace; this root half then finds the pipe ended and
+#     fails (A2). No job table of bash is read for it;
+#   - this root half gives nothing back until init, named by its pid and its start time, is gone
+#     or a zombie: the kernel completes init's exit only once every other process of the
+#     namespace, those of nested ones included, has ended (D1).
+# One premise is trusted: a watcher held stopped, which only root can do (it has its own session,
+# and F4 keeps its cgroup from this user), notices nothing until it is continued.
 # Until the stop below is set, a SIGTERM ends this root half, which has started nothing yet.
 trap 'exit 143' TERM INT HUP
 [ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \"\$\$\" first, the shell its line runs in, with which it ends"
@@ -146,13 +161,10 @@ for _ in $(seq 64); do
   p="$parent"
 done
 [[ "$caller_start" =~ ^[0-9]+$ ]] || refuse "the caller $caller is not a process this root half was started from"
-WATCHER='use POSIX (); my ($caller, $start, $uid, $target) = @ARGV; sub fields { open(my $f, "<", "/proc/$_[0]/stat") or return (); local $/; my $s = <$f>; $s =~ s/\A.*\) //s; my @f = split / /, $s; return ($f[1], $f[19], $f[0]) } sub ruid { open(my $f, "<", "/proc/$_[0]/status") or return ""; while (<$f>) { return $1 if /^Uid:\s+(\d+)/ } return "" } sub ready { my $in = ""; vec($in, $_, 1) = 1 for @_; my $n = select(my $out = $in, undef, undef, 0); return $n > 0 } sub signal { syscall(424, $_[0], $_[1], 0, 0) } sub ended { my ($fd, $wait) = @_; my $until = time + $wait; while (1) { my $in = ""; vec($in, $fd, 1) = 1; my $left = $until - time; return 0 if $left < 0; my $n = select(my $out = $in, undef, undef, $left); return 1 if $n > 0; next if $n < 0 && $!{EINTR}; return 0 } } my $c = syscall(434, $caller + 0, 0); $c >= 0 or die "mente-step: the caller $caller is gone\n"; my $t = syscall(434, $target + 0, 0); $t >= 0 or die "mente-step: no pidfd of the root half: $!\n"; my (undef, $now) = fields($caller); defined $now && $now eq $start && !ready($c) or die "mente-step: the caller $caller is gone\n"; ruid($caller) eq $uid or die "mente-step: the caller $caller is not a process of the user sudo names\n"; my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } defined(my $w = fork) or die "mente-step: cannot fork: $!\n"; if ($w) { print "$w\n"; exit 0 } POSIX::setsid(); open(STDIN, "<", "/dev/null"); open(STDERR, ">", "/dev/null"); while (1) { my $in = ""; vec($in, $c, 1) = 1; vec($in, $t, 1) = 1; my $n = select(my $out = $in, undef, undef, undef); next if $n < 0 && $!{EINTR}; if ($n < 0 || (vec($out, $c, 1) && !vec($out, $t, 1))) { signal($t, 18); signal($t, 15); unless (ended($t, 30)) { signal($t, 19); for (1 .. 20) { my (undef, undef, $s) = fields($target); last if !defined $s || $s =~ /\A[TtZX]\z/; select(undef, undef, undef, 0.1) } my @k; if (open(my $f, "<", "/proc/$target/task/$target/children")) { my $l = <$f>; for my $p (split " ", defined $l ? $l : "") { my $k = syscall(434, $p + 0, 0); next if $k < 0; my ($pp) = fields($p); push @k, $k if defined $pp && $pp == $target } } signal($_, 9) for @k; signal($t, 9) } } exit 0 }'
+WATCHER='use POSIX (); my ($caller, $start, $uid, $target) = @ARGV; sub fields { open(my $f, "<", "/proc/$_[0]/stat") or return (); local $/; my $s = <$f>; my ($n) = $s =~ /\((.*)\) /s; $s =~ s/\A.*\) //s; my @f = split / /, $s; return ($f[1], $f[19], $f[0], $n) } sub ruid { open(my $f, "<", "/proc/$_[0]/status") or return ""; while (<$f>) { return $1 if /^Uid:\s+(\d+)/ } return "" } sub ready { my $in = ""; vec($in, $_, 1) = 1 for @_; my $n = select(my $out = $in, undef, undef, 0); return $n > 0 } sub signal { syscall(424, $_[0], $_[1], 0, 0) } sub ended { my ($fd, $wait) = @_; my $until = time + $wait; while (1) { my $in = ""; vec($in, $fd, 1) = 1; my $left = $until - time; return 0 if $left < 0; my $n = select(my $out = $in, undef, undef, $left); return 1 if $n > 0; next if $n < 0 && $!{EINTR}; return 0 } } my $c = syscall(434, $caller + 0, 0); $c >= 0 or die "mente-step: the caller $caller is gone\n"; my $t = syscall(434, $target + 0, 0); $t >= 0 or die "mente-step: no pidfd of the root half: $!\n"; sub kids { open(my $f, "<", "/proc/$_[0]/task/$_[0]/children") or return (); my $l = <$f>; return split " ", defined $l ? $l : "" } sub inits { my @k; for my $u (kids($target)) { my $uf = syscall(434, $u + 0, 0); next if $uf < 0; my ($up, undef, undef, $name) = fields($u); next unless defined $up && $up == $target && defined $name && $name eq "unshare"; my @i; for my $p (kids($u)) { my $k = syscall(434, $p + 0, 0); next if $k < 0; my ($pp) = fields($p); push @i, $k if defined $pp && $pp == $u } push @k, @i unless ready($uf) || ready($t) } return @k } sub bound { signal($_, 9) for inits(); close(STDOUT) } my (undef, $now) = fields($caller); defined $now && $now eq $start && !ready($c) or die "mente-step: the caller $caller is gone\n"; ruid($caller) eq $uid or die "mente-step: the caller $caller is not a process of the user sudo names\n"; my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } defined(my $w = fork) or die "mente-step: cannot fork: $!\n"; if ($w) { print "$w\n"; exit 0 } POSIX::setsid(); open(STDIN, "<", "/dev/null"); open(STDERR, ">", "/dev/null"); while (1) { my $in = ""; vec($in, $c, 1) = 1; vec($in, $t, 1) = 1; my $n = select(my $out = $in, undef, undef, undef); next if $n < 0 && $!{EINTR}; if ($n < 0 || (vec($out, $c, 1) && !vec($out, $t, 1))) { signal($t, 18); signal($t, 15); bound() unless ended($t, 30) } exit 0 }'
 exec {watch_fd}< <(exec perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")
 read -r watcher <&"$watch_fd" || watcher=""
 [[ "$watcher" =~ ^[0-9]+$ ]] || refuse "the caller's watcher did not start"
-cat <&"$watch_fd" > /dev/null 2>&1 &
-guard=$!
-exec {watch_fd}<&-
 
 keep=false
 grants=()
@@ -255,12 +267,33 @@ running() {
 }
 # The namespace's first process alone, which unshare then reaps before it ends, so that no process
 # of the namespace is left a zombie of the host; unshare itself only if that process is not yet
-# there, which its parent-death signal then ends.
+# there, which its parent-death signal then ends. unshare is continued first, so that one held
+# stopped, as sudo's relay of SIGTSTP to the group may hold it, reaps init and lets the take-back
+# run (P5 of the design page).
 stop() {
   stopped=true
   if running; then
+    kill -CONT "$ns" 2> /dev/null || true
     pkill -KILL -P "$ns" 2> /dev/null || kill -KILL "$ns" 2> /dev/null || true
   fi
+}
+# Whether the namespace has ended (D1 of the design review of PR 261): its init, named by its pid
+# and its start time, is gone, another process, or a zombie, and the kernel completes init's exit
+# only once every other process of the namespace has ended. Never by the namespace's inode, which
+# the kernel hands to the next namespace at once. init is read within milliseconds of its start,
+# and lives at least through its mounts; one never seen ended before that, and unshare, which
+# reaps it before it ends itself, has ended: only an unshare killed by root in that same window
+# leaves it to its own parent-death signal.
+init_pid=""
+init_start=""
+ns_empty() {
+  local s
+  local -a f=()
+  [ -n "$init_pid" ] || return 0
+  s="$(cat -- "/proc/$init_pid/stat" 2> /dev/null)" || return 0
+  s="${s##*) }"
+  read -r -a f <<< "$s"
+  [ "${f[19]:-}" != "$init_start" ] || [ "${f[0]:-}" = Z ] || [ "${f[0]:-}" = X ]
 }
 trap stop TERM INT HUP
 set +e
@@ -268,15 +301,21 @@ key_file="$(mktemp /run/mente-step-key.XXXXXXXXXX)" || refuse "no file of root's
 tag="${key_file##*.}"
 [[ "$tag" =~ ^[A-Za-z0-9]+$ ]] || refuse "mktemp gave the step no tag of letters and digits"
 
-# The command's parent, the namespace's init once the shell below has dropped to the caller and
-# execed it (the first review of PR 258, its finding L2): it starts the command, reaps every process
+# The namespace's init, root's to its end (the first review of PR 258, its finding L2; A1 of PR
+# 261's final pass): it takes the descriptor of the watcher's pipe first and marks it to close on
+# exec, so that the command never holds it; ends at once, before it forks the command, where the
+# pipe has ended; starts the command, whose child alone drops to the caller; reaps every process
 # the namespace hands it until the command has ended, and ends with the command's status, 128 and
-# the signal's number for a command a signal ended; the kernel then ends whatever is left.
-REAPER='my $pid = fork; defined $pid or die "mente-step: cannot fork: $!\n"; if ($pid == 0) { exec { $ARGV[0] } @ARGV or die "mente-step: cannot run $ARGV[0]: $!\n" } while ((my $w = waitpid(-1, 0)) > 0) { next if $w != $pid; my $s = $?; exit($s & 127 ? 128 + ($s & 127) : $s >> 8) } die "mente-step: the command was lost\n"'
+# the signal's number for a command a signal ended; and ends, 137, once the pipe ends, the watcher
+# gone. The kernel then ends whatever is left.
+REAPER='use POSIX (); use Fcntl; my $w = shift @ARGV; my $p; $w =~ /\A[0-9]+\z/ && open($p, "<&=", $w) or die "mente-step: no pipe of the watcher\n"; fcntl($p, F_SETFD, FD_CLOEXEC) or die "mente-step: the pipe of the watcher would stay open in the command: $!\n"; sub gone { my $in = ""; vec($in, fileno($p), 1) = 1; my $n = select(my $out = $in, undef, undef, $_[0]); return $n > 0 } exit 137 if gone(0); $SIG{CHLD} = sub { }; my $pid = fork; defined $pid or die "mente-step: cannot fork: $!\n"; if ($pid == 0) { exec { $ARGV[0] } @ARGV or die "mente-step: cannot run $ARGV[0]: $!\n" } while (1) { my $r; while (($r = waitpid(-1, POSIX::WNOHANG())) > 0) { next if $r != $pid; my $s = $?; exit($s & 127 ? 128 + ($s & 127) : $s >> 8) } die "mente-step: the command was lost\n" if $r < 0; exit 137 if gone(1) }'
+# unshare's own parent-death signal, SIGKILL, set before it runs, and this root half checked to be
+# its parent still once it is set, since one that ended before leaves the signal tied to another.
+LAUNCHER='use Config; my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)-linux/ or die "mente-step: no system call numbers for $Config{archname}\n"; my $parent = shift @ARGV; syscall($arch eq "x86_64" ? 157 : 167, 1, 9, 0, 0, 0) == 0 or die "mente-step: no parent-death signal: $!\n"; getppid() == $parent or die "mente-step: its root half is gone\n"; $SIG{PIPE} = "DEFAULT"; exec { $ARGV[0] } @ARGV or die "mente-step: cannot run $ARGV[0]: $!\n"'
 
-unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
+/usr/bin/perl -e "$LAUNCHER" -- "$$" unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
   /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
-  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "STEP_GRANT_IDS=$ids" "RUN_UIDS_DIR=$RUN_UIDS_DIR" "STEP_RUN_UIDS=$RUN_UIDS" "STEP_LEDGERS=$LEDGERS" "STEP_PARENT_KEY=$parent_key" "STEP_TAG=$tag" "STEP_CWD=$PWD" "STEP_REAPER=$REAPER" \
+  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "STEP_GRANT_IDS=$ids" "RUN_UIDS_DIR=$RUN_UIDS_DIR" "STEP_RUN_UIDS=$RUN_UIDS" "STEP_LEDGERS=$LEDGERS" "STEP_PARENT_KEY=$parent_key" "STEP_TAG=$tag" "STEP_CWD=$PWD" "STEP_REAPER=$REAPER" "STEP_WATCH_FD=$watch_fd" \
   /bin/bash -c '
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh
@@ -368,9 +407,15 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
       mente_nosuid_check
     fi
     cd /
+    # Every descriptor but 0, 1, 2 and the watcher'"'"'s pipe, which init holds and closes on its
+    # command'"'"'s exec.
+    if ! [[ "$STEP_WATCH_FD" =~ ^[0-9]+$ ]] || [ "$STEP_WATCH_FD" -le 2 ] || ! [ -e "/proc/$BASHPID/fd/$STEP_WATCH_FD" ]; then
+      echo "mente-step: the pipe of the watcher did not reach the step" >&2
+      exit 2
+    fi
     for f in "/proc/$BASHPID/fd/"*; do
       n="${f##*/}"
-      if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
+      if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ "$n" != "$STEP_WATCH_FD" ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
     ulimit -c 0
     drop=(setpriv --reuid "$STEP_UID" --regid "$STEP_GID" --clear-groups)
@@ -378,34 +423,47 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
     # The command starts in the caller'"'"'s working directory, where its line names the runtime and
     # its script by relative paths (PR 258'"'"'s first run: from / none was found). The change is made
     # after the drop, as the caller, so that root enters no directory the caller names.
-    mente_exec_keyless /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- /usr/bin/perl -e "$STEP_REAPER" -- "$@"
+    mente_exec_keyless /usr/bin/perl -e "$STEP_REAPER" -- "$STEP_WATCH_FD" /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- "$@"
   ' step "$@" <&0 &
 ns=$!
+# From here on a write to a reader that is gone ends nothing of this root half; the launcher is
+# forked already, so the command does not inherit it (D5 of the design review of PR 261).
+trap '' PIPE
 if $stopped; then stop; fi
-# The namespace's end is waited for beside the guard's, the reader of the watcher's pipe: a guard
-# that ends, the watcher gone or the guard itself killed, stops the step, which then fails (W1 of
-# the third verification of PR 261). A wait a trapped signal cuts short is waited again while the
-# namespace runs. wait unsets the variable it names before it waits, and a wait a signal cuts short
-# leaves it unset, so it is read with a default: unset, under set -u, it would end this root half
-# before its take-back.
+# init, named by its pid and its start time while unshare, its parent, still runs (D1).
+for _ in $(seq 1000); do
+  running || break
+  for c in $(cat -- "/proc/$ns/task/$ns/children" 2> /dev/null); do
+    fields="$(stat_fields "$c")" || continue
+    read -r parent start <<< "$fields"
+    if [ "$parent" = "$ns" ]; then
+      init_pid="$c"
+      init_start="$start"
+    fi
+  done
+  [ -z "$init_pid" ] || break
+  sleep 0.01
+done
+# A wait a trapped signal cuts short is waited again while the namespace runs.
 status=0
-watching=("$guard")
 while :; do
-  wait -n -p ended "$ns" "${watching[@]}"
+  wait "$ns"
   status=$?
-  if [ "${ended:-}" = "$ns" ]; then break; fi
-  if [ -n "${ended:-}" ]; then
-    echo "mente-step: the watcher of its caller is gone, so the step stops" >&2
-    watching=()
-    stop
-  fi
-  if ! running; then
-    wait "$ns"
-    status=$?
+  running || break
+done
+empty=false
+for _ in $(seq 100); do
+  if ns_empty; then
+    empty=true
     break
   fi
+  sleep 0.1
 done
-if [ "${#watching[@]}" != 0 ]; then { kill -KILL "$guard"; wait "$guard"; } 2> /dev/null; fi
+# The watcher's pipe ended: the watcher is gone, and init has ended the namespace for it.
+if read -t 0 -u "$watch_fd"; then
+  echo "mente-step: the watcher of its caller is gone, so the step stops" >&2
+  stopped=true
+fi
 
 # The step's ledgers taken out of the key space once its namespace has ended (L3 of the first review
 # of PR 261): the kernel hands an ended namespace's inode to the next namespace first, so a ledger
@@ -433,7 +491,7 @@ retire_tree() {
   done
 }
 walk_root="unretired"
-if exec 9<> "$RUN_UIDS" && flock 9; then
+if $empty && exec 9<> "$RUN_UIDS" && flock 9; then
   shopt -s nullglob
   made=("$LEDGERS"/[0-9]*".$tag")
   shopt -u nullglob
@@ -583,7 +641,12 @@ take_back() {
     return 1
   fi
 } 3>&2 > /dev/null 2>&1
-if ! take_back && [ "$status" = 0 ]; then status=2; fi
+if ! $empty; then
+  echo "mente-step: the step's namespace has not ended, so nothing is given back" >&2
+  if [ "$status" = 0 ]; then status=2; fi
+elif ! take_back && [ "$status" = 0 ]; then
+  status=2
+fi
 rm -f -- "$key_file"
 if $stopped; then exit 137; fi
 exit "$status"

@@ -648,19 +648,25 @@ wait "$target" 2> /dev/null || true
 # W1 of the third verification of PR 261, the watcher alone, on processes of the runner's user:
 #   - a target stopped, SIGSTOP, ends within three seconds once the caller is gone; the control, a
 #     watcher whose SIGCONT is taken out, leaves it stopped then;
-#   - a target deaf to SIGTERM, with a child, ends, its child with it, once the watcher's bound of
-#     30 seconds has passed: the watcher stops it, kills its children by their pidfds and then it;
-#     the control, a watcher whose bound's kill is taken out, leaves both alive.
+#   - a target deaf to SIGTERM, whose child is named unshare and starts a child of its own, its
+#     init, eight seconds after it starts, after the caller is gone: once the watcher's bound
+#     of 30 seconds has passed, the watcher finds that init then and kills it, by a pidfd checked
+#     against its parent, and kills nothing else, neither the target nor its child (A3 and D3 of
+#     PR 261's final pass); the control, a watcher whose bound does nothing, leaves the init alive.
 # Each pair runs at once, each target with a caller of its own.
 no_cont="${as_user/"signal(\$t, 18); "/}"
-no_kill="${as_user/"unless (ended(\$t, 30)) {"/"if (0) {"}"
+no_kill="${as_user/"sub bound { signal(\$_, 9) for inits(); close(STDOUT) }"/"sub bound { }"}"
 is "13z, the copies without the watcher's SIGCONT and without its bound's kill, built" yes "$([ "$no_cont" != "$as_user" ] && [ "$no_kill" != "$as_user" ] && echo yes || echo no)"
 state_of() {
   local s
   s="$(/usr/bin/cut -d" " -f3 "/proc/$1/stat" 2> /dev/null || echo gone)"
   case "$s" in Z | X | gone) echo ended ;; *) echo "$s" ;; esac
 }
-deaf='$| = 1; $SIG{TERM} = "IGNORE"; my $k = fork // die; if (!$k) { exec "/usr/bin/sleep", "120" } print "$k\n"; sleep 120'
+# The target's child runs perl by a link named unshare, the name the watcher looks for; it starts
+# its own child, the init, after eight seconds and writes its pid.
+/usr/bin/ln -sf /usr/bin/perl "$runs/unshare"
+deaf='$| = 1; $SIG{TERM} = "IGNORE"; my $k = fork // die; if (!$k) { exec { $ARGV[0] } "unshare", "-e", $ARGV[1], $ARGV[2] or die } print "$k\n"; sleep 120'
+late='sleep 8; my $g = fork // die; if (!$g) { exec "/usr/bin/sleep", "120" } open(my $f, ">", "$ARGV[0].tmp") or die; print {$f} "$g\n"; close($f) or die; rename("$ARGV[0].tmp", $ARGV[0]) or die; sleep 120'
 w1_callers=()
 w1_watchers=()
 w1_targets=()
@@ -677,9 +683,9 @@ stopped_target=$!
 /usr/bin/sleep 120 < /dev/null > /dev/null 2>&1 &
 stopped_control=$!
 kill -STOP "$stopped_target" "$stopped_control"
-/usr/bin/perl -e "$deaf" < /dev/null > "$runs/w1-deaf-target" 2> /dev/null &
+/usr/bin/perl -e "$deaf" -- "$runs/unshare" "$late" "$runs/w1-init-target" < /dev/null > "$runs/w1-deaf-target" 2> /dev/null &
 deaf_target=$!
-/usr/bin/perl -e "$deaf" < /dev/null > "$runs/w1-deaf-control" 2> /dev/null &
+/usr/bin/perl -e "$deaf" -- "$runs/unshare" "$late" "$runs/w1-init-control" < /dev/null > "$runs/w1-deaf-control" 2> /dev/null &
 deaf_control=$!
 w1_targets+=("$stopped_target" "$stopped_control" "$deaf_target" "$deaf_control")
 /usr/bin/sleep 0.5
@@ -695,14 +701,18 @@ for c in "${w1_callers[@]}"; do kill -KILL "$c" 2> /dev/null || true; done
 is "13z, a stopped target once the watcher's caller is gone" ended "$(state_of "$stopped_target")"
 is "13z control, a stopped target under a watcher with no SIGCONT" T "$(state_of "$stopped_control")"
 is "13z control, a target deaf to SIGTERM before the watcher's bound has passed" S "$(state_of "$deaf_target")"
-/usr/bin/sleep 33
-is "13z, a target deaf to SIGTERM once the watcher's bound has passed, and its child" "ended ended" "$(state_of "$deaf_target") $(state_of "$deaf_target_child")"
-is "13z control, a target deaf to SIGTERM under a watcher with no kill at its bound, and its child" "S S" "$(state_of "$deaf_control") $(state_of "$deaf_control_child")"
-for p in "${w1_watchers[@]}" "${w1_targets[@]}" "$deaf_target_child" "$deaf_control_child"; do
+/usr/bin/sleep 7
+init_target="$(/usr/bin/cat "$runs/w1-init-target" 2> /dev/null || true)"
+init_control="$(/usr/bin/cat "$runs/w1-init-control" 2> /dev/null || true)"
+is "13z, the inits started after the callers were gone, read" yes "$([[ "$init_target" =~ ^[0-9]+$ && "$init_control" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+/usr/bin/sleep 23
+is "13z, once the watcher's bound has passed: the target deaf to SIGTERM, its child named unshare, the init that child started late, the watcher" "S S ended ended" "$(state_of "$deaf_target") $(state_of "$deaf_target_child") $(state_of "$init_target") $(state_of "${w1_watchers[2]}")"
+is "13z control, under a watcher whose bound does nothing: the target, its child, the init" "S S S" "$(state_of "$deaf_control") $(state_of "$deaf_control_child") $(state_of "$init_control")"
+for p in "${w1_watchers[@]}" "${w1_targets[@]}" "$deaf_target_child" "$deaf_control_child" "$init_target" "$init_control"; do
   if [[ "$p" =~ ^[0-9]+$ ]]; then kill -KILL "$p" 2> /dev/null || true; fi
 done
 for p in "${w1_callers[@]}" "${w1_targets[@]}"; do wait "$p" 2> /dev/null || true; done
-/usr/bin/rm -f -- "$runs/watching" "$runs/w1-watcher" "$runs/w1-deaf-target" "$runs/w1-deaf-control"
+/usr/bin/rm -f -- "$runs/watching" "$runs/w1-watcher" "$runs/w1-deaf-target" "$runs/w1-deaf-control" "$runs/w1-init-target" "$runs/w1-init-control" "$runs/unshare"
 # The watcher of a root half the installed entry starts runs with oom_score_adj -1000. The root
 # half's line names its script by whatever path sudo ran it by, /dev/fd/<n> where sudo checked its
 # digest, so the root half is found by the words that follow. Its watcher is the
