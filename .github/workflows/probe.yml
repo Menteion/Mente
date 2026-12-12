@@ -80,8 +80,7 @@ jobs:
           token="${token//[!0-9a-f]/}"
           echo "::stop-commands::$token"
           /usr/bin/mkdir -p -- "$RUNNER_TEMP/runs/probe"
-          ( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!
-          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --write \
+          < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write \
             "$RUNNER_TEMP/runs/probe" -- /usr/bin/env -i \
             PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/home/runner RUSTUP_HOME=/home/runner/work/_temp/rustup GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" \
@@ -98,7 +97,6 @@ jobs:
             benchmark/harness/probe.ts --runs "$RUNS" --budget "$BUDGET" --out \
             "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket" || status=$?
           echo "::$token::"
-          kill "$guard" 2> /dev/null || true
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac
           exit "$status"
       - name: No sandboxed process outlived the run

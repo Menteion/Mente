@@ -9,7 +9,7 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, STEP_CALLER, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { GIT_ISOLATION } from "../lib/git-isolation.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
@@ -18,7 +18,7 @@ import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, r
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 10;
+const FLOOR = 11;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -1452,7 +1452,7 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
       ...expected.flatMap(([e, entry, args]) => [
         e,
         ...(CANARY_ENTRIES.has(entry) ? [...canaryPlant(args), ...canaryClean(args)] : []),
-        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE, ENTRY_GUARD_END]),
+        ...(isHost(permission, entry) ? [] : [...entryPrelude(writeDirs(permission, entry)), ENTRY_EPILOGUE]),
         ...(STATUS_REPORTS.has(entry) ? [STATUS_REPORTS.get(entry)] : []),
       ]),
       ...pinnedLines(),
@@ -1478,7 +1478,7 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
     // follows it runs whatever its status.
     const canary = CANARY_ENTRIES.has(entry);
     const before = [...(canary ? canaryPlant(args) : []), ...(host ? [] : entryPrelude(writeDirs(permission, entry)))];
-    const after = [...(host ? [] : [ENTRY_EPILOGUE, ENTRY_GUARD_END]), ...(canary ? canaryClean(args) : [])];
+    const after = [...(host ? [] : [ENTRY_EPILOGUE]), ...(canary ? canaryClean(args) : [])];
     const lines = logicalLines(run).map((x) => x.trim());
     const i = lines.indexOf(l);
     if ((before.length > 0 || after.length > 0) && !l.endsWith(KEEP_STATUS)) found.push(`${key}'s line of ${entry} does not keep its status, so the lines after it would not run`);
@@ -1495,21 +1495,21 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
 /// The command that enters the root half of a step.
 const ROOT_HALF = "/usr/local/sbin/mente-step ";
 
-/// What is wrong with the root-half lines of one step's script: each line that starts mente-step
-/// stands right after ENTRY_GUARD and right before ENTRY_EPILOGUE and ENTRY_GUARD_END, and the guard
-/// stands nowhere else, so that a runner's timeout or cancel, which signals the step's shell alone,
-/// still reaches the root half and its stop, in every workflow, the harness's plants included (the
-/// Fable final pass of PR 260, F2).
+/// What is wrong with the root-half lines of one step's script: every place a line names mente-step
+/// is sudo's command, which names the step's shell as its caller first, `--caller "$$"`, so that a
+/// runner's timeout or cancel, which signals the step's shell alone, still ends the root half and
+/// gives its grants back, in every workflow, the harness's plants included (the Fable final pass of
+/// PR 260, F2; B of V3's guard). The root half itself refuses a line with no caller, or one that is
+/// not its ancestor; this holds the name to the shell's own, `$$`, and not any ancestor's.
 export function rootHalfProblems(where, run) {
   const lines = logicalLines(String(run)).map((x) => x.trim());
   const found = [];
-  lines.forEach((l, i) => {
-    if (l.includes(ROOT_HALF)) {
-      if (lines[i - 1] !== ENTRY_GUARD) found.push(`${where} enters the root half with no entry guard right before it: ${l}`);
-      if (lines[i + 1] !== ENTRY_EPILOGUE || lines[i + 2] !== ENTRY_GUARD_END) found.push(`${where} does not end the entry guard right after the root half: ${l}`);
-    }
-    if (l === ENTRY_GUARD && !(lines[i + 1] ?? "").includes(ROOT_HALF)) found.push(`${where} holds an entry guard not right before a root half`);
-  });
+  const named = `/usr/bin/sudo -n ${ROOT_HALF}${STEP_CALLER} `;
+  for (const l of lines) {
+    const all = l.split(ROOT_HALF.trim()).length - 1;
+    const right = l.split(named).length - 1;
+    if (all !== right) found.push(`${where} enters the root half otherwise than through sudo with ${STEP_CALLER} first: ${l}`);
+  }
   return found;
 }
 
@@ -1635,6 +1635,17 @@ const LEDGER_OTHER = "      *) return 1 ;;";
 const LEDGER_READ = '  if [ -n "$key" ] && ! listing="$(ledger_walk "$key" 0)"; then';
 const LEDGER_MADE = '    if ! mkdir -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then';
 const LEDGER_RECORD = '  : > "$STEP_LEDGERS/$step_key/uid.$run_uid" || refuse "the run\'s uid could not be written into its step\'s ledger"';
+const CALLER_FIRST = '[ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \\"\\$\\$\\" first, the shell its line runs in, with which it ends"';
+const CALLER_WALK_FROM = 'p="$PPID"';
+const CALLER_WALK_FOUND = '  if [ "$p" = "$caller" ]; then';
+const CALLER_REFUSED = '[[ "$caller_start" =~ ^[0-9]+$ ]] || refuse "the caller $caller is not a process this root half was started from"';
+const WATCHER_OPEN = "my $c = syscall(434, $caller + 0, 0);";
+const WATCHER_SAME = "defined $now && $now eq $start && !ready($c) or die";
+const WATCHER_USER = 'ruid($caller) eq $uid or die';
+const WATCHER_TARGET = "my $t = syscall(434, $target + 0, 0);";
+const WATCHER_STOP = "syscall(424, $t, 15, 0, 0)";
+const WATCHER_START = 'watcher="$(perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")" || exit 2';
+const watcherOf = (step) => step.split("\n").find((l) => l.startsWith("WATCHER='")) ?? "";
 const functionBody = (text, name) => {
   const lines = text.split("\n");
   const start = lines.indexOf(`${name}() {`);
@@ -1642,7 +1653,7 @@ const functionBody = (text, name) => {
   return start < 0 || end < 0 ? "" : lines.slice(start + 1, end).join("\n");
 };
 const once = (text, line) => text.split("\n").filter((l) => l === line).length === 1;
-export const LEDGER_RULES = [
+export const ROOT_HALF_RULES = [
   {
     key: "the take-back kills only the step's own run uids",
     problems: ({ step }) => [
@@ -1682,24 +1693,57 @@ export const LEDGER_RULES = [
       return { ...t, sandbox: lines.join("\n") };
     },
   },
+  // B of V3's guard: the root half ends with the shell its line names. step-check.sh's 13z and
+  // lock-sudo.sh's two controls run these live.
+  {
+    key: "a root half takes its caller first, before anything else of it",
+    problems: ({ step }) => {
+      const lines = step.split("\n");
+      const at = lines.indexOf(CALLER_FIRST);
+      const options = lines.indexOf("keep=false");
+      const mounts = lines.indexOf('source "$MOUNTS"');
+      return at >= 0 && once(step, CALLER_FIRST) && at < options && at < mounts ? [] : ["step-root.sh does not refuse a line with no --caller first, before its options and its mount code"];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(`${CALLER_FIRST}\n`, "") }),
+  },
+  {
+    key: "the caller is one of the root half's ancestors, walked from its own parent",
+    problems: ({ step }) => [
+      ...(once(step, CALLER_WALK_FROM) ? [] : ["step-root.sh does not walk the caller's ancestry from its own parent"]),
+      ...(once(step, CALLER_WALK_FOUND) ? [] : ["step-root.sh does not find the caller among its ancestors"]),
+      ...(once(step, CALLER_REFUSED) ? [] : ["step-root.sh does not refuse a caller it did not find among its ancestors"]),
+    ],
+    plant: (t) => ({ ...t, step: t.step.replace(CALLER_WALK_FROM, 'p="$caller"') }),
+  },
+  {
+    key: "the caller is known by its pid and its start time, read again once its pidfd is open, and one gone, or not the runner's, is refused",
+    problems: ({ step }) => (watcherOf(step).includes(WATCHER_SAME) && watcherOf(step).includes(WATCHER_USER) && watcherOf(step).includes(WATCHER_OPEN) ? [] : ["step-root.sh's watcher does not hold its caller by a pidfd, its start time and its user"]),
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_SAME, "!ready($c) or die") }),
+  },
+  {
+    key: "the watcher stops its root half through a pidfd once the caller's is readable",
+    problems: ({ step }) => (watcherOf(step).includes(WATCHER_STOP) && watcherOf(step).includes(WATCHER_TARGET) && once(step, WATCHER_START) ? [] : ["step-root.sh's watcher does not send SIGTERM to its root half through a pidfd once its caller is gone, or is not started"]),
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_STOP, "0") }),
+  },
 ];
-export const ledgerProblems = (texts, rules = LEDGER_RULES) => rules.flatMap((r) => r.problems(texts));
+export const rootHalfTextProblems = (texts, rules = ROOT_HALF_RULES) => rules.flatMap((r) => r.problems(texts));
 
-check("each rule of the steps' ledgers of run uids refuses its plant, and with that rule alone taken out the plant passes (V3)", () => {
+check("each rule of a step's root half, its ledgers of run uids and its caller, refuses its plant, and with that rule alone taken out the plant passes (V3)", () => {
   const base = { step: read("benchmark/harness/step-root.sh"), sandbox: read("benchmark/harness/sandbox-root.sh") };
-  assert.deepEqual(ledgerProblems(base), [], "the root halves' own text");
-  assert.equal(new Set(LEDGER_RULES.map((r) => r.key)).size, LEDGER_RULES.length);
-  for (const r of LEDGER_RULES) {
+  assert.deepEqual(rootHalfTextProblems(base), [], "the root halves' own text");
+  assert.equal(new Set(ROOT_HALF_RULES.map((r) => r.key)).size, ROOT_HALF_RULES.length);
+  for (const r of ROOT_HALF_RULES) {
     const planted = r.plant(base);
     assert.notDeepEqual(planted, base, `${r.key}: its plant changes nothing`);
-    assert.notDeepEqual(ledgerProblems(planted, [r]), [], `${r.key}: its plant passes it`);
-    assert.deepEqual(ledgerProblems(planted, LEDGER_RULES.filter((x) => x !== r)), [], `${r.key}: another rule refuses its plant, so it is not shown to guard anything`);
+    assert.notDeepEqual(rootHalfTextProblems(planted, [r]), [], `${r.key}: its plant passes it`);
+    assert.deepEqual(rootHalfTextProblems(planted, ROOT_HALF_RULES.filter((x) => x !== r)), [], `${r.key}: another rule refuses its plant, so it is not shown to guard anything`);
   }
   // lock-sudo.sh's controls build their copies from the very lines these rules read: the whole
   // range in place of the step's own, and a fixed key in place of the namespace's.
   const lock = read("benchmark/harness/lock-sudo.sh");
-  assert.ok(lock.includes(String.raw`s/          if \[ -n "\${mine\[\$u\]:-}" \]; then/`), "lock-sudo.sh's V3 control does not replace the test LEDGER_RULES reads");
+  assert.ok(lock.includes(String.raw`s/          if \[ -n "\${mine\[\$u\]:-}" \]; then/`), "lock-sudo.sh's V3 control does not replace the test ROOT_HALF_RULES reads");
   assert.ok(lock.includes(String.raw`s/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/`), "lock-sudo.sh's plant of condition 2 does not replace the step's key");
+  assert.ok(lock.includes(String.raw`s/syscall(424, \$t, 15, 0, 0)/0/`), "lock-sudo.sh's control of B does not take out the signal ROOT_HALF_RULES reads");
   assert.ok(once(base.step, '    key="$(stat -L -c %i /proc/self/ns/pid)"'), "step-root.sh reads the step's key otherwise than lock-sudo.sh's plant replaces it");
 });
 
@@ -1737,16 +1781,20 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     }
   }
   assert.ok(roots > 0, "no workflow enters a root half, so the guard's rule reads nothing");
-  const root = `< /dev/null /usr/bin/sudo -n ${ROOT_HALF}-- /usr/bin/true || status=$?`;
-  assert.deepEqual(rootHalfProblems("p", [ENTRY_GUARD, root, ENTRY_EPILOGUE, ENTRY_GUARD_END].join("\n")), []);
+  const root = (caller) => `< /dev/null /usr/bin/sudo -n ${ROOT_HALF}${caller}-- /usr/bin/true || status=$?`;
+  assert.deepEqual(rootHalfProblems("p", [root(`${STEP_CALLER} `), ENTRY_EPILOGUE].join("\n")), []);
+  assert.deepEqual(rootHalfProblems("p", `${root(`${STEP_CALLER} `)} &\n${root(`${STEP_CALLER} --keep-sudo `)}`), [], "two root halves of one shell");
   for (const plant of [
-    [root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
-    [ENTRY_GUARD, "true", root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
-    [ENTRY_GUARD, root, ENTRY_EPILOGUE],
-    [ENTRY_GUARD, root, ENTRY_GUARD_END, ENTRY_EPILOGUE],
-    [ENTRY_GUARD, "true", ENTRY_GUARD, root, ENTRY_EPILOGUE, ENTRY_GUARD_END],
+    root(""),
+    root('--caller "$PPID" '),
+    root('--caller "$BASHPID" '),
+    root("--caller 1 "),
+    root(`--keep-sudo ${STEP_CALLER} `),
+    `${root(`${STEP_CALLER} `)} && ${root("")}`,
+    `/usr/bin/sudo ${ROOT_HALF}${STEP_CALLER} -- /usr/bin/true`,
+    `/usr/bin/env ${ROOT_HALF}${STEP_CALLER} -- /usr/bin/true`,
   ]) {
-    assert.notDeepEqual(rootHalfProblems("p", plant.join("\n")), [], plant.join(" / "));
+    assert.notDeepEqual(rootHalfProblems("p", plant), [], plant);
   }
   // Every derived line's words between its node and its script are exactly the options stepOptions
   // builds from its entry, which the preload requires node's options to equal, so an option a line
@@ -1843,12 +1891,14 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   // The root half (Step 3b, K1): each part of a line through it, and of the lines around it,
   // changed, each in the step's text with its folds undone, so that a fold never hides a plant.
   const unfolded = (from, to) => ({ ...bench, steps: steps(bench).map((s) => (typeof s.run === "string" ? { ...s, run: s.run.replace(/ \\\n[ \t]*/g, " ").split(from).join(to) } : s)) });
-  const benchEntry = `< /dev/null /usr/bin/sudo -n ${STEP_ENTRY} --keep-sudo --write "$RUNNER_TEMP/runs/bench" -- `;
+  const benchEntry = `< /dev/null /usr/bin/sudo -n ${STEP_ENTRY} ${STEP_CALLER} --keep-sudo --write "$RUNNER_TEMP/runs/bench" -- `;
   assert.ok(steps(bench).some((s) => String(s.run ?? "").replace(/ \\\n[ \t]*/g, " ").includes(benchEntry)), "the bench line does not start through the root half as the plants expect");
   for (const [what, job] of [
     ["the bench line outside the root half", unfolded(benchEntry, "")],
     ["sudo not kept where the sandbox runs", unfolded(benchEntry, benchEntry.replace(" --keep-sudo", ""))],
-    ["sudo kept for the held-out check", unfolded(`${STEP_ENTRY} -- `, `${STEP_ENTRY} --keep-sudo -- `)],
+    ["sudo kept for the held-out check", unfolded(`${STEP_ENTRY} ${STEP_CALLER} -- `, `${STEP_ENTRY} ${STEP_CALLER} --keep-sudo -- `)],
+    ["the root half named with no caller", unfolded(`${STEP_ENTRY} ${STEP_CALLER} `, `${STEP_ENTRY} `)],
+    ["the root half named with an ancestor of the shell as its caller", unfolded(`${STEP_ENTRY} ${STEP_CALLER} `, `${STEP_ENTRY} --caller "$PPID" `)],
     ["a directory bound wider than the step's writes", unfolded('--write "$RUNNER_TEMP/runs/bench"', '--write "$RUNNER_TEMP/runs"')],
     ["a directory bound beside the step's writes", unfolded('--write "$RUNNER_TEMP/runs/bench"', '--write "$RUNNER_TEMP/runs/bench" --write "$RUNNER_TEMP/runs/x"')],
     ["standard input not /dev/null", unfolded("< /dev/null /usr/bin/sudo", "/usr/bin/sudo")],

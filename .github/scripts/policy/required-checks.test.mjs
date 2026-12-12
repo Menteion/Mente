@@ -5,7 +5,6 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { FACTS, read } from "./repo.mjs";
 import { SANDBOX_SOURCES, runnersOf } from "./sandbox.mjs";
-import { ENTRY_GUARD } from "./secrets.mjs";
 import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, needsOf, normalize, requiredChecks, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -187,10 +186,6 @@ export function gateLineProblems(script, command, pipefail, nested = false) {
   const start = String.raw`(?:^|[;&|({]\s*|\b(?:then|do|else|elif|if|while|until)\s+|!\s+)`;
   for (const line of lines.slice(0, first).map((l) => l.trim())) {
     if (line === "" || line.startsWith("#")) continue;
-    // The entry guard, exactly as the secrets policy pins it at the end of the root half's prelude:
-    // its kills reach only the last sudo child of the step's shell, once that shell is gone, so it
-    // can end no script that still runs (the Fable final pass of PR 260, F2).
-    if (line === ENTRY_GUARD) continue;
     if (new RegExp(`${start}exit(?!\\s+[1-9][0-9]*\\s*(?:[;&|)}]|$))\\b`).test(line)) found.push(`it may exit before ${command}: ${line}`);
     if (new RegExp(`${start}(return|exec|trap|kill|eval|builtin|command|source|alias|shopt|enable)\\b`).test(line)) found.push(`it runs a word that could end or bend the script before ${command}: ${line}`);
     if (new RegExp(`${start}\\.\\s`).test(line) && !SANDBOX_SOURCES.includes(line)) found.push(`it sources a script before ${command}: ${line}`);
@@ -285,11 +280,6 @@ check("every required job runs the commands it exists for, in steps that cannot 
   ]) {
     assert.ok(verdict(script), `the line rule lets through: ${script}`);
   }
-  // The entry guard passes as pinned, and a copy of it that kills the shell itself does not.
-  assert.ok(!verdict(`${ENTRY_GUARD}\ngate --x\n`), "the line rule refuses the pinned entry guard");
-  const bent = ENTRY_GUARD.replace('kill -TERM "$s"', 'kill -TERM "$$"');
-  assert.notEqual(bent, ENTRY_GUARD);
-  assert.ok(verdict(`${bent}\ngate --x\n`), "the line rule lets through a guard that kills the shell");
   // And a script of a form the two readings disagree on, before a gate command, is refused outright:
   // a fold glued to its word, which bash joins with no break, behind a `#` that may begin a comment,
   // or after an escaped blank; a here-document whose delimiter line ends in a backslash, which

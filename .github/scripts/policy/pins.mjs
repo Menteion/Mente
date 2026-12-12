@@ -61,7 +61,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "d15d5dd5c3f8cbdfc022683b700b138832fce63b8bfa93b32ea31c56759875fe"],
+  [".github/scripts/policy/modules.json", "0a9f487046b2dedc577b1681c0a883a7ad486f3319536ad8844b33496a38bd27"],
   [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
@@ -132,20 +132,20 @@ export const PINNED_FILES = new Map([
   // start-broker.sh's shape).
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
-  ["benchmark/harness/lock-sudo.sh", "df83fa5f0dd741a7907fd67348009a5795661231106a22b5b3127ee74384b393"],
-  ["benchmark/harness/sandbox-root.sh", "77dde9d82b67419bbb037e6f826461830fd813a9076f39aa89ed45ced6facf79"],
+  ["benchmark/harness/lock-sudo.sh", "07b555116103da0885e425b07114b87e30f7193943bfe1e9875fc651f41a57f2"],
+  ["benchmark/harness/sandbox-root.sh", "aeec460514ac30fb2b4fdefb4a7d2b045ac23cbbc07c2b508814b61b9cf41e9f"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
-  ["benchmark/harness/step-root.sh", "7ccd1a221277f40e941e9575e11d24a09a4b01264586d8e6e2a82e0910886659"],
+  ["benchmark/harness/step-root.sh", "93ad2d7ac75089906482a4225b93425fa1f05066458a5f71e77d9b28ec38684d"],
   ["benchmark/harness/mounts.sh", "1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
-  ["benchmark/harness/step-check.sh", "33a60e4d4f556c1a623d0c621da98e5811b56721a2f21c35160e3d800d0f3a9e"],
+  ["benchmark/harness/step-check.sh", "0ee14036aa3b02672245b9fdb84f95d249ed6151a5267da5f811d5e170fb53d9"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
   ["benchmark/harness/no-sandbox-left.sh", "b06969a8e2744d5b1daf83c04478cfc993d1f1cc2165d87921d211ef3f597d63"],
-  ["benchmark/harness/timeout-plant.sh", "368c1946f9e3ddb33f7c594f0e4c01085ae7e07e172664af3dfc47f768ff1d2b"],
+  ["benchmark/harness/timeout-plant.sh", "f0c72d972b506ee67a55eb663b41b16f0dbcff9130957c99d80700818bc7a68a"],
   ["benchmark/harness/copy-records.sh", "82d0d74724998d2edb60f2eb2e38cbfa1c9a342302d62deaa24a453870ec36af"],
   ["benchmark/harness/regular-files.sh", "0edf0322f3953e99a23429437f9fdbbae08559e2018b44b4d60a547ae3811550"],
   ["benchmark/harness/fetch-held-out.sh", "134b589593c17d649e88f61cea3fbbaa6e237191ba24f3d0d6c5dd665604d559"],
@@ -191,7 +191,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "39d6aef0484b64eca0897ed1de1b766efe74189f5b2ef1d461807589019b34f8"],
   ["benchmark/harness/step-fs.test.ts", "8db39f6f53c4b6d55f00a667899a16f80b32fe3b873c859d3183029c42ab84ed"],
-  ["benchmark/harness/harness.test.ts", "8b2ec50b204221b78cb3bbf62a3ea4fe871f4e3a786398fde7166e9aa7eb72d8"],
+  ["benchmark/harness/harness.test.ts", "a2586b5687d1ae101bed369212e6138c088bea53bd0f02ab7f4bfd1bc9e4e9b5"],
   ["benchmark/harness/prelim.ts", "e304eeecec3ed8d1d39014e73fb85a317ae6141fcbaf8c9952785033e5ca1240"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
@@ -248,9 +248,9 @@ export const PINNED_JOBS = new Map([
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "b76ae403d86ef77c80becf9d8d4ddb1d930a9a8447149eeaa25babd986d5a521"],
   ["commits.yml#commits", "c4e624153a4a97ce9e979f1d6bd3e8df4312ef3c2832b3c1ef64e7739ac98cd7"],
-  ["benchmark.yml#bench", "0a39a13847e08e4b6ba9e4d06447f528d8ae60f9dc6e222f3ddc628f6ac351b8"],
-  ["prelim.yml#prelim", "7f8e1bc4ae92c925bedb503bd602c233bda85ad1be3b544ba78895f7f865de18"],
-  ["probe.yml#write", "9c8e3a3fde9546ef0271e17f909802251e046d9af808cdf6bfa6eed0c25dc923"],
+  ["benchmark.yml#bench", "8a2287128848d032e34ca5b96fd10f1d64f8e4baeb0d318dade7f1c3cac627d6"],
+  ["prelim.yml#prelim", "c78e037627f25e9067d96b40b9573595e06a2a2d02f90c9bb618d21de4ed7c36"],
+  ["probe.yml#write", "581b6e76a25d0cda2311bd968e70a17ae7c1b8809282c9147d437103e2ef4335"],
   // The site's publication: the build of a milestone tag, and its deployment, which proves the tag
   // on main first (the review of 7ba7a5c).
   ["pages-publish.yml#build", "576f730be30b3daf87b6eb04b0675d7defc124d744250f0578f5ec7a66445593"],

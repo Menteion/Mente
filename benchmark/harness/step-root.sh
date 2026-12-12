@@ -6,7 +6,7 @@
 # namespaces, where every mount is read-only but the directories the step's line grants it, each
 # bound on itself and following no link, and a private /tmp, /run, /dev/shm and mqueue.
 #
-#   sudo -n /usr/local/sbin/mente-step [--keep-sudo] [--write <dir>]... -- <command> [args...]
+#   sudo -n /usr/local/sbin/mente-step --caller "$$" [--keep-sudo] [--write <dir>]... -- <command> [args...]
 #
 # A step with no --write, such as the corpus check, gets every mount read-only.
 #
@@ -84,6 +84,55 @@ if [ "$(id -u)" != 0 ] || ! [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]] || [ 
   refuse "run it through sudo as the runner's user; it never runs a command as root"
 fi
 
+# The caller (B of V3's guard; the Fable final pass of PR 260, F2): on a timeout or a cancellation
+# the runner signals the step's shell alone, never the sudo it waits for, so the root half must end
+# itself once that shell is gone. Its line names the shell, `--caller "$$"`, first, which the policy
+# requires of every line that enters a root half; before anything else of it, as root:
+#   - the caller must be one of its ancestors, walked from its own parent (sudo) up the real parent
+#     chain in /proc, and a process of the runner's user (SUDO_UID); a pid that names any other
+#     process, and no --caller, are refused;
+#   - the caller is known by its pid and its start time, field 22 of /proc/<pid>/stat, read in that
+#     walk; the watcher then opens a pidfd of it, reads the start time again and finds the pidfd not
+#     yet readable, or refuses: a caller already gone, or a pid reused between the walk and the
+#     open, starts nothing;
+#   - the watcher, a process of root's in its own session, holds that pidfd and one of this root
+#     half; once the caller's is readable, the caller gone whatever ended it, it sends SIGTERM to
+#     this root half through its pidfd, whose stop ends the namespace and gives the grants back.
+#     It ends once this root half has ended. A pidfd names one process for its life, so a pid the
+#     kernel hands out again after the caller keeps nothing alive, and a poll's window there is none.
+# Until the stop below is set, a SIGTERM ends this root half, which has started nothing yet.
+trap 'exit 143' TERM INT HUP
+[ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \"\$\$\" first, the shell its line runs in, with which it ends"
+caller="$2"
+shift 2
+[[ "$caller" =~ ^[1-9][0-9]{0,9}$ ]] || refuse "--caller takes the shell's process id"
+# Field 4 (the parent) and field 22 (the start time) of /proc/<pid>/stat, read past the command's
+# name, which may hold spaces and parentheses.
+stat_fields() {
+  local s f
+  s="$(cat -- "/proc/$1/stat" 2> /dev/null)" || return 1
+  s="${s##*) }"
+  read -r -a f <<< "$s"
+  [ "${#f[@]}" -ge 20 ] || return 1
+  printf '%s %s\n' "${f[1]}" "${f[19]}"
+}
+caller_start=""
+p="$PPID"
+for _ in $(seq 64); do
+  fields="$(stat_fields "$p")" || break
+  read -r parent start <<< "$fields"
+  if [ "$p" = "$caller" ]; then
+    caller_start="$start"
+    break
+  fi
+  [[ "$parent" =~ ^[1-9][0-9]*$ ]] || break
+  p="$parent"
+done
+[[ "$caller_start" =~ ^[0-9]+$ ]] || refuse "the caller $caller is not a process this root half was started from"
+WATCHER='use POSIX (); my ($caller, $start, $uid, $target) = @ARGV; sub fields { open(my $f, "<", "/proc/$_[0]/stat") or return (); local $/; my $s = <$f>; $s =~ s/\A.*\) //s; my @f = split / /, $s; return ($f[1], $f[19]) } sub ruid { open(my $f, "<", "/proc/$_[0]/status") or return ""; while (<$f>) { return $1 if /^Uid:\s+(\d+)/ } return "" } sub ready { my $in = ""; vec($in, $_, 1) = 1 for @_; my $n = select(my $out = $in, undef, undef, 0); return $n > 0 } my $c = syscall(434, $caller + 0, 0); $c >= 0 or die "mente-step: the caller $caller is gone\n"; my $t = syscall(434, $target + 0, 0); $t >= 0 or die "mente-step: no pidfd of the root half: $!\n"; my (undef, $now) = fields($caller); defined $now && $now eq $start && !ready($c) or die "mente-step: the caller $caller is gone\n"; ruid($caller) eq $uid or die "mente-step: the caller $caller is not a process of the user sudo names\n"; defined(my $w = fork) or die "mente-step: cannot fork: $!\n"; if ($w) { print "$w\n"; exit 0 } POSIX::setsid(); open(STDIN, "<", "/dev/null"); open(STDOUT, ">", "/dev/null"); open(STDERR, ">", "/dev/null"); while (1) { my $in = ""; vec($in, $c, 1) = 1; vec($in, $t, 1) = 1; my $n = select(my $out = $in, undef, undef, undef); next if $n < 0 && $!{EINTR}; if ($n < 0 || (vec($out, $c, 1) && !vec($out, $t, 1))) { syscall(424, $t, 15, 0, 0) } exit 0 }'
+watcher="$(perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")" || exit 2
+[[ "$watcher" =~ ^[0-9]+$ ]] || refuse "the caller's watcher did not start"
+
 keep=false
 grants=()
 while [ "$#" -gt 0 ]; do
@@ -104,7 +153,7 @@ while [ "$#" -gt 0 ]; do
     *) refuse "it takes no option $1" ;;
   esac
 done
-[ "$#" -ge 1 ] || refuse "usage: mente-step [--keep-sudo] --write <dir>... -- <command> [args...]"
+[ "$#" -ge 1 ] || refuse "usage: mente-step --caller \"\$\$\" [--keep-sudo] --write <dir>... -- <command> [args...]"
 
 [ -f "$CONF" ] && [ "$(stat -c %u:%a -- "$CONF")" = "0:644" ] || refuse "$CONF is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
 [ -f "$MOUNTS" ] && [ "$(stat -c %u:%a -- "$MOUNTS")" = "0:644" ] || refuse "$MOUNTS is missing or not root's alone; benchmark/harness/lock-sudo.sh installs it"
@@ -164,14 +213,13 @@ for g in "${grants[@]}"; do
 done
 
 # The ledger's directory and the counter, root's alone, as lock-sudo.sh made them; the key of the
-# namespace this root half is called in, a parent step's if it is called inside one; and a file of
-# root's alone, outside any directory a step can write, through which the namespace hands back its
-# own key once it has made its ledger.
+# namespace this root half is called in, a parent step's if it is called inside one. Once the stop
+# below is set, a file of root's alone, outside any directory a step can write, through which the
+# namespace hands back its own key once it has made its ledger.
 [ -d "$LEDGERS" ] && ! [ -L "$LEDGERS" ] && [ "$(stat -c %u:%a -- "$LEDGERS")" = "0:755" ] || refuse "$LEDGERS is missing or not root's alone; benchmark/harness/lock-sudo.sh makes it"
 [ -f "$RUN_UIDS" ] && ! [ -L "$RUN_UIDS" ] && [ "$(stat -c %u:%a -- "$RUN_UIDS")" = "0:600" ] || refuse "$RUN_UIDS is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
 parent_key="$(stat -L -c %i /proc/self/ns/pid)"
 [[ "$parent_key" =~ ^[0-9]+$ ]] || refuse "its PID namespace names no inode"
-key_file="$(mktemp /run/mente-step-key.XXXXXXXXXX)" || refuse "no file of root's for the step's key"
 
 # No process of the command outlives the step: on a SIGTERM, SIGINT or SIGHUP, which sudo relays,
 # this kills the namespace's first process, and the kernel every other with it. It has no time limit
@@ -195,6 +243,7 @@ stop() {
 }
 trap stop TERM INT HUP
 set +e
+key_file="$(mktemp /run/mente-step-key.XXXXXXXXXX)" || refuse "no file of root's for the step's key"
 
 # The command's parent, the namespace's init once the shell below has dropped to the caller and
 # execed it (the first review of PR 258, its finding L2): it starts the command, reaps every process

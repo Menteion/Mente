@@ -249,8 +249,9 @@ lock() {
   sudo -n chmod 0755 "$CONTROL"
   control_probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
   rm -f "$HOME/mente-13t-control"
-  sudo -n "$STEP" --keep-sudo --write "$control_probe" -- /usr/bin/env -i PATH=/usr/bin:/bin \
-    /usr/bin/sudo -n "$CONTROL" --write "$HOME" -- /usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or die "write: $!\n"' "$HOME/mente-13t-control" < /dev/null > /dev/null 2>&1 || true
+  # The inner entry names the shell inside the step that starts it, its own caller there.
+  sudo -n "$STEP" --caller "$$" --keep-sudo --write "$control_probe" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '/usr/bin/sudo -n "$1" --caller "$$" --write "$2" -- "${@:3}"' control "$CONTROL" "$HOME" \
+    /usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or die "write: $!\n"' "$HOME/mente-13t-control" < /dev/null > /dev/null 2>&1 || true
   sudo -n rm -f "$CONTROL"
   rmdir "$control_probe"
   [ -f "$HOME/mente-13t-control" ] || fail "13t's control wrote no file of the host's home: an entry without the narrowing rule and with an rw remount should, so 13t's refusals would show nothing"
@@ -286,9 +287,9 @@ lock() {
   control_probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
   sudo -n mkdir -m 0700 "$STEP_LEDGERS/1"
   local left_ran fresh_ran
-  left_ran="$(sudo -n "$CONTROL" --write "$control_probe" -- /usr/bin/true < /dev/null 2>&1 > /dev/null && echo ran || true)"
+  left_ran="$(sudo -n "$CONTROL" --caller "$$" --write "$control_probe" -- /usr/bin/true < /dev/null 2>&1 > /dev/null && echo ran || true)"
   sudo -n rmdir "$STEP_LEDGERS/1"
-  fresh_ran="$(sudo -n "$CONTROL" --write "$control_probe" -- /usr/bin/true < /dev/null > /dev/null 2>&1 && echo ran || echo refused)"
+  fresh_ran="$(sudo -n "$CONTROL" --caller "$$" --write "$control_probe" -- /usr/bin/true < /dev/null > /dev/null 2>&1 && echo ran || echo refused)"
   sudo -n rm -f "$CONTROL"
   rmdir "$control_probe"
   case "$left_ran" in
@@ -298,6 +299,62 @@ lock() {
   [ "$fresh_ran" = ran ] || fail "V3's condition 2: the same step with no ledger left did not run, so the refusal shows nothing"
   [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "V3's condition 2: the step that ran left its ledger"
   echo "V3 condition 2: a step whose namespace's ledger is left stops before its command; with none left it runs and leaves none"
+  # B of V3's guard, its control: a copy of the step's root half whose watcher sends no signal, its
+  # shell killed right after it starts (step-check.sh's orphan, 13z), leaves its run alive, which the
+  # real entry ends. Its root half is then stopped here, as sudo still allows, and gives back.
+  control_text="$(sed -e 's/syscall(424, \$t, 15, 0, 0)/0/' "$here/step-root.sh")"
+  if [ "$(grep -c 'syscall(424' <<< "$control_text")" != 0 ] || [ "$(grep -c 'syscall(424, \$t, 15, 0, 0)' "$here/step-root.sh")" != 1 ]; then
+    fail "B's control was not built: step-root.sh's watcher does not signal its root half where the control looks"
+  fi
+  printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+  local orphaned
+  orphaned="$(bash "$here/step-check.sh" --orphan "$CONTROL" 1)"
+  sudo -n pkill -TERM -f -- "^/bin/bash $CONTROL --caller " || true
+  for _ in $(seq 150); do
+    if ! pgrep -f -- "$CONTROL --caller " > /dev/null; then break; fi
+    sleep 0.1
+  done
+  sudo -n rm -f "$CONTROL"
+  case "$orphaned" in
+    alive\ *) ;;
+    *) fail "B's control: a root half whose watcher sends nothing did not outlive its killed shell ($orphaned), so 13z would show nothing" ;;
+  esac
+  ! pgrep -f -- "$CONTROL --caller " > /dev/null || fail "B's control: its root half did not end on SIGTERM"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B's control: its root half left its ledger once stopped"
+  rm -rf "$RUNNER_TEMP/runs/orphan"
+  echo "B control: a root half whose watcher sends nothing outlived its killed shell, its run alive"
+  # And a caller's pid the kernel hands out again at once keeps no root half alive (condition 1 of
+  # B): in a PID namespace of its own, where root sets the next pid, a shell of the runner's starts
+  # the root half and ends; root reaps it and at once starts a process that takes its pid, with
+  # another start time. The root half must end all the same, since its watcher holds a pidfd of the
+  # shell itself, which no later process of that pid is.
+  # Another process of the namespace, such as the root half's own take-back, may take the pid
+  # before the plant does: then the try shows nothing, and it is made again, three times at most.
+  local reused="" try
+  mkdir -p "$RUNNER_TEMP/runs/reuse"
+  for try in 1 2 3; do
+    reused="$(sudo -n unshare --pid --fork --mount-proc /usr/bin/bash --noprofile --norc -c '
+      user="$1" step="$2" d="$3"
+      setpriv --reuid "$user" --regid "$(id -g "$user")" --init-groups -- /usr/bin/bash --noprofile --norc -c "/usr/bin/sudo -n \"\$1\" --caller \"\$\$\" --write \"\$2\" -- /usr/bin/sleep 600 < /dev/null > /dev/null 2>&1 & for _ in \$(seq 100); do pgrep -f -- \"--write \$2\" > /dev/null && break; sleep 0.1; done; sleep 1" reuse "$step" "$d" < /dev/null > /dev/null 2>&1 &
+      c=$!
+      wait "$c"
+      echo "$((c - 1))" > /proc/sys/kernel/ns_last_pid
+      sleep 30 &
+      again=$!
+      if [ "$again" != "$c" ]; then echo "not-reused $c $again"; exit 0; fi
+      for _ in $(seq 150); do
+        if ! pgrep -f -- "--write $d" > /dev/null; then echo ended; exit 0; fi
+        sleep 0.1
+      done
+      echo alive
+    ' reuse "$(id -un)" "$STEP" "$RUNNER_TEMP/runs/reuse")"
+    case "$reused" in not-reused*) echo "B: try $try, the pid was taken before the plant took it" ;; *) break ;; esac
+  done
+  rmdir "$RUNNER_TEMP/runs/reuse"
+  [ "$reused" = ended ] || fail "B: a root half whose caller's pid was handed out again did not end ($reused)"
+  echo "B: a root half whose caller's pid the kernel handed out again at once ended all the same"
   # The least the kernel takes: it refuses 0 for either (measured on the runner, PR 258).
   sudo -n sysctl -q -w kernel.keys.maxkeys=1 kernel.keys.maxbytes=1
   sudo -n sysctl -q -w user.max_user_namespaces=0
