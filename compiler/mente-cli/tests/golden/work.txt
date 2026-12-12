@@ -93,6 +93,7 @@ core-calculus/frames_of_clauses.mn 102867 21 184 2000011  # interp: two countdow
 core-calculus/frames_of_statements.mn 62773 50 692 1000057  # interp: a loop as long as its argument runs to the interpreter's step limit on the type's extreme
 core-calculus/frames_of_values_kept.mn 28994 50 398 26
 core-calculus/function_as_value.mn 995 1 - -
+core-calculus/guard_before_a_call_that_passes_mut.mn 58426 7 - -
 core-calculus/guard_condition_that_passes_mut_in_a_scrutinee.mn 2697 3 - -
 core-calculus/guard_that_falls_through.mn 0 0 - -
 core-calculus/if_beyond_128_bits.mn 0 0 - -

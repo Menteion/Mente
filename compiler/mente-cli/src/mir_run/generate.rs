@@ -1380,6 +1380,7 @@ const NO_CANDIDATE_CHANCE: u64 = 25;
 struct Mark {
     seen: Vec<(bool, bool)>,
     pending: usize,
+    changed: usize,
     cost: u64,
     recursed: bool,
     doomed: bool,
@@ -1422,8 +1423,15 @@ struct Gen {
     scopes: Vec<Vec<usize>>,
     /// Bindings no expression may read now: the roots of a call's `mut` arguments.
     exclude: Vec<usize>,
-    /// Conditions to `guard` before the statement being generated.
+    /// Conditions to `guard` before the statement being generated, each added by
+    /// [`Gen::state`] but the condition of a `guard` statement.
     pending: Vec<E>,
+    /// The bindings a call already generated in the statement being generated passes `mut`.
+    /// Operands and arguments are evaluated left to right (`core-calculus.md`, item 10), so
+    /// what such a call changes, an operand after it reads changed: a `guard` written before
+    /// the statement states nothing of that value, and no pending condition reads one
+    /// ([`Gen::state`]).
+    changed: Vec<usize>,
     /// Index expressions that stay below a bound: loop counters inside their loops, and
     /// parameters a `requires` bounds.
     safe: Vec<(E, u128)>,
@@ -1483,6 +1491,7 @@ impl Gen {
             scopes: Vec::new(),
             exclude: Vec::new(),
             pending: Vec::new(),
+            changed: Vec::new(),
             safe: Vec::new(),
             loops: 0,
             mult: 1,
@@ -2378,14 +2387,16 @@ impl Gen {
                 // one outside it is an error (`E0233`): the guard states the part of `r` that
                 // type holds, and a name whose type holds none of `r` is not used.
                 if let Some(r) = r.meet(t.range()) {
-                    if !(r.lo <= xr.lo && xr.hi <= r.hi) {
-                        self.pending.push(E::bin(
+                    let inside = r.lo <= xr.lo && xr.hi <= r.hi;
+                    if inside
+                        || self.state(E::bin(
                             Op::And,
                             E::bin(Op::Ge, x.clone(), E::num(r.lo)),
                             E::bin(Op::Le, x.clone(), E::num(r.hi)),
-                        ));
+                        ))
+                    {
+                        return x;
                     }
-                    return x;
                 }
                 self.restore(m);
             }
@@ -2659,6 +2670,7 @@ impl Gen {
         Mark {
             seen: self.binds.iter().map(|b| (b.read, b.assigned)).collect(),
             pending: self.pending.len(),
+            changed: self.changed.len(),
             cost: self.cost,
             recursed: self.recursed,
             doomed: self.doomed,
@@ -2671,6 +2683,7 @@ impl Gen {
             b.assigned = assigned;
         }
         self.pending.truncate(m.pending);
+        self.changed.truncate(m.changed);
         self.cost = m.cost;
         self.recursed = m.recursed;
         self.doomed = m.doomed;
@@ -3178,8 +3191,9 @@ impl Gen {
         if let (E::Name(_), true) = (&b.e, self.guarded() && self.rng.chance(70)) {
             let positive = !b.r.lo.neg || self.rng.chance(60);
             let op = if positive { Op::Gt } else { Op::Lt };
-            self.pending
-                .push(E::bin(op, b.e.clone(), E::Lit("0".into())));
+            // A name an earlier call of the statement changed goes unguarded, as a third of
+            // them do.
+            let _ = self.state(E::bin(op, b.e.clone(), E::Lit("0".into())));
         }
         b
     }
@@ -3273,8 +3287,7 @@ impl Gen {
             }
             6..=8 => match self.int_name(None, false) {
                 Some((e, r, _)) => {
-                    if self.guarded() && self.rng.chance(80) {
-                        self.bound_guard(&e, r, width - 1);
+                    if self.guarded() && self.rng.chance(80) && self.bound_guard(&e, r, width - 1) {
                         e
                     } else if !r.lo.neg && self.rng.chance(60) {
                         E::bin(Op::Rem, e, E::Lit(width.to_string()))
@@ -3320,9 +3333,11 @@ impl Gen {
     }
 
     /// `guard` that `e`, an integer of range `r`, lies in `0 ..= max`.
-    fn bound_guard(&mut self, e: &E, r: R, max: u128) {
+    /// Whether it was stated ([`Gen::state`]).
+    #[must_use]
+    fn bound_guard(&mut self, e: &E, r: R, max: u128) -> bool {
         let below = E::bin(Op::Le, e.clone(), E::Lit(max.to_string()));
-        self.pending.push(if r.lo.neg {
+        self.state(if r.lo.neg {
             E::bin(
                 Op::And,
                 E::bin(Op::Ge, e.clone(), E::Lit("0".into())),
@@ -3330,7 +3345,7 @@ impl Gen {
             )
         } else {
             below
-        });
+        })
     }
 
     fn negation(&mut self, want: Want, depth: u32) -> Option<G> {
@@ -3535,8 +3550,9 @@ impl Gen {
             }
             45..=79 => match self.int_name(None, false) {
                 Some((e, r, _)) => {
+                    // An index left unguarded, as some are, is checked where it runs.
                     if self.guarded() && self.rng.chance(85) {
-                        self.bound_guard(&e, r, n - 1);
+                        let _ = self.bound_guard(&e, r, n - 1);
                     }
                     if !self.guarded() && !r.lo.neg && self.rng.chance(40) {
                         E::bin(Op::Rem, e, E::Lit(n.to_string()))
@@ -4170,6 +4186,7 @@ impl Gen {
     /// A call of `sig` with its arguments, or `None` when no place fits a `mut` parameter.
     fn arguments(&mut self, sig: &Sig, is_self: bool, depth: u32) -> Option<E> {
         let saved = self.exclude.len();
+        let m = self.mark();
         let mut places: Vec<Option<E>> = vec![None; sig.params.len()];
         for (k, p) in sig.params.iter().enumerate() {
             if p.is_mut {
@@ -4273,6 +4290,11 @@ impl Gen {
                 // dodge waits on the register's `valuations-past-the-domain`, and goes when that
                 // entry closes.
                 let m = self.mark();
+                // A guard states what the call needs of this argument, so it names no binding
+                // an earlier call of the statement changed ([`Gen::changed`]).
+                let hidden = self.exclude.len();
+                let changed = self.changed.clone();
+                self.exclude.extend(changed);
                 // Where two names may be related, a related argument is a name whenever one
                 // is in scope.
                 let name = match (&p.ty, relates && !related[k].is_empty()) {
@@ -4285,6 +4307,7 @@ impl Gen {
                     Some(named) => named,
                     None => self.simple(&p.ty, literal),
                 };
+                self.exclude.truncate(hidden);
                 let again = named
                     .iter()
                     .any(|a| !relates || names(a, &|n| names(&e, &|x| x == n)));
@@ -4312,8 +4335,11 @@ impl Gen {
             args.push((false, e));
             operands.push(operand);
         }
+        let roots: Vec<usize> = self.exclude[saved..].to_vec();
         self.exclude.truncate(saved);
-        // What the callee's refinements and `requires` need, stated over the arguments.
+        // What the callee's refinements and `requires` need, stated over the arguments: a
+        // condition over a place an earlier call of the statement changed is no `guard`, and
+        // the call is not written.
         let arg = |k: usize| {
             let (cls, value) = operands[k];
             (args[k].1.clone(), cls, value)
@@ -4339,7 +4365,10 @@ impl Gen {
                 arg(k),
                 bound(&r.hi),
             );
-            self.pending.push(E::bin(Op::And, lo, hi));
+            if !self.state(E::bin(Op::And, lo, hi)) {
+                self.restore(m);
+                return None;
+            }
         }
         for r in &sig.requires {
             let e = match *r {
@@ -4356,8 +4385,13 @@ impl Gen {
                 }
                 Req::Below(a, b) => self.stated(Op::Lt, arg(a), len(b)),
             };
-            self.pending.push(e);
+            if !self.state(e) {
+                self.restore(m);
+                return None;
+            }
         }
+        // The call changes what it passes `mut` once its arguments are evaluated.
+        self.changed.extend(roots);
         Some(E::Call(sig.name.clone(), args))
     }
 
@@ -4510,8 +4544,30 @@ impl Gen {
 
     // ---------------------------------------------------------------- statements
 
+    /// Adds `c` to the conditions to `guard` before the statement being generated, unless it
+    /// reads a binding a call already generated in the statement passes `mut`
+    /// ([`Gen::changed`]): the `guard` would state the value before that call, and the operand
+    /// it is written for reads the value after. Whether it was added: where it was not, the
+    /// caller writes what needs no `guard` instead.
+    #[must_use]
+    fn state(&mut self, c: E) -> bool {
+        let changed: Vec<String> = self
+            .changed
+            .iter()
+            .map(|&id| self.binds[id].name.clone())
+            .collect();
+        if Gen::reads_any(&c, &changed) {
+            return false;
+        }
+        self.pending.push(c);
+        true
+    }
+
     fn flush(&mut self) -> Vec<S> {
         let conds = std::mem::take(&mut self.pending);
+        // The statement the conditions are written before comes after every call generated
+        // so far.
+        self.changed.clear();
         conds
             .into_iter()
             .map(|c| {
@@ -4553,6 +4609,9 @@ impl Gen {
     /// returns a literal inside the contract unless a `guard` finds the value inside it too.
     fn block(&mut self, depth: u32, value: Option<&Ty>, first: Vec<S>, clamp: Option<R>) -> Block {
         let before: Vec<Option<R>> = self.binds.iter().map(|b| b.known).collect();
+        // The statements of the block come after the calls of the statement it stands in, and
+        // that statement goes on after it with what its own calls change.
+        let changed = std::mem::take(&mut self.changed);
         self.scopes.push(Vec::new());
         let mut stmts = first;
         let count = 1 + self.rng.below(if depth == 0 { 6 } else { 4 });
@@ -4603,6 +4662,7 @@ impl Gen {
             _ => None,
         };
         self.close(&mut stmts, ended);
+        self.changed = changed;
         // Past the block a binding holds what it held before or what the block left in it, and
         // what a `guard` in the block told of it no longer holds.
         for (id, was) in before.into_iter().enumerate() {
@@ -5135,8 +5195,8 @@ impl Gen {
             Op::Add => r.hi <= limit,
             _ => r.lo >= limit,
         };
-        if !fits {
-            self.pending.push(E::bin(guard, x.clone(), E::num(limit)));
+        if !fits && !self.state(E::bin(guard, x.clone(), E::num(limit))) {
+            return None;
         }
         Some(E::bin(op, x, E::num(k)))
     }
@@ -5175,8 +5235,7 @@ impl Gen {
                     E::bin(Op::Ge, x.clone(), E::num(lo)),
                     E::bin(Op::Le, x.clone(), E::num(hi)),
                 );
-                self.pending.push(guard);
-                Some((x, R { lo, hi }))
+                self.state(guard).then_some((x, R { lo, hi }))
             }
         }
     }
@@ -5674,6 +5733,8 @@ impl Gen {
             }
             _ => self.condition(0),
         };
+        // The condition is the statement itself, written after every call it holds, so it
+        // is not checked against them as a condition written before a statement is.
         self.pending.push(cond);
         self.flush()
     }
@@ -5712,6 +5773,7 @@ impl Gen {
         self.binds.clear();
         self.exclude.clear();
         self.pending.clear();
+        self.changed.clear();
         self.scopes = vec![Vec::new()];
         self.names = 0;
         self.cost = 0;
@@ -9359,6 +9421,74 @@ mod tests {
                 assert_eq!(both > 200, small, "{} with two names", both);
             }
         }
+    }
+
+    /// A `guard` written before a statement states nothing of a binding a call earlier in the
+    /// statement passes `mut`, since the operands after that call read it changed
+    /// (`core-calculus.md`, item 10): after `changes(mut x)`, neither the arguments of a call
+    /// whose parameter is refined nor a value a refinement needs are guarded over `x`, while
+    /// before it they are now and then, and the call is still written, of `y` or a literal.
+    #[test]
+    fn test_no_guard_states_a_binding_an_earlier_call_of_the_statement_changes() {
+        let param = |is_mut: bool, refine: Option<Refine>| Param {
+            name: "a".into(),
+            is_mut,
+            ty: Ty::Int(INTS[2]),
+            refine,
+        };
+        let sig = |name: &str, p: Param| Sig {
+            name: name.into(),
+            params: vec![p],
+            ret: None,
+            ret_range: None,
+            requires: Vec::new(),
+            cost: 0,
+        };
+        let r = R {
+            lo: Num::small(2),
+            hi: Num::small(79),
+        };
+        let changes = sig("changes", param(true, None));
+        let refine = Refine {
+            lo: Bnd::Lit(r.lo),
+            hi: Bnd::Lit(r.hi),
+            inclusive: true,
+        };
+        let needs = sig("needs", param(false, Some(refine)));
+        let x = ["x".to_string()];
+        let (mut before, mut calls) = (0, 0);
+        for seed in 0..400 {
+            let mut g = Gen::new(seed, Mode::Refined);
+            g.scopes = vec![Vec::new()];
+            g.declare("x".into(), Ty::Int(INTS[2]), Kind::Var, None);
+            g.declare("y".into(), Ty::Int(INTS[2]), Kind::Val, None);
+            let m = g.mark();
+            g.arguments(&needs, false, 0).expect("a call");
+            g.refined_value(r);
+            before += usize::from(g.pending.iter().any(|c| Gen::reads_any(c, &x)));
+            g.restore(m);
+            g.arguments(&changes, false, 0).expect("a call");
+            let from = g.pending.len();
+            calls += usize::from(g.arguments(&needs, false, 0).is_some());
+            g.refined_value(r);
+            let stale: Vec<String> = g.pending[from..]
+                .iter()
+                .filter(|c| Gen::reads_any(c, &x))
+                .map(E::text)
+                .collect();
+            assert!(
+                stale.is_empty(),
+                "seed {}: guard {}",
+                seed,
+                stale.join(", ")
+            );
+        }
+        assert!(
+            before > 100,
+            "x guarded before the call in {} seeds",
+            before
+        );
+        assert!(calls > 300, "the call written in {} seeds", calls);
     }
 
     /// The class the generator gives an expression is the type the checker gives it, for
