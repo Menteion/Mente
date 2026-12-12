@@ -12140,6 +12140,169 @@ block0(v0: effect):
 t0: stack-overflow @215:8 ["the call stack ran out"]
 t1: unreachable @215:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/core-calculus/compound_assignment_by_a_mixed_right_side.mn ==
+mente-dump 3 mir
+f0: fn less(u16, effect) -> u8 frame 135 {
+block0(v0: u16, v1: effect):
+  v2: i64 = int 0 @8:15
+  v3: i64 = assume within 0..=255 v2, v1 @8:15
+  v4: u8 = cast v3 @8:15
+  v5: addr = slot 1 @8:15
+  v6: unit = store v5, v4, v3 @8:15
+  v7: u128 = cast v0 @9:17
+  v8: u8 = load v5, v6 @10:3
+  v9: u128 = cast v0 @10:8
+  v10: u128 = add t0 v9, v7, v8 @10:8
+  v11: u128 = cast v8 @10:8
+  v12: u128 = sub t1 v11, v10, v10 @10:8
+  v13: u128 = int 255 @10:8
+  v14: bool = le v12, v13 @10:8
+  v15: u128 = guard t2 within 0..=255 v14, v12, v12, v12 @10:8
+  v16: u8 = cast v15 @10:8
+  v17: unit = store v5, v16, v15 @10:8
+  v18: u8 = load v5, v17 @11:3
+  return v18 after v18
+block1(v19: effect):
+  trap t3 after v19
+t0: narrowing @10:8 ["", " does not fit in `u128`"]
+t1: narrowing @10:8 ["", " does not fit in `u128`"]
+t2: narrowing @10:8 ["", " does not fit in `u8`"]
+t3: unreachable @11:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn less_at(u16, u64, effect) -> u8 frame 185 {
+block0(v0: u16, v1: u64, v2: effect):
+  v3: addr = slot 24 @16:19
+  v4: i64 = int 0 @16:20
+  v5: u64 = int 0 @16:20
+  v6: addr = elem 8 v3, v5 @16:20
+  v7: unit = store v6, v4, v2 @16:20
+  v8: i64 = int 1 @16:23
+  v9: u64 = int 1 @16:23
+  v10: addr = elem 8 v3, v9 @16:23
+  v11: unit = store v10, v8, v7 @16:23
+  v12: i64 = int 2 @16:26
+  v13: u64 = int 2 @16:26
+  v14: addr = elem 8 v3, v13 @16:26
+  v15: unit = store v14, v12, v11 @16:26
+  v16: addr = slot 3 @16:26
+  v21: u64 = int 0 @16:26
+  jump block1(v21, v15)
+block1(v17: u64, v18: effect):
+  v22: u64 = int 3 @16:26
+  v23: bool = lt v17, v22 @16:26
+  branch v23, block2(v18), block3(v18)
+block2(v19: effect):
+  v24: u64 = assume within 0..=2 v17, v19 @16:26
+  v25: addr = elem 8 v3, v24 @16:26
+  v26: addr = elem 1 v16, v24 @16:26
+  v27: i64 = load v25, v24 @16:26
+  v28: i64 = int 0 @16:26
+  v29: bool = ge v27, v28 @16:26
+  v30: i64 = int 255 @16:26
+  v31: bool = le v27, v30 @16:26
+  v32: bool = and v29, v31 @16:26
+  v33: i64 = guard t0 within 0..=255 v32, v27, v27, v27 @16:19
+  v34: u8 = cast v33 @16:19
+  v35: unit = store v26, v34, v33 @16:19
+  v36: u64 = int 1 @16:19
+  v37: u64 = add v17, v36, v35 @16:19
+  jump block1(v37, v35)
+block3(v20: effect):
+  v38: addr = slot 3 @16:19
+  v39: unit = copy 3 v38, v16, v20 @16:19
+  v40: u128 = cast v0 @17:17
+  v41: u64 = assume within 0..=2 v1, v39 @18:3
+  v42: addr = elem 1 v38, v41 @18:3
+  v43: u8 = load v42, v41 @18:3
+  v44: u128 = cast v0 @18:12
+  v45: u128 = add v44, v40, v43 @18:12
+  v46: u128 = add t1 v45, v40, v43 @18:12
+  v47: u128 = cast v43 @18:12
+  v48: u128 = sub t2 v47, v46, v46 @18:12
+  v49: u128 = int 255 @18:12
+  v50: bool = le v48, v49 @18:12
+  v51: u128 = guard t3 within 0..=255 v50, v48, v48, v48 @18:12
+  v52: u8 = cast v51 @18:12
+  v53: u64 = assume within 0..=2 v1, v51 @18:3
+  v54: addr = elem 1 v38, v53 @18:3
+  v55: unit = store v54, v52, v53 @18:3
+  v56: u64 = assume within 0..=2 v1, v55 @19:3
+  v57: addr = elem 1 v38, v56 @19:3
+  v58: u8 = load v57, v56 @19:3
+  return v58 after v58
+block4(v59: effect):
+  trap t4 after v59
+t0: narrowing @16:19 ["", " does not fit in `u8`"]
+t1: narrowing @18:12 ["", " does not fit in `u128`"]
+t2: narrowing @18:12 ["", " does not fit in `u128`"]
+t3: narrowing @18:12 ["", " does not fit in `u8`"]
+t4: unreachable @19:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn more(u16, effect) -> u8 frame 135 {
+block0(v0: u16, v1: effect):
+  v2: i64 = int 1 @25:15
+  v3: i64 = assume within 0..=255 v2, v1 @25:15
+  v4: u8 = cast v3 @25:15
+  v5: addr = slot 1 @25:15
+  v6: unit = store v5, v4, v3 @25:15
+  v7: u128 = cast v0 @26:17
+  v8: u8 = load v5, v6 @27:3
+  v9: u128 = cast v0 @27:8
+  v10: u128 = add v9, v7, v8 @27:8
+  v11: u128 = cast v8 @27:8
+  v12: u128 = add v11, v10, v8 @27:8
+  v13: u128 = int 255 @27:8
+  v14: bool = le v12, v13 @27:8
+  v15: u128 = guard t0 within 0..=255 v14, v12, v12, v8 @27:8
+  v16: u8 = cast v15 @27:8
+  v17: unit = store v5, v16, v15 @27:8
+  v18: u8 = load v5, v17 @28:3
+  return v18 after v18
+block1(v19: effect):
+  trap t1 after v19
+t0: narrowing @27:8 ["", " does not fit in `u8`"]
+t1: unreachable @28:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn enter less(u16, effect) -> u8 {
+block0(v0: u16, v1: effect):
+  v2: unit = enter f0 t0 v0, v1 @7:8
+  v3: u8 = call f0 v0, v2 @7:8
+  return v3 after v3
+t0: stack-overflow @7:8 ["the call stack ran out"]
+t1: unreachable @7:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn enter less_at(u16, u64, effect) -> u8 {
+block0(v0: u16, v1: u64, v2: effect):
+  v3: unit = enter f1 t0 v0, v1, v2 @15:8
+  v4: i64 = int 0 @15:8
+  v5: i64 = int 3 @15:8
+  v6: i128 = cast v1 @15:8
+  v7: i128 = cast v4 @15:8
+  v8: bool = ge v6, v7 @15:8
+  v9: i128 = cast v1 @15:8
+  v10: i128 = cast v5 @15:8
+  v11: bool = lt v9, v10 @15:8
+  v12: bool = and v8, v11 @15:8
+  v13: unit = check t1 v12, v1, v4, v5, v3 @15:8
+  v14: u8 = call f1 v0, v1, v13 @15:8
+  return v14 after v14
+t0: stack-overflow @15:8 ["the call stack ran out"]
+t1: refinement @15:8 ["", " lies outside the refinement `[", "..", "]`"]
+t2: unreachable @15:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn enter more(u16, effect) -> u8 {
+block0(v0: u16, v1: effect):
+  v2: unit = enter f2 t0 v0, v1 @24:8
+  v3: u8 = call f2 v0, v2 @24:8
+  return v3 after v3
+t0: stack-overflow @24:8 ["the call stack ran out"]
+t1: unreachable @24:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/compound_assignment_joins_its_value.mn ==
 mente-dump 3 mir
 f0: fn add(u32, u8, effect) -> u32 frame 107 {
