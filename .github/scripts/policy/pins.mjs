@@ -140,7 +140,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/mounts.sh", "1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
-  ["benchmark/harness/step-check.sh", "fc6b938c0663a0da6788b598df8ebac4ae6b2dd99d2b5a0ce8b7b2578a9bc09a"],
+  ["benchmark/harness/step-check.sh", "a0efb607f11d348a47cfad7a15280420ae32e502a69c0683d9296281ed5d94a6"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
@@ -191,7 +191,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "39d6aef0484b64eca0897ed1de1b766efe74189f5b2ef1d461807589019b34f8"],
   ["benchmark/harness/step-fs.test.ts", "08d41c9d790c7d6208a357ab7b90935f646557004f731cb25e378d497a1e1f7a"],
-  ["benchmark/harness/harness.test.ts", "10b058938bb634388ca07057ad81a19bf2b49a4253107697af3e8f01deb0796a"],
+  ["benchmark/harness/harness.test.ts", "28e48493f8726e80b9c1722236ffcf7c41571021d33906c3a2ca30c7ca5f9082"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

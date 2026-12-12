@@ -2801,8 +2801,10 @@ test("step-root.sh's reaper runs the command as its child and ends with its stat
   assert.equal(run("/bin/sh", "-c", 'kill -ABRT "$$"').status, 134);
   const own = run("/bin/sh", "-c", 'echo "$PPID"');
   assert.notEqual(own.stdout.trim(), String(process.pid), "the command ran as the caller's child, not the reaper's");
-  const held = run("/bin/sh", "-c", "ls /proc/self/fd");
-  assert.deepEqual(held.stdout.trim().split("\n").sort(), ["0", "1", "2", "3"], `the command holds another descriptor than its own and the one ls reads: ${held.stdout}`);
+  // The command's descriptor 3, the watcher's pipe in the reaper, is closed: the test runner's own
+  // descriptors may pass through, so only that one is asked of.
+  const held = run("/bin/sh", "-c", 'readlink "/proc/$$/fd/3" || echo none');
+  assert.equal(held.stdout.trim(), "none", `the command holds the watcher's pipe: ${held.stdout}`);
   const ended = runWith("exec 3< /dev/null", "/bin/sh", "-c", "echo ran");
   assert.equal(ended.status, 137, ended.stderr);
   assert.equal(ended.stdout, "", "the command ran although the watcher's pipe had ended");

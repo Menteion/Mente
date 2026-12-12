@@ -310,12 +310,14 @@ is "13p control, an abstract socket outside reached from outside" 0 "$(/usr/bin/
 is "13p, an abstract socket outside reached from the step" 111 "$(inside /usr/bin/perl -e "$connect_errno" @mente-step-check-control)"
 wait "$listener" || true
 
-# 13q: no process outside the step is visible in its PID namespace, and /proc/1/root is the step's
-# own table.
+# 13q: no process outside the step is visible in its PID namespace; its init, /proc/1, is root's, so
+# the command cannot follow init's root at all (A1 of PR 261's final pass), and its own root is the
+# step's own table.
 worker="$(/usr/bin/pgrep -f Runner.Worker | /usr/bin/head -n 1 || true)"
 is "13q, the runner's worker found outside" yes "$([ -n "$worker" ] && echo yes || echo no)"
 is "13q, a write through the worker's /proc root" 2 "$(inside /usr/bin/perl -e "$write_errno" "/proc/$worker/root$standin")"
-is "13q, a write through /proc/1/root" 30 "$(inside /usr/bin/perl -e "$write_errno" "/proc/1/root$standin")"
+is "13q, a write through /proc/1/root, init's, which is root's" 13 "$(inside /usr/bin/perl -e "$write_errno" "/proc/1/root$standin")"
+is "13q, a write through /proc/self/root" 30 "$(inside /usr/bin/perl -e "$write_errno" "/proc/self/root$standin")"
 is "13q, the stand-in byte for byte" "stand-in" "$(/usr/bin/cat -- "$standin")"
 
 # 13r: a descriptor the caller holds, here 9 on a directory outside every grant, does not reach
