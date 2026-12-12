@@ -642,6 +642,8 @@
 {"version":1,"diagnostics":[{"code":"E0111","severity":"error","message":"`enum Never` has no variant; an enum has at least one, as in `Empty` on a line of its own","primary":{"file":"enum_without_variants.mn","start":45,"end":50,"line":3,"column":10},"related":[],"fixes":[]}],"todos":[],"trusted":[]}
 == grammar/expression_expected.mn ==
 {"version":1,"diagnostics":[{"code":"E0110","severity":"error","message":"expected an expression, found `)`","primary":{"file":"expression_expected.mn","start":56,"end":57,"line":3,"column":21},"related":[],"fixes":[]}],"todos":[],"trusted":[]}
+== grammar/idiom_in_a_block_after_a_failed_head.mn ==
+{"version":1,"diagnostics":[{"code":"E0110","severity":"error","message":"expected an expression, found `{`","primary":{"file":"idiom_in_a_block_after_a_failed_head.mn","start":290,"end":291,"line":7,"column":9},"related":[],"fixes":[]}],"todos":[],"trusted":[]}
 == grammar/if_as_an_operand.mn ==
 {"version":1,"diagnostics":[{"code":"E0115","severity":"error","message":"an `if` expression used as an operand needs parentheses","primary":{"file":"if_as_an_operand.mn","start":67,"end":88,"line":3,"column":32},"related":[],"fixes":[{"message":"put the `if` expression in parentheses","applicability":"machine-applicable","edits":[{"span":{"file":"if_as_an_operand.mn","start":67,"end":88,"line":3,"column":32},"replacement":"(if c { 2 } else { 3 })"}]}]}],"todos":[],"trusted":[]}
 == grammar/integer_beyond_u128.mn ==

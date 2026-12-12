@@ -1,0 +1,11 @@
+// expect: E0110
+module conformance
+// A `while` with no condition is one error. Its block is still read, and the idiom in it is not
+// reported: while the parser recovers from an error it says nothing more, of an idiom as of an
+// error (found by mn fuzz).
+pub fn l(x: u8) -> u8 {
+  while {
+    await x
+  }
+  x
+}

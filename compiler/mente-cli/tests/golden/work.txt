@@ -320,6 +320,7 @@ grammar/chained_comparison.mn 0 0 - -
 grammar/char_literal.mn 0 0 - -
 grammar/enum_without_variants.mn 0 0 - -
 grammar/expression_expected.mn 0 0 - -
+grammar/idiom_in_a_block_after_a_failed_head.mn 0 0 - -
 grammar/if_as_an_operand.mn 0 0 - -
 grammar/integer_beyond_u128.mn 0 0 - -
 grammar/m1_literals_and_operators.mn 3340 9 48 1

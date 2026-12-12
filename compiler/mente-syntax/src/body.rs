@@ -358,11 +358,12 @@ impl Parser {
     }
 
     /// Reports `d` and goes on: for another language's idiom whose meaning is plain, so the
-    /// rest of the statement is still checked. An idiom is read only outside recovery, since
-    /// an error stops its statement's parse before any idiom after it.
+    /// rest of the statement is still checked. While the parser recovers from an error it says
+    /// nothing more, of an idiom as of an error: a statement whose head fails, as
+    /// `while { await x }` does, still reads its block, and a type read only to find its end
+    /// is read in recovery.
     fn note(&mut self, d: Diagnostic) {
-        debug_assert!(!self.recovering, "an idiom noted while recovering");
-        if !self.cut {
+        if !self.recovering && !self.cut {
             self.errors.push(d);
         }
     }
@@ -3778,6 +3779,21 @@ _ == b"
         let (_, mut errs) = parse(&src);
         assert_eq!(errs.len(), 1, "{}: {:?}", body, errs);
         (src, errs.remove(0))
+    }
+
+    /// An idiom met while the parser recovers from an error is not reported, as an error is
+    /// not: a statement whose head fails still reads its block, which may hold one, and the
+    /// parse says what it says of the same block without it (found by `mn fuzz`).
+    #[test]
+    fn test_an_idiom_met_while_recovering_is_not_reported() {
+        for head in ["while", "if", "while x <", "if not"] {
+            for idiom in ["await x", "let y = 1", "f(&mut x)", "val n = x as u8"] {
+                let with = codes(&format!("{} {{\n  {}\n}}", head, idiom));
+                let without = codes(&format!("{} {{\n  x\n}}", head));
+                assert!(!without.is_empty(), "{}", head);
+                assert_eq!(with, without, "{} {{ {} }}", head, idiom);
+            }
+        }
     }
 
     #[test]

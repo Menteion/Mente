@@ -44027,6 +44027,7 @@ t1: unreachable @3:8 ["unreachable reached: control left the code the checker al
 == conformance/grammar/char_literal.mn == (exit 2)
 == conformance/grammar/enum_without_variants.mn == (exit 2)
 == conformance/grammar/expression_expected.mn == (exit 2)
+== conformance/grammar/idiom_in_a_block_after_a_failed_head.mn == (exit 2)
 == conformance/grammar/if_as_an_operand.mn == (exit 2)
 == conformance/grammar/integer_beyond_u128.mn == (exit 2)
 == conformance/grammar/m1_literals_and_operators.mn ==
