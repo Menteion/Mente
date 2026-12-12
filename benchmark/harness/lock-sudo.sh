@@ -58,6 +58,8 @@ digest="$(sha256sum "$here/sandbox-root.sh" | cut -d' ' -f1)"
 step_digest="$(sha256sum "$here/step-root.sh" | cut -d' ' -f1)"
 # The runs' uids, as the root half names them, read from it so that the range is written once.
 RUN_UIDS="$(sed -n 's/^RUN_UIDS=//p' "$here/sandbox-root.sh")"
+# The steps' ledgers of run uids (V3), as the root half names them.
+STEP_LEDGERS="$(sed -n 's/^STEP_LEDGERS=//p' "$here/sandbox-root.sh")"
 FIRST_RUN_UID="$(sed -n 's/^FIRST_RUN_UID=//p' "$here/sandbox-root.sh")"
 LAST_RUN_UID="$(sed -n 's/^LAST_RUN_UID=//p' "$here/sandbox-root.sh")"
 
@@ -90,7 +92,7 @@ problems() {
   # runners), so it is read through sudo -l above; sudo itself refuses a rules file that is not
   # root's alone.
   local p d
-  for p in "$ENTRY" "$STEP" "$MOUNTS" "$CONF" "$RUN_UIDS" /etc/sudoers "$(dirname "$RULE")" ${SECURE_PATH//:/ }; do
+  for p in "$ENTRY" "$STEP" "$MOUNTS" "$CONF" "$RUN_UIDS" "$STEP_LEDGERS" /etc/sudoers "$(dirname "$RULE")" ${SECURE_PATH//:/ }; do
     d="$p"
     while :; do
       local mode
@@ -109,6 +111,14 @@ problems() {
   if [ "$(stat -c %u:%g:%a "$MOUNTS" 2> /dev/null)" != "0:0:644" ] || ! cmp -s "$MOUNTS" "$here/mounts.sh"; then echo "$MOUNTS is not root's copy of mounts.sh"; fi
   if [ "$(stat -c %u:%a "$CONF" 2> /dev/null)" != "0:644" ]; then echo "$CONF is not root's alone"; fi
   if [ "$(stat -c %u:%a "$RUN_UIDS" 2> /dev/null)" != "0:600" ]; then echo "$RUN_UIDS, the counter of the runs' uids, is not root's alone"; fi
+  # The steps' ledgers: root's, which any user may list but none but root write; and none is left,
+  # since each step's take-back removes its own once it has given its grants back, so a ledger left
+  # is a take-back that failed closed, or a step the kernel ended past it (condition 2 of V3). Its
+  # name is the inode a root half read, digits alone.
+  if [ "$(stat -c %u:%a "$STEP_LEDGERS" 2> /dev/null)" != "0:755" ] || [ -L "$STEP_LEDGERS" ]; then echo "$STEP_LEDGERS, the steps' ledgers of run uids, is not root's alone"; fi
+  local left
+  left="$(find "$STEP_LEDGERS" -mindepth 1 -maxdepth 1 -printf '%f\n' 2> /dev/null | tr -cd '0-9\n' | tr '\n' ' ')"
+  if [ -n "$left" ]; then echo "a step's ledger of run uids is left, its take-back unfinished: $left"; fi
   # No user of the password database, and no subordinate range, holds a uid of the runs' range.
   if ! [[ "$FIRST_RUN_UID" =~ ^[0-9]+$ && "$LAST_RUN_UID" =~ ^[0-9]+$ ]] || [ "$FIRST_RUN_UID" -gt "$LAST_RUN_UID" ]; then
     echo "sandbox-root.sh names no range of the runs' uids"
@@ -196,6 +206,8 @@ lock() {
   echo "$FIRST_RUN_UID" | sudo -n tee "$RUN_UIDS" > /dev/null
   sudo -n chown root:root "$RUN_UIDS"
   sudo -n chmod 0600 "$RUN_UIDS"
+  # The steps' ledgers of run uids, empty, which every step's root half reads (V3).
+  sudo -n install -d -o root -g root -m 0755 "$STEP_LEDGERS"
   mkdir -p "$RUNNER_TEMP/runs"
   {
     printf 'hide %s\n' "$(realpath -e "$GITHUB_WORKSPACE")" "$(realpath -m "$RUNNER_TEMP/broker")"
@@ -244,6 +256,48 @@ lock() {
   [ -f "$HOME/mente-13t-control" ] || fail "13t's control wrote no file of the host's home: an entry without the narrowing rule and with an rw remount should, so 13t's refusals would show nothing"
   rm -f "$HOME/mente-13t-control"
   echo "13t control: an entry without the narrowing rule, from inside a step that keeps sudo, wrote the host's home"
+  # V3's control (the steps' ledgers of run uids): a copy of the step's root half whose take-back
+  # kills every process of the whole range of run uids, as it did before V3, run as A beside a real
+  # root half B (step-check.sh's pair, 13w): A's end kills B's sandboxed run, which the real entry
+  # leaves alive. Then condition 2: a copy whose namespace's key is fixed finds a ledger of that key
+  # left and stops before its command, where the same copy with no ledger left runs.
+  control_text="$(sed -e 's/          if \[ -n "\${mine\[\$u\]:-}" \]; then/          if [ "$u" -ge "$FIRST_RUN_UID" ] \&\& [ "$u" -le "$LAST_RUN_UID" ]; then/' "$here/step-root.sh")"
+  if [ "$(grep -c 'mine\[\$u\]' <<< "$control_text")" != 0 ] || [ "$(grep -c 'if \[ "\$u" -ge "\$FIRST_RUN_UID" \] && \[ "\$u" -le "\$LAST_RUN_UID" \]; then' <<< "$control_text")" != 1 ]; then
+    fail "V3's control was not built: step-root.sh's test of a process's uid against the step's own is not where the control looks"
+  fi
+  printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+  local paired
+  paired="$(bash "$here/step-check.sh" --pair "$CONTROL")"
+  sudo -n rm -f "$CONTROL"
+  case "$paired" in
+    killed\ *) ;;
+    *) fail "V3's control: a take-back of the whole range did not kill the run of the root half beside it ($paired), so 13w would show nothing" ;;
+  esac
+  echo "V3 control: a take-back of the whole range of run uids killed the run of the root half beside it"
+  control_text="$(sed -e 's/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/' "$here/step-root.sh")"
+  if [ "$(grep -c '^    key=1$' <<< "$control_text")" != 1 ]; then
+    fail "V3's condition 2 was not planted: step-root.sh's key of the step's namespace is not where the plant looks"
+  fi
+  printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+  control_probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
+  sudo -n mkdir -m 0700 "$STEP_LEDGERS/1"
+  local left_ran fresh_ran
+  left_ran="$(sudo -n "$CONTROL" --write "$control_probe" -- /usr/bin/true < /dev/null 2>&1 > /dev/null && echo ran || true)"
+  sudo -n rmdir "$STEP_LEDGERS/1"
+  fresh_ran="$(sudo -n "$CONTROL" --write "$control_probe" -- /usr/bin/true < /dev/null > /dev/null 2>&1 && echo ran || echo refused)"
+  sudo -n rm -f "$CONTROL"
+  rmdir "$control_probe"
+  case "$left_ran" in
+    *"a ledger of this namespace is already there"*) ;;
+    *) fail "V3's condition 2: a step whose ledger was left ran or stopped otherwise: $left_ran" ;;
+  esac
+  [ "$fresh_ran" = ran ] || fail "V3's condition 2: the same step with no ledger left did not run, so the refusal shows nothing"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "V3's condition 2: the step that ran left its ledger"
+  echo "V3 condition 2: a step whose namespace's ledger is left stops before its command; with none left it runs and leaves none"
   # The least the kernel takes: it refuses 0 for either (measured on the runner, PR 258).
   sudo -n sysctl -q -w kernel.keys.maxkeys=1 kernel.keys.maxbytes=1
   sudo -n sysctl -q -w user.max_user_namespaces=0

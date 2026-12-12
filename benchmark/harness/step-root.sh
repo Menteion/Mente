@@ -62,6 +62,16 @@ LAST_RUN_UID=1900999999
 # The directory of the sandbox's counter of run uids, RUN_UIDS in sandbox-root.sh (the harness's
 # tests hold the two to one directory).
 RUN_UIDS_DIR=/var/lib/mente
+# The counter itself, whose lock also orders the ledgers below.
+RUN_UIDS="$RUN_UIDS_DIR/next-run-uid"
+# The steps' ledgers of run uids, STEP_LEDGERS in sandbox-root.sh (V3 of the gate classes' design,
+# the Fable final pass of PR 260): one directory, root's, 0700, for each step's root half, named by
+# the inode of the step's PID namespace, which the kernel gives and no process of the step can
+# choose. The sandbox's root half, called inside a step, writes there the uid it takes, under the
+# counter's lock, before any process runs as it; a step's root half writes there the key of a root
+# half it starts inside itself. So a step's take-back kills and gives back the run uids of its own
+# runs alone, never those of a step beside it.
+LEDGERS="$RUN_UIDS_DIR/step-uids"
 
 refuse() {
   echo "mente-step: $1" >&2
@@ -153,6 +163,16 @@ for g in "${grants[@]}"; do
   esac
 done
 
+# The ledger's directory and the counter, root's alone, as lock-sudo.sh made them; the key of the
+# namespace this root half is called in, a parent step's if it is called inside one; and a file of
+# root's alone, outside any directory a step can write, through which the namespace hands back its
+# own key once it has made its ledger.
+[ -d "$LEDGERS" ] && ! [ -L "$LEDGERS" ] && [ "$(stat -c %u:%a -- "$LEDGERS")" = "0:755" ] || refuse "$LEDGERS is missing or not root's alone; benchmark/harness/lock-sudo.sh makes it"
+[ -f "$RUN_UIDS" ] && ! [ -L "$RUN_UIDS" ] && [ "$(stat -c %u:%a -- "$RUN_UIDS")" = "0:600" ] || refuse "$RUN_UIDS is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
+parent_key="$(stat -L -c %i /proc/self/ns/pid)"
+[[ "$parent_key" =~ ^[0-9]+$ ]] || refuse "its PID namespace names no inode"
+key_file="$(mktemp /run/mente-step-key.XXXXXXXXXX)" || refuse "no file of root's for the step's key"
+
 # No process of the command outlives the step: on a SIGTERM, SIGINT or SIGHUP, which sudo relays,
 # this kills the namespace's first process, and the kernel every other with it. It has no time limit
 # of its own: the step's timeout-minutes is that.
@@ -184,12 +204,31 @@ REAPER='my $pid = fork; defined $pid or die "mente-step: cannot fork: $!\n"; if 
 
 unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
   /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
-  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "STEP_GRANT_IDS=$ids" "RUN_UIDS_DIR=$RUN_UIDS_DIR" "STEP_CWD=$PWD" "STEP_REAPER=$REAPER" \
+  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "STEP_GRANT_IDS=$ids" "RUN_UIDS_DIR=$RUN_UIDS_DIR" "STEP_RUN_UIDS=$RUN_UIDS" "STEP_LEDGERS=$LEDGERS" "STEP_PARENT_KEY=$parent_key" "STEP_KEY_FILE=$key_file" "STEP_CWD=$PWD" "STEP_REAPER=$REAPER" \
   /bin/bash -c '
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh
     source "$MENTE_MOUNTS"
     mount --make-rprivate /
+    # The step'"'"'s ledger, before anything else of it: made by mkdir, which fails on any entry of
+    # that name, so that a ledger left by an earlier namespace of the same inode, such as one whose
+    # take-back failed closed, is never inherited and the step stops; under the counter'"'"'s lock, with
+    # its key in the ledger of the step it is called in, if any, so that the outer take-back walks it
+    # (condition 4 of V3). Its key goes back to the outer half only once the ledger is its own.
+    key="$(stat -L -c %i /proc/self/ns/pid)"
+    if ! [[ "$key" =~ ^[0-9]+$ ]] || [ "$key" = "$STEP_PARENT_KEY" ]; then
+      echo "mente-step: the step'"'"'s namespace names no inode of its own" >&2
+      exit 2
+    fi
+    exec 9<> "$STEP_RUN_UIDS"
+    flock 9
+    if ! mkdir -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then
+      echo "mente-step: a ledger of this namespace is already there, and no step inherits one" >&2
+      exit 2
+    fi
+    if [ -d "$STEP_LEDGERS/$STEP_PARENT_KEY" ]; then : > "$STEP_LEDGERS/$STEP_PARENT_KEY/step.$key"; fi
+    exec 9>&-
+    printf "%s\n" "$key" > "$STEP_KEY_FILE"
     grants="$(printf "%s" "$STEP_GRANTS")"
     # Each grant bound on itself, and then the directory checked before the namespace, by its device
     # and inode, or the step stops (the first review of PR 258, its finding L7).
@@ -256,23 +295,58 @@ done
 # kernel (the Fable final pass of PR 260, F2). A sandboxed run the namespace's end killed never ran
 # its root half's EXIT trap, so its working directory, under a grant, stayed its run uid's, which
 # the caller can neither remove nor copy from. In this order, as root:
-#   - every process of a run's uid is killed, SIGKILL, and the step waits, at most 10 seconds, until
-#     none is left; one still alive then, and nothing is given back: the step fails;
+#   - the step's own run uids are read from its ledger and the ledgers of the root halves it started
+#     inside itself, walked from its key (ledger_walk); a ledger it cannot read whole, or no ledger
+#     where its key names one, and nothing is given back: the step fails;
+#   - every process of one of those uids is killed, SIGKILL, and the step waits, at most 10 seconds,
+#     until none is left; one still alive then, and nothing is given back: the step fails;
 #   - then, under each grant alone, which the narrowing rule checked to be a directory of the
-#     caller's, every entry below it (never the grant itself) that a run's uid owns is made the
+#     caller's, every entry below it (never the grant itself) that one of those uids owns is made the
 #     caller's: on the grant's file system alone (-xdev), following no link (find -P, chown -h),
 #     each by its one name from inside its own directory (-execdir), so that no component of its
 #     path is looked up again. A link the run made is itself given back, never its target; a hard
 #     link is one the run could make only of a file it owned (protected_hardlinks).
-# No process of a run's uid is left to make another entry once the wait has passed, and the caller
-# can put at an entry's name only what it may already write there.
+#   - last, once all of that has held, the ledgers walked are removed, but for a root half called
+#     inside another step, whose own ledger that step's take-back walks and removes.
+# No process of the step's run uids is left to make another entry once the wait has passed, and the
+# caller can put at an entry's name only what it may already write there. A run uid of a step beside
+# this one is in no ledger this walk reads, so its runs live on and its entries stay its own (V3).
+declare -A mine=()
+# The ledger `$1` and every ledger it names, depth `$2` on, at most 8 deep: `ledger <key>` for each,
+# then `uid <n>` for each run uid in it; it fails on any entry it does not read as one of those two.
+# A ledger a root half inside this one names and that is gone was removed by its own take-back; the
+# step's own ledger gone is a failure.
+ledger_walk() {
+  local k="$1" depth="$2" e name u
+  [[ "$k" =~ ^[0-9]+$ ]] && [ "$depth" -le 8 ] || return 1
+  if ! [ -d "$LEDGERS/$k" ] || [ -L "$LEDGERS/$k" ]; then
+    [ "$depth" != 0 ] || return 1
+    return 0
+  fi
+  echo "ledger $k"
+  for e in "$LEDGERS/$k"/*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    name="${e##*/}"
+    case "$name" in
+      uid.*)
+        u="${name#uid.}"
+        [[ "$u" =~ ^[0-9]+$ ]] && [ "$u" -ge "$FIRST_RUN_UID" ] && [ "$u" -le "$LAST_RUN_UID" ] || return 1
+        echo "uid $u"
+        ;;
+      step.*) ledger_walk "${name#step.}" "$((depth + 1))" || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+}
+# The processes of which any uid, real, effective, saved or of the file system, is one of the step's
+# own run uids (`mine`).
 run_uid_pids() {
   local d key real effective saved fsuid u
   for d in /proc/[0-9]*; do
     { while read -r key real effective saved fsuid; do
       if [ "$key" = "Uid:" ]; then
         for u in "$real" "$effective" "$saved" "$fsuid"; do
-          if [ "$u" -ge "$FIRST_RUN_UID" ] && [ "$u" -le "$LAST_RUN_UID" ]; then
+          if [ -n "${mine[$u]:-}" ]; then
             echo "${d#/proc/}"
             break
           fi
@@ -290,7 +364,22 @@ take_back() {
   # A caller that stopped reading, as a runner does once it has ended the step's shell, ends
   # nothing here.
   trap '' PIPE
-  local left=true pids p g given=true
+  local left=true pids p g given=true key="" listing="" kind v
+  local -a owned=() walked=()
+  key="$(cat -- "$key_file")" || key=""
+  if [ -n "$key" ] && ! listing="$(ledger_walk "$key" 0)"; then
+    echo "mente-step: the step's ledger could not be read whole, so no grant is given back" >&3
+    return 1
+  fi
+  while read -r kind v; do
+    case "$kind" in
+      ledger) walked+=("$v") ;;
+      uid)
+        mine[$v]=1
+        owned+=(-o -uid "$v")
+        ;;
+    esac
+  done <<< "$listing"
   for _ in $(seq 100); do
     pids="$(run_uid_pids)"
     if [ -z "$pids" ]; then
@@ -304,15 +393,25 @@ take_back() {
     echo "mente-step: a process of a run's uid is still alive, so no grant is given back" >&3
     return 1
   fi
-  while IFS= read -r g; do
-    [ -n "$g" ] || continue
-    find -P "$g" -xdev -mindepth 1 -uid +"$((FIRST_RUN_UID - 1))" -uid -"$((LAST_RUN_UID + 1))" -execdir chown -h -- "$uid:$gid" {} + || given=false
-  done <<< "$seen"
+  if [ "${#owned[@]}" -gt 0 ]; then
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      find -P "$g" -xdev -mindepth 1 \( "${owned[@]:1}" \) -execdir chown -h -- "$uid:$gid" {} + || given=false
+    done <<< "$seen"
+  fi
   if ! $given; then
     echo "mente-step: a grant could not be given back to its caller whole" >&3
     return 1
   fi
+  if [ -n "$key" ] && ! [ -e "$LEDGERS/$parent_key/step.$key" ]; then
+    for v in "${walked[@]}"; do rm -rf -- "${LEDGERS:?}/$v" || given=false; done
+  fi
+  if ! $given; then
+    echo "mente-step: a ledger of the step could not be removed" >&3
+    return 1
+  fi
 } 3>&2 > /dev/null 2>&1
 if ! take_back && [ "$status" = 0 ]; then status=2; fi
+rm -f -- "$key_file"
 if $stopped; then exit 137; fi
 exit "$status"

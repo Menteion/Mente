@@ -1621,6 +1621,88 @@ export function consumerSteps(jobs = allJobs()) {
   return consumerJobs(jobs).flatMap(({ file, id, job }) => steps(job).filter((x) => typeof x.run === "string" && /^node\s/.test(x.run.trim())).map((x) => ({ where: `${file}#${id}`, name: x.name, run: x.run.trim() })));
 }
 
+/// The root halves' rules of the steps' ledgers of run uids (V3 of the gate classes' design, the
+/// Fable final pass of PR 260), each read from the two root halves' text, with its plant: the text
+/// with that rule alone broken. The live plants are step-check.sh's 13w, 13x and 13y and lock-sudo.sh's
+/// two controls, on the runner; these hold the text those plants ran, so that a change that drops a
+/// rule fails on every change, not first on a runner, and the meta-test below requires a plant for
+/// each rule (condition 5 of V3).
+const LEDGER_KILL = '          if [ -n "${mine[$u]:-}" ]; then';
+const LEDGER_RANGE_FIND = '-uid +"$((FIRST_RUN_UID - 1))"';
+const LEDGER_FIND = 'find -P "$g" -xdev -mindepth 1 \\( "${owned[@]:1}" \\) -execdir chown -h -- "$uid:$gid" {} + || given=false';
+const LEDGER_CHILD = '      step.*) ledger_walk "${name#step.}" "$((depth + 1))" || return 1 ;;';
+const LEDGER_OTHER = "      *) return 1 ;;";
+const LEDGER_READ = '  if [ -n "$key" ] && ! listing="$(ledger_walk "$key" 0)"; then';
+const LEDGER_MADE = '    if ! mkdir -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then';
+const LEDGER_RECORD = '  : > "$STEP_LEDGERS/$step_key/uid.$run_uid" || refuse "the run\'s uid could not be written into its step\'s ledger"';
+const functionBody = (text, name) => {
+  const lines = text.split("\n");
+  const start = lines.indexOf(`${name}() {`);
+  const end = lines.findIndex((l, i) => i > start && l.startsWith("}"));
+  return start < 0 || end < 0 ? "" : lines.slice(start + 1, end).join("\n");
+};
+const once = (text, line) => text.split("\n").filter((l) => l === line).length === 1;
+export const LEDGER_RULES = [
+  {
+    key: "the take-back kills only the step's own run uids",
+    problems: ({ step }) => [
+      ...(once(step, LEDGER_KILL) ? [] : ["step-root.sh's run_uid_pids does not test a process's uids against the step's own, once"]),
+      ...(step.includes(LEDGER_RANGE_FIND) || /FIRST_RUN_UID|LAST_RUN_UID/.test(functionBody(step, "run_uid_pids")) ? ["step-root.sh reads the whole range of run uids where it kills or gives back"] : []),
+      ...(step.includes(LEDGER_FIND) ? [] : ["step-root.sh's take-back gives back entries of other uids than the step's own"]),
+    ],
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_KILL, '          if [ "$u" -ge "$FIRST_RUN_UID" ] && [ "$u" -le "$LAST_RUN_UID" ]; then') }),
+  },
+  {
+    key: "the take-back walks the ledgers of the root halves inside the step, and fails on what it does not read",
+    problems: ({ step }) => [
+      ...(once(step, LEDGER_CHILD) ? [] : ["step-root.sh's ledger_walk does not walk the ledgers a ledger names"]),
+      ...(once(step, LEDGER_OTHER) ? [] : ["step-root.sh's ledger_walk does not fail on an entry it does not read"]),
+      ...(once(step, LEDGER_READ) ? [] : ["step-root.sh's take-back does not read its uids by walking its own ledger, or goes on when the walk fails"]),
+    ],
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_CHILD, "      step.*) ;;") }),
+  },
+  {
+    key: "a step's ledger is made exclusively, so that none left is inherited",
+    problems: ({ step }) => (once(step, LEDGER_MADE) ? [] : ["step-root.sh does not make the step's ledger by a mkdir that fails on any entry of its name"]),
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_MADE, '    if ! mkdir -p -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then') }),
+  },
+  {
+    key: "a run's uid is written into its step's ledger under the counter's lock, before any process runs as it",
+    problems: ({ sandbox }) => {
+      const lines = sandbox.split("\n");
+      const lock = lines.indexOf("flock 9");
+      const record = lines.indexOf(LEDGER_RECORD);
+      const unlock = lines.indexOf("exec 9>&-");
+      const start = lines.findIndex((l) => /^unshare\b/.test(l));
+      return lock >= 0 && lock < record && record < unlock && (start < 0 || unlock < start) && lines.filter((l) => l === "exec 9>&-").length === 1 ? [] : ["sandbox-root.sh does not write the run's uid into its step's ledger between its lock of the counter and its release"];
+    },
+    plant: (t) => {
+      const lines = t.sandbox.split("\n").filter((l) => l !== "exec 9>&-");
+      lines.splice(lines.findIndex((l) => l.startsWith('step_key="$(stat')), 0, "exec 9>&-");
+      return { ...t, sandbox: lines.join("\n") };
+    },
+  },
+];
+export const ledgerProblems = (texts, rules = LEDGER_RULES) => rules.flatMap((r) => r.problems(texts));
+
+check("each rule of the steps' ledgers of run uids refuses its plant, and with that rule alone taken out the plant passes (V3)", () => {
+  const base = { step: read("benchmark/harness/step-root.sh"), sandbox: read("benchmark/harness/sandbox-root.sh") };
+  assert.deepEqual(ledgerProblems(base), [], "the root halves' own text");
+  assert.equal(new Set(LEDGER_RULES.map((r) => r.key)).size, LEDGER_RULES.length);
+  for (const r of LEDGER_RULES) {
+    const planted = r.plant(base);
+    assert.notDeepEqual(planted, base, `${r.key}: its plant changes nothing`);
+    assert.notDeepEqual(ledgerProblems(planted, [r]), [], `${r.key}: its plant passes it`);
+    assert.deepEqual(ledgerProblems(planted, LEDGER_RULES.filter((x) => x !== r)), [], `${r.key}: another rule refuses its plant, so it is not shown to guard anything`);
+  }
+  // lock-sudo.sh's controls build their copies from the very lines these rules read: the whole
+  // range in place of the step's own, and a fixed key in place of the namespace's.
+  const lock = read("benchmark/harness/lock-sudo.sh");
+  assert.ok(lock.includes(String.raw`s/          if \[ -n "\${mine\[\$u\]:-}" \]; then/`), "lock-sudo.sh's V3 control does not replace the test LEDGER_RULES reads");
+  assert.ok(lock.includes(String.raw`s/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/`), "lock-sudo.sh's plant of condition 2 does not replace the step's key");
+  assert.ok(once(base.step, '    key="$(stat -L -c %i /proc/self/ns/pid)"'), "step-root.sh reads the step's key otherwise than lock-sudo.sh's plant replaces it");
+});
+
 check("each rule of a secret step's grants and doors refuses its plant, and with that rule alone taken out the plant passes", () => {
   const s = PERMISSION.steps.bench;
   const base = stepRuleContext("bench", s, closureOf(s.script));

@@ -92,6 +92,50 @@ starts() {
   if /usr/bin/sudo -n "$step" "$@" > /dev/null 2>&1; then echo accepted; else echo refused; fi
 }
 
+# V3 (the steps' ledgers of run uids): two root halves at once, A by the entry $1 and B by the
+# installed one, each with a sandboxed run of its own. B's run writes a line into its working
+# directory every tenth of a second until B ends; A's run writes one file, and A then ends and takes
+# back. It prints whether B's run still writes a second after A's end (alive or killed), whether B's
+# entries are still its run uid's then, whether A's entries are the caller's again, and, after B
+# ends in turn, whether B's are, and whether any step's ledger is left.
+ledgers="$(/usr/bin/sed -n 's/^STEP_LEDGERS=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+pair() {
+  local entry="$1" a="$runs/ledger-a" b="$runs/ledger-b" me bpid n1 n2 b_owner a_owner first last
+  me="$(/usr/bin/id -u)"
+  first="$(/usr/bin/sed -n 's/^FIRST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+  last="$(/usr/bin/sed -n 's/^LAST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+  /usr/bin/rm -rf -- "$a" "$b"
+  /usr/bin/mkdir -p -- "$a/run" "$b/run"
+  /usr/bin/sudo -n "$step" --keep-sudo --write "$b" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+    /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$1/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done" > /dev/null 2>&1 &
+    while ! [ -e "$1/release" ]; do /usr/bin/sleep 0.1; done
+  ' pair "$b" < /dev/null > /dev/null 2>&1 &
+  bpid=$!
+  for _ in $(/usr/bin/seq 300); do
+    if [ -s "$b/run/tick" ]; then break; fi
+    /usr/bin/sleep 0.1
+  done
+  /usr/bin/sudo -n "$entry" --keep-sudo --write "$a" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$a/run" /usr/bin/bash --noprofile --norc -c 'cd "$HOME" && echo a > f' < /dev/null > /dev/null 2>&1 || true
+  n1="$(/usr/bin/wc -l < "$b/run/tick" 2> /dev/null || echo 0)"
+  /usr/bin/sleep 1
+  n2="$(/usr/bin/wc -l < "$b/run/tick" 2> /dev/null || echo 0)"
+  b_owner="$(/usr/bin/stat -c %u -- "$b/run/tick" 2> /dev/null || echo none)"
+  a_owner="$(/usr/bin/stat -c %u -- "$a/run/f" 2> /dev/null || echo none)"
+  if [ "$n1" -gt 0 ] && [ "$n2" -gt "$n1" ]; then printf 'alive'; else printf 'killed'; fi
+  if [[ "$b_owner" =~ ^[0-9]+$ ]] && [ "$b_owner" -ge "$first" ] && [ "$b_owner" -le "$last" ]; then printf ' run-uid'; else printf ' %s' "not-a-run-uid"; fi
+  if [ "$a_owner" = "$me" ]; then printf ' given'; else printf ' %s' "not-given"; fi
+  : > "$b/release"
+  wait "$bpid" || true
+  b_owner="$(/usr/bin/stat -c %u -- "$b/run/tick" 2> /dev/null || echo none)"
+  if [ "$b_owner" = "$me" ]; then printf ' given'; else printf ' %s' "not-given"; fi
+  if [ -z "$(/usr/bin/ls -A -- "$ledgers")" ]; then printf ' no-ledger\n'; else printf ' ledger-left\n'; fi
+  /usr/bin/rm -rf -- "$a" "$b"
+}
+if [ "${1:-}" = --pair ]; then
+  pair "${2:?the entry for A}"
+  exit 0
+fi
+
 /usr/bin/rm -rf -- "$here" "$other" "$standin" "$control"
 /usr/bin/mkdir -p -- "$grant/sub" "$other"
 printf 'stand-in\n' > "$standin"
@@ -361,6 +405,39 @@ is "13v, a step's request of a dns_resolver key (EPERM)" 1 "$(inside /usr/bin/pe
 nested="$(inside_kept /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$grant/sandboxed" /usr/bin/id -u 2> /dev/null || true)"
 is "13v, the sandbox run from inside a step that keeps sudo" yes "$(in_range "$nested")"
 is "13v, that run's uid not the earlier runs'" yes "$([ "$nested" != "$first_uid" ] && [ "$nested" != "$later_uid" ] && echo yes || echo no)"
+
+# 13y: the sandbox called by the host's runner, under no step, as 13v's runs above were, writes no
+# ledger: none stands once they have ended.
+is "13y, a step's ledger left by the sandbox called under no step" "" "$(/usr/bin/ls -A -- "$ledgers")"
+# 13w: two root halves at once (V3; the Fable final pass of PR 260). A's end kills no process of
+# B's run and gives back none of B's entries; each step gives back its own; no ledger is left.
+# lock-sudo.sh shows the control before it locks sudo: the same pair with A taking back the whole
+# range of run uids, as the take-back did before V3, where A's end kills B's run.
+is "13w, two root halves at once: B's run after A's end, B's entries, A's and B's given back, the ledgers" "alive run-uid given given no-ledger" "$(pair "$step")"
+# 13x: a root half inside a step that keeps sudo, with a sandboxed run of its own, ended with the
+# outer step, whose sudo the runner's user stops (condition 4 of V3). The inner root half's own
+# take-back never runs, since the kernel ends it with the outer namespace; the outer take-back walks
+# the inner ledger, which the inner root half named in the outer's, and gives back what its run
+# wrote, and both ledgers go.
+nest="$runs/ledger-nest"
+/usr/bin/rm -rf -- "$nest"
+/usr/bin/mkdir -p -- "$nest/inner/run"
+/usr/bin/sudo -n "$step" --keep-sudo --write "$nest" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+  /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write "$1/inner" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$1/inner/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && echo n > f && exec /usr/bin/sleep 600" < /dev/null
+' nest "$nest" < /dev/null > /dev/null 2>&1 &
+outer=$!
+for _ in $(/usr/bin/seq 300); do
+  if [ -s "$nest/inner/run/f" ]; then break; fi
+  /usr/bin/sleep 0.1
+done
+nested_uid="$(/usr/bin/stat -c %u -- "$nest/inner/run/f" 2> /dev/null || echo none)"
+is "13x control, the inner run's entry a run uid's while the outer step runs" yes "$(in_range "$nested_uid")"
+kill -TERM "$outer" 2> /dev/null || true
+wait "$outer" || true
+is "13x, the inner run's entry the caller's once the outer step has ended" "$runner_uid" "$(/usr/bin/stat -c %u -- "$nest/inner/run/f" 2> /dev/null || echo none)"
+is "13x, a process of the inner run's uid left" "" "$(if [[ "$nested_uid" =~ ^[0-9]+$ ]]; then /usr/bin/pgrep -u "$nested_uid" || true; fi)"
+is "13x, a step's ledger left" "" "$(/usr/bin/ls -A -- "$ledgers")"
+/usr/bin/rm -rf -- "$nest"
 
 /usr/bin/rm -rf -- "$here" "$other" "$standin" "$control"
 if [ "$fail" -ne 0 ]; then

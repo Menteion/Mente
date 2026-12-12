@@ -2949,6 +2949,10 @@ test("the sandbox's root half drops to a uid of its own for each call, never roo
   const kept = /^RUN_UIDS_DIR=(\/\S+)$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
   const allowed = /^export const STEP_COUNTER_MOUNT = "(\/[^"]+)";$/m.exec(readFileSync(join(REPOSITORY, ".github", "scripts", "lib", "policy-runtime.mjs"), "utf8"))?.[1];
   assert.ok(counter !== undefined && counter === kept && kept === allowed, `the sandbox's counter lies in ${counter}, the step keeps ${kept} writable, the preload allows ${allowed}`);
+  // And the steps' ledgers of run uids (V3) lie in that directory, one directory named in each.
+  const ledgers = /^STEP_LEDGERS=(\/\S+)$/m.exec(readFileSync(script, "utf8"))?.[1];
+  const stepLedgers = /^LEDGERS="\$RUN_UIDS_DIR(\/[^"\s]+)"$/m.exec(readFileSync(join(REPOSITORY, "benchmark", "harness", "step-root.sh"), "utf8"))?.[1];
+  assert.ok(ledgers !== undefined && stepLedgers !== undefined && ledgers === `${kept}${stepLedgers}`, `the sandbox writes ledgers in ${ledgers}, the step reads them in ${kept}${stepLedgers}`);
   // The step's root half kills the processes of, and gives back the entries of, exactly this root
   // half's range of run uids (the Fable final pass of PR 260, F2): one range, named in each.
   const rangeOf = (file: string) => ["FIRST_RUN_UID", "LAST_RUN_UID"].map((n) => new RegExp(`^${n}=(\\d+)$`, "m").exec(readFileSync(file, "utf8"))?.[1]);
