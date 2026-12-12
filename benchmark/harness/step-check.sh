@@ -172,11 +172,11 @@ fi
 # each to write before it starts the next, and the shell then killed, SIGKILL, right after the
 # last root half's run writes, as a runner ends a step's shell on its timeout; with $3 at-once, the
 # shell does not wait for the last, and is killed right after it starts it, before the root half
-# has read its caller. With $4 group, the shell's whole process group is killed instead, SIGKILL,
-# every sudo of the shell with it, as a runner that ends the step's process tree does, so that no
-# process the runner's user holds relays anything to a root half, and the root half's own watcher
-# of its caller is the one route by which it ends (the escape runner-group-kill-outlived-the-guard).
-# The shell runs in a session of its own, so that its group is its own. It prints, of
+# has read its caller. Killed alone, the shell leaves sudo alive and relaying nothing, so the root
+# half's own watcher of its caller is the one route by which it ends. With $4 group, the shell's
+# whole process group is killed instead, SIGKILL, every sudo of the shell with it, as a runner that
+# ends the step's whole process tree does (the escape runner-timeout-outlived-the-entry-guard). The
+# shell runs in a session of its own, so that its group is its own. It prints, of
 # each root half, whether its run still writes once the root halves have had fifteen seconds to end
 # (alive or ended); then whether every entry under the halves' grants is the caller's again,
 # whether any step's ledger is left, and whether any root half of the shell's is left.
