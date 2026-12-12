@@ -301,7 +301,7 @@ lock() {
   [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "V3's condition 2: the step that ran left its ledger"
   echo "V3 condition 2: a step whose namespace's ledger is left stops before its command; with none left it runs and leaves none"
   # B of V3's guard, its control: a copy of the step's root half whose watcher sends no signal, its
-  # shell killed right after it starts (step-check.sh's orphan, 13z), leaves its run alive, which the
+  # shell killed right after its run starts (step-check.sh's orphan, 13z), leaves its run alive, which the
   # real entry ends. Its root half is then stopped here, as sudo still allows, and gives back.
   control_text="$(sed -e 's/syscall(424, \$t, 15, 0, 0)/0/' "$here/step-root.sh")"
   if [ "$(grep -c 'syscall(424' <<< "$control_text")" != 0 ] || [ "$(grep -c 'syscall(424, \$t, 15, 0, 0)' "$here/step-root.sh")" != 1 ]; then
@@ -311,7 +311,7 @@ lock() {
   sudo -n chown root:root "$CONTROL"
   sudo -n chmod 0755 "$CONTROL"
   local orphaned
-  orphaned="$(bash "$here/step-check.sh" --orphan "$CONTROL" 1)"
+  orphaned="$(bash "$here/step-check.sh" --orphan "$CONTROL" 1 started)"
   sudo -n pkill -TERM -f -- "^/bin/bash $CONTROL --caller " || true
   for _ in $(seq 150); do
     if ! pgrep -f -- "$CONTROL --caller " > /dev/null; then break; fi

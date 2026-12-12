@@ -132,7 +132,7 @@ export const PINNED_FILES = new Map([
   // start-broker.sh's shape).
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
-  ["benchmark/harness/lock-sudo.sh", "05c2b13fe77e9a791c93c5ee0e1c42554a38e7fd243b131e4194f0425b85a811"],
+  ["benchmark/harness/lock-sudo.sh", "9b649921d9bee79b0248e902d69b38641b50e835b88465bc2fbd1a4b994c570c"],
   ["benchmark/harness/sandbox-root.sh", "aeec460514ac30fb2b4fdefb4a7d2b045ac23cbbc07c2b508814b61b9cf41e9f"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
@@ -140,7 +140,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/mounts.sh", "1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
-  ["benchmark/harness/step-check.sh", "6bb40dd61b6251cf595e78647589d121432cd556e8af63884896ca09801ec48a"],
+  ["benchmark/harness/step-check.sh", "25307a0f80a0f4da9d9a06c066c54d0b6437fbf78f4b033c2359fa9f9901dbf9"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
