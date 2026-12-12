@@ -588,7 +588,9 @@ kill -KILL "$target" 2> /dev/null || true
 wait "$target" 2> /dev/null || true
 # A root half inside a step that keeps sudo, its caller the shell inside the step that starts it,
 # that shell killed while the outer step goes on: the inner root half ends, its run with it, and
-# what the run wrote is the caller's again, before the outer step ends.
+# what the run wrote is the caller's again, before the outer step ends. The shell is killed only
+# once this script has read the run's entry a run uid's, so that the control does not race the
+# give-back.
 inner="$runs/orphan-nested"
 /usr/bin/rm -rf -- "$inner"
 /usr/bin/mkdir -p -- "$inner/in/run"
@@ -597,6 +599,10 @@ inner="$runs/orphan-nested"
     /usr/bin/sudo -n /usr/local/sbin/mente-step --caller \"\$\$\" --keep-sudo --write \"\$1/in\" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox \"\$1/in/run\" /usr/bin/bash --noprofile --norc -c \"cd \\\"\\\$HOME\\\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done\" < /dev/null > /dev/null 2>&1 &
     for _ in \$(/usr/bin/seq 300); do
       if [ -s \"\$1/in/run/tick\" ]; then break; fi
+      /usr/bin/sleep 0.1
+    done
+    for _ in \$(/usr/bin/seq 300); do
+      if [ -e \"\$1/read\" ]; then break; fi
       /usr/bin/sleep 0.1
     done
     kill -KILL \$\$
@@ -609,6 +615,7 @@ for _ in $(/usr/bin/seq 300); do
   /usr/bin/sleep 0.1
 done
 inner_uid="$(/usr/bin/stat -c %u -- "$inner/in/run/tick" 2> /dev/null || echo none)"
+: > "$inner/read"
 is "13z control, the inner run's entry a run uid's while its shell lives" yes "$(in_range "$inner_uid")"
 given=no
 for _ in $(/usr/bin/seq 150); do
