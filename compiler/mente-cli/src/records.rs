@@ -79,6 +79,16 @@ pub const EQUIVALENCE_GROUPS: Kind = Kind {
     archive: None,
 };
 
+/// The waivers of the tight-loop kernels' instruction gate, `perf/waivers/<key>.md`, each the
+/// record a `Kernel-Slower` trailer needs its change to add (`perf/README.md`). The code owner's,
+/// so that the review that approves one is Norman's approval of the waiver.
+pub const PERF_WAIVERS: Kind = Kind {
+    record: "a waiver of the kernels' instruction gate",
+    dir: "perf/waivers",
+    extension: "md",
+    archive: None,
+};
+
 /// Every kind of record kept one file a record.
 pub const KINDS: &[Kind] = &[
     ESCAPES,
@@ -86,6 +96,7 @@ pub const KINDS: &[Kind] = &[
     BENCHMARK_TASKS,
     EQUIVALENT_MUTANTS,
     EQUIVALENCE_GROUPS,
+    PERF_WAIVERS,
 ];
 
 /// A file that holds many records, and why it is not yet a kind of its own.

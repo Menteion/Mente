@@ -22,6 +22,7 @@ export const GATE_FILES = [
   "/.spec-brief.json",
   "/perf/run.mjs",
   "/perf/lib.mjs",
+  "/perf/waivers/",
   "/benchmark/check.mjs",
   "/benchmark/check.test.mjs",
   "/benchmark/corpus.lock",

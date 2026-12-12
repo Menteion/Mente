@@ -18,7 +18,9 @@
 // --waivers names a file of `Kernel-Slower` trailers' values, one a line, as
 // `git log --format='%(trailers:key=Kernel-Slower,valueonly,unfold)' <base>..HEAD` prints them:
 // each lets one kernel on one architecture execute more instructions than the base, up to its
-// limit (`readWaivers`). A line that is no waiver fails the run.
+// limit (`readWaivers`), once this change adds its record to perf/waivers, which --base-tree's
+// copy does not hold (`pairWaivers`). A line that is no waiver, a waiver with no record this change
+// adds, and a record this change adds that no waiver names each fail the run.
 //
 // --base-tree names the base's checkout: under --require-instructions, a kernel the base's
 // compiler built no executable for fails, unless the kernel's source is new, absent from that tree.
@@ -60,10 +62,18 @@ export const INSTRUCTION_TOLERANCE = 0.01;
 
 /// The trailer of a commit message that lets one kernel, on one architecture, execute more
 /// instructions than the base, up to a limit: `Kernel-Slower: <kernel> <arch> <limit>%: <reason>`.
-/// It holds for the commits between the base and the run, and so expires with its pull request;
-/// a pull request that carries one changes nothing else of the gate, and code-owner review of its
-/// commits is Norman's approval of it (perf/README.md, "The instruction gate's waivers").
+/// It holds for the commits between the base and the run, and so expires with its pull request,
+/// and only once the change adds its record, `perf/waivers/<key>.md` (WAIVER_RECORDS): that
+/// directory is the code owner's, so the review that approves the record is Norman's approval of
+/// the waiver (perf/README.md, "The instruction gate's waivers").
 export const WAIVER_TRAILER = "Kernel-Slower";
+
+/// The directory of the waivers' records, one file a waiver, from the repository's root.
+export const WAIVER_RECORDS = "perf/waivers";
+
+/// The sections a waiver's record holds, each with text: the measurement behind its limit, and
+/// what would remove its cause.
+export const WAIVER_SECTIONS = ["Measurement", "Removal"];
 
 /// The most a waiver may let a kernel exceed the base by: a waiver is for a measured shift, such
 /// as one the register allocator makes, never for a kernel made slower without bound.
@@ -97,6 +107,69 @@ export function readWaivers(text) {
     else waivers.push({ kernel, arch, limit, reason: reason.trim() });
   }
   return { waivers, refused };
+}
+
+/// Reads a waiver's record: front matter of exactly `kernel`, `arch` and `limit` (`<n>%`), in that
+/// order, then a section for each of WAIVER_SECTIONS, each holding text. Returns
+/// `{ kernel, arch, limit }`, or `{ problem }`.
+export function readWaiverRecord(text) {
+  const t = text.replace(/\r\n/g, "\n");
+  const m = /^---\nkernel: (\S+)\narch: (\S+)\nlimit: (\d+(?:\.\d+)?)%\n---\n([\s\S]*)$/.exec(t);
+  if (!m) return { problem: "its front matter is not exactly `kernel: <kernel>`, `arch: <arch>` and `limit: <n>%`, between `---` lines" };
+  const [, kernel, arch, percent, body] = m;
+  for (const name of WAIVER_SECTIONS) {
+    const section = new RegExp(`^## ${name}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m").exec(body);
+    if (!section || section[1].trim() === "") return { problem: `it has no section \`## ${name}\` with text` };
+  }
+  return { kernel, arch, limit: Number(percent) / 100 };
+}
+
+/// The records of WAIVER_RECORDS that `tree` holds and `baseTree` does not: those this change
+/// adds, as `{ file, text }`. A record the base holds already was another change's, and waives
+/// nothing again.
+export function addedRecords(tree, baseTree) {
+  const dir = path.join(tree, WAIVER_RECORDS);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".md") && !fs.existsSync(path.join(baseTree, WAIVER_RECORDS, f)))
+    .sort()
+    .map((f) => ({ file: `${WAIVER_RECORDS}/${f}`, text: fs.readFileSync(path.join(dir, f), "utf8") }));
+}
+
+/// The waivers that stand: each whose kernel, architecture and limit one record this change adds
+/// names, exactly. Each other waiver is refused, as is each added record that is misshapen, that
+/// no waiver names, or that names a waiver another record names too.
+export function pairWaivers(waivers, records) {
+  const refused = [];
+  const read = [];
+  for (const r of records) {
+    const got = readWaiverRecord(r.text);
+    if (got.problem) refused.push(`${r.file} is no waiver's record: ${got.problem}`);
+    else read.push({ ...got, file: r.file });
+  }
+  const same = (w, r) => w.kernel === r.kernel && w.arch === r.arch && w.limit === r.limit;
+  const standing = [];
+  for (const w of waivers) {
+    const named = read.filter((r) => same(w, r));
+    const what = `\`${WAIVER_TRAILER}: ${w.kernel} ${w.arch} ${pct(w.limit)}\``;
+    if (named.length === 0) {
+      refused.push(`${what} has no record this change adds: add ${WAIVER_RECORDS}/<key>.md, whose front matter names ${w.kernel}, ${w.arch} and ${pct(w.limit)} (perf/README.md)`);
+    } else if (named.length > 1) refused.push(`${what} is named by more than one record: ${named.map((r) => r.file).join(", ")}`);
+    else standing.push({ ...w, record: named[0].file });
+  }
+  for (const r of read) {
+    if (!waivers.some((w) => same(w, r))) refused.push(`${r.file} names no ${WAIVER_TRAILER} trailer of this change's commits`);
+  }
+  return { waivers: standing, refused };
+}
+
+/// The waivers that stand for a run, from the trailers' values `text` (readWaivers) and the
+/// records `tree` adds to `baseTree`'s (addedRecords, pairWaivers), and every refusal of either.
+export function standingWaivers(text, tree, baseTree) {
+  const trailers = readWaivers(text);
+  const paired = pairWaivers(trailers.waivers, addedRecords(tree, baseTree));
+  return { waivers: paired.waivers, refused: [...trailers.refused, ...paired.refused] };
 }
 
 /// The waiver of `kernel` on the architecture `os.arch()` names `machineArch`, if one.
@@ -194,7 +267,7 @@ export function gate(base, change, tolerances = {}, { requireInstructions = fals
     }
     if (instructionRatio !== null && instructionRatio > 1 + instructions) {
       if (waiver && instructionRatio <= 1 + waiver.limit) {
-        waived = `instructions ${pct(instructionRatio - 1)} above the base's, within the waiver's ${pct(waiver.limit)} on ${waiver.arch}: ${waiver.reason}`;
+        waived = `instructions ${pct(instructionRatio - 1)} above the base's, within the waiver's ${pct(waiver.limit)} on ${waiver.arch}${waiver.record ? `, ${waiver.record}` : ""}: ${waiver.reason}`;
       } else {
         const past = waiver ? `, past the waiver's ${pct(waiver.limit)} on ${waiver.arch}` : "";
         reasons.push(
@@ -542,7 +615,7 @@ export function waiverLines(results) {
     if (k.gate?.waived) lines.push(`Waived (${WAIVER_TRAILER}): ${k.name}: ${k.gate.waived}.`);
   }
   for (const w of results.unusedWaivers ?? []) {
-    lines.push(`Not needed here (${WAIVER_TRAILER}): ${w.kernel} on ${w.arch} up to ${pct(w.limit)}: ${w.reason}.`);
+    lines.push(`Not needed here (${WAIVER_TRAILER}): ${w.kernel} on ${w.arch} up to ${pct(w.limit)}, ${w.record}: ${w.reason}.`);
   }
   for (const r of results.refusedWaivers ?? []) lines.push(`Refused: ${r}.`);
   return lines;
@@ -569,6 +642,7 @@ function parseArgs(argv) {
   }
   if (!args.mn) throw new Error("usage: node perf/run.mjs --mn <mn> [--base-mn <mn>] [--out <json>]");
   if (args.requireInstructions && !args.baseMn) throw new Error("--require-instructions needs --base-mn");
+  if (args.waivers && !args.baseTree) throw new Error("--waivers needs --base-tree, whose records it leaves out");
   return args;
 }
 
@@ -600,7 +674,9 @@ export function main(argv) {
     requireInstructions: Boolean(args.requireInstructions),
     kernels: [],
   };
-  const { waivers, refused } = readWaivers(args.waivers ? fs.readFileSync(args.waivers, "utf8") : "");
+  const { waivers, refused } = args.waivers
+    ? standingWaivers(fs.readFileSync(args.waivers, "utf8"), path.join(HERE, ".."), args.baseTree)
+    : { waivers: [], refused: [] };
   results.refusedWaivers = refused;
   const applied = new Set();
   for (const k of KERNELS) {
