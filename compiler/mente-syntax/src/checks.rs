@@ -112,13 +112,14 @@ impl CheckId {
             Some(Point::Return(s)) => (1, s.0),
             Some(Point::End) => (2, 0),
         };
-        [(bk << 24) | (rk << 16) | (ak << 8), b, u32::from(r), a]
+        // The three kinds, a byte each, from the top: no bit of one is another's.
+        [u32::from_be_bytes([bk, rk, ak, 0]), b, u32::from(r), a]
     }
 
     /// The identity [`CheckId::encode`] wrote, and none for words it never writes.
     pub fn decode(words: [u32; 4]) -> Option<CheckId> {
         let [kinds, b, r, a] = words;
-        let (bk, rk, ak) = (kinds >> 24, (kinds >> 16) & 0xff, (kinds >> 8) & 0xff);
+        let [bk, rk, ak, _] = kinds.to_be_bytes();
         let k = u16::try_from(r).ok()?;
         let by = match bk {
             0 => Performer::Expr(ExprId(b)),

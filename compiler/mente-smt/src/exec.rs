@@ -90,15 +90,16 @@ struct Step {
 
 /// The places of an operator's check: the whole operation, and its left and right operands,
 /// each with its expression; what performs the operation, its expression or a compound
-/// assignment; and whether the shifted operand of a shift has one type, which Tier 1 then names
-/// in the tag of the shift's narrowing.
+/// assignment; and whether a shift works in a type its left operand gives, its own, the one
+/// that holds its operands or the one its literals take, which Tier 1 then names in the tag of
+/// the shift's narrowing, as it names the type it narrows the result into.
 #[derive(Clone, Copy, Debug)]
 struct Places {
     whole: Span,
     left: (Span, ExprId),
     right: (Span, ExprId),
     by: Performer,
-    one: bool,
+    typed: bool,
 }
 
 struct Exec<'m> {
@@ -482,12 +483,6 @@ impl<'m> Exec<'m> {
             .get(e.0 as usize)
             .cloned()
             .unwrap_or(Shape::Other)
-    }
-
-    /// Whether the integers of `e` have different types, which one standard type holds.
-    fn mixed(&self, e: ExprId) -> bool {
-        let f: &'m Function<'m> = self.frame.f;
-        f.facts.mixed.get(e.0 as usize).copied().unwrap_or(false)
     }
 
     /// The type the literals of `e` take, where it is literals alone.
@@ -1564,7 +1559,7 @@ impl<'m> Exec<'m> {
                     left: (tree.expr(place).span, place),
                     right: (at_value, value),
                     by: Performer::Stmt(s),
-                    one: true,
+                    typed: true,
                 };
                 let new = self.arith(bop, current, r, (lt, rt), work, places);
                 let src = Src {
@@ -1958,7 +1953,7 @@ impl<'m> Exec<'m> {
                     left: (self.span(lhs), lhs),
                     right: (self.span(rhs), rhs),
                     by: Performer::Expr(e),
-                    one: !self.mixed(lhs),
+                    typed: lt.or(taken).is_some(),
                 };
                 V::Int(self.arith(op, l, r, (lt, rt), work, places))
             }
@@ -2039,7 +2034,7 @@ impl<'m> Exec<'m> {
                 self.check(ok, Kind::Shift, Tag::None, at_amount, "shift-amount");
                 let v = self.shifted(op == BinaryOp::Shl, l, r, work.bits);
                 let ok = self.in_range(v, work);
-                let tag = if at.one {
+                let tag = if at.typed {
                     Tag::Into(work.name)
                 } else {
                     Tag::None

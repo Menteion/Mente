@@ -9,6 +9,7 @@ core-calculus/array_length_passed_as_mut.mn 992 0 - -
 core-calculus/array_literal_argument_built_before_the_next.mn 18058 14 - -
 core-calculus/array_literal_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_beyond_128_bits_beside_no_value.mn 0 0 - -
+core-calculus/array_literal_checked_element_by_element_or_as_a_whole.mn 20460 19 179 16
 core-calculus/array_literal_lands_after_its_last_element.mn 26921 29 507 25
 core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 20 885 0
 core-calculus/array_literal_of_array_literals.mn 2686 9 220 0
@@ -211,7 +212,7 @@ core-calculus/shadowing.mn 0 0 - -
 core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn 62625 62 460 2
 core-calculus/signed_index_of_an_array_of_none.mn 1867 1 - -
 core-calculus/slots_of_branches_share_the_stack.mn 15203 13 259 26
-core-calculus/slots_review_arrays.mn 63576 71 489 1060
+core-calculus/slots_review_arrays.mn 63576 71 489 1060  # interp: a loop of as many rounds as its argument, up to 255
 core-calculus/slots_review_fragments.mn 9144 21 144 18
 core-calculus/slots_review_generated_35.mn 13893417 519 2631 266  # tier1: a generated program of the review of pull request 183: 93 variables over 16-element arrays and nested loops, whose state Tier 1 copies at each check
 core-calculus/slots_review_generated_9.mn 87147 186 824 35

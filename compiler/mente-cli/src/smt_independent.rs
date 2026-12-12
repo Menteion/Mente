@@ -61,12 +61,6 @@ pub fn facts(f: &CheckedFn) -> Facts {
                     .map(shape_of)
             })
             .collect(),
-        mixed: f
-            .typing
-            .exprs
-            .iter()
-            .map(|t| matches!(t, Ty::Int(i) if i.is_mixed()))
-            .collect(),
         exact: f.typing.exprs.iter().map(one_typed).collect(),
     }
 }
@@ -126,21 +120,16 @@ pub fn key_of(o: &Obligation) -> Key {
 /// The checks Tier 1 erased: each identity exactly one obligation has, proven, as the lowering
 /// leaves a check out (`Lower::proven`).
 pub fn erased(obligations: &[Obligation]) -> Vec<Key> {
-    let mut keys: Vec<(Key, usize, bool)> = Vec::new();
+    let mut keys: Vec<(Key, bool)> = Vec::new();
     for o in obligations {
         let key = key_of(o);
-        match keys.iter_mut().find(|(k, _, _)| k.1 == key.1) {
-            Some(entry) => {
-                entry.1 += 1;
-                entry.2 &= o.proven && entry.0 == key;
-            }
-            None => keys.push((key, 1, o.proven)),
+        match keys.iter_mut().find(|(k, _)| k.1 == key.1) {
+            // A second obligation of one identity is no proof of either, whatever its kind.
+            Some(entry) => entry.1 = false,
+            None => keys.push((key, o.proven)),
         }
     }
-    keys.into_iter()
-        .filter(|e| e.1 == 1 && e.2)
-        .map(|e| e.0)
-        .collect()
+    keys.into_iter().filter(|e| e.1).map(|e| e.0).collect()
 }
 
 /// An obligation as a query and the comparison with the base name it: its kind, its place and
@@ -3617,6 +3606,71 @@ pub fn outer(x: u8) -> u8 = inner(x)
         assert_eq!(erased(&[o(a, true), o(a, true)]), []);
     }
 
+    /// The first site of each check names it as `name_of` names the check's obligation, so a
+    /// check with no site is exported under the name a site would give it and compared with its
+    /// base by that name: over the corpus, and over the clauses of a loop and a call's measure,
+    /// read among its callee's `decreases` alone.
+    #[test]
+    fn test_a_check_is_named_by_its_site_as_by_its_obligation() {
+        let clauses = "module m\npub fn count(n: u8) -> u8 {\n  var i: u8 = 0\n  while i < n invariant i <= n decreases n - i {\n    i += 1\n  }\n  i\n}\nfn down(n: u32) -> u32\n  requires n < 100\n  decreases n\n{\n  if n == 0 {\n    return 0\n  }\n  down(n - 1)\n}\npub fn start(n: u32[0..=50]) -> u32 = down(n)\n";
+        let mut sources = corpus();
+        sources.push(("clauses".to_string(), clauses.to_string()));
+        let (mut wrong, mut named, mut clause) = (Vec::new(), 0, 0);
+        for (file, src) in sources {
+            let Ok(checked) = mente_sema::check_program(&src) else {
+                continue;
+            };
+            let module = module_of(&checked);
+            for (i, cf) in checked.functions.iter().enumerate() {
+                let Some(cf) = cf else {
+                    continue;
+                };
+                let enc = mente_smt::encode(&module, i);
+                let mut seen = Vec::new();
+                for s in &enc.sites {
+                    let Some(key) = s.check() else {
+                        continue;
+                    };
+                    let Some(o) = cf.obligations.iter().find(|o| key_of(o) == key) else {
+                        continue;
+                    };
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    seen.push(key);
+                    named += 1;
+                    let (site, own) = (s.obligation(), name_of(o, cf, &checked));
+                    clause += usize::from(file == "clauses" && own.contains(" of the clause at "));
+                    if site != own {
+                        wrong.push(format!(
+                            "{}: `{}`: {} named {}",
+                            file, cf.syntax.name, own, site
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {} checks named otherwise by their first site:\n{}",
+            wrong.len(),
+            named,
+            wrong
+                .iter()
+                .take(40)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        // The loop's invariant and measure, and the call's measure and requirement.
+        assert!(
+            named > 2500 && clause >= 4,
+            "{} checks, {} clauses",
+            named,
+            clause
+        );
+    }
+
     /// The sites of one obligation and one trap are one group, in the order they first appear;
     /// another trap of the same obligation, or another obligation at the same trap, is a group
     /// of its own. A function with no site and no construct that leaves it whole unencoded has
@@ -3664,6 +3718,14 @@ pub fn outer(x: u8) -> u8 = inner(x)
         .unwrap();
         let unchecked = dir.join("unchecked.mn");
         fs::write(&unchecked, "module m\npub fn f() -> u8 = true\n").unwrap();
+        // An array literal whose element gives no value is a construct the encoding lacks, and
+        // the narrowing of the whole, performed by the whole, stands at its element as its site.
+        let none = dir.join("none.mn");
+        fs::write(
+            &none,
+            "module m\npub fn single(c: bool) -> u8 {\n  val a: [1]u8 = [if c { todo(\"a\") } else { todo(\"b\") }]\n  a[0]\n}\n",
+        )
+        .unwrap();
         let lost = dir.join("lost.mn");
         fs::write(&lost, "module m\npub fn lost(d: u8[1..=9]) -> u8 = 7 % d\n").unwrap();
         let bound =
@@ -3681,6 +3743,7 @@ pub fn outer(x: u8) -> u8 = inner(x)
             unchecked,
             lost.clone(),
             safe.clone(),
+            none.clone(),
         ];
         let lose = |m: &Module, i: usize| {
             let mut enc = mente_smt::encode(m, i);
@@ -3727,11 +3790,24 @@ pub fn outer(x: u8) -> u8 = inner(x)
             "{:#?}",
             w
         );
-        assert_eq!((w.files, w.unchecked), (5, 1));
+        assert_eq!((w.files, w.unchecked), (6, 1));
+        // The narrowing of the literal that gives no value has its site, within the construct
+        // the encoding lacks.
+        let single: Vec<&Erased> = w
+            .export
+            .checks
+            .iter()
+            .filter(|e| e.function == "single")
+            .collect();
+        assert!(
+            !single.is_empty() && single.iter().all(|e| !e.classes.contains(&Class::NoSite)),
+            "{:?}",
+            single
+        );
         // Every check Tier 1 erases in a file that checks is exported once, in Tier 1's order,
         // with a class for each of its traps, each query naming its check; and a file that does
         // not check is exported as one.
-        for file in [&bound, &lacked, &lost, &safe] {
+        for file in [&bound, &lacked, &lost, &safe, &none] {
             let shown = file.display().to_string();
             let source = fs::read_to_string(file).unwrap();
             assert_eq!(
@@ -3742,22 +3818,27 @@ pub fn outer(x: u8) -> u8 = inner(x)
                 })
             );
             let checked = mente_sema::check_program(&source).unwrap();
-            // Each erased check, in Tier 1's order, named (`name_of` where it has no site).
-            let erased_checks: Vec<String> = checked
+            // Each erased check, in Tier 1's order, named as its obligation names it: by its
+            // first site, or by `name_of` where it has none, as in `lost`.
+            let erased_checks: Vec<(String, String)> = checked
                 .functions
                 .iter()
                 .flatten()
                 .flat_map(|cf| {
                     erased(&cf.obligations)
                         .into_iter()
-                        .map(|_| cf.syntax.name.clone())
+                        .map(|key| {
+                            let o = cf.obligations.iter().find(|o| key_of(o) == key).unwrap();
+                            (cf.syntax.name.clone(), name_of(o, cf, &checked))
+                        })
+                        .collect::<Vec<_>>()
                 })
                 .collect();
-            let exported: Vec<String> = w
+            let exported: Vec<(String, String)> = w
                 .export
                 .of(&shown)
                 .iter()
-                .map(|e| e.function.clone())
+                .map(|e| (e.function.clone(), e.obligation.clone()))
                 .collect();
             assert_eq!(exported, erased_checks, "{}", shown);
             assert!(w.export.of(&shown).iter().all(|e| !e.obligation.is_empty()));
@@ -3780,7 +3861,7 @@ pub fn outer(x: u8) -> u8 = inner(x)
         // function whose sites were lost.
         let mut unencoded = 0;
         let mut obligations = 0;
-        for file in [&bound, &lacked, &lost, &safe] {
+        for file in [&bound, &lacked, &lost, &safe, &none] {
             let checked = mente_sema::check_program(&fs::read_to_string(file).unwrap()).unwrap();
             let module = module_of(&checked);
             for (i, cf) in checked.functions.iter().enumerate() {

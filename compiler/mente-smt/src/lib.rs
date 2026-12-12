@@ -185,9 +185,6 @@ pub struct Facts {
     /// For each statement that declares a binding, by its index, the binding's type: the one
     /// it states, or its initializer's.
     pub bindings: Vec<Option<Shape>>,
-    /// For each expression, by its index, whether its integers have different types that one
-    /// standard type holds: its `Shape::Int` is then that type.
-    pub mixed: Vec<bool>,
     /// For each expression, by its index, whether each integer of its type, at every depth of
     /// its arrays, has one type of its own: an array literal of such a type, of the shape of the
     /// place it lands in, lands element by element as it is built.

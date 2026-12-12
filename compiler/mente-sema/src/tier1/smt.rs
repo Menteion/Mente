@@ -933,6 +933,27 @@ mod tests {
         );
     }
 
+    /// A call's measure is named by its callee's clause of that index among its `decreases`
+    /// alone, though another clause comes first.
+    #[test]
+    fn test_a_calls_measure_is_its_callees_decreases_clause() {
+        let src = "fn down(n: u32) -> u32\n  requires n < 100\n  decreases n\n{\n  if n == 0 {\n    return 0\n  }\n  down(n - 1)\n}";
+        // The measure's own obligation, beside the one that it stays at zero or more.
+        let q = pick(
+            src,
+            "down",
+            ObligationKind::Decreases,
+            "at 9:3: decreases, ",
+        );
+        assert!(
+            q.starts_with(
+                "; Tier 1 discharged this obligation of `down` at 9:3: decreases, `n`.\n"
+            ),
+            "{}",
+            q
+        );
+    }
+
     /// Each comparison has its SMT-LIB relation, `!=` too, though no clause in the Tier-1
     /// fragment uses it; an operator that compares nothing is no `Rel`, so no condition holds one.
     #[test]

@@ -26,7 +26,7 @@ use crate::check::Typing;
 use crate::literals::{self, Taken};
 use crate::names::{BindingId, Resolution};
 use crate::structs::Structs;
-use crate::types::{IntTy, Ty};
+use crate::types::{Int, IntTy, Ty};
 use crate::CheckedFn;
 
 /// The bytes every call counts for itself (item 25).
@@ -174,7 +174,7 @@ impl Count<'_> {
     fn value_ty(&self, e: ExprId) -> Ty {
         let t = self.ty(e);
         let table = match t {
-            Ty::Int(i) if i.is_literal() => &self.typing.literals,
+            Ty::Int(Int::LITERAL) => &self.typing.literals,
             Ty::Array(..) => &self.typing.arrays,
             Ty::Int(_) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => {
                 return t.clone()
