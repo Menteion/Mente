@@ -104,10 +104,10 @@ install_control() {
   sudo -n chown root:root "$CONTROL"
   sudo -n chmod 0755 "$CONTROL"
 }
-# The control's root halves stopped, and its copy removed. A root half held stopped takes SIGCONT
-# first, then its SIGTERM.
+# The control's root halves stopped, and its copy removed. A root half held stopped, and the sudo
+# that waits for it, take SIGCONT first, then the root half its SIGTERM.
 end_control() {
-  sudo -n pkill -CONT -f -- "^/bin/bash $CONTROL --caller " || true
+  sudo -n pkill -CONT -f -- "$CONTROL --caller " || true
   sudo -n pkill -TERM -f -- "^/bin/bash $CONTROL --caller " || true
   for _ in $(seq 150); do
     if ! pgrep -f -- "$CONTROL --caller " > /dev/null; then break; fi
@@ -116,6 +116,9 @@ end_control() {
   ! pgrep -f -- "$CONTROL --caller " > /dev/null || fail "a control's root half did not end on SIGTERM"
   sudo -n rm -f "$CONTROL"
 }
+# The watcher of the root half whose pid is $ARGV[0]: the process run as `perl -e <program>` whose
+# last argument is that pid, read whole from /proc, which a pattern over a long line may not be.
+WATCHER_OF='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /\A[0-9]+\z/ } readdir $d) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my $l = <$f>; next unless defined $l; my @a = split /\0/, $l; print "$p\n" if @a > 3 && $a[0] eq "perl" && $a[1] eq "-e" && $a[-1] eq $ARGV[0] }'
 # W1, the watcher's loss: a root half by the entry $1, with a sandboxed run that writes a line into
 # its working directory every tenth of a second, this shell its caller; once the run writes, its
 # watcher is killed, SIGKILL, as root. It prints whether the root half and its watcher ran in this
@@ -133,7 +136,7 @@ watcher_killed() {
     sleep 0.1
   done
   half="$(pgrep -f -- "^/bin/bash $entry --caller $$ --keep-sudo --write $d/1 " || true)"
-  if [[ "$half" =~ ^[0-9]+$ ]]; then w="$(pgrep -f -- "^perl -e use POSIX .* $half\$" || true)"; fi
+  if [[ "$half" =~ ^[0-9]+$ ]]; then w="$(perl -e "$WATCHER_OF" -- "$half")"; fi
   if ! [[ "$w" =~ ^[0-9]+$ ]]; then
     echo "no-watcher"
     return 0
@@ -485,10 +488,12 @@ lock() {
   echo "B control: a root half whose watcher sends nothing outlived its killed shell, its run alive"
   # W1 of the third verification of PR 261, the stop: a copy whose watcher sends no SIGCONT, its
   # root half stopped through its sudo by SIGTSTP and its shell then killed (step-check.sh's orphan,
-  # 13z, stopped), leaves its run alive, which the real entry ends. The orphan then sends its sudo
-  # SIGCONT, and the root half takes the SIGTERM it held.
-  control_text="$(sed -e 's/signal(\$t, 18); //' "$here/step-root.sh")"
-  if [ "$(grep -c 'signal(\$t, 18)' <<< "$control_text")" != 0 ] || [ "$(grep -o 'signal(\$t, 18); ' "$here/step-root.sh" | wc -l)" != 1 ]; then
+  # 13z, stopped), leaves its run alive, which the real entry ends within fifteen seconds, half its
+  # watcher's bound, so by its SIGCONT. The copy's watcher also kills nothing at its bound, so that
+  # the control's own end does not race it: the orphan sends its sudo SIGCONT, and the root half
+  # takes the SIGTERM it held.
+  control_text="$(sed -e 's/signal(\$t, 18); //' -e 's/signal(\$_, 9) for @k; signal(\$t, 9)/0/' "$here/step-root.sh")"
+  if [ "$(grep -c 'signal(\$t, 18)\|signal(\$t, 9)' <<< "$control_text")" != 0 ] || [ "$(grep -o 'signal(\$t, 18); ' "$here/step-root.sh" | wc -l)" != 1 ]; then
     fail "W1's control of the stop was not built: step-root.sh's watcher does not send SIGCONT where the control looks"
   fi
   install_control "$control_text"

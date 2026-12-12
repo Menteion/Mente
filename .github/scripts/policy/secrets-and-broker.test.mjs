@@ -1859,6 +1859,7 @@ check("each rule of a step's root half, its ledgers of run uids and its caller, 
   assert.ok(lock.includes(String.raw`s/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/`), "lock-sudo.sh's plant of condition 2 does not replace the step's key");
   assert.ok(lock.includes(String.raw`s/sub signal { syscall(424, \$_\[0\], \$_\[1\], 0, 0) }/sub signal { 0 }/`), "lock-sudo.sh's control of B does not take out the signal ROOT_HALF_RULES reads");
   assert.ok(lock.includes(String.raw`s/signal(\$t, 18); //`), "lock-sudo.sh's control of W1's stop does not take out the SIGCONT ROOT_HALF_RULES reads");
+  assert.ok(lock.includes(String.raw`s/signal(\$_, 9) for @k; signal(\$t, 9)/0/`), "lock-sudo.sh's control of W1's stop does not take out the bound's kill ROOT_HALF_RULES reads");
   assert.ok(lock.includes(String.raw`s/^watching=("\$guard")$/watching=()/`), "lock-sudo.sh's control of W1's loss of the watcher does not take out the guard ROOT_HALF_RULES reads");
   assert.ok(once(base.step, '    key="$(stat -L -c %i /proc/self/ns/pid)"'), "step-root.sh reads the step's key otherwise than lock-sudo.sh's plant replaces it");
 });

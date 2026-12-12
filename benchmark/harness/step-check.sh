@@ -247,7 +247,7 @@ orphan() {
   if [ "$how" = stopped ]; then
     out="$(/usr/bin/cat "$d/state" 2> /dev/null || echo none) $out"
     /usr/bin/rm -f -- "$d/state" "$d"/sudo.*
-    /usr/bin/pkill -CONT -u "$me" -f -- "^/usr/bin/sudo -n $entry --caller [0-9]+ --keep-sudo --write $d/" || true
+    /usr/bin/pkill -CONT -U "$me" -f -- "^/usr/bin/sudo -n $entry --caller [0-9]+ --keep-sudo --write $d/" || true
     for _ in $(/usr/bin/seq 150); do
       if ! /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then break; fi
       /usr/bin/sleep 0.1
@@ -703,14 +703,17 @@ for p in "${w1_watchers[@]}" "${w1_targets[@]}" "$deaf_target_child" "$deaf_cont
 done
 for p in "${w1_callers[@]}" "${w1_targets[@]}"; do wait "$p" 2> /dev/null || true; done
 /usr/bin/rm -f -- "$runs/watching" "$runs/w1-watcher" "$runs/w1-deaf-target" "$runs/w1-deaf-control"
-# The watcher of a root half the installed entry starts runs with oom_score_adj -1000.
+# The watcher of a root half the installed entry starts runs with oom_score_adj -1000. It is the
+# process run as `perl -e <program>` whose last argument is the root half's pid, read whole from
+# /proc.
+watcher_of='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /\A[0-9]+\z/ } readdir $d) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my $l = <$f>; next unless defined $l; my @a = split /\0/, $l; print "$p\n" if @a > 3 && $a[0] eq "perl" && $a[1] eq "-e" && $a[-1] eq $ARGV[0] }'
 /usr/bin/sudo -n "$step" --caller "$$" --write "$grant" -- /usr/bin/sleep 3 < /dev/null > /dev/null 2>&1 &
 held=$!
 oom_seen=none
 for _ in $(/usr/bin/seq 50); do
   h="$(/usr/bin/pgrep -f -- "^/bin/bash $step --caller $$ --write $grant " || true)"
   w=""
-  if [[ "$h" =~ ^[0-9]+$ ]]; then w="$(/usr/bin/pgrep -f -- "^perl -e use POSIX .* $h\$" || true)"; fi
+  if [[ "$h" =~ ^[0-9]+$ ]]; then w="$(/usr/bin/perl -e "$watcher_of" -- "$h")"; fi
   if [[ "$w" =~ ^[0-9]+$ ]]; then
     oom_seen="$(/usr/bin/cat "/proc/$w/oom_score_adj" 2> /dev/null || echo gone)"
     break
