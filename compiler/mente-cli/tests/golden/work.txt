@@ -96,6 +96,7 @@ core-calculus/if_beyond_128_bits.mn 0 0 - -
 core-calculus/if_expression_condition_that_assigns.mn 0 0 - -
 core-calculus/if_values_kept_beside_mut_arguments.mn 54590 53 540 57
 core-calculus/if_within_128_bits.mn 3591 0 24 4
+core-calculus/index_of_an_array_of_none.mn 1867 1 - -
 core-calculus/intermediate_beyond_128_bits.mn 0 0 - -
 core-calculus/later_error_type.mn 0 0 - -
 core-calculus/later_for_loop.mn 0 0 - -
@@ -206,6 +207,7 @@ core-calculus/requires_walked_on_entry_alone.mn 4500 4 40 2
 core-calculus/return_from_an_expression_body.mn 13547 8 104 9
 core-calculus/shadowing.mn 0 0 - -
 core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn 62625 60 460 2
+core-calculus/signed_index_of_an_array_of_none.mn 1867 1 - -
 core-calculus/slots_of_branches_share_the_stack.mn 15203 13 259 26
 core-calculus/slots_review_arrays.mn 63576 71 494 1060  # interp: a loop with a measure over arrays of a KiB, of as many rounds as its argument
 core-calculus/slots_review_fragments.mn 9144 21 144 18
