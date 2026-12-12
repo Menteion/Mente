@@ -91,17 +91,14 @@ fn broken<T>(what: &str) -> Flow<T> {
     Err(stopped(Stop::Broken(what.to_string())))
 }
 
-/// The integer type a static type names: its one type, or the type that holds a mix.
+/// The integer type a static type names: its one type, or the type that holds a mix. Read from
+/// the checker's facts alone, never from `Int::operand_type`, which the paths this interpreter
+/// checks share (`check-identity`).
 fn int_ty(ty: &Ty) -> Option<IntTy> {
     match ty {
-        Ty::Int(IntType::One(t)) | Ty::Int(IntType::Mixed(Some(t))) => Some(*t),
-        Ty::Int(IntType::Literal | IntType::Mixed(None))
-        | Ty::Bool
-        | Ty::Array(..)
-        | Ty::Struct(_)
-        | Ty::Enum(_)
-        | Ty::Unit
-        | Ty::Any => None,
+        Ty::Int(i) if i.is_literal() => None,
+        Ty::Int(i) => i.holder(),
+        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
     }
 }
 
@@ -1535,8 +1532,8 @@ impl<'m> Machine<'m> {
             // Literals alone are an `i64`; integers no type holds are `E0212`, never read in a
             // type chosen for them.
             Ty::Int(_) => match frame.kinds[scrutinee.0 as usize] {
-                Kind::Literal => Ty::Int(IntType::One(I64)),
-                Kind::Typed(Some(t)) => Ty::Int(IntType::One(t)),
+                Kind::Literal => Ty::Int(IntType::one(I64)),
+                Kind::Typed(Some(t)) => Ty::Int(IntType::one(t)),
                 Kind::Typed(None) | Kind::Other => {
                     return broken("a scrutinee of integers no standard type holds")
                 }

@@ -54,6 +54,7 @@ mod overflow_traps;
 
 use std::fmt::Write;
 
+use mente_syntax::checks::CheckId;
 use mente_syntax::tree::FnSyntax;
 use mente_syntax::Span;
 
@@ -184,9 +185,10 @@ pub struct Facts {
     /// For each statement that declares a binding, by its index, the binding's type: the one
     /// it states, or its initializer's.
     pub bindings: Vec<Option<Shape>>,
-    /// For each expression, by its index, whether its integers have different types that one
-    /// standard type holds: its `Shape::Int` is then that type.
-    pub mixed: Vec<bool>,
+    /// For each expression, by its index, whether each integer of its type, at every depth of
+    /// its arrays, has one type of its own: an array literal of such a type, of the shape of the
+    /// place it lands in, lands element by element as it is built.
+    pub exact: Vec<bool>,
 }
 
 /// A function with a body, and what the checker knows of it.
@@ -278,6 +280,9 @@ pub struct Site {
     pub kind: Kind,
     pub span: Span,
     pub tag: Tag,
+    /// The check's identity, as Tier 1 records its obligation (`CheckId`), by this encoding's
+    /// own walk; none for a check Tier 1 records nothing of.
+    pub id: Option<CheckId>,
     pub trap: Trap,
     /// The path reaches the check and the check fails.
     pub fails: T,
@@ -289,9 +294,14 @@ pub struct Site {
 }
 
 impl Site {
-    /// What tells this obligation apart from Tier 1's others.
+    /// How a query names the obligation: its kind, its place and its tag.
     pub fn key(&self) -> (Kind, Span, Tag) {
         (self.kind, self.span, self.tag)
+    }
+
+    /// The check whose obligation the site is, matched with Tier 1's by identity alone.
+    pub fn check(&self) -> Option<(Kind, CheckId)> {
+        self.id.map(|id| (self.kind, id))
     }
 
     /// The obligation as a query names it ([`obligation_text`]).
@@ -689,6 +699,7 @@ mod tests {
             kind: Kind::Range,
             span,
             tag: Tag::Into("i32"),
+            id: None,
             trap: Trap {
                 kind: "range",
                 span,
@@ -724,6 +735,7 @@ mod tests {
             kind: Kind::Range,
             span,
             tag: Tag::None,
+            id: None,
             trap: Trap {
                 kind: "range",
                 span,

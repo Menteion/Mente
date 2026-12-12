@@ -1,0 +1,26 @@
+// expect: pass
+module conformance
+// An array literal that lands in a place of its own shape, each of its integers of one type, is
+// checked element by element, each element performing its own check; one of another shape, or
+// of integers of no one type, is narrowed as a whole, which performs the check of every element
+// (`check-identity`). A refinement of the elements, a narrowing and a narrowing that always
+// holds are each checked so, and every side names each check alike.
+pub fn in_place(x: u8[1..=5], y: u8[1..=5]) -> u8 {
+  val a: [2]u8[1..=9] = [x, y]
+  a[0]
+}
+
+pub fn narrowed_whole(x: u16[1..=5], y: u16[1..=5]) -> u8 {
+  val a: [2]u8[1..=9] = [x, y]
+  a[0]
+}
+
+pub fn mixed_whole(x: u8[1..=5], y: u16[1..=5]) -> u16 {
+  val a: [2]u16[1..=9] = [x, y]
+  a[0]
+}
+
+pub fn held_whole(x: u8, y: u16) -> u16 {
+  val a: [2]u16 = [x, y]
+  a[1]
+}

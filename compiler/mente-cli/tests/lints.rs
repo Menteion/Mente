@@ -797,7 +797,7 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "mente-codegen/src/lower.rs",
         "call",
         "if let",
-        "if let Arg::Place(a, shape, Some(d), arg_span) = arg",
+        "if let Arg::Place(a, shape, Some(d), (_, by)) = arg",
         "only a place argument declared with a type has a refinement to check where it comes back; a value argument and an undeclared place have none",
     ),
     (
@@ -1667,9 +1667,9 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     (
         "mente-sema/src/tier1/smt.rs",
         "text",
-        "if let",
-        "if let Tag::Clause(s) = o.tag",
-        "only a clause's obligation names a clause; every other names its operation",
+        "let-else",
+        "let StmtKind::While { invariants, decreases, .. } = &fx.tree.stmt(s).kind",
+        "only a `while` has clauses of its own; every other statement has none to name",
     ),
     (
         "mente-sema/src/types.rs",
@@ -1684,13 +1684,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "wildcard arm",
         "match (self, other) { (a, b) if a == b }",
         "two types join when they are one",
-    ),
-    (
-        "mente-sema/src/types.rs",
-        "join",
-        "wildcard arm",
-        "match (self, other) { (a, b) }",
-        "integers of two types join in a mix, whatever the types",
     ),
     (
         "mente-sema/src/types.rs",

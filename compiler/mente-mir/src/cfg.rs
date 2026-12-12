@@ -679,6 +679,10 @@ pub struct TrapSite {
     pub kind: String,
     pub loc: Loc,
     pub text: Vec<String>,
+    /// The check of the source this trap makes, as the lowering encodes its identity, which this
+    /// crate never reads: none for a trap no check of the source names, such as `unreachable`
+    /// or a check made in a callee's scope (`check-identity`).
+    pub check: Option<[u32; 4]>,
 }
 
 /// One function: a row per value, structure of arrays, and its blocks.
@@ -1023,11 +1027,17 @@ impl Builder {
     }
 
     pub fn trap_site(&mut self, kind: &str, text: &[&str]) -> TrapId {
+        self.check_site(kind, text, None)
+    }
+
+    /// A trap site of the check `check` of the source, opaque here ([`TrapSite::check`]).
+    pub fn check_site(&mut self, kind: &str, text: &[&str], check: Option<[u32; 4]>) -> TrapId {
         let id = TrapId(self.f.traps.len() as u32);
         self.f.traps.push(TrapSite {
             kind: kind.to_string(),
             loc: self.loc,
             text: text.iter().map(|s| s.to_string()).collect(),
+            check,
         });
         id
     }

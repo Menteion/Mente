@@ -56,10 +56,13 @@ enum Around {
 /// no integers.
 fn around(t: &Ty) -> Option<Around> {
     match t {
-        Ty::Int(Int::One(t)) | Ty::Int(Int::Mixed(Some(t))) => Some(Around::Type(*t)),
-        Ty::Int(Int::Mixed(None)) => Some(Around::Unheld),
+        Ty::Int(i) => match (i.operand_type(), i.is_mixed()) {
+            (Some(t), _) => Some(Around::Type(t)),
+            (None, true) => Some(Around::Unheld),
+            (None, false) => None,
+        },
         Ty::Array(_, elem) => around(elem),
-        Ty::Int(Int::Literal) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
+        Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
     }
 }
 
@@ -104,14 +107,9 @@ pub fn taken(f: &FnSyntax, typing: &Typing) -> Table {
 /// Whether `t` is the type of literals alone, or an array of them at any depth.
 fn of_literals(t: &Ty) -> bool {
     match t {
-        Ty::Int(Int::Literal) => true,
+        Ty::Int(i) => i.is_literal(),
         Ty::Array(_, e) => of_literals(e),
-        Ty::Int(Int::One(_) | Int::Mixed(_))
-        | Ty::Bool
-        | Ty::Struct(_)
-        | Ty::Enum(_)
-        | Ty::Unit
-        | Ty::Any => false,
+        Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => false,
     }
 }
 
@@ -208,7 +206,7 @@ impl Exact {
 /// type, so the expression of its literals ends there; so does it at a comparison, a call's
 /// argument, a narrowing point, a branch's value and an index.
 fn joins(tree: &Tree, exprs: &[Ty], e: ExprId) -> bool {
-    let untyped = exprs[e.0 as usize] == Ty::Int(Int::Literal);
+    let untyped = exprs[e.0 as usize] == Ty::Int(Int::LITERAL);
     match &tree.expr(e).kind {
         ExprKind::Int { .. } => true,
         ExprKind::Unary { op, .. } => match op {
@@ -649,9 +647,9 @@ impl Walk<'_> {
         // An array of literals gives its elements what it is given, at every depth, so its
         // literals take that type, whichever element they stand in.
         match own {
-            Ty::Int(Int::Literal) => self.out[e.0 as usize] = Some(taken),
+            Ty::Int(i) if i.is_literal() => self.out[e.0 as usize] = Some(taken),
             Ty::Array(..) if of_literals(own) => self.arrays[e.0 as usize] = Some(taken),
-            Ty::Int(Int::One(_) | Int::Mixed(_))
+            Ty::Int(_)
             | Ty::Bool
             | Ty::Array(..)
             | Ty::Struct(_)

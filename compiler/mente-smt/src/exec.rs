@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 
+use mente_syntax::checks::{CheckId, Performer, Point, Role};
 use mente_syntax::tree::{Arg, Bound};
 use mente_syntax::tree::{
     Arm, ArmBody, AssignOp, BinaryOp, BlockId, Body, ContractKind, Else, ExprId, ExprKind,
@@ -66,34 +67,39 @@ struct Exits {
     continues: Vec<(T, Vars)>,
 }
 
-/// Where a check stands: the function whose obligation it is, the place Tier 1 records it at,
-/// and the place the interpreter traps at.
+/// Where a check stands: the function whose obligation it is, the place Tier 1 reports it at,
+/// the place the interpreter traps at, and the check's identity.
 #[derive(Clone, Copy, Debug)]
 struct At {
     owner: usize,
     key: Span,
     trap: Span,
+    id: Option<CheckId>,
 }
 
 /// An index of a place being assigned: its value, where Tier 1 and the interpreter report it,
-/// and the length of the array it indexes.
+/// the index's expression, which performs its check, and the length of the array it indexes.
 #[derive(Clone, Copy, Debug)]
 struct Step {
     i: T,
     key: Span,
     trap: Span,
+    index: ExprId,
     len: u128,
 }
 
-/// The places of an operator's check: the whole operation, and its left and right operands;
-/// and whether the shifted operand of a shift has one type, which Tier 1 then names in the tag of
-/// the shift's narrowing.
+/// The places of an operator's check: the whole operation, and its left and right operands,
+/// each with its expression; what performs the operation, its expression or a compound
+/// assignment; and whether a shift works in a type its left operand gives, its own, the one
+/// that holds its operands or the one its literals take, which Tier 1 then names in the tag of
+/// the shift's narrowing, as it names the type it narrows the result into.
 #[derive(Clone, Copy, Debug)]
 struct Places {
     whole: Span,
-    left: Span,
-    right: Span,
-    one: bool,
+    left: (Span, ExprId),
+    right: (Span, ExprId),
+    by: Performer,
+    typed: bool,
 }
 
 struct Exec<'m> {
@@ -116,6 +122,9 @@ struct Exec<'m> {
     exhausted: bool,
     /// The most terms the encoding makes.
     terms: usize,
+    /// The evaluation being encoded, where its node is evaluated at several points
+    /// (`CheckId::at`): an `ensures` clause at a return.
+    point: Option<Point>,
 }
 
 /// The shape of a type expression of `tree`.
@@ -146,13 +155,16 @@ fn refined_type(tree: &Tree, ty: TypeId) -> bool {
     }
 }
 
-/// Where Tier 1 records the checks of a narrowing: at an expression, and, where it reads an
+/// Where Tier 1 reports the checks of a narrowing: at an expression, and, where it reads an
 /// array literal element by element as it lands in a binding, a place or a result, at each of its
-/// elements; an argument is narrowed as one value, at its own place.
+/// elements; an argument is narrowed as one value, at its own place. `by` performs them
+/// (`CheckId`): the expression, or an array literal that lands whole, not in its place's
+/// shape, of which every element's narrowing is a part.
 #[derive(Clone, Copy, Debug)]
 struct Src<'m> {
     at: Option<(&'m Tree, ExprId)>,
     items: bool,
+    by: Option<Performer>,
 }
 
 impl<'m> Src<'m> {
@@ -160,6 +172,7 @@ impl<'m> Src<'m> {
         Src {
             at: None,
             items: false,
+            by: None,
         }
     }
 
@@ -168,7 +181,23 @@ impl<'m> Src<'m> {
         Src {
             at: Some((tree, e)),
             items,
+            by: Some(Performer::Expr(e)),
         }
+    }
+
+    /// Its element `k`'s source: performed by the element where the literal lands in its own
+    /// shape, `in_place`, and by what performs the whole otherwise.
+    fn part(self, k: u128, in_place: bool) -> Src<'m> {
+        let e = self.element(k);
+        match in_place {
+            true => e,
+            false => Src { by: self.by, ..e },
+        }
+    }
+
+    /// The performer's identity of the check of `role`, at `at`.
+    fn id(self, role: Role, at: Option<Point>) -> Option<CheckId> {
+        self.by.map(|by| CheckId::new(by, role, at))
     }
 
     /// The place of the checks, or `trap` where there is no expression.
@@ -213,7 +242,7 @@ impl<'m> Src<'m> {
             return vec![self];
         };
         match &tree.expr(e).kind {
-            ExprKind::Array(items) => items.iter().map(|&i| Src::of(tree, i, true)).collect(),
+            ExprKind::Array(items) => (0..items.len() as u128).map(|k| self.element(k)).collect(),
             ExprKind::Repeat { .. } => vec![self.element(0)],
             ExprKind::Int { .. }
             | ExprKind::Bool(_)
@@ -340,6 +369,7 @@ pub fn encode_within<'m>(module: &'m Module<'m>, entry: usize, terms: usize) -> 
         lacked: Vec::new(),
         exhausted: false,
         terms,
+        point: None,
     };
     let tree = &f.syntax.tree;
     let mut params = Vec::new();
@@ -455,12 +485,6 @@ impl<'m> Exec<'m> {
             .unwrap_or(Shape::Other)
     }
 
-    /// Whether the integers of `e` have different types, which one standard type holds.
-    fn mixed(&self, e: ExprId) -> bool {
-        let f: &'m Function<'m> = self.frame.f;
-        f.facts.mixed.get(e.0 as usize).copied().unwrap_or(false)
-    }
-
     /// The type the literals of `e` take, where it is literals alone.
     fn literal(&self, e: ExprId) -> Option<IntType> {
         let f: &'m Function<'m> = self.frame.f;
@@ -471,12 +495,37 @@ impl<'m> Exec<'m> {
         self.tree().expr(e).span
     }
 
-    fn here(&self, key: Span, trap: Span) -> At {
+    fn here(&self, key: Span, trap: Span, id: Option<CheckId>) -> At {
         At {
             owner: self.frame.func,
             key,
             trap,
+            id,
         }
+    }
+
+    /// The identity of the check `by` performs in `role`, at the evaluation being encoded.
+    fn id(&self, by: Performer, role: Role) -> Option<CheckId> {
+        Some(CheckId::new(by, role, self.point))
+    }
+
+    fn id_of(&self, e: ExprId, role: Role) -> Option<CheckId> {
+        self.id(Performer::Expr(e), role)
+    }
+
+    /// Whether the array literal `src` reads lands in a place of shape `plain` element by
+    /// element, as it is built: of that shape, each of its integers of one type.
+    fn in_place(&self, src: Src<'m>, plain: &Shape) -> bool {
+        let Some((tree, e)) = src.at else {
+            return false;
+        };
+        let f: &'m Function<'m> = self.frame.f;
+        let literal = matches!(
+            tree.expr(e).kind,
+            ExprKind::Array(_) | ExprKind::Repeat { .. }
+        );
+        let exact = f.facts.exact.get(e.0 as usize).copied().unwrap_or(false);
+        src.items && literal && exact && self.shape(e) == *plain
     }
 
     /// The inputs of a parameter of shape `shape`, named from `name`: one, or one for each
@@ -565,6 +614,7 @@ impl<'m> Exec<'m> {
                 kind,
                 span: at.key,
                 tag,
+                id: at.id,
                 trap: Trap {
                     kind: trap,
                     span: at.trap,
@@ -710,10 +760,17 @@ impl<'m> Exec<'m> {
 
     fn narrow_plain(&mut self, v: &V, plain: &Shape, src: Src<'m>, owner: usize, trap: Span) {
         let key = src.key(trap);
+        let id = src.id(Role::Lands, self.point);
+        let in_place = self.in_place(src, plain);
         match (plain, v) {
             (Shape::Int(t), V::Int(x)) => {
                 let ok = self.in_range(*x, *t);
-                let at = At { owner, key, trap };
+                let at = At {
+                    owner,
+                    key,
+                    trap,
+                    id,
+                };
                 self.check(ok, Kind::Range, Tag::Into(t.name), at, "narrowing");
             }
             // An array's elements are narrowed one by one; an element that narrows nothing, a
@@ -733,7 +790,7 @@ impl<'m> Exec<'m> {
                     // Every element of a repeat is its one value, narrowed once.
                     if let term::Node::Const(_, x) = self.t.node(*a).clone() {
                         let item = self.wrap(x, &held);
-                        self.narrow_plain(&item, elem, src.element(0), owner, trap);
+                        self.narrow_plain(&item, elem, src.part(0, in_place), owner, trap);
                         return;
                     }
                     // Every element of a value of the type already lies in it: the check
@@ -749,7 +806,7 @@ impl<'m> Exec<'m> {
                     let i = self.t.num(Big::from_u128(k));
                     let x = self.t.select(*a, i);
                     let item = self.wrap(x, &held);
-                    self.narrow_plain(&item, elem, src.element(k), owner, trap);
+                    self.narrow_plain(&item, elem, src.part(k, in_place), owner, trap);
                 }
             }
             // No value comes, as from a `todo` or an `if` whose every branch leaves: no path
@@ -770,11 +827,17 @@ impl<'m> Exec<'m> {
                     owner,
                     key: src.key(trap),
                     trap,
+                    id: src.id(Role::Lands, self.point),
                 };
                 self.check(ok, Kind::Range, Tag::Into(t.name), at, "narrowing");
             }
             Shape::Array(_, elem) => {
+                let in_place = self.in_place(src, plain);
                 for each in src.places() {
+                    let each = match in_place {
+                        true => each,
+                        false => Src { by: src.by, ..each },
+                    };
                     self.held(elem, each, owner, trap);
                 }
             }
@@ -795,7 +858,26 @@ impl<'m> Exec<'m> {
         tag: Tag,
     ) {
         let key = src.key(trap);
-        let at = At { owner, key, trap };
+        // A `mut` place's refinement with what the callee left is the call's `Back` check.
+        let role = match tag {
+            Tag::Back => Role::Back,
+            Tag::None | Tag::Into(_) | Tag::Clause(_) | Tag::Smaller => Role::Refines,
+        };
+        let id = src.id(role, self.point);
+        let at = At {
+            owner,
+            key,
+            trap,
+            id,
+        };
+        let in_place = self.in_place(src, &shape_of(tree, ty));
+        let part = |k: u128, each: Src<'m>| match in_place {
+            true => each,
+            false => Src {
+                by: src.by,
+                ..src.element(k)
+            },
+        };
         match (&tree.ty(ty).kind, v) {
             (
                 TypeKind::Int {
@@ -831,7 +913,8 @@ impl<'m> Exec<'m> {
                     return;
                 }
                 if *len == 0 {
-                    for each in src.places() {
+                    for (k, each) in src.places().into_iter().enumerate() {
+                        let each = part(k as u128, each);
                         self.refined(&V::Unit, tree, *elem, each, owner, trap, tag);
                     }
                     return;
@@ -848,12 +931,14 @@ impl<'m> Exec<'m> {
                     let i = self.t.num(Big::from_u128(k));
                     let x = self.t.select(*a, i);
                     let item = self.wrap(x, &held);
-                    self.refined(&item, tree, *elem, src.element(k), owner, trap, tag);
+                    let each = part(k, src.element(k));
+                    self.refined(&item, tree, *elem, each, owner, trap, tag);
                 }
             }
             (TypeKind::Array { elem, .. }, V::Int(_) | V::Bool(_) | V::Unit) => {
                 if refined_type(tree, *elem) {
-                    for each in src.places() {
+                    for (k, each) in src.places().into_iter().enumerate() {
+                        let each = part(k as u128, each);
                         self.refined(&V::Unit, tree, *elem, each, owner, trap, tag);
                     }
                 }
@@ -954,14 +1039,21 @@ impl<'m> Exec<'m> {
             self.refined(v, tree, p.ty, arg_src(k), caller, trap, Tag::None);
         }
         let at_call = call_span.unwrap_or(f.syntax.name_span);
-        for c in &f.syntax.contracts {
+        // A call's own checks, made in its callee's scope, are performed by the call.
+        let own = |role: Role, at: Option<Point>| {
+            call.map(|(e, _)| CheckId::new(Performer::Expr(e), role, at))
+        };
+        let point = self.point;
+        for (n, c) in f.syntax.contracts.iter().enumerate() {
             if c.kind == ContractKind::Requires {
                 let v = self.eval(c.expr);
                 let ok = self.boolean(&v);
+                let n = u16::try_from(n).unwrap_or(u16::MAX);
                 let at = At {
                     owner: caller,
                     key: at_call,
                     trap: at_call,
+                    id: own(Role::Requires(n), point),
                 };
                 let tag = Tag::Clause(tree.expr(c.expr).span);
                 self.check(ok, Kind::Requires, tag, at, "requires");
@@ -978,15 +1070,17 @@ impl<'m> Exec<'m> {
             return;
         }
         let mut values = Vec::new();
-        for &m in &measures {
+        for (k, &m) in measures.iter().enumerate() {
             let v = self.eval(m);
             let x = self.int(&v);
             let zero = self.t.int(0);
             let ok = self.t.le(zero, x);
+            let k = u16::try_from(k).unwrap_or(u16::MAX);
             let at = At {
                 owner: caller,
                 key: at_call,
                 trap: tree.expr(m).span,
+                id: own(Role::Measure(k), point),
             };
             let tag = Tag::Clause(tree.expr(m).span);
             self.check(ok, Kind::Decreases, tag, at, "decreases");
@@ -998,6 +1092,7 @@ impl<'m> Exec<'m> {
                 owner: caller,
                 key: at_call,
                 trap: at_call,
+                id: own(Role::Smaller, point),
             };
             self.check(ok, Kind::Decreases, Tag::Smaller, at, "decreases");
         }
@@ -1026,22 +1121,23 @@ impl<'m> Exec<'m> {
             Some(Body::Expr(e)) => {
                 let v = self.eval(e);
                 let span = tree.expr(e).span;
-                self.leave(v, Some(e), span, span);
+                self.leave(v, (Some(e), None), span, span);
             }
             Some(Body::Block(b)) => {
                 let v = self.block(b);
                 let trap = end_of(tree, b);
                 let last = tail(tree, b);
                 let key = last.map_or(trap, |e| tree.expr(e).span);
-                self.leave(v, last, key, trap);
+                self.leave(v, (last, None), key, trap);
             }
             None => {}
         }
     }
 
-    /// Leaves the call with `v`, given by `src`: narrowed into the result's type, then the
-    /// `ensures` checked; Tier 1 records both at `key`, the interpreter traps at `trap`.
-    fn leave(&mut self, v: V, src: Option<ExprId>, key: Span, trap: Span) {
+    /// Leaves the call with `v`, given by `src`, at the `return` `ret` or the end of the
+    /// body: narrowed into the result's type, then the `ensures` checked, whose checks belong to
+    /// this return; Tier 1 reports both at `key`, the interpreter traps at `trap`.
+    fn leave(&mut self, v: V, (src, ret): (Option<ExprId>, Option<StmtId>), key: Span, trap: Span) {
         let f: &'m Function<'m> = self.frame.f;
         let tree = &f.syntax.tree;
         let func = self.frame.func;
@@ -1055,21 +1151,29 @@ impl<'m> Exec<'m> {
             }
             None => v,
         };
-        for c in &f.syntax.contracts {
+        let (by, point) = match ret {
+            Some(r) => (Performer::Stmt(r), Point::Return(r)),
+            None => (Performer::End, Point::End),
+        };
+        let outer = self.point.replace(point);
+        for (n, c) in f.syntax.contracts.iter().enumerate() {
             if c.kind != ContractKind::Ensures {
                 continue;
             }
             self.frame.vars.insert("result".to_string(), v.clone());
             let ok = self.eval(c.expr);
             let ok = self.boolean(&ok);
+            let n = u16::try_from(n).unwrap_or(u16::MAX);
             let at = At {
                 owner: func,
                 key,
                 trap,
+                id: Some(CheckId::new(by, Role::Ensures(n), None)),
             };
             let tag = Tag::Clause(tree.expr(c.expr).span);
             self.check(ok, Kind::Ensures, tag, at, "ensures");
         }
+        self.point = outer;
         let vars = self.frame.vars.clone();
         self.frame.returns.push((self.active, v, vars));
         self.active = self.t.bool(false);
@@ -1191,6 +1295,7 @@ impl<'m> Exec<'m> {
                     i,
                     key: tree.expr(*index).span,
                     trap: tree.expr(e).span,
+                    index: *index,
                     len,
                 });
                 (root, steps)
@@ -1216,14 +1321,15 @@ impl<'m> Exec<'m> {
         }
     }
 
-    /// The check of an index of a place.
-    fn check_step(&mut self, s: &Step) {
+    /// The check of an index of a place, in `role`: its first, or a compound assignment's again
+    /// where it stores.
+    fn check_step(&mut self, s: &Step, role: Role) {
         let zero = self.t.int(0);
         let len = self.t.num(Big::from_u128(s.len));
         let low = self.t.le(zero, s.i);
         let high = self.t.lt(s.i, len);
         let ok = self.t.and2(low, high);
-        let at = self.here(s.key, s.trap);
+        let at = self.here(s.key, s.trap, self.id_of(s.index, role));
         self.check(ok, Kind::Index, Tag::None, at, "index-out-of-bounds");
     }
 
@@ -1231,7 +1337,7 @@ impl<'m> Exec<'m> {
     fn read(&mut self, root: &str, steps: &[Step]) -> V {
         let mut v = self.frame.vars.get(root).cloned().unwrap_or(V::Unit);
         for s in steps {
-            self.check_step(s);
+            self.check_step(s, Role::Index);
             v = match v {
                 V::Arr(a, Shape::Array(_, elem)) => {
                     let x = self.t.select(a, s.i);
@@ -1342,7 +1448,7 @@ impl<'m> Exec<'m> {
                 V::Unit
             }
             StmtKind::Assign { place, op, value } => {
-                self.assign(*place, *op, *value);
+                self.assign(s, *place, *op, *value);
                 V::Unit
             }
             StmtKind::While {
@@ -1351,7 +1457,7 @@ impl<'m> Exec<'m> {
                 decreases,
                 body,
             } => {
-                self.while_loop(*cond, invariants, decreases, *body);
+                self.while_loop(s, *cond, (invariants, decreases), *body);
                 V::Unit
             }
             StmtKind::Guard { cond, otherwise } => {
@@ -1374,7 +1480,7 @@ impl<'m> Exec<'m> {
                     Some(e) => (self.eval(*e), tree.expr(*e).span),
                     None => (V::Unit, span),
                 };
-                self.leave(v, *value, at, at);
+                self.leave(v, (*value, Some(s)), at, at);
                 V::Unit
             }
             StmtKind::Break => {
@@ -1396,7 +1502,7 @@ impl<'m> Exec<'m> {
         }
     }
 
-    fn assign(&mut self, place: ExprId, op: AssignOp, value: ExprId) {
+    fn assign(&mut self, s: StmtId, place: ExprId, op: AssignOp, value: ExprId) {
         let tree = self.tree();
         let (root, steps) = self.place(place);
         let plain = self.shape(place);
@@ -1415,8 +1521,8 @@ impl<'m> Exec<'m> {
                     at_value,
                     Tag::None,
                 );
-                for s in &steps {
-                    self.check_step(s);
+                for step in &steps {
+                    self.check_step(step, Role::Index);
                 }
                 self.write(&root, &steps, v);
             }
@@ -1446,22 +1552,32 @@ impl<'m> Exec<'m> {
                     | BinaryOp::Div
                     | BinaryOp::Rem => lt.or(rt).unwrap_or(I64),
                 };
+                // The statement performs its operation and its landing, and checks its place's
+                // indexes again where it stores.
                 let places = Places {
                     whole: at_value,
-                    left: tree.expr(place).span,
-                    right: at_value,
-                    one: true,
+                    left: (tree.expr(place).span, place),
+                    right: (at_value, value),
+                    by: Performer::Stmt(s),
+                    typed: true,
                 };
                 let new = self.arith(bop, current, r, (lt, rt), work, places);
+                let src = Src {
+                    by: Some(Performer::Stmt(s)),
+                    ..Src::of(tree, value, false)
+                };
                 let v = self.narrow(
                     V::Int(new),
                     &plain,
                     declared,
-                    Src::of(tree, value, true),
+                    src,
                     func,
                     at_value,
                     Tag::None,
                 );
+                for step in &steps {
+                    self.check_step(step, Role::IndexAgain);
+                }
                 self.write(&root, &steps, v);
             }
         }
@@ -1471,23 +1587,26 @@ impl<'m> Exec<'m> {
     /// the condition evaluated, and a round that runs checks the measure first.
     fn while_loop(
         &mut self,
+        s: StmtId,
         cond: ExprId,
-        invariants: &[ExprId],
-        decreases: &[ExprId],
+        (invariants, decreases): (&[ExprId], &[ExprId]),
         body: BlockId,
     ) {
         let tree = self.tree();
         let mut exits: Vec<(T, Vars)> = Vec::new();
         let mut before: Option<Vec<T>> = None;
         for round in 0..=ROUNDS {
-            for &inv in invariants {
+            for (n, &inv) in invariants.iter().enumerate() {
                 let mut parts = Vec::new();
                 conjuncts(tree, inv, &mut parts);
                 let clause = tree.expr(inv).span;
+                // One check of the clause, at the head, whatever its conjuncts.
+                let n = u16::try_from(n).unwrap_or(u16::MAX);
+                let id = self.id(Performer::Stmt(s), Role::Invariant(n));
                 for part in parts {
                     let v = self.eval(part);
                     let ok = self.boolean(&v);
-                    let at = self.here(tree.expr(part).span, clause);
+                    let at = self.here(tree.expr(part).span, clause, id);
                     self.check(ok, Kind::Invariant, Tag::Clause(clause), at, "invariant");
                 }
             }
@@ -1503,13 +1622,15 @@ impl<'m> Exec<'m> {
             }
             if let Some(&first) = decreases.first() {
                 let mut values = Vec::new();
-                for &m in decreases {
+                for (k, &m) in decreases.iter().enumerate() {
                     let v = self.eval(m);
                     let x = self.int(&v);
                     let zero = self.t.int(0);
                     let ok = self.t.le(zero, x);
                     let span = tree.expr(m).span;
-                    let at = self.here(span, span);
+                    let k = u16::try_from(k).unwrap_or(u16::MAX);
+                    let id = self.id(Performer::Stmt(s), Role::Measure(k));
+                    let at = self.here(span, span, id);
                     self.check(ok, Kind::Decreases, Tag::Clause(span), at, "decreases");
                     values.push(x);
                 }
@@ -1520,7 +1641,7 @@ impl<'m> Exec<'m> {
                     None => self.t.bool(true),
                 };
                 let span = tree.expr(first).span;
-                let at = self.here(span, span);
+                let at = self.here(span, span, self.id(Performer::Stmt(s), Role::Smaller));
                 self.check(ok, Kind::Decreases, Tag::Smaller, at, "decreases");
                 before = Some(values);
             }
@@ -1591,9 +1712,10 @@ impl<'m> Exec<'m> {
                             i,
                             key: tree.expr(*index).span,
                             trap: span,
+                            index: *index,
                             len,
                         };
-                        self.check_step(&s);
+                        self.check_step(&s, Role::Index);
                         let x = self.t.select(a, i);
                         self.wrap(x, &elem)
                     }
@@ -1601,7 +1723,8 @@ impl<'m> Exec<'m> {
                     // the index, whose check holds and stands as the site of Tier 1's obligation.
                     V::Arr(..) | V::Int(_) | V::Bool(_) | V::Unit => {
                         let ok = self.t.bool(true);
-                        let at = self.here(tree.expr(*index).span, span);
+                        let id = self.id_of(*index, Role::Index);
+                        let at = self.here(tree.expr(*index).span, span, id);
                         self.check(ok, Kind::Index, Tag::None, at, "index-out-of-bounds");
                         self.default(&shape)
                     }
@@ -1710,7 +1833,7 @@ impl<'m> Exec<'m> {
                 // On an `i128` or `u128` operand, checked at the operator.
                 if let Some(t) = self.shape(operand).int().filter(|t| t.bits == 128) {
                     let ok = self.in_range(r, t);
-                    let at = self.here(span, span);
+                    let at = self.here(span, span, None);
                     self.check(ok, Kind::Range, Tag::Into(t.name), at, "narrowing");
                 }
                 V::Int(r)
@@ -1726,7 +1849,7 @@ impl<'m> Exec<'m> {
                 let x = self.int(&v);
                 let at_operand = self.span(operand);
                 let ok = self.in_range(x, t);
-                let at = self.here(at_operand, at_operand);
+                let at = self.here(at_operand, at_operand, None);
                 self.check(ok, Kind::Range, Tag::Into(t.name), at, "narrowing");
                 let u = self.t.bits(Bits::Not, t.bits, vec![x]);
                 V::Int(self.signed(u, t))
@@ -1827,9 +1950,10 @@ impl<'m> Exec<'m> {
                 };
                 let places = Places {
                     whole: self.span(e),
-                    left: self.span(lhs),
-                    right: self.span(rhs),
-                    one: !self.mixed(lhs),
+                    left: (self.span(lhs), lhs),
+                    right: (self.span(rhs), rhs),
+                    by: Performer::Expr(e),
+                    typed: lt.or(taken).is_some(),
                 };
                 V::Int(self.arith(op, l, r, (lt, rt), work, places))
             }
@@ -1898,7 +2022,7 @@ impl<'m> Exec<'m> {
         work: IntType,
         at: Places,
     ) -> T {
-        let whole = self.here(at.whole, at.whole);
+        let whole = self.here(at.whole, at.whole, self.id(at.by, Role::Result));
         let v = match op {
             BinaryOp::Shl | BinaryOp::Shr => {
                 let zero = self.t.int(0);
@@ -1906,11 +2030,11 @@ impl<'m> Exec<'m> {
                 let low = self.t.le(zero, r);
                 let high = self.t.lt(r, width);
                 let ok = self.t.and2(low, high);
-                let at_amount = self.here(at.right, at.whole);
+                let at_amount = self.here(at.right.0, at.whole, self.id(at.by, Role::Shift));
                 self.check(ok, Kind::Shift, Tag::None, at_amount, "shift-amount");
                 let v = self.shifted(op == BinaryOp::Shl, l, r, work.bits);
                 let ok = self.in_range(v, work);
-                let tag = if at.one {
+                let tag = if at.typed {
                     Tag::Into(work.name)
                 } else {
                     Tag::None
@@ -1921,10 +2045,11 @@ impl<'m> Exec<'m> {
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 let t = lt.or(rt).unwrap_or(work);
                 let ok = self.in_range(l, t);
-                let at_left = self.here(at.left, at.left);
+                let at_left = self.here(at.left.0, at.left.0, self.id_of(at.left.1, Role::Lands));
                 self.check(ok, Kind::Range, Tag::Into(t.name), at_left, "narrowing");
                 let ok = self.in_range(r, t);
-                let at_right = self.here(at.right, at.right);
+                let at_right =
+                    self.here(at.right.0, at.right.0, self.id_of(at.right.1, Role::Lands));
                 self.check(ok, Kind::Range, Tag::Into(t.name), at_right, "narrowing");
                 let b = match op {
                     BinaryOp::BitAnd => Bits::And,
@@ -1953,7 +2078,7 @@ impl<'m> Exec<'m> {
                 let zero = self.t.int(0);
                 let is_zero = self.t.eq(r, zero);
                 let ok = self.t.not(is_zero);
-                let at_divisor = self.here(at.right, at.whole);
+                let at_divisor = self.here(at.right.0, at.whole, self.id(at.by, Role::Divisor));
                 self.check(ok, Kind::Divisor, Tag::None, at_divisor, "division-by-zero");
                 // Truncated toward zero: the quotient of the magnitudes, with the sign of the
                 // operands'; the remainder takes the left operand's sign.
@@ -2024,8 +2149,8 @@ impl<'m> Exec<'m> {
         let v = self.eval(scrutinee);
         let at_scrutinee = self.span(scrutinee);
         match self.shape(scrutinee) {
-            Shape::Int(t) => self.narrow_scrutinee(&v, t, at_scrutinee),
-            Shape::Untyped => self.narrow_scrutinee(&v, I64, at_scrutinee),
+            Shape::Int(t) => self.narrow_scrutinee(&v, t, (at_scrutinee, scrutinee)),
+            Shape::Untyped => self.narrow_scrutinee(&v, I64, (at_scrutinee, scrutinee)),
             Shape::Bool => {}
             Shape::Array(..) | Shape::Other => {
                 let span = self.span(e);
@@ -2081,10 +2206,10 @@ impl<'m> Exec<'m> {
         self.select(&ways, |(v, _)| v.clone())
     }
 
-    fn narrow_scrutinee(&mut self, v: &V, t: IntType, span: Span) {
+    fn narrow_scrutinee(&mut self, v: &V, t: IntType, (span, e): (Span, ExprId)) {
         let x = self.int(v);
         let ok = self.in_range(x, t);
-        let at = self.here(span, span);
+        let at = self.here(span, span, self.id_of(e, Role::Lands));
         self.check(ok, Kind::Range, Tag::Into(t.name), at, "narrowing");
     }
 }

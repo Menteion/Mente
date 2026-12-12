@@ -159,8 +159,7 @@ impl Count<'_> {
     /// literals alone ([`Count::value_ty`]).
     fn size(&self, t: &Ty) -> u128 {
         match t {
-            Ty::Int(Int::One(i)) => bytes(*i),
-            Ty::Int(Int::Mixed(_) | Int::Literal) => 16,
+            Ty::Int(i) => i.type_of_its_own().map_or(16, bytes),
             Ty::Bool => 1,
             Ty::Array(n, elem) => n.saturating_mul(self.size(elem)),
             Ty::Struct(_) | Ty::Enum(_) => self.structs.layout_of(t).map_or(0, |(s, _)| s),
@@ -175,14 +174,11 @@ impl Count<'_> {
     fn value_ty(&self, e: ExprId) -> Ty {
         let t = self.ty(e);
         let table = match t {
-            Ty::Int(Int::Literal) => &self.typing.literals,
+            Ty::Int(Int::LITERAL) => &self.typing.literals,
             Ty::Array(..) => &self.typing.arrays,
-            Ty::Int(Int::One(_) | Int::Mixed(_))
-            | Ty::Bool
-            | Ty::Struct(_)
-            | Ty::Enum(_)
-            | Ty::Unit
-            | Ty::Any => return t.clone(),
+            Ty::Int(_) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => {
+                return t.clone()
+            }
         };
         match table[e.0 as usize] {
             Some(Taken {
@@ -622,8 +618,11 @@ impl Count<'_> {
 /// type or of no one type, or an array whose elements do. A refinement is no other type.
 fn narrows(from: &Ty, to: &Ty) -> bool {
     match (from, to) {
-        (Ty::Int(Int::One(a)), Ty::Int(Int::One(b))) => a != b,
-        (Ty::Int(Int::Mixed(_) | Int::Literal), Ty::Int(_)) => true,
+        (Ty::Int(a), Ty::Int(b)) => match (a.type_of_its_own(), b.type_of_its_own()) {
+            (Some(a), Some(b)) => a != b,
+            (None, _) => true,
+            (Some(_), None) => false,
+        },
         (Ty::Array(_, a), Ty::Array(_, b)) => narrows(a, b),
         (Ty::Int(_), _)
         | (Ty::Bool, _)

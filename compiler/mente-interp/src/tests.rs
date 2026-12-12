@@ -592,7 +592,7 @@ fn test_literals_under_a_bit_operation_take_their_operands_type_only() {
 fn test_the_interpreter_derives_the_type_of_an_expression_of_operators_itself() {
     use mente_sema::types::{Int as IntType, IntTy, Ty};
     use mente_syntax::tree::{ExprId, ExprKind};
-    let wrong = Ty::Int(IntType::One(IntTy::named("u64").expect("a standard type")));
+    let wrong = Ty::Int(IntType::one(IntTy::named("u64").expect("a standard type")));
     for (f, call, value) in [
         (
             "pub fn f(a: u8, b: u32) -> u64 = a + ~3 + b",
@@ -1703,8 +1703,8 @@ fn test_no_type_is_chosen_for_a_literal_beside_integers_no_type_holds() {
     let tree = &f.syntax.tree;
     for i in 0..tree.exprs.len() {
         if let ExprKind::Unary { operand, .. } = tree.expr(ExprId(i as u32)).kind {
-            f.typing.exprs[i] = Ty::Int(IntType::Literal);
-            f.typing.exprs[operand.0 as usize] = Ty::Int(IntType::Literal);
+            f.typing.exprs[i] = Ty::Int(IntType::LITERAL);
+            f.typing.exprs[operand.0 as usize] = Ty::Int(IntType::LITERAL);
         }
     }
     let got = call(

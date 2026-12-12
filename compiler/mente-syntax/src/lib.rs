@@ -14,6 +14,7 @@
 use std::fmt;
 
 pub mod body;
+pub mod checks;
 pub mod diagnostics;
 pub mod tree;
 

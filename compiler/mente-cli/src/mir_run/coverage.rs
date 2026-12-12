@@ -18,10 +18,11 @@ use mente_sema::tier1::Routing;
 use mente_sema::types::{Int, Ty, INT_TYPES};
 use mente_sema::wide::{self, Interval};
 use mente_sema::{CheckedFn, CheckedModule};
+use mente_syntax::checks::{CheckId, Performer, Role};
 use mente_syntax::tree::{
     Arg, ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Contract, ContractKind, Else,
     EnumSyntax, ExprId, ExprKind, FieldSyntax, FnSyntax, Param, PatBinding, PatternKind, Payload,
-    Refinement, StmtKind, StructSyntax, Tree, TypeId, TypeKind, UnaryOp,
+    Refinement, StmtId, StmtKind, StructSyntax, Tree, TypeId, TypeKind, UnaryOp,
 };
 
 use super::generate;
@@ -328,9 +329,16 @@ const LITERALS: &[&str] = &[
 /// A literal whose type comes from an operand beyond the operation it stands in, by what the
 /// checker's table says of it (`core-calculus.md`, item 5): it takes the type of every operand of
 /// its expression, so beside `a` in `a + 3 + b` it takes the type that holds `a`'s and `b`'s.
+/// And an operand of mixed types that a 128-bit type holds, as a compound assignment's right
+/// side beside a narrower place, whose operation is checked against that type (item 4); and
+/// such a compound assignment whose own check, of its result, Tier 1 leaves to run, read from
+/// its obligations by the check's identity, so that a run can fail it
+/// (`docs/escapes/compound-check-hidden-by-its-right-side.md`).
 const EXPRESSIONS: &[&str] = &[
     "literal that takes a type from beyond its own operation",
     "literal of a compound assignment that takes its place's wider type",
+    "compound assignment by a right side that mixes a 128-bit type with a narrower one",
+    "compound assignment by a right side that mixes a 128-bit type, its result's check left to run",
 ];
 
 /// What a comparison's operands are, by what the checker's table says of its literals
@@ -1345,7 +1353,7 @@ fn reached_shifts(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         };
         let wide_type = matches!(
             &f.typing.exprs[lhs.0 as usize],
-            Ty::Int(Int::One(t) | Int::Mixed(Some(t))) if t.bits == 128
+            Ty::Int(i) if Int::checked_at_operator([*i]).is_some()
         );
         let kept_narrow = ranges[lhs.0 as usize].is_some_and(|i| narrow(i.lo) && narrow(i.hi));
         let far = matches!(
@@ -1401,7 +1409,7 @@ fn reached_literals(f: &CheckedFn, seen: &mut BTreeSet<String>) {
 /// value's own.
 fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     let typed = |e: ExprId| match &f.typing.exprs[e.0 as usize] {
-        Ty::Int(Int::One(t) | Int::Mixed(Some(t))) => Some(*t),
+        Ty::Int(i) => i.operand_type(),
         _ => None,
     };
     for (k, e) in f.syntax.tree.exprs.iter().enumerate() {
@@ -1427,7 +1435,7 @@ fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         }
     }
     let tree = &f.syntax.tree;
-    for s in &tree.stmts {
+    for (k, s) in tree.stmts.iter().enumerate() {
         let StmtKind::Assign {
             place,
             op: AssignOp::Compound(op),
@@ -1449,11 +1457,28 @@ fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         let (Some(at), Some(own)) = (int(place), int(value)) else {
             continue;
         };
-        let holder = |i: Int| match i {
-            Int::One(t) | Int::Mixed(Some(t)) => Some(t),
-            Int::Literal | Int::Mixed(None) => None,
-        };
-        let (Some(wide), Some(own)) = (holder(at.join(own)), holder(own)) else {
+        // A right side of mixed types that a 128-bit type holds, beside a narrower place: its
+        // operation is checked against that type at the right side's span, beside the right
+        // side's own check (`docs/escapes/compound-check-hidden-by-its-right-side.md`).
+        if let (true, Some(w), Some(p)) = (own.is_mixed(), own.holder(), at.operand_type()) {
+            if w.bits == 128 && p.bits < 128 {
+                seen.insert(
+                    "compound assignment by a right side that mixes a 128-bit type with a narrower one"
+                        .to_string(),
+                );
+                let own = CheckId::new(Performer::Stmt(StmtId(k as u32)), Role::Result, None);
+                if f.obligations
+                    .iter()
+                    .any(|o| o.id.site() == own && !o.proven)
+                {
+                    seen.insert(
+                        "compound assignment by a right side that mixes a 128-bit type, its result's check left to run"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        let (Some(wide), Some(own)) = (at.join(own).operand_type(), own.operand_type()) else {
             continue;
         };
         let span = tree.expr(*value).span;
@@ -1474,7 +1499,7 @@ fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
 fn reached_comparisons(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     let taken = |e: ExprId| f.typing.literals.get(e.0 as usize).copied().flatten();
     let typed = |e: ExprId| match &f.typing.exprs[e.0 as usize] {
-        Ty::Int(Int::One(t) | Int::Mixed(Some(t))) => Some(*t),
+        Ty::Int(i) => i.operand_type(),
         _ => None,
     };
     for e in &f.syntax.tree.exprs {
@@ -1541,7 +1566,7 @@ fn reached_traps(f: &CheckedFn, seen: &mut BTreeSet<String>) {
                 rhs,
             } => {
                 let width = match &f.typing.exprs[lhs.0 as usize] {
-                    Ty::Int(Int::One(t) | Int::Mixed(Some(t))) => Some(u128::from(t.bits)),
+                    Ty::Int(i) => i.operand_type().map(|t| u128::from(t.bits)),
                     _ => None,
                 };
                 if width.zip(value(*rhs)).is_some_and(|(w, k)| k >= w) {
@@ -1900,9 +1925,10 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         };
         let outer = ty(ExprId(k as u32));
         let mixed = matches!(outer, Ty::Array(_, inner) if matches!(**inner, Ty::Array(..)))
-            && matches!(leaf(outer), Some(Int::Mixed(None)));
+            && leaf(outer).is_some_and(|i| i.holder().is_none());
         let one = items.iter().any(|&i| {
-            tree.expr(i).kind.is_array_literal() && matches!(leaf(ty(i)), Some(Int::One(_)))
+            tree.expr(i).kind.is_array_literal()
+                && leaf(ty(i)).is_some_and(|i| i.type_of_its_own().is_some())
         });
         if mixed && one {
             seen.insert("row of one integer type beside rows of others".to_string());

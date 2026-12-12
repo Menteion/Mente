@@ -20,6 +20,8 @@
 {"version":1,"diagnostics":[{"code":"E0222","severity":"error","message":"the elements of this array literal give values that no one of `i128` and `u128` holds together, and they are kept in one of them","primary":{"file":"array_literal_beyond_128_bits.mn","start":98,"end":104,"line":4,"column":21},"related":[],"fixes":[{"message":"bind `b` to `wide: i128` first","applicability":"suggestion","edits":[{"span":{"file":"array_literal_beyond_128_bits.mn","start":78,"end":78,"line":4,"column":1},"replacement":"  val wide: i128 = b\n"},{"span":{"file":"array_literal_beyond_128_bits.mn","start":102,"end":103,"line":4,"column":25},"replacement":"wide"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/array_literal_beyond_128_bits_beside_no_value.mn ==
 {"version":1,"diagnostics":[{"code":"E0222","severity":"error","message":"the elements of this array literal give values that no one of `i128` and `u128` holds together, and they are kept in one of them","primary":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":431,"end":448,"line":7,"column":44},"related":[],"fixes":[{"message":"bind `b` to `wide: i128` first","applicability":"suggestion","edits":[{"span":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":429,"end":448,"line":7,"column":42},"replacement":"{\n  val wide: i128 = b\n  [a, wide, todo(\"x\")]\n}"}]}]},{"code":"E0222","severity":"error","message":"the elements of this array literal give values that no one of `i128` and `u128` holds together, and they are kept in one of them","primary":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":498,"end":521,"line":9,"column":49},"related":[],"fixes":[{"message":"bind `b` to `wide: i128` first","applicability":"suggestion","edits":[{"span":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":496,"end":521,"line":9,"column":47},"replacement":"{\n  val wide: i128 = b\n  [[a], [wide], [todo(\"x\")]]\n}"}]}]},{"code":"E0222","severity":"error","message":"the elements of this array literal give values that no one of `i128` and `u128` holds together, and they are kept in one of them","primary":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":598,"end":651,"line":12,"column":21},"related":[],"fixes":[{"message":"bind `b` to `wide: i128` first","applicability":"suggestion","edits":[{"span":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":578,"end":578,"line":12,"column":1},"replacement":"  val wide: i128 = b\n"},{"span":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":649,"end":650,"line":12,"column":72},"replacement":"wide"}]}]}],"todos":[{"reason":"x","span":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":438,"end":447,"line":7,"column":51}},{"reason":"x","span":{"file":"array_literal_beyond_128_bits_beside_no_value.mn","start":510,"end":519,"line":9,"column":61}}],"trusted":[]}
+== core-calculus/array_literal_checked_element_by_element_or_as_a_whole.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/array_literal_lands_after_its_last_element.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/array_literal_of_an_array_and_array_literals.mn ==
@@ -104,6 +106,10 @@
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/complement_lies_within_its_operands_type.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
+== core-calculus/compound_assignment_by_a_mixed_right_side.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
+== core-calculus/compound_assignment_by_a_right_side_no_type_holds.mn ==
+{"version":1,"diagnostics":[{"code":"E0222","severity":"error","message":"the exact value of `y += v + 3_u128` might need more than 128 bits, and an intermediate is computed exactly only within `i128` or `u128`","primary":{"file":"compound_assignment_by_a_right_side_no_type_holds.mn","start":412,"end":427,"line":9,"column":3},"related":[],"fixes":[{"message":"bind `v + 3_u128` to `sum: u128` first","applicability":"suggestion","edits":[{"span":{"file":"compound_assignment_by_a_right_side_no_type_holds.mn","start":410,"end":410,"line":9,"column":1},"replacement":"  val sum: u128 = v + 3_u128\n"},{"span":{"file":"compound_assignment_by_a_right_side_no_type_holds.mn","start":417,"end":427,"line":9,"column":8},"replacement":"sum"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/compound_assignment_joins_its_value.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/compound_assignment_reads_its_place_first.mn ==
@@ -276,6 +282,8 @@
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/match_on_an_array.mn ==
 {"version":1,"diagnostics":[{"code":"E0203","severity":"error","message":"`match` reads an enum, a `bool` or an integer, but this is `[2]u8`","primary":{"file":"match_on_an_array.mn","start":74,"end":76,"line":3,"column":39},"related":[],"fixes":[]}],"todos":[],"trusted":[]}
+== core-calculus/match_on_an_operation_of_mixed_types_checked_at_its_operator.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/match_over_a_full_u8.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/match_over_a_full_u8_without_wildcard.mn ==

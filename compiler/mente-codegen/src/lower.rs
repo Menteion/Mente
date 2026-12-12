@@ -30,10 +30,11 @@ use mente_mir::cfg::{
 use mente_mir::NodeId;
 use mente_sema::names::BindingKind;
 use mente_sema::structs::Structs;
-use mente_sema::tier1::{Obligation, ObligationKind, Tag};
+use mente_sema::tier1::{Obligation, ObligationKind};
 use mente_sema::types::{Int as SemaInt, IntTy as SemaIntTy, Ty as SemaTy};
 use mente_sema::wide::{self, Interval};
 use mente_sema::{CheckedFn, CheckedModule};
+use mente_syntax::checks::{CheckId, Performer, Point, Role};
 use mente_syntax::tree::{
     Arm, ArmBody, AssignOp, BinaryOp, BlockId as AstBlock, Body, Bound, ContractKind, Else, ExprId,
     ExprKind, PatternKind, Payload, Refinement, StmtId, StmtKind, Tree, TypeId, TypeKind, UnaryOp,
@@ -283,18 +284,13 @@ impl Shape {
 
     pub fn of(t: &SemaTy, shapes: &Shapes) -> Result<Shape, String> {
         Ok(match t {
-            SemaTy::Int(i) => Shape::Int(match i {
-                SemaInt::One(t) | SemaInt::Mixed(Some(t)) => *t,
-                // Literals alone take `i64` where nothing gives them a type (`Ty::settled`).
-                SemaInt::Literal => I64,
-                // Integers of no one type stay exact only in a value whose shape their hull
-                // gives (`Lower::shape`), never in one their type would give.
-                SemaInt::Mixed(None) => {
-                    return Err(
-                        "integers of no one type outside a value that keeps them exact".into(),
-                    )
-                }
-            }),
+            // Literals alone take `i64` where nothing gives them a type (`Ty::settled`); integers
+            // of no one type stay exact only in a value whose shape their hull gives
+            // (`Lower::shape`), never in one their type would give.
+            SemaTy::Int(i) => Shape::Int(
+                i.holder()
+                    .ok_or("integers of no one type outside a value that keeps them exact")?,
+            ),
             SemaTy::Bool => Shape::Bool,
             SemaTy::Array(n, e) => Shape::Array(
                 u32::try_from(*n).map_err(|_| format!("an array of {} elements", n))?,
@@ -390,20 +386,14 @@ impl Shape {
     }
 }
 
-const I64: SemaIntTy = SemaIntTy {
-    name: "i64",
-    signed: true,
-    bits: 64,
-};
 const USIZE: IntTy = IntTy::new(64, false);
 /// The type a loop keeps its measure in, which is never negative there.
 const MEASURE: IntTy = IntTy::new(128, false);
 
+/// The type an operation takes an operand of these types as, which Tier 1 reads too, so that
+/// a check it records is keyed as this lowering keys it.
 fn int_ty(i: &SemaInt) -> Option<SemaIntTy> {
-    match i {
-        SemaInt::One(t) | SemaInt::Mixed(Some(t)) => Some(*t),
-        SemaInt::Literal | SemaInt::Mixed(None) => None,
-    }
+    i.operand_type()
 }
 
 /// The MIR type of an integer type.
@@ -513,13 +503,17 @@ struct Sig {
 /// A declared type: a type node in the tree it lives in, a function's or a struct's.
 type Declared<'t> = Option<(&'t Tree, TypeId)>;
 
-/// An argument of a call: a value with the span it is narrowed at and its expression's shape,
-/// or for a `mut` parameter the address of a place, with its declared type.
+/// An argument of a call: a value with where it is narrowed and its expression's shape, or for
+/// a `mut` parameter the address of a place, with its declared type.
 #[derive(Clone, Debug)]
 enum Arg<'t> {
-    Value(V, Span, Shape),
-    Place(NodeId, Shape, Declared<'t>, Span),
+    Value(V, ArgAt, Shape),
+    Place(NodeId, Shape, Declared<'t>, ArgAt),
 }
+
+/// Where an argument is checked: its span, and its expression, which performs its checks; none
+/// in an entry, whose arguments come from outside the program, or in a callee's scope.
+type ArgAt = (Span, Option<ExprId>);
 
 /// The signature of each function of `m` that has a body, numbered in order.
 fn signatures(m: &CheckedModule, shapes: &Shapes) -> Result<Vec<Option<Sig>>, String> {
@@ -649,50 +643,12 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// Where Tier 1 records the obligation of a check: its place, or any place for a written
-/// invariant, whose conjuncts it records each at its own; its tag; and whether it is one of a
-/// call's own checks, made in the callee's scope but recorded in the caller's.
-#[derive(Clone, Copy)]
-struct Key {
-    at: Option<Span>,
-    tag: Tag,
-    call: bool,
-}
-
-impl Key {
-    fn at(at: Span, tag: Tag) -> Key {
-        Key {
-            at: Some(at),
-            tag,
-            call: false,
-        }
-    }
-
-    /// A call's own check, at the call or an argument.
-    fn call(at: Span, tag: Tag) -> Key {
-        Key {
-            at: Some(at),
-            tag,
-            call: true,
-        }
-    }
-
-    /// A written invariant, `clause`.
-    fn invariant(clause: Span) -> Key {
-        Key {
-            at: None,
-            tag: Tag::Clause(clause),
-            call: false,
-        }
-    }
-}
-
 /// A step of a place from its root binding: an index, with its value, the span of its indexing,
-/// where it traps, and the span of the index itself, where Tier 1 records it; or a field, by
-/// its index in the struct's declaration.
+/// where it traps, and the index's expression, which performs its check; or a field, by its
+/// index in the struct's declaration.
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    Index(V, Span, Span),
+    Index(V, Span, ExprId),
     Field(usize),
 }
 
@@ -738,6 +694,9 @@ struct Lower<'a> {
     /// Whether the lowering is making a call's checks in its callee's scope, whose checks are
     /// never left out.
     in_callee: bool,
+    /// The evaluation being lowered, where the node it lowers is lowered at several points
+    /// (`CheckId::at`): an `ensures` clause at a return.
+    point: Option<Point>,
 }
 
 impl<'a> Lower<'a> {
@@ -779,22 +738,42 @@ impl<'a> Lower<'a> {
             measure: None,
             obligations,
             in_callee: false,
+            point: None,
         })
     }
 
-    /// Whether Tier 1 proves the check of `kind` it records under `key`: some obligation has
-    /// that kind, place and tag, and every one that does is proven. In a callee's scope, only a
-    /// call's own checks; in an entry, which has no obligations, none.
-    fn proven(&self, kind: ObligationKind, key: Key) -> bool {
-        if self.in_callee && !key.call {
+    /// Whether Tier 1 proves the check `id` of `kind`: exactly one obligation has its identity,
+    /// of that kind, and it is proven (`check-identity`). A check of no identity, one made in a
+    /// callee's scope, is never proven; in an entry, which has no obligations, none is.
+    fn proven(&self, kind: ObligationKind, id: Option<CheckId>) -> bool {
+        let Some(id) = id else {
             return false;
-        }
-        let mut found = self
-            .obligations
-            .iter()
-            .filter(|o| o.kind == kind && key.at.is_none_or(|at| o.span == at) && o.tag == key.tag)
-            .peekable();
-        found.peek().is_some() && found.all(|o| o.proven)
+        };
+        let mut found = self.obligations.iter().filter(|o| o.id == id);
+        matches!((found.next(), found.next()), (Some(o), None) if o.kind == kind && o.proven)
+    }
+
+    /// The identity of the check `by` performs in `role`, at the evaluation being lowered; none
+    /// in a callee's scope, whose expressions are the callee's and whose checks Tier 1 does not
+    /// record in the caller.
+    fn id(&self, by: Performer, role: Role) -> Option<CheckId> {
+        (!self.in_callee).then(|| CheckId::new(by, role, self.point))
+    }
+
+    fn id_of(&self, e: ExprId, role: Role) -> Option<CheckId> {
+        self.id(Performer::Expr(e), role)
+    }
+
+    /// `e`, where it is a node of the function being lowered: none in a callee's scope.
+    fn here(&self, e: ExprId) -> Option<ExprId> {
+        (!self.in_callee).then_some(e)
+    }
+
+    /// The identity of a call's own check, made in its callee's scope but recorded in the
+    /// caller's at the call `by`, or an argument of it; none where there is no such node, in an
+    /// entry, whose call is made from outside the program.
+    fn own(&self, by: Option<ExprId>, role: Role) -> Option<CheckId> {
+        by.map(|e| CheckId::new(Performer::Expr(e), role, self.point))
     }
 
     fn sig_of(&self, index: usize) -> Result<&'a Sig, String> {
@@ -888,10 +867,17 @@ impl<'a> Lower<'a> {
         self.inst(Op::Bool(b), Ty::Bool, &[])
     }
 
-    /// Traps at `span` with the pieces of `text` around `values` unless `cond` holds.
-    fn check(&mut self, cond: NodeId, kind: &str, text: &[&str], values: &[NodeId], span: Span) {
+    /// Traps at `span` with the pieces of `text` around `values` unless `cond` holds; the trap
+    /// site names the check `id`.
+    fn check(
+        &mut self,
+        cond: NodeId,
+        (kind, text): (&str, &[&str]),
+        values: &[NodeId],
+        (span, id): (Span, Option<CheckId>),
+    ) {
         self.at(span);
-        let site = self.b.trap_site(kind, text);
+        let site = self.b.check_site(kind, text, id.map(CheckId::encode));
         let mut args = vec![cond];
         args.extend_from_slice(values);
         self.inst(Op::Check { trap: site }, Ty::Unit, &args);
@@ -907,10 +893,10 @@ impl<'a> Lower<'a> {
         values: &[NodeId],
         (guarded, t): (NodeId, IntTy),
         fact: Fact,
-        span: Span,
+        (span, id): (Span, Option<CheckId>),
     ) -> NodeId {
         self.at(span);
-        let site = self.b.trap_site(kind, text);
+        let site = self.b.check_site(kind, text, id.map(CheckId::encode));
         let mut args = vec![cond];
         args.extend_from_slice(values);
         args.push(guarded);
@@ -969,7 +955,7 @@ impl<'a> Lower<'a> {
             Some(Body::Expr(e)) => {
                 let v = self.expr(e)?;
                 let shape = self.shape(e)?;
-                self.ret(v, shape, tree.expr(e).span)?;
+                self.ret(v, shape, (tree.expr(e).span, Some(e), None))?;
             }
             Some(Body::Block(b)) => {
                 let block = tree.block(b);
@@ -977,28 +963,40 @@ impl<'a> Lower<'a> {
                     .stmts
                     .last()
                     .map_or(block.span, |&s| tree.stmt(s).span);
-                let shape = match block.stmts.last().map(|&s| &tree.stmt(s).kind) {
-                    Some(StmtKind::Expr(e)) => self.shape(*e)?,
-                    _ => Shape::Unit,
+                let tail = match block.stmts.last().map(|&s| &tree.stmt(s).kind) {
+                    Some(StmtKind::Expr(e)) => Some(*e),
+                    _ => None,
+                };
+                let shape = match tail {
+                    Some(e) => self.shape(e)?,
+                    None => Shape::Unit,
                 };
                 let v = self.body(b)?;
-                self.ret(v, shape, span)?;
+                self.ret(v, shape, (span, tail, None))?;
             }
             None => {
-                self.ret(V::Unit, Shape::Unit, self.s.f.syntax.name_span)?;
+                let span = self.s.f.syntax.name_span;
+                self.ret(V::Unit, Shape::Unit, (span, None, None))?;
             }
         }
         Ok(self.finish())
     }
 
     fn clauses(&self, kind: ContractKind) -> Vec<ExprId> {
+        self.clauses_of(kind).into_iter().map(|(_, c)| c).collect()
+    }
+
+    /// The clauses of `kind` of the current scope, each with its index among all its function's
+    /// clauses (`Role::Requires`, `Role::Ensures`).
+    fn clauses_of(&self, kind: ContractKind) -> Vec<(u16, ExprId)> {
         self.s
             .f
             .syntax
             .contracts
             .iter()
-            .filter(|c| c.kind == kind)
-            .map(|c| c.expr)
+            .enumerate()
+            .filter(|(_, c)| c.kind == kind)
+            .map(|(n, c)| (u16::try_from(n).unwrap_or(u16::MAX), c.expr))
             .collect()
     }
 
@@ -1026,13 +1024,15 @@ impl<'a> Lower<'a> {
                 (_, shape) => Local::Place(p, shape.clone()),
             });
             args.push(match (is_mut, shape) {
-                (false, Shape::Int(t)) => Arg::Value(V::Int(p, mir(*t)), span, shape.clone()),
-                (false, Shape::Bool) => Arg::Value(V::Bool(p), span, shape.clone()),
-                (false, _) => Arg::Value(V::Mem(p), span, shape.clone()),
-                (true, shape) => Arg::Place(p, shape.clone(), declared, span),
+                (false, Shape::Int(t)) => {
+                    Arg::Value(V::Int(p, mir(*t)), (span, None), shape.clone())
+                }
+                (false, Shape::Bool) => Arg::Value(V::Bool(p), (span, None), shape.clone()),
+                (false, _) => Arg::Value(V::Mem(p), (span, None), shape.clone()),
+                (true, shape) => Arg::Place(p, shape.clone(), declared, (span, None)),
             });
         }
-        let v = self.call(self.s.index, args, span, sret, false)?;
+        let v = self.call(self.s.index, args, (span, None), sret, false)?;
         let value = match v {
             V::Int(n, _) | V::Bool(n) => Some(n),
             V::Mem(_) | V::Unit | V::Never => None,
@@ -1043,17 +1043,35 @@ impl<'a> Lower<'a> {
         Ok((f, mems))
     }
 
-    /// Returns `v`, whose expression has `shape`, from this function: narrowed into the result
-    /// type at `span`, checked against its refinement, and against each `ensures` at `span`.
-    fn ret(&mut self, v: V, shape: Shape, span: Span) -> Result<(), String> {
+    /// Returns `v`, whose expression `value` has `shape`, from this function at the `return`
+    /// `at`, or at the end of its body: narrowed into the result type at `span`, checked
+    /// against its refinement, and against each `ensures` at `span`, whose checks belong to this
+    /// return (`CheckId::at`).
+    fn ret(
+        &mut self,
+        v: V,
+        shape: Shape,
+        (span, value, at): (Span, Option<ExprId>, Option<StmtId>),
+    ) -> Result<(), String> {
         if v.never() {
             return Ok(());
         }
         let result = self.sig_of(self.s.index)?.result.clone();
         let declared = self.s.f.syntax.result.map(|t| (self.tree(), t));
-        let v = self.land(v, &shape, &result, declared, span)?;
+        let v = self.land(
+            v,
+            &shape,
+            &result,
+            declared,
+            (span, value.map(Performer::Expr)),
+        )?;
         let tree = self.tree();
-        for c in self.clauses(ContractKind::Ensures) {
+        let (by, point) = match at {
+            Some(r) => (Performer::Stmt(r), Point::Return(r)),
+            None => (Performer::End, Point::End),
+        };
+        let outer = self.point.replace(point);
+        for (n, c) in self.clauses_of(ContractKind::Ensures) {
             // Each `ensures` clause has its own `result` binding, declared at the clause.
             let clause = tree.expr(c).span;
             if let Some(id) = self
@@ -1070,9 +1088,15 @@ impl<'a> Lower<'a> {
                 });
             }
             let text = format!("`ensures {}` is false at this return", tree.render_expr(c));
-            let key = Key::at(span, Tag::Clause(tree.expr(c).span));
-            self.clause(c, ("ensures", ObligationKind::Ensures), &text, span, key)?;
+            // The return performs the clause's check; the checks inside it belong to the return.
+            let id = Some(CheckId::new(by, Role::Ensures(n), None));
+            let clause = self.clause(c, ("ensures", ObligationKind::Ensures), &text, (span, id));
+            if clause.is_err() {
+                self.point = outer;
+            }
+            clause?;
         }
+        self.point = outer;
         match v {
             V::Int(n, _) | V::Bool(n) => self.end_return(Some(n)),
             V::Mem(a) => {
@@ -1094,19 +1118,18 @@ impl<'a> Lower<'a> {
     }
 
     /// Traps at `span` with `text` unless the clause `c`, of the current scope, holds, or
-    /// Tier 1 proves it under `key`. The clause is evaluated either way, so that a trap inside
+    /// Tier 1 proves its check `id`. The clause is evaluated either way, so that a trap inside
     /// it stays where the reference interpreter has it.
     fn clause(
         &mut self,
         c: ExprId,
         (kind, obligation): (&str, ObligationKind),
         text: &str,
-        span: Span,
-        key: Key,
+        (span, id): (Span, Option<CheckId>),
     ) -> Result<(), String> {
         if let Some(cond) = self.expr(c)?.bool_node("a clause")? {
-            if !self.proven(obligation, key) {
-                self.check(cond, kind, &[text], &[], span);
+            if !self.proven(obligation, id) {
+                self.check(cond, (kind, &[text]), &[], (span, id));
             }
         }
         Ok(())
@@ -1156,7 +1179,8 @@ impl<'a> Lower<'a> {
                 let shape = Shape::of(&self.s.f.typing.bindings[id], self.shapes)?;
                 let from = self.shape(*init)?;
                 let declared = ty.map(|t| (tree, t));
-                let v = self.land(v, &from, &shape, declared, tree.expr(*init).span)?;
+                let at = (tree.expr(*init).span, Some(Performer::Expr(*init)));
+                let v = self.land(v, &from, &shape, declared, at)?;
                 if v.never() {
                     return Ok(V::Never);
                 }
@@ -1172,13 +1196,13 @@ impl<'a> Lower<'a> {
                 };
                 self.s.locals[id] = Some(local);
             }
-            StmtKind::Assign { place, op, value } => return self.assign(*place, *op, *value),
+            StmtKind::Assign { place, op, value } => return self.assign(s, *place, *op, *value),
             StmtKind::While {
                 cond,
                 invariants,
                 decreases,
                 body,
-            } => return self.while_loop(*cond, invariants, decreases, *body),
+            } => return self.while_loop(s, *cond, (invariants, decreases), *body),
             StmtKind::Guard { cond, otherwise } => {
                 let Some(c) = self.expr(*cond)?.bool_node("a condition")? else {
                     return Ok(V::Never);
@@ -1200,9 +1224,9 @@ impl<'a> Lower<'a> {
                     Some(e) => {
                         let v = self.expr(*e)?;
                         let shape = self.shape(*e)?;
-                        self.ret(v, shape, tree.expr(*e).span)?;
+                        self.ret(v, shape, (tree.expr(*e).span, Some(*e), Some(s)))?;
                     }
-                    None => self.ret(V::Unit, Shape::Unit, span)?,
+                    None => self.ret(V::Unit, Shape::Unit, (span, None, Some(s)))?,
                 }
                 return Ok(V::Never);
             }
@@ -1222,9 +1246,9 @@ impl<'a> Lower<'a> {
 
     fn while_loop(
         &mut self,
+        s: StmtId,
         cond: ExprId,
-        invariants: &[ExprId],
-        decreases: &[ExprId],
+        (invariants, decreases): (&[ExprId], &[ExprId]),
         body: AstBlock,
     ) -> Result<V, String> {
         let tree = self.tree();
@@ -1249,13 +1273,19 @@ impl<'a> Lower<'a> {
         let exit = self.block(&[]);
         self.jump(head, vec![]);
         self.switch(head);
-        for &i in invariants {
+        // Each written invariant is checked once, at the head, which serves the loop's entry
+        // and each round alike (`Role::Invariant`).
+        for (n, &i) in invariants.iter().enumerate() {
             let text = format!(
                 "`invariant {}` is false at the loop head",
                 tree.render_expr(i)
             );
-            let (at, key) = (tree.expr(i).span, Key::invariant(tree.expr(i).span));
-            self.clause(i, ("invariant", ObligationKind::Invariant), &text, at, key)?;
+            let n = u16::try_from(n).unwrap_or(u16::MAX);
+            let at = (
+                tree.expr(i).span,
+                self.id(Performer::Stmt(s), Role::Invariant(n)),
+            );
+            self.clause(i, ("invariant", ObligationKind::Invariant), &text, at)?;
         }
         let Some(c) = self.expr(cond)?.bool_node("a condition")? else {
             return Ok(V::Never);
@@ -1267,7 +1297,7 @@ impl<'a> Lower<'a> {
         });
         self.switch(round);
         if let (Some((seen, slots)), Some(&first)) = (before, decreases.first()) {
-            let now = self.measure(decreases, None)?;
+            let now = self.measure(decreases, &|l, role| l.id(Performer::Stmt(s), role))?;
             // A measure of any integer type fits u128 once it is not negative.
             let prev: Vec<V> = slots
                 .iter()
@@ -1282,8 +1312,9 @@ impl<'a> Lower<'a> {
                 tree.render_expr(first)
             );
             let fspan = tree.expr(first).span;
-            if !self.proven(ObligationKind::Decreases, Key::at(fspan, Tag::Smaller)) {
-                self.check(ok, "decreases", &[&text], &[], fspan);
+            let id = self.id(Performer::Stmt(s), Role::Smaller);
+            if !self.proven(ObligationKind::Decreases, id) {
+                self.check(ok, ("decreases", &[&text]), &[], (fspan, id));
             }
             let yes = self.bool(true);
             self.inst(Op::Store, Ty::Unit, &[seen, yes]);
@@ -1305,17 +1336,20 @@ impl<'a> Lower<'a> {
     }
 
     /// The values of a measure, each checked not to be negative at its clause, unless Tier 1
-    /// proves it: at the clause in a loop, at the call `call` for a callee's.
-    fn measure(&mut self, exprs: &[ExprId], call: Option<Span>) -> Result<Vec<V>, String> {
+    /// proves it: `id` gives each check's identity from its role, performed by the loop for its
+    /// own measure, by the call for a callee's, whose own check it is, made in its callee's
+    /// scope.
+    fn measure(
+        &mut self,
+        exprs: &[ExprId],
+        id: &dyn Fn(&Self, Role) -> Option<CheckId>,
+    ) -> Result<Vec<V>, String> {
         let tree = self.tree();
         let mut values = Vec::new();
-        for &e in exprs {
+        for (k, &e) in exprs.iter().enumerate() {
             let v = self.expr(e)?;
-            let clause = Tag::Clause(tree.expr(e).span);
-            let key = call.map_or(Key::at(tree.expr(e).span, clause), |at| {
-                Key::call(at, clause)
-            });
-            let proven = self.proven(ObligationKind::Decreases, key);
+            let id = id(self, Role::Measure(u16::try_from(k).unwrap_or(u16::MAX)));
+            let proven = self.proven(ObligationKind::Decreases, id);
             if let (Some((n, t)), false) = (v.int_node("a measure")?, proven) {
                 let zero = self.int(t, Num::ZERO);
                 let ok = self.inst(Op::Cmp(CmpOp::Ge), Ty::Bool, &[n, zero]);
@@ -1323,7 +1357,7 @@ impl<'a> Lower<'a> {
                     "`decreases {}` is negative or did not decrease",
                     tree.render_expr(e)
                 );
-                self.check(ok, "decreases", &[&text], &[], tree.expr(e).span);
+                self.check(ok, ("decreases", &[&text]), &[], (tree.expr(e).span, id));
             }
             values.push(v);
         }
@@ -1348,7 +1382,16 @@ impl<'a> Lower<'a> {
         Ok(result)
     }
 
-    fn assign(&mut self, place: ExprId, op: AssignOp, value: ExprId) -> Result<V, String> {
+    /// The assignment `s` of `value` to `place`. A compound one performs its operation and its
+    /// landing itself (`Performer::Stmt`), and checks its place's indexes again where it stores
+    /// its result (`Role::IndexAgain`).
+    fn assign(
+        &mut self,
+        s: StmtId,
+        place: ExprId,
+        op: AssignOp,
+        value: ExprId,
+    ) -> Result<V, String> {
         let tree = self.tree();
         let span = tree.expr(value).span;
         let (root, steps) = self.place_path(place)?;
@@ -1360,7 +1403,7 @@ impl<'a> Lower<'a> {
         let (new, from) = match op {
             AssignOp::Set => (self.expr(value)?, self.shape(value)?),
             AssignOp::Compound(op) => {
-                let at = self.address(root, &steps)?;
+                let at = self.address(root, &steps, Role::Index)?;
                 let current = self.load(at, &shape);
                 let rhs = self.expr(value)?;
                 let iv = Self::place_interval(&shape);
@@ -1369,15 +1412,20 @@ impl<'a> Lower<'a> {
                     (Some(a), Some(b)) => wide::combine(op, a, b),
                     _ => None,
                 };
-                let v = self.binary(op, (current, iv, place), (rhs, viv, value), combined, span)?;
+                let at = (span, Performer::Stmt(s));
+                let v = self.binary(op, (current, iv, place), (rhs, viv, value), combined, at)?;
                 (v, shape.clone())
             }
         };
-        let new = self.land(new, &from, &shape, declared, span)?;
+        let (by, again) = match op {
+            AssignOp::Set => (Performer::Expr(value), Role::Index),
+            AssignOp::Compound(_) => (Performer::Stmt(s), Role::IndexAgain),
+        };
+        let new = self.land(new, &from, &shape, declared, (span, Some(by)))?;
         if new.never() {
             return Ok(V::Never);
         }
-        let at = self.address(root, &steps)?;
+        let at = self.address(root, &steps, again)?;
         self.store_shaped(at, new, &shape);
         Ok(V::Unit)
     }
@@ -1394,7 +1442,7 @@ impl<'a> Lower<'a> {
                     return Ok((root, steps));
                 }
                 let i = self.expr(*index)?;
-                steps.push(Step::Index(i, tree.expr(e).span, tree.expr(*index).span));
+                steps.push(Step::Index(i, tree.expr(e).span, *index));
                 Ok((root, steps))
             }
             ExprKind::Field { base, name } => {
@@ -1505,8 +1553,9 @@ impl<'a> Lower<'a> {
         Ok(declared)
     }
 
-    /// The address of a place, each index checked against its array's length.
-    fn address(&mut self, root: usize, steps: &[Step]) -> Result<NodeId, String> {
+    /// The address of a place, each index checked against its array's length, in `role`: its
+    /// first check, or a compound assignment's again where it stores.
+    fn address(&mut self, root: usize, steps: &[Step], role: Role) -> Result<NodeId, String> {
         let local = self.s.locals[root].clone().ok_or("a place never bound")?;
         let (mut at, mut shape) = match local {
             Local::Place(at, shape) => (at, shape),
@@ -1514,8 +1563,9 @@ impl<'a> Lower<'a> {
         };
         for step in steps {
             match (step, shape) {
-                (Step::Index(i, span, key), Shape::Array(len, elem)) => {
-                    at = self.element(at, len, &elem, *i, (*span, *key))?;
+                (Step::Index(i, span, index), Shape::Array(len, elem)) => {
+                    let id = self.id_of(*index, role);
+                    at = self.element(at, len, &elem, *i, (*span, id))?;
                     shape = *elem;
                 }
                 (Step::Field(k), Shape::Struct(s)) => {
@@ -1584,15 +1634,14 @@ impl<'a> Lower<'a> {
     }
 
     /// The address of element `i` of an array of `len` elements of `elem` at `base`; an index
-    /// outside it traps at `span`, unless Tier 1 proves at `key`, the index's own span, that it
-    /// lies inside.
+    /// outside it traps at `span`, unless Tier 1 proves its check `id`, that it lies inside.
     fn element(
         &mut self,
         base: NodeId,
         len: u32,
         elem: &Shape,
         i: V,
-        (span, key): (Span, Span),
+        (span, id): (Span, Option<CheckId>),
     ) -> Result<NodeId, String> {
         let (i, t) = i.int_node("an index")?.ok_or("an index of no value")?;
         self.at(span);
@@ -1600,7 +1649,7 @@ impl<'a> Lower<'a> {
         // inside: 0 to the last element, or to the type's largest value, if smaller.
         let last = Num::new(len == 0, u128::from(len).abs_diff(1));
         let inside = Fact::Within(Num::ZERO, last.min(t.max()));
-        let i = if self.proven(ObligationKind::Index, Key::at(key, Tag::None)) {
+        let i = if self.proven(ObligationKind::Index, id) {
             self.assume(i, t, inside)
         } else {
             let zero = self.int(t, Num::ZERO);
@@ -1620,7 +1669,7 @@ impl<'a> Lower<'a> {
                 &[i],
                 (i, t),
                 inside,
-                span,
+                (span, id),
             )
         };
         let index = self.cast(i, t, USIZE);
@@ -1713,35 +1762,37 @@ impl<'a> Lower<'a> {
 
     /// A value, whose expression has shape `from`, landing in a place of shape `to` whose
     /// declared type is `declared`: narrowed into the place's integer types, then checked
-    /// against the declared type's refinements, both at `span`.
+    /// against the declared type's refinements, both at `span`, both performed by `by`
+    /// (`Role::Lands`, `Role::Refines`), the value's expression or the statement that lands it.
     fn land(
         &mut self,
         v: V,
         from: &Shape,
         to: &Shape,
         declared: Declared<'a>,
-        span: Span,
+        (span, by): (Span, Option<Performer>),
     ) -> Result<V, String> {
-        let v = self.narrow(v, from, to, span, Some(span))?;
+        let id = |l: &Self, role| by.and_then(|by| l.id(by, role));
+        let v = self.narrow(v, from, to, span, id(self, Role::Lands))?;
         if let Some(d) = declared {
-            self.refined(v, to, d, span, Key::at(span, Tag::None))?;
+            self.refined(v, to, d, span, id(self, Role::Refines))?;
         }
         Ok(v)
     }
 
     /// A value of shape `from` narrowed into `to`, elementwise for an array, trapping at
-    /// `span`; `key` is where Tier 1 records the narrowing, when it does.
+    /// `span`: one check, `id`.
     fn narrow(
         &mut self,
         v: V,
         from: &Shape,
         to: &Shape,
         span: Span,
-        key: Option<Span>,
+        id: Option<CheckId>,
     ) -> Result<V, String> {
         Ok(match (v, from, to) {
             (V::Int(n, t), _, Shape::Int(into)) => {
-                V::Int(self.narrow_int(n, t, *into, span, key), mir(*into))
+                V::Int(self.narrow_int(n, t, *into, span, id), mir(*into))
             }
             (V::Mem(a), Shape::Array(_, fe), Shape::Array(len, te)) => {
                 // Elements of the same type stay where they are; of another type, they are
@@ -1755,7 +1806,7 @@ impl<'a> Lower<'a> {
                     let src = l.elem_addr(a, i, &fe);
                     let dst = l.elem_addr(slot, i, &te);
                     let x = l.load(src, &fe);
-                    let x = l.narrow(x, &fe, &te, span, key)?;
+                    let x = l.narrow(x, &fe, &te, span, id)?;
                     l.store_shaped(dst, x, &te);
                     Ok(())
                 })?;
@@ -1766,18 +1817,17 @@ impl<'a> Lower<'a> {
     }
 
     /// `n` of type `from` narrowed into `to`: a check that it fits, where it may not and Tier 1
-    /// does not prove it at `key`, then a cast.
+    /// does not prove its check `id`, then a cast.
     fn narrow_int(
         &mut self,
         n: NodeId,
         from: IntTy,
         to: SemaIntTy,
         span: Span,
-        key: Option<Span>,
+        id: Option<CheckId>,
     ) -> NodeId {
         let into = mir(to);
-        let proven =
-            key.is_some_and(|k| self.proven(ObligationKind::Range, Key::at(k, Tag::Into(to.name))));
+        let proven = self.proven(ObligationKind::Range, id);
         let (lo, hi) = (into.min(), into.max());
         if from == into || (into.holds(from.min()) && into.holds(from.max())) {
             return self.cast(n, from, into);
@@ -1814,7 +1864,7 @@ impl<'a> Lower<'a> {
                     &[n],
                     (n, from),
                     Fact::Within(lo, hi),
-                    span,
+                    (span, id),
                 )
             }
             Err(_) => n,
@@ -1837,18 +1887,18 @@ impl<'a> Lower<'a> {
     }
 
     /// Checks a value of `shape` against the refinements of the declared type `d`, elementwise
-    /// for an array, trapping at `span`, unless Tier 1 proves under `key` that it fits them; in
-    /// an entry, fieldwise for a struct too.
+    /// for an array, trapping at `span`, unless Tier 1 proves its check `id`, that it fits
+    /// them; in an entry, fieldwise for a struct too.
     fn refined(
         &mut self,
         v: V,
         shape: &Shape,
         (tree, d): (&'a Tree, TypeId),
         span: Span,
-        key: Key,
+        id: Option<CheckId>,
     ) -> Result<(), String> {
         // What is checked is defined once, by `refines`.
-        if self.proven(ObligationKind::Refinement, key) || !self.refines(tree, d) {
+        if self.proven(ObligationKind::Refinement, id) || !self.refines(tree, d) {
             return Ok(());
         }
         let kind = &tree.ty(d).kind;
@@ -1858,7 +1908,7 @@ impl<'a> Lower<'a> {
                 refinement: Some(r),
                 ..
             } => match v.int_node("a refined integer")? {
-                Some((x, t)) => self.in_range(x, t, r, span),
+                Some((x, t)) => self.in_range(x, t, r, (span, id)),
                 None => Ok(()),
             },
             TypeKind::Array { elem, .. } => {
@@ -1870,7 +1920,7 @@ impl<'a> Lower<'a> {
                 self.each(len, &mut |l, i| {
                     let at = l.elem_addr(a, i, &es);
                     let x = l.load(at, &es);
-                    l.refined(x, &es, (tree, elem), span, key)
+                    l.refined(x, &es, (tree, elem), span, id)
                 })
             }
             TypeKind::Named(name) => {
@@ -1889,7 +1939,7 @@ impl<'a> Lower<'a> {
                     }
                     let at = self.field_addr(a, fs);
                     let x = self.load(at, &fs.shape);
-                    self.refined(x, &fs.shape, (def.tree(), fd.decl), span, key)?;
+                    self.refined(x, &fs.shape, (def.tree(), fd.decl), span, id)?;
                 }
                 Ok(())
             }
@@ -1900,7 +1950,7 @@ impl<'a> Lower<'a> {
                 let s = shape
                     .as_enum("an enum with refined payload fields")?
                     .clone();
-                self.refined_payload(a, name, &s, span, key)
+                self.refined_payload(a, name, &s, (span, id))
             }
             // `refines` finds nothing to check in these.
             TypeKind::Int {
@@ -1938,8 +1988,7 @@ impl<'a> Lower<'a> {
         a: NodeId,
         name: &str,
         s: &EnumShape,
-        span: Span,
-        key: Key,
+        (span, id): (Span, Option<CheckId>),
     ) -> Result<(), String> {
         let def = self
             .m
@@ -1969,7 +2018,7 @@ impl<'a> Lower<'a> {
                 }
                 let at = self.field_addr(a, fs);
                 let x = self.load(at, &fs.shape);
-                self.refined(x, &fs.shape, (def.tree(), fd.decl), span, key)?;
+                self.refined(x, &fs.shape, (def.tree(), fd.decl), span, id)?;
             }
             self.jump(after, vec![]);
             self.switch(after);
@@ -1977,7 +2026,13 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn in_range(&mut self, x: NodeId, t: IntTy, r: &Refinement, span: Span) -> Result<(), String> {
+    fn in_range(
+        &mut self,
+        x: NodeId,
+        t: IntTy,
+        r: &Refinement,
+        (span, id): (Span, Option<CheckId>),
+    ) -> Result<(), String> {
         let lo = self.bound(&r.lo)?;
         let hi = self.bound(&r.hi)?;
         let ge = self.compare(CmpOp::Ge, (x, t), lo)?;
@@ -1986,10 +2041,12 @@ impl<'a> Lower<'a> {
         let dots = if r.inclusive { "..=" } else { ".." };
         self.check(
             ok,
-            "refinement",
-            &["", " lies outside the refinement `[", dots, "]`"],
+            (
+                "refinement",
+                &["", " lies outside the refinement `[", dots, "]`"],
+            ),
             &[x, lo.0, hi.0],
-            span,
+            (span, id),
         );
         Ok(())
     }
@@ -2128,14 +2185,14 @@ impl<'a> Lower<'a> {
             | ExprKind::Error => match t {
                 // An integer of no one type, an operation's over operands of two types, in the
                 // machine type that holds its static range, never one of its own.
-                SemaTy::Int(SemaInt::Mixed(None)) => {
+                SemaTy::Int(i) if i.holder().is_none() => {
                     let iv = self.interval(e).ok_or_else(|| self.no_hull(e))?;
                     let lo = Num::new(iv.lo.0, iv.lo.1);
                     let hi = Num::new(iv.hi.0, iv.hi.1);
                     let m = machine(lo, hi).ok_or("an integer beyond 128 bits")?;
                     Ok(Shape::Int(named(m)?))
                 }
-                SemaTy::Int(SemaInt::One(_) | SemaInt::Mixed(Some(_)) | SemaInt::Literal)
+                SemaTy::Int(_)
                 | SemaTy::Bool
                 | SemaTy::Array(..)
                 | SemaTy::Struct(_)
@@ -2378,10 +2435,10 @@ impl<'a> Lower<'a> {
         }
         let v = self.expr(item)?;
         let from = self.shape(item)?;
-        let key = Some(tree.expr(item).span);
+        let id = self.id_of(item, Role::Lands);
         Ok(match exact {
             true => self.kept_exact(v, &from, elem)?,
-            false => self.narrow(v, &from, elem, span, key)?,
+            false => self.narrow(v, &from, elem, span, id)?,
         })
     }
 
@@ -2537,7 +2594,8 @@ impl<'a> Lower<'a> {
                     let r = self.expr(*rhs)?;
                     let ctx = self.interval(e);
                     let (li, ri) = (self.interval(*lhs), self.interval(*rhs));
-                    self.binary(*op, (l, li, *lhs), (r, ri, *rhs), ctx, span)?
+                    let at = (span, Performer::Expr(e));
+                    self.binary(*op, (l, li, *lhs), (r, ri, *rhs), ctx, at)?
                 }
             },
             ExprKind::Index { base, index } => {
@@ -2555,7 +2613,7 @@ impl<'a> Lower<'a> {
                 };
                 let shape = self.shape(*base)?;
                 let (len, elem) = shape.as_array("an indexed value")?;
-                let at = self.element(a, len, elem, i, (span, tree.expr(*index).span))?;
+                let at = self.element(a, len, elem, i, (span, self.id_of(*index, Role::Index)))?;
                 self.load(at, elem)
             }
             ExprKind::Field { base, .. } if no_value(&self.s.f.typing.exprs[base.0 as usize]) => {
@@ -2601,7 +2659,7 @@ impl<'a> Lower<'a> {
                     let decl = def.fields.get(k).ok_or("a field the struct lacks")?.decl;
                     let v = self.expr(fi.value)?;
                     let from = self.shape(fi.value)?;
-                    let at = tree.expr(fi.value).span;
+                    let at = (tree.expr(fi.value).span, Some(Performer::Expr(fi.value)));
                     let v = self.land(v, &from, &fs.shape, Some((def.tree(), decl)), at)?;
                     if v.never() {
                         return Ok(V::Never);
@@ -2645,7 +2703,7 @@ impl<'a> Lower<'a> {
                     let decl = vdef.fields.get(k).ok_or("a field the payload lacks")?.decl;
                     let v = self.expr(fi.value)?;
                     let from = self.shape(fi.value)?;
-                    let at = tree.expr(fi.value).span;
+                    let at = (tree.expr(fi.value).span, Some(Performer::Expr(fi.value)));
                     let v = self.land(v, &from, &fs.shape, Some((def.tree(), decl)), at)?;
                     if v.never() {
                         return Ok(V::Never);
@@ -2662,13 +2720,13 @@ impl<'a> Lower<'a> {
                 let callee = self.sig_of(index)?;
                 let mut values = Vec::new();
                 for (k, (a, (_, shape))) in args.iter().zip(&callee.params).enumerate() {
-                    let aspan = tree.expr(a.value).span;
+                    let aspan = (tree.expr(a.value).span, self.here(a.value));
                     values.push(if a.is_mut {
                         let (root, steps) = self.place_path(a.value)?;
                         if reaches_never(&steps) {
                             return Ok(V::Never);
                         }
-                        let at = self.address(root, &steps)?;
+                        let at = self.address(root, &steps, Role::Index)?;
                         Arg::Place(at, shape.clone(), self.place_type(root, &steps)?, aspan)
                     } else {
                         let v = self.expr(a.value)?;
@@ -2687,7 +2745,7 @@ impl<'a> Lower<'a> {
                     false => None,
                 };
                 let recursive = index == self.s.index;
-                self.call(index, values, span, sret, recursive)?
+                self.call(index, values, (span, self.here(e)), sret, recursive)?
             }
             ExprKind::Array(items) => {
                 if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
@@ -2940,6 +2998,22 @@ impl<'a> Lower<'a> {
             .ok_or_else(|| format!("{} of integers no standard type holds together", what))
     }
 
+    /// The 128-bit type an operation on `operands` is checked against at its operator, if any,
+    /// as Tier 1 reads it (`Int::checked_at_operator`).
+    fn checked_at_operator(&self, operands: &[ExprId]) -> Option<SemaIntTy> {
+        SemaInt::checked_at_operator(operands.iter().filter_map(|e| {
+            match &self.s.f.typing.exprs[e.0 as usize] {
+                SemaTy::Int(i) => Some(*i),
+                SemaTy::Bool
+                | SemaTy::Array(..)
+                | SemaTy::Struct(_)
+                | SemaTy::Enum(_)
+                | SemaTy::Unit
+                | SemaTy::Any => None,
+            }
+        }))
+    }
+
     /// The integer type of an expression, as the interpreter's operations take it.
     fn int_of(&self, e: ExprId) -> Option<SemaIntTy> {
         match &self.s.f.typing.exprs[e.0 as usize] {
@@ -3054,7 +3128,8 @@ impl<'a> Lower<'a> {
                     None => SemaIntTy::named("i64").ok_or("no `i64`")?,
                 };
                 let at = self.tree().expr(scrutinee).span;
-                V::Int(self.narrow_int(x, t, to, at, Some(at)), mir(to))
+                let id = self.id_of(scrutinee, Role::Lands);
+                V::Int(self.narrow_int(x, t, to, at, id), mir(to))
             }
             s @ (V::Bool(_) | V::Mem(_) | V::Unit | V::Never) => s,
         };
@@ -3252,7 +3327,7 @@ impl<'a> Lower<'a> {
         let Some((x, t)) = v.int_node("an operand of `-`")? else {
             return Ok(V::Never);
         };
-        if let Some(w) = self.int_of(operand).filter(|w| w.bits == 128) {
+        if let Some(w) = self.checked_at_operator(&[operand]) {
             // On an i128 or u128, checked at the operator.
             let w = mir(w);
             let x = self.cast(x, t, w);
@@ -3307,7 +3382,7 @@ impl<'a> Lower<'a> {
         (l, li, le): (V, Option<Interval>, ExprId),
         (r, ri, re): (V, Option<Interval>, ExprId),
         ctx: Option<Interval>,
-        span: Span,
+        (span, by): (Span, Performer),
     ) -> Result<V, String> {
         let what = format!("an operand of `{}`", op.symbol());
         let Some((a, ta)) = l.int_node(&what)? else {
@@ -3328,10 +3403,8 @@ impl<'a> Lower<'a> {
                 // lets through, or one Tier 1 proved does.
                 let last = Num::new(false, u128::from(t.bits) - 1);
                 let within = Fact::Within(Num::ZERO, last.min(tb.max()));
-                let b = if self.proven(
-                    ObligationKind::Shift,
-                    Key::at(tree.expr(re).span, Tag::None),
-                ) {
+                let amount = self.id(by, Role::Shift);
+                let b = if self.proven(ObligationKind::Shift, amount) {
                     self.assume(b, tb, within)
                 } else {
                     let zero = self.int(tb, Num::ZERO);
@@ -3351,27 +3424,29 @@ impl<'a> Lower<'a> {
                         &[b],
                         (b, tb),
                         within,
-                        span,
+                        (span, amount),
                     )
                 };
                 let k = self.cast(b, tb, USIZE);
+                let result = self.id(by, Role::Result);
                 if op == BinaryOp::Shl {
                     let after = format!(" does not fit in `{}`", t.name);
-                    let site = self.b.trap_site("narrowing", &["", &after]);
+                    let check = result.map(CheckId::encode);
+                    let site = self.b.check_site("narrowing", &["", &after], check);
                     Ok(V::Int(
                         self.inst(Op::Shl { trap: site }, Ty::Int(w), &[a, k]),
                         w,
                     ))
                 } else {
                     let s = self.inst(Op::Shr, Ty::Int(ta), &[a, k]);
-                    Ok(V::Int(self.narrow_int(s, ta, t, span, Some(span)), w))
+                    Ok(V::Int(self.narrow_int(s, ta, t, span, result), w))
                 }
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 let t = self.worked_in(lt.or(rt).or(self.taken(le)), re, "a bit operation")?;
                 let (ls, rs) = (tree.expr(le).span, tree.expr(re).span);
-                let x = self.narrow_int(a, ta, t, ls, Some(ls));
-                let y = self.narrow_int(b, tb, t, rs, Some(rs));
+                let x = self.narrow_int(a, ta, t, ls, self.id_of(le, Role::Lands));
+                let y = self.narrow_int(b, tb, t, rs, self.id_of(re, Role::Lands));
                 let bit = match op {
                     BinaryOp::BitAnd => BitOp::And,
                     BinaryOp::BitOr => BitOp::Or,
@@ -3432,7 +3507,7 @@ impl<'a> Lower<'a> {
                     | BinaryOp::Shl
                     | BinaryOp::Shr => return Err(format!("an operation {:?} on integers", op)),
                 };
-                let wide = [lt, rt].into_iter().flatten().find(|t| t.bits == 128);
+                let wide = self.checked_at_operator(&[le, re]);
                 let m = match wide {
                     Some(w) => mir(w),
                     None => self.op_type(&[li, ri, ctx])?,
@@ -3450,7 +3525,7 @@ impl<'a> Lower<'a> {
                     (self.cast(b, tb, m), m)
                 };
                 let divides = matches!(arith, ArithOp::Div | ArithOp::Rem);
-                let divisor = Key::at(tree.expr(re).span, Tag::None);
+                let divisor = self.id(by, Role::Divisor);
                 // A division takes the divisor a guard lets through, or one Tier 1 proved is not
                 // zero.
                 let y = match (divides, self.proven(ObligationKind::Divisor, divisor)) {
@@ -3465,20 +3540,19 @@ impl<'a> Lower<'a> {
                             &[],
                             (y, ty),
                             Fact::NonZero,
-                            span,
+                            (span, divisor),
                         )
                     }
                 };
                 // An operation on a 128-bit operand is checked unless Tier 1 proves its result
                 // fits, and always when its operands have other types.
+                let result = self.id(by, Role::Result);
                 let trap = wide
-                    .filter(|w| {
-                        mixed
-                            || !self.proven(ObligationKind::Range, Key::at(span, Tag::Into(w.name)))
-                    })
+                    .filter(|_| mixed || !self.proven(ObligationKind::Range, result))
                     .map(|w| {
                         let after = format!(" does not fit in `{}`", w.name);
-                        self.b.trap_site("narrowing", &["", &after])
+                        let check = result.map(CheckId::encode);
+                        self.b.check_site("narrowing", &["", &after], check)
                     });
                 Ok(V::Int(
                     self.inst(Op::Arith { op: arith, trap }, Ty::Int(m), &[x, y]),
@@ -3500,7 +3574,7 @@ impl<'a> Lower<'a> {
         &mut self,
         index: usize,
         args: Vec<Arg<'a>>,
-        at: Span,
+        (at, call): (Span, Option<ExprId>),
         sret: Option<NodeId>,
         recursive: bool,
     ) -> Result<V, String> {
@@ -3531,7 +3605,7 @@ impl<'a> Lower<'a> {
             Ty::Unit,
             &counted,
         );
-        let values = match self.call_checks(index, &args, at, recursive)? {
+        let values = match self.call_checks(index, &args, (at, call), recursive)? {
             Some(values) => values,
             None => return Ok(V::Never),
         };
@@ -3546,9 +3620,9 @@ impl<'a> Lower<'a> {
         // fields hold theirs in any value the callee leaves, so they are not checked again.
         let entry = std::mem::replace(&mut self.entry, false);
         for arg in &args {
-            if let Arg::Place(a, shape, Some(d), arg_span) = arg {
+            if let Arg::Place(a, shape, Some(d), (_, by)) = arg {
                 let v = self.load(*a, shape);
-                let back = self.refined(v, shape, *d, at, Key::at(*arg_span, Tag::Back));
+                let back = self.refined(v, shape, *d, at, self.own(*by, Role::Back));
                 if back.is_err() {
                     self.entry = entry;
                 }
@@ -3575,7 +3649,7 @@ impl<'a> Lower<'a> {
         &mut self,
         index: usize,
         args: &[Arg<'a>],
-        at: Span,
+        (at, call): (Span, Option<ExprId>),
         recursive: bool,
     ) -> Result<Option<Vec<NodeId>>, String> {
         let sig = self.sig_of(index)?;
@@ -3585,8 +3659,8 @@ impl<'a> Lower<'a> {
         for (i, arg) in args.iter().enumerate() {
             let shape = &sig.params[i].1;
             values.push(match arg {
-                Arg::Value(v, span, from) => {
-                    let v = self.narrow(*v, from, shape, *span, Some(*span))?;
+                Arg::Value(v, (span, by), from) => {
+                    let v = self.narrow(*v, from, shape, *span, self.own(*by, Role::Lands))?;
                     if v.never() {
                         return Ok(None);
                     }
@@ -3610,7 +3684,7 @@ impl<'a> Lower<'a> {
         let caller = self.measure.clone();
         let saved = std::mem::replace(&mut self.s, callee);
         let was = std::mem::replace(&mut self.in_callee, true);
-        let outcome = self.callee_checks(args, at, recursive, caller);
+        let outcome = self.callee_checks(args, (at, call), recursive, caller);
         self.in_callee = was;
         self.s = saved;
         outcome?;
@@ -3622,39 +3696,40 @@ impl<'a> Lower<'a> {
     fn callee_checks(
         &mut self,
         args: &[Arg<'a>],
-        at: Span,
+        (at, call): (Span, Option<ExprId>),
         recursive: bool,
         caller: Option<Vec<V>>,
     ) -> Result<(), String> {
         let tree = self.tree();
         for (i, (p, arg)) in self.s.f.syntax.params.clone().iter().zip(args).enumerate() {
-            let (Arg::Value(_, span, _) | Arg::Place(_, _, _, span)) = arg;
-            let span = *span;
+            let (Arg::Value(_, (span, by), _) | Arg::Place(_, _, _, (span, by))) = arg;
+            let (span, by) = (*span, *by);
             if let Some(local) = self.s.locals[i].clone() {
                 let shape = Shape::of(&SemaTy::of(tree, p.ty), self.shapes)?;
                 let v = match local {
                     Local::Value(v) => v,
                     Local::Place(a, s) => self.load(a, &s),
                 };
-                self.refined(v, &shape, (tree, p.ty), span, Key::call(span, Tag::None))?;
+                self.refined(v, &shape, (tree, p.ty), span, self.own(by, Role::Refines))?;
             }
         }
-        for c in self.clauses(ContractKind::Requires) {
+        for (n, c) in self.clauses_of(ContractKind::Requires) {
             let text = format!("`requires {}` is false at this call", tree.render_expr(c));
-            let key = Key::call(at, Tag::Clause(tree.expr(c).span));
-            self.clause(c, ("requires", ObligationKind::Requires), &text, at, key)?;
+            let id = self.own(call, Role::Requires(n));
+            self.clause(c, ("requires", ObligationKind::Requires), &text, (at, id))?;
         }
         let clauses = self.clauses(ContractKind::Decreases);
         if let Some(&first) = clauses.first() {
-            let now = self.measure(&clauses, Some(at))?;
-            let proven = self.proven(ObligationKind::Decreases, Key::call(at, Tag::Smaller));
+            let now = self.measure(&clauses, &|l, role| l.own(call, role))?;
+            let smaller = self.own(call, Role::Smaller);
+            let proven = self.proven(ObligationKind::Decreases, smaller);
             if let (true, Some(before), false) = (recursive, caller, proven) {
-                let smaller = self.lex_less(&now, &before)?;
+                let lt = self.lex_less(&now, &before)?;
                 let text = format!(
                     "`decreases {}` is negative or did not decrease",
                     tree.render_expr(first)
                 );
-                self.check(smaller, "decreases", &[&text], &[], at);
+                self.check(lt, ("decreases", &[&text]), &[], (at, smaller));
             }
         }
         Ok(())
@@ -3746,11 +3821,11 @@ mod tests {
         );
         let refused = l.op_type(&[]).unwrap_err();
         assert!(refused.contains("of no operand"), "{refused}");
-        let mixed = SemaTy::Int(SemaInt::Mixed(None));
+        let mixed = SemaTy::Int(SemaInt::mixed(None));
         let refused = Shape::of(&mixed, &shapes).unwrap_err();
         assert!(refused.contains("no one type"), "{refused}");
-        let literal = Shape::of(&SemaTy::Int(SemaInt::Literal), &shapes);
-        assert_eq!(literal, Ok(Shape::Int(I64)));
+        let literal = Shape::of(&SemaTy::Int(SemaInt::LITERAL), &shapes);
+        assert_eq!(literal, Ok(Shape::Int(mente_sema::types::I64)));
     }
 
     /// Lowering and verifying take time that grows with the function, not with its square: a body
@@ -4138,7 +4213,7 @@ pub fn j(c: bool, x: u32) -> u32 = if c { x / 2 } else { x }
             unreachable!()
         };
         for e in [complement, operand] {
-            f.typing.exprs[e.0 as usize] = SemaTy::Int(SemaInt::Literal);
+            f.typing.exprs[e.0 as usize] = SemaTy::Int(SemaInt::LITERAL);
             f.typing.literals[e.0 as usize] = Some(mente_sema::literals::Taken {
                 ty: SemaIntTy::named("i64").unwrap(),
                 from: mente_sema::literals::From::Unheld,
@@ -4178,8 +4253,9 @@ pub fn repeated() -> [2][2]u64 = [[0, 12960978670946228878]; 2]
         }
         // An array among the elements that is no literal counts with its element type's range:
         // a `u128` within 35 to 45 beside an `[1]i8` lies within -128 to 127 with it, and is
-        // kept in `i64`, eight bytes an integer. Where the literal lands, the `u128`'s range
-        // fits the element type and needs no check, and the array's integers are narrowed.
+        // kept in `i64`, eight bytes an integer. Where the literal lands, it is one check of
+        // the literal's (`check-identity`), which Tier 1 proves where every element fits: the
+        // `u128`'s range and the `[1]i8`'s fit `i8`, and an `i8` may not fit `u8`.
         let src = "module m
 fn one(a: i8) -> [1]i8 = [a]
 pub fn name(p: [1]i8, b: u128[35..=45]) -> [2][1]i8 = [[b], p]
@@ -4188,9 +4264,10 @@ pub fn call(a: i8, b: u128[35..=45]) -> [2][1]i8 = [[b], one(a)]
 pub fn lands(p: [1]i8, b: u128[35..=45]) -> [2][1]u8 = [[b], p]
 ";
         let lowered = lower(&mente_sema::check_program(src).unwrap()).unwrap();
-        for f in ["name", "first", "call", "lands"] {
-            assert_eq!(checks(&lowered, f), ["narrowing"], "{}", f);
+        for f in ["name", "first", "call"] {
+            assert_eq!(checks(&lowered, f), Vec::<String>::new(), "{}", f);
         }
+        assert_eq!(checks(&lowered, "lands"), ["narrowing"]);
         let text = lowered.module.to_string();
         assert!(text.contains("slot 16"), "{}", text);
     }
@@ -4216,9 +4293,9 @@ pub fn exact() -> [2][1]u64 = [[1], [12960978670946228878]]
         let lowered = lower(&mente_sema::check_program(src).unwrap()).unwrap();
         // The row of `i64`s narrows `9223372036854775806 + k` into `i64`, which may trap.
         assert_eq!(checks(&lowered, "f"), ["narrowing"]);
-        // The row of `i32`s narrows `2147483647 * p0` into `i32`, beside the narrowing of the
-        // whole into `usize`, where it lands.
-        assert_eq!(checks(&lowered, "g"), ["narrowing", "narrowing"]);
+        // The row of `i32`s narrows `2147483647 * p0` into `i32`; where the whole lands in
+        // `usize`, Tier 1 proves each element fits, the row's `0` or `2147483647` among them.
+        assert_eq!(checks(&lowered, "g"), ["narrowing"]);
         // Rows of one type each narrow each element into it, `i8` and `u32`, as the reference
         // interpreter does; Tier 1 proves each fits, so none is a check, and none is left where
         // the literal lands, in `i64`, which holds them.

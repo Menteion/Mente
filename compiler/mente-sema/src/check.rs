@@ -30,7 +30,7 @@ use crate::types::{Int, IntTy, Ty, INT_TYPES, USIZE};
 use crate::wide::{self, Interval};
 
 /// Any integer type, as a place that takes one.
-const ANY_INT: Ty = Ty::Int(Int::Literal);
+const ANY_INT: Ty = Ty::Int(Int::LITERAL);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SigParam {
@@ -303,7 +303,7 @@ impl Checker<'_> {
                 continue;
             };
             for (lit, other, left) in [(lhs, rhs, true), (rhs, lhs, false)] {
-                if self.typing.exprs[lit.0 as usize] != Ty::Int(Int::Literal) {
+                if self.typing.exprs[lit.0 as usize] != Ty::Int(Int::LITERAL) {
                     continue;
                 }
                 let Some(taken) = self.typing.literals[lit.0 as usize] else {
@@ -354,7 +354,7 @@ impl Checker<'_> {
             let Some(taken) = self.typing.literals[i] else {
                 continue;
             };
-            if self.typing.exprs[i] != Ty::Int(Int::Literal) {
+            if self.typing.exprs[i] != Ty::Int(Int::LITERAL) {
                 continue;
             }
             // Beside integers no standard type holds a literal takes no type, so only a division
@@ -380,7 +380,7 @@ impl Checker<'_> {
         // value a shift of a typed amount shifts.
         for i in 0..tree.exprs.len() {
             let e = ExprId(i as u32);
-            if self.typing.exprs[i] == Ty::Int(Int::Literal) {
+            if self.typing.exprs[i] == Ty::Int(Int::LITERAL) {
                 continue;
             }
             let (op, lhs, rhs) = match &tree.expr(e).kind {
@@ -470,7 +470,7 @@ impl Checker<'_> {
                 | BinaryOp::Gt
                 | BinaryOp::Ge => continue,
             }
-            if self.typing.exprs[value.0 as usize] != Ty::Int(Int::Literal) {
+            if self.typing.exprs[value.0 as usize] != Ty::Int(Int::LITERAL) {
                 continue;
             }
             let Some(taken) = self.typing.literals[value.0 as usize] else {
@@ -624,7 +624,7 @@ impl Checker<'_> {
             | BinaryOp::Shl
             | BinaryOp::Shr => false,
         };
-        let from = if self.typing.exprs[other.0 as usize] == Ty::Int(Int::Literal) {
+        let from = if self.typing.exprs[other.0 as usize] == Ty::Int(Int::LITERAL) {
             "as an expression of literals alone".to_string()
         } else {
             format!("from `{}`, the other operand", text(other))
@@ -942,8 +942,8 @@ impl Checker<'_> {
     /// place.
     fn lands(&mut self, e: ExprId, want: &Ty) {
         match want {
-            Ty::Int(Int::Literal) | Ty::Bool | Ty::Unit | Ty::Any => {}
-            Ty::Int(Int::One(_) | Int::Mixed(_)) | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) => {
+            Ty::Int(Int::LITERAL) | Ty::Bool | Ty::Unit | Ty::Any => {}
+            Ty::Int(_) | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) => {
                 self.typing.places[e.0 as usize] = Some(want.clone());
             }
         }
@@ -1102,7 +1102,7 @@ impl Checker<'_> {
         self.check_ty(e, found, &ANY_INT, place);
         match found {
             Ty::Int(i) => Some(*i),
-            Ty::Any => Some(Int::Literal),
+            Ty::Any => Some(Int::LITERAL),
             Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit => None,
         }
     }
@@ -1169,7 +1169,7 @@ impl Checker<'_> {
                     return Ty::Any;
                 };
                 match a.join(b) {
-                    Int::Mixed(_) => {
+                    mixed if mixed.is_mixed() => {
                         self.errors.push(Diagnostic::error(
                             "E0216",
                             self.tree.expr(at).span,
@@ -1182,7 +1182,7 @@ impl Checker<'_> {
                         ));
                         Ty::Any
                     }
-                    one @ (Int::Literal | Int::One(_)) => Ty::Int(one),
+                    one => Ty::Int(one),
                 }
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => self
@@ -2087,19 +2087,16 @@ impl Checker<'_> {
     /// types that no standard type holds have none, as `val k = a + c` has none for a `u128` and
     /// an `i8`, and none is chosen for them (`core-calculus.md`, items 4 and 5).
     fn one_type_needed(&mut self, e: ExprId, i: Int, why: &str) {
-        match i {
-            Int::Mixed(None) => {
-                let span = self.tree.expr(e).span;
-                self.errors.push(Diagnostic::error(
-                    "E0212",
-                    span,
-                    format!(
-                        "this is computed from integers of different types that no standard type holds together, and {}; split the computation",
-                        why
-                    ),
-                ));
-            }
-            Int::Literal | Int::One(_) | Int::Mixed(Some(_)) => {}
+        if i.holder().is_none() {
+            let span = self.tree.expr(e).span;
+            self.errors.push(Diagnostic::error(
+                "E0212",
+                span,
+                format!(
+                    "this is computed from integers of different types that no standard type holds together, and {}; split the computation",
+                    why
+                ),
+            ));
         }
     }
 
@@ -2569,10 +2566,8 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let t = match i {
-            Int::One(t) | Int::Mixed(Some(t)) => t,
-            Int::Literal => crate::types::I64,
-            Int::Mixed(None) => return every_integer(),
+        let Some(t) = i.holder() else {
+            return every_integer();
         };
         (
             Exact::new(true, t.min_magnitude()),

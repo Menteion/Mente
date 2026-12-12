@@ -1441,6 +1441,10 @@ struct Gen {
     /// The stream of the loop conjuncts and guards that are no candidates ([`Gen::no_candidate`]),
     /// apart from `rules`, so that the rules on it write what they wrote before.
     no_candidates: Rng,
+    /// The stream of the right sides of compound assignments that mix a 128-bit type with the
+    /// place's narrower one ([`Gen::mixed_side`]), apart from `rng`, so that every other
+    /// program and statement is written as it was before the rule.
+    mixed_sides: Rng,
     /// The functions those conjuncts call, written after the module's own.
     helpers: Vec<String>,
     /// The bindings those conjuncts declare so far, which name each.
@@ -1488,6 +1492,7 @@ impl Gen {
             names: 0,
             rules: Rng::new(seed),
             no_candidates: Rng::new(seed),
+            mixed_sides: Rng::new(seed),
             helpers: Vec::new(),
             helper_bindings: 0,
             routed: false,
@@ -2697,6 +2702,31 @@ impl Gen {
             81..=83 if want == Want::Any => self.edge(false, depth),
             _ => Some(self.int_leaf(want)),
         }
+    }
+
+    /// Now and then `v` plus a 128-bit literal, as the right side of a compound assignment to a
+    /// narrower place, `y -= x + 1_u128`: an operation with a 128-bit operand, checked at the
+    /// operator at the right side's span, beside the right side's own check, which Tier 1 once
+    /// proved away (`docs/escapes/compound-check-hidden-by-its-right-side.md`). Its own stream
+    /// decides, and the literal is written in decimal, so the rule draws nothing from `rng`.
+    fn mixed_side(&mut self, v: G) -> G {
+        if v.cls.wide().is_some() || !self.mixed_sides.chance(12) {
+            return v;
+        }
+        let w = if self.mixed_sides.chance(50) {
+            INTS[4]
+        } else {
+            INTS[10]
+        };
+        let n = Num::new(false, u128::from(self.mixed_sides.below(4)));
+        let wide = G {
+            lit: None,
+            e: E::Lit(format!("{}_{}", n.mag, w.name)),
+            cls: Cls::One(w),
+            r: R::point(n),
+            k: Some(n),
+        };
+        Self::combined(Op::Add, v.clone(), wide).unwrap_or(v)
     }
 
     fn arith(&mut self, want: Want, depth: u32) -> Option<G> {
@@ -5178,6 +5208,9 @@ impl Gen {
                             .rng
                             .pick(&[Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Rem]);
                         let mut v = self.int_expr(Want::Any, 1);
+                        if t.bits != 128 {
+                            v = self.mixed_side(v);
+                        }
                         if matches!(op, Op::Div | Op::Rem) {
                             v = self.divisor(v, false);
                         }
@@ -6045,6 +6078,7 @@ impl Gen {
         self.rng = stream(self.seed, index, lane + 1 + u64::from(attempt));
         self.rules = stream(self.seed, index, lane + (1 << 32) + u64::from(attempt));
         self.no_candidates = stream(self.seed, index, lane + (2 << 32) + u64::from(attempt));
+        self.mixed_sides = stream(self.seed, index, lane + (3 << 32) + u64::from(attempt));
         let mut first = Vec::new();
         if self.recursion.is_some() {
             let leave = S::Return(ret.as_ref().map(|t| self.default_of(t, ret_range)));
@@ -6112,6 +6146,10 @@ impl Gen {
             } else {
                 S::Expr(call)
             });
+        }
+        // Not in a routed function, whose clauses a call that traps at its head never reaches.
+        if !self.routed {
+            first.extend(self.live_compound(&params));
         }
         // An expression body for a small function without contracts on its result.
         let expression = first.is_empty() && ret_range.is_none() && self.rng.chance(20);
@@ -6263,6 +6301,48 @@ impl Gen {
                 x, s.arm, other
             )
         }
+    }
+
+    /// Now and then, at the head of a body, which every call runs, a compound assignment to a
+    /// `u8` of a parameter plus a 128-bit literal: `lv3 -= p0 + 2_u128` from 200, or
+    /// `lv3 *= p0 + 2_u128` from 1, of an unsigned parameter, so that `u128` holds the right
+    /// side. The operation is checked against `u128` at the right side's span, beside the right
+    /// side's own check, and fails for some arguments, a parameter's extremes among them. A signed
+    /// parameter's right side has no holder, and the exact difference may pass 128 bits, which the
+    /// checker refuses (`E0222`). Its own stream (`mixed_sides`) decides, so
+    /// that only a body that holds it is written otherwise than before the rule
+    /// (`docs/escapes/compound-check-hidden-by-its-right-side.md`).
+    fn live_compound(&mut self, params: &[Param]) -> Vec<S> {
+        if !self.mixed_sides.chance(10) {
+            return Vec::new();
+        }
+        let narrow: Vec<usize> = (0..params.len())
+            .filter(|&i| matches!(params[i].ty, Ty::Int(t) if t.bits < 128 && !t.signed))
+            .collect();
+        if narrow.is_empty() {
+            return Vec::new();
+        }
+        let i = narrow[self.mixed_sides.below(narrow.len() as u64) as usize];
+        let p = E::name(&params[i].name);
+        if let Some(id) = self.root(&p) {
+            self.binds[id].read = true;
+        }
+        let (op, from) = if self.mixed_sides.chance(25) {
+            (Op::Mul, 1)
+        } else {
+            (Op::Sub, 200)
+        };
+        let k = self.mixed_sides.below(4);
+        let name = self.fresh("lv");
+        let id = self.declare(name.clone(), Ty::Int(INTS[0]), Kind::Var, None);
+        self.binds[id].read = true;
+        self.binds[id].assigned = true;
+        let side = E::bin(Op::Add, p, E::Lit(format!("{}_u128", k)));
+        vec![
+            S::Bind(id, Some(INTS[0].name.to_string()), E::Lit(from.to_string())),
+            S::Assign(E::name(&name), compound(op), side),
+            S::Discard(E::name(&name)),
+        ]
     }
 
     /// The loop a routed function begins with, before any statement that may leave, whose body
@@ -9289,10 +9369,10 @@ mod tests {
     fn test_the_class_of_an_expression_is_the_checkers_type_of_it() {
         use mente_sema::types::{Int as Checked, INT_TYPES};
         let checked = |c: Cls| match c {
-            Cls::Lit => Checked::Literal,
-            Cls::One(t) => Checked::One(*INT_TYPES.iter().find(|u| u.name == t.name).unwrap()),
+            Cls::Lit => Checked::LITERAL,
+            Cls::One(t) => Checked::one(*INT_TYPES.iter().find(|u| u.name == t.name).unwrap()),
             Cls::Mixed(t) => {
-                Checked::Mixed(t.map(|t| *INT_TYPES.iter().find(|u| u.name == t.name).unwrap()))
+                Checked::mixed(t.map(|t| *INT_TYPES.iter().find(|u| u.name == t.name).unwrap()))
             }
         };
         let mut classes: Vec<Cls> = INTS.iter().map(|t| Cls::One(*t)).collect();
@@ -9317,10 +9397,7 @@ mod tests {
                     b
                 );
                 // An operand the checker types in 128 bits is one this reads as wide.
-                let bits = match checked(joined) {
-                    Checked::One(t) | Checked::Mixed(Some(t)) => t.bits,
-                    Checked::Literal | Checked::Mixed(None) => 0,
-                };
+                let bits = checked(joined).operand_type().map_or(0, |t| t.bits);
                 assert_eq!(joined.wide().is_some(), bits == 128, "{:?} with {:?}", a, b);
                 wide += usize::from(bits == 128 && matches!(joined, Cls::Mixed(_)));
             }
