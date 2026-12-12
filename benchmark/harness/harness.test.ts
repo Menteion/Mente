@@ -884,10 +884,11 @@ test("a name no child is known to read, BASH_ENV, LD_PRELOAD or NODE_OPTIONS amo
     const p = runProcess(process.execPath, ["-e", show], { cwd: childDir(steps, "names-node"), env: process.env, timeoutMs: 30_000 });
     assert.equal(p.stdout.trim(), "unset unset unset unset");
     if (process.platform !== "win32") {
-      const b = runProcess("/usr/bin/bash", ["-c", "echo ran"], { cwd: childDir(steps, "names-bash"), env: process.env, timeoutMs: 30_000 });
-      assert.equal(b.stdout.trim(), "ran", "BASH_ENV reached the shell a child starts");
-      const control2 = spawnSync("/usr/bin/bash", ["-c", "echo ran"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", BASH_ENV: planted.BASH_ENV } });
-      assert.equal(control2.stdout.trim(), "sourced\nran", "the control's shell did not read BASH_ENV, so the plant proves nothing");
+      const shell = 'echo "${BASH_ENV-unset} ${LD_PRELOAD-unset}"';
+      const b = runProcess("/usr/bin/bash", ["--noprofile", "--norc", "-c", shell], { cwd: childDir(steps, "names-bash"), env: process.env, timeoutMs: 30_000 });
+      assert.equal(b.stdout.trim().split("\n").pop(), "unset unset", "BASH_ENV or LD_PRELOAD reached a shell the harness starts");
+      const control2 = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-c", shell], { encoding: "utf8", env: { ...process.env } });
+      assert.equal(control2.stdout.trim().split("\n").pop(), `${planted.BASH_ENV} ${planted.LD_PRELOAD}`, "the control's shell was not handed the parent's names, so the plant proves nothing");
     }
   } finally {
     for (const [n, v] of Object.entries(saved)) {
