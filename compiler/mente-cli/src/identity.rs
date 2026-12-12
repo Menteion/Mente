@@ -103,13 +103,26 @@ fn problems(file: &str, src: &str) -> Vec<String> {
     out
 }
 
+/// `f` on a thread of the stack every phase of the compiler runs on, which the test waits for.
+fn on_work_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    match mente_threads::alone(Some("identity"), mente_threads::Stack::WORK, f) {
+        Ok(Ok(t)) => t,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(e) => panic!("the thread did not start: {}", e),
+    }
+}
+
 /// Each check the lowering makes over the corpus has an identity of its own and at most the one
 /// obligation of that identity, of its kind; so a check is erased only by its own proof.
 #[test]
 fn test_each_check_has_its_own_identity_and_its_one_obligation() {
-    // Each module on its own, on the stack every phase runs on.
-    let each = mente_threads::parallel(corpus(), |(file, src)| {
-        (sides(&src).is_some(), problems(&file, &src))
+    // On the stack every phase runs on, one module after another: one thread, so the test needs
+    // no group of its own.
+    let each: Vec<(bool, Vec<String>)> = on_work_stack(|| {
+        corpus()
+            .into_iter()
+            .map(|(file, src)| (sides(&src).is_some(), problems(&file, &src)))
+            .collect()
     });
     let modules = each.iter().filter(|e| e.0).count();
     let found: Vec<String> = each.into_iter().flat_map(|e| e.1).collect();
@@ -131,13 +144,14 @@ fn test_each_check_has_its_own_identity_and_its_one_obligation() {
 /// combine every way.
 #[test]
 fn test_each_generated_check_has_its_own_identity_and_its_one_obligation() {
-    let found: Vec<String> = mente_threads::parallel((0..120).collect(), |seed: u64| {
-        let program = generate::program(seed);
-        problems(&format!("seed {}", seed), &program.text)
-    })
-    .into_iter()
-    .flatten()
-    .collect();
+    let found: Vec<String> = on_work_stack(|| {
+        (0..120)
+            .flat_map(|seed: u64| {
+                let program = generate::program(seed);
+                problems(&format!("seed {}", seed), &program.text)
+            })
+            .collect()
+    });
     assert!(
         found.is_empty(),
         "{} problems:\n{}",
@@ -151,7 +165,7 @@ fn test_each_generated_check_has_its_own_identity_and_its_one_obligation() {
     );
 }
 
-/// The escape the guard is for (`docs/escapes/compound-of-a-mixed-right-side.md`): `y -= x + w`
+/// The escape the guard is for (`docs/escapes/compound-check-hidden-by-its-right-side.md`): `y -= x + w`
 /// and `y += (a + b) >> k` with Tier 1's record of the compound taken away keep the compound's
 /// check, though another check at its place, the right side's own, is proven. Keyed by place,
 /// that proof erased the compound's check (PR 264).
