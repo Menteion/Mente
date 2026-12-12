@@ -385,15 +385,16 @@ if $stopped; then stop; fi
 # The namespace's end is waited for beside the guard's, the reader of the watcher's pipe: a guard
 # that ends, the watcher gone or the guard itself killed, stops the step, which then fails (W1 of
 # the third verification of PR 261). A wait a trapped signal cuts short is waited again while the
-# namespace runs.
+# namespace runs. wait unsets the variable it names before it waits, and a wait a signal cuts short
+# leaves it unset, so it is read with a default: unset, under set -u, it would end this root half
+# before its take-back.
 status=0
 watching=("$guard")
 while :; do
-  ended=""
   wait -n -p ended "$ns" "${watching[@]}"
   status=$?
-  if [ "$ended" = "$ns" ]; then break; fi
-  if [ -n "$ended" ]; then
+  if [ "${ended:-}" = "$ns" ]; then break; fi
+  if [ -n "${ended:-}" ]; then
     echo "mente-step: the watcher of its caller is gone, so the step stops" >&2
     watching=()
     stop
