@@ -73,8 +73,10 @@ own_cgroup() {
   sed -n 's/^0:://p' /proc/self/cgroup
 }
 # What the user may write of cgroup $1, a path from the cgroup root, and of every cgroup above it:
-# each such directory and each file in it, one line each. A path that is not one, or a cgroup root
-# that is not cgroup2's, is itself the problem.
+# each such directory and each file in it, one line each, but the pressure files: the kernel makes
+# each writable by every user, since a write registers a trigger of pressure-stall events for the
+# writer alone to poll, which changes nothing of any process (seen on the runner, PR 261). A path
+# that is not one, or a cgroup root that is not cgroup2's, is itself the problem.
 cgroup_problems() {
   local rel="$1" d f
   if [[ "$rel" != /* ]] || [[ "$rel" == *"/.."* ]] || [ "$(stat -f -c %T /sys/fs/cgroup 2> /dev/null)" != cgroup2fs ]; then
@@ -88,6 +90,7 @@ cgroup_problems() {
     else
       for f in "$d" "$d"/*; do
         if [ "$f" != "$d" ] && [ -d "$f" ]; then continue; fi
+        case "${f##*/}" in cpu.pressure | io.pressure | memory.pressure | irq.pressure) continue ;; esac
         if [ -w "$f" ]; then echo "$f, of a cgroup a root half runs in or under, is writable by $(id -un)"; fi
       done
     fi

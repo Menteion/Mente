@@ -32,7 +32,9 @@ it and leaves the root half stopped, with the watcher's one SIGTERM pending. Sec
 itself may die, by the OOM killer or otherwise, and nothing noticed. Now the watcher sends SIGCONT
 with the SIGTERM. If the root half has not ended 30 seconds later, the watcher stops it, kills each
 of its children by a pidfd (unshare among them, whose end ends the namespace) and then kills it.
-The watcher writes its own oom_score_adj, -1000, before it forks, or refuses. The root half also
+The watcher writes its own oom_score_adj, -1000, before it forks, or refuses; only inside a step,
+whose /proc is read-only and whose own root half's watcher holds -1000, does it go on without. The
+root half also
 holds the reading end of a pipe whose one writing end the watcher holds, and stops its step and
 fails once that pipe is closed. Each has a plant with a control:
 - **The stop.** 13z, with a root half stopped through its sudo and its shell then killed, requires

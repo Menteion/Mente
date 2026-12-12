@@ -1709,7 +1709,7 @@ const WATCHER_START = 'exec {watch_fd}< <(exec perl -e "$WATCHER" -- "$caller" "
 const WATCHER_CONT = "signal($t, 18); signal($t, 15);";
 const WATCHER_BOUND = "unless (ended($t, 30)) { signal($t, 19);";
 const WATCHER_KILL = "signal($_, 9) for @k; signal($t, 9)";
-const WATCHER_OOM = 'open(my $o, ">", "/proc/self/oom_score_adj") or die "mente-step: the watcher could not be kept from the OOM killer: $!\\n"; print {$o} "-1000\\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\\n";';
+const WATCHER_OOM = 'my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\\n" }';
 const GUARD_START = 'cat <&"$watch_fd" > /dev/null 2>&1 &';
 const GUARD_WATCHED = 'watching=("$guard")';
 const GUARD_WAIT = '  wait -n -p ended "$ns" "${watching[@]}"';

@@ -177,11 +177,15 @@ fi
 # whole process group is killed instead, SIGKILL, every sudo of the shell with it, as a runner that
 # ends the step's whole process tree does (the escape runner-timeout-outlived-the-entry-guard). The
 # shell runs in a session of its own, so that its group is its own. With $4 stopped, each sudo
-# is started in a session of its own and sent SIGTSTP, which it relays to its root half, as the
-# runner's user may (W1 of the third verification of PR 261); the shell waits, at most five
-# seconds a root half, until each is stopped, and is killed then, alone: it prints first whether
-# every root half was seen stopped (stopped or running), and, once the runs are looked at, each
-# sudo is sent SIGCONT so that it can end. It prints, of
+# is sent SIGTSTP, which it relays to its root half, as the runner's user may (W1 of the third
+# verification of PR 261); the shell waits, at most five seconds a root half, until each is
+# stopped, and is killed then, alone: it prints first whether every root half was seen stopped
+# (stopped or running), and, once the runs are looked at, each sudo is sent SIGCONT so that it can
+# end. Each sudo then runs in a process group of its own, in the shell's session, under a subshell
+# that outlives the shell: sudo relays no signal from its own group, the kernel drops SIGTSTP to a
+# group that no parent in the session holds, and once such a group holds a stopped process it
+# sends every process of it SIGHUP and SIGCONT, which would end the root half by another route than
+# its watcher. It prints, of
 # each root half, whether its run still writes once the root halves have had fifteen seconds to end
 # (alive or ended); then whether every entry under the halves' grants is the caller's again,
 # whether any step's ledger is left, and whether any root half of the shell's is left.
@@ -192,12 +196,17 @@ orphan() {
   for i in $(/usr/bin/seq "$n"); do /usr/bin/mkdir -p -- "$d/$i/run"; done
   /usr/bin/setsid -w /usr/bin/bash --noprofile --norc -c '
     entry="$1" d="$2" n="$3" last="$4" how="$5"
-    alone=()
-    if [ "$how" = stopped ]; then alone=(/usr/bin/setsid); fi
-    sudos=()
     for i in $(/usr/bin/seq "$n"); do
-      "${alone[@]}" /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$d/$i" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$d/$i/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done" < /dev/null > /dev/null 2>&1 &
-      sudos+=("$!")
+      cmd=(/usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$d/$i" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$d/$i/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done")
+      if [ "$how" = stopped ]; then
+        (
+          /usr/bin/perl -e "setpgrp(0, 0) or die \"setpgrp: \$!\\n\"; exec { \$ARGV[0] } @ARGV or die \"exec: \$!\\n\"" -- "${cmd[@]}" < /dev/null > /dev/null 2>&1 &
+          echo "$!" > "$d/sudo.$i"
+          wait
+        ) < /dev/null > /dev/null 2>&1 &
+      else
+        "${cmd[@]}" < /dev/null > /dev/null 2>&1 &
+      fi
       if [ "$i" -lt "$n" ] || [ "$last" != at-once ]; then
         for _ in $(/usr/bin/seq 300); do
           if [ -s "$d/$i/run/tick" ]; then break; fi
@@ -206,9 +215,10 @@ orphan() {
       fi
     done
     if [ "$how" = stopped ]; then
-      for s in "${sudos[@]}"; do kill -TSTP "$s"; done
       state=stopped
       for i in $(/usr/bin/seq "$n"); do
+        s="$(/usr/bin/cat "$d/sudo.$i" 2> /dev/null || true)"
+        if [[ "$s" =~ ^[0-9]+$ ]]; then kill -TSTP "$s"; fi
         seen=running
         for _ in $(/usr/bin/seq 50); do
           h="$(/usr/bin/pgrep -f -- "^/bin/bash $entry --caller $$ --keep-sudo --write $d/$i " || true)"
@@ -236,7 +246,7 @@ orphan() {
   done
   if [ "$how" = stopped ]; then
     out="$(/usr/bin/cat "$d/state" 2> /dev/null || echo none) $out"
-    /usr/bin/rm -f -- "$d/state"
+    /usr/bin/rm -f -- "$d/state" "$d"/sudo.*
     /usr/bin/pkill -CONT -u "$me" -f -- "^/usr/bin/sudo -n $entry --caller [0-9]+ --keep-sudo --write $d/" || true
     for _ in $(/usr/bin/seq 150); do
       if ! /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then break; fi
@@ -601,7 +611,7 @@ is "13z, a line that names its caller after another option" yes "$(refused_by "$
 watcher="$(/usr/bin/sed -n "s/^WATCHER='\(.*\)'$/\1/p" "$step")"
 # Its write of oom_score_adj -1000, which only root may make, taken out, so that it runs as the
 # runner's user; the whole watcher refuses to start as that user.
-oom='open(my $o, ">", "/proc/self/oom_score_adj") or die "mente-step: the watcher could not be kept from the OOM killer: $!\n"; print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n"; '
+oom='my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } '
 as_user="${watcher/"$oom"/}"
 is "13z, the watcher's write of its oom_score_adj, found once" yes "$([ "${#as_user}" = "$((${#watcher} - ${#oom}))" ] && [ "${as_user/"$oom"/}" = "$as_user" ] && echo yes || echo no)"
 start_of() { /usr/bin/perl -e 'open(my $f, "<", "/proc/$ARGV[0]/stat") or die; local $/; my $s = <$f>; $s =~ s/\A.*\) //s; print((split / /, $s)[19], "\n")' "$1"; }
