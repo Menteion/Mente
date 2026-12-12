@@ -221,7 +221,7 @@ orphan() {
         if [[ "$s" =~ ^[0-9]+$ ]]; then kill -TSTP "$s"; fi
         seen=running
         for _ in $(/usr/bin/seq 50); do
-          h="$(/usr/bin/pgrep -f -- "^/bin/bash $entry --caller $$ --keep-sudo --write $d/$i " || true)"
+          h="$(/usr/bin/pgrep -f -- "^[^ ]*bash [^ ]+ --caller $$ --keep-sudo --write $d/$i " || true)"
           if [[ "$h" =~ ^[0-9]+$ ]] && [ "$(/usr/bin/cut -d" " -f3 "/proc/$h/stat" 2> /dev/null)" = T ]; then
             seen=stopped
             break
@@ -703,7 +703,9 @@ for p in "${w1_watchers[@]}" "${w1_targets[@]}" "$deaf_target_child" "$deaf_cont
 done
 for p in "${w1_callers[@]}" "${w1_targets[@]}"; do wait "$p" 2> /dev/null || true; done
 /usr/bin/rm -f -- "$runs/watching" "$runs/w1-watcher" "$runs/w1-deaf-target" "$runs/w1-deaf-control"
-# The watcher of a root half the installed entry starts runs with oom_score_adj -1000. It is the
+# The watcher of a root half the installed entry starts runs with oom_score_adj -1000. The root
+# half's line names its script by whatever path sudo ran it by, /dev/fd/<n> where sudo checked its
+# digest, so the root half is found by the words that follow. Its watcher is the
 # process run as `perl -e <program>` whose last argument is the root half's pid, read whole from
 # /proc, never this finder itself, whose own line ends the same way.
 watcher_of='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /\A[0-9]+\z/ } readdir $d) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my $l = <$f>; next unless defined $l; my @a = split /\0/, $l; print "$p\n" if $p != $$ && @a > 3 && $a[0] eq "perl" && $a[1] eq "-e" && $a[-1] eq $ARGV[0] }'
@@ -711,7 +713,7 @@ watcher_of='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /
 held=$!
 oom_seen=none
 for _ in $(/usr/bin/seq 50); do
-  h="$(/usr/bin/pgrep -f -- "^/bin/bash $step --caller $$ --write $grant " || true)"
+  h="$(/usr/bin/pgrep -f -- "^[^ ]*bash [^ ]+ --caller $$ --write $grant " || true)"
   w=""
   if [[ "$h" =~ ^[0-9]+$ ]]; then w="$(/usr/bin/perl -e "$watcher_of" -- "$h")"; fi
   if [[ "$w" =~ ^[0-9]+$ ]]; then
