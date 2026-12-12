@@ -296,7 +296,7 @@ check("every required job runs the commands it exists for, in steps that cannot 
     loop(SHARD_LOOP.before, "  gate --x &", SHARD_LOOP.after, "true"),
     loop(SHARD_LOOP.before.slice(1), "  gate --x &", SHARD_LOOP.after),
     loop(["pids=()", "for shard in 0; do"], "  gate --x &", SHARD_LOOP.after),
-    loop(SHARD_LOOP.before, "  gate --x &", SHARD_LOOP.after.map((l) => l.replace(" || status=$?", " || true"))),
+    loop(SHARD_LOOP.before, "  gate --x &", SHARD_LOOP.after.map((l) => (l.startsWith("wait") ? 'wait "$pid" || true' : l))),
     loop(SHARD_LOOP.before, "  gate --x &", SHARD_LOOP.after.filter((l) => !l.startsWith("wait"))),
     loop(SHARD_LOOP.before, "  gate --x & disown", SHARD_LOOP.after),
     loop([], "gate --x &", SHARD_LOOP.after),

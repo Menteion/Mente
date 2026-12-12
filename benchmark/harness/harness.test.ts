@@ -19,7 +19,7 @@ import { buildPlan, parseShard, planDigest, planOptions, shareOf, type Spec } fr
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
 import { HELD_OUT_LEFT_STEP, RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
-import { adoptRoot, childDir, createFile, kindStep, listStep, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
+import { adoptRoot, childDir, createFile, kindStep, listStep, publishFile, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
 import {
   BASH,
   CANARY_SHELL,
@@ -1939,17 +1939,35 @@ test("the merge of the bench step's shards refuses every shard that is not its s
   }, /shard 0's public record at plan index \d+ is not that plan run's/);
   refused("a changed digest", (f) => (shard(f, 7).plan_digest = "0".repeat(64)), /shard 7 ran another plan than the merge built/);
   refused("a shard with another toolchain", (f) => (shard(f, 2).toolchains = { mente: "mn at y", rust: "rustc 1.95.0" }), /shard 2's toolchains differs from shard 0's/);
-  refused("an incomplete union with no shard stopped", (f) => {
-    shard(f, 5).plan_indices = [];
-    shard(f, 5).finished_runs = 0;
-    shard(f, 5).runs = [];
-    f.set("held-out/results.shard-5.json", []);
-  }, /no shard stopped, and \d+ of the plan's \d+ runs finished/);
+  const emptied = (f: Map<string, unknown>, i: number) => {
+    Object.assign(shard(f, i), { plan_indices: [], finished_runs: 0, runs: [], spent: 0 });
+    f.set(`held-out/results.shard-${i}.json`, []);
+  };
+  refused("an incomplete union with no shard stopped", (f) => emptied(f, 5), /shard 5 records no stop, and lists 0 of its share's \d+ runs/);
   refused("a shard stopped by the file that records a failure of its own", (f) => {
     shard(f, 1).failure = "gcd-mente-m-1: an error";
     shard(f, 4).stopped_by = 1;
     shard(f, 4).failure = "its own";
-  }, /shard 4 was stopped by shard 1's failure, and records one of its own/, "1");
+  }, /shard 4 records more than one end/, "1");
+  // L1 of the first review of PR 261: P1, a shard short with no stop beside one stopped at its
+  // budget; P2, a stop by a shard with no stop file; P3, a stop by another shard than the file's.
+  refused("P1, a short shard with no stop beside a budget stop", (f) => {
+    shard(f, 3).stopped_at_budget = true;
+    emptied(f, 5);
+  }, /shard 5 records no stop, and lists 0 of its share's \d+ runs/);
+  refused("P2, a stop by a shard with no stop file", (f) => {
+    emptied(f, 2);
+    shard(f, 2).stopped_by = 1;
+  }, /shard 2 was stopped by shard 1, which the stop file does not name/);
+  refused("P3, a stop by another shard than the stop file names", (f) => {
+    shard(f, 3).failure = "the failure of shard 3";
+    emptied(f, 4);
+    shard(f, 4).stopped_by = 6;
+  }, /shard 4 was stopped by shard 6, which the stop file does not name/, "3");
+  refused("a budget stop that is also a stop by another shard", (f) => {
+    shard(f, 3).failure = "the failure of shard 3";
+    Object.assign(shard(f, 4), { stopped_at_budget: true, stopped_by: 3 });
+  }, /shard 4 records more than one end/, "3");
   refused("a stop file naming a shard that did not fail", () => {}, /the stop file names no shard that failed/, "2");
   // A stopped shard relaxes rule 5: shard 5 stopped at its budget with none finished.
   {
@@ -3067,6 +3085,24 @@ const plantLink = (to: string, at: string) => {
   const p = spawnSync("/usr/bin/ln", ["-s", to, at], { encoding: "utf8" });
   assert.equal(p.status, 0, p.stderr);
 };
+
+test("the stop file is created whole, once: a second writer fails, the first one's content stands, and no temporary name is left", () => {
+  // L2 of the first review of PR 261: publishFile links a whole temporary file to its name, so no
+  // shard reads the stop file empty, and the first failing shard's index stands.
+  const root = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-publish-"))));
+  try {
+    const s = stepDir(root, "s");
+    const stop = join(s, "stopped");
+    publishFile(stop, "3", "shard-3");
+    assert.equal(readFileSync(stop, "utf8"), "3");
+    assert.throws(() => publishFile(stop, "5", "shard-5"), /exists, a link or not/);
+    assert.equal(readFileSync(stop, "utf8"), "3", "a second writer changed the stop file");
+    assert.deepEqual(listStep(s), ["stopped"], "a temporary name was left");
+    assert.throws(() => publishFile(join(s, "other"), "1", "Shard 1"), /names no writer/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("step-fs never writes or reads through a link a child planted (plants 13e to 13j)", { skip: process.platform === "win32" ? "links are made by /usr/bin/ln, on Linux" : false }, async () => {
   // Each link is made by /usr/bin/ln, a process outside node, before the step's write, and points

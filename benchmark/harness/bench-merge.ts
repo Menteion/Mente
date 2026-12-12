@@ -16,8 +16,10 @@
 //   3. an index in a shard's plan_indices outside its share, or twice;
 //   4. a run record whose plan_index is not in its shard's plan_indices, whose plan run it is not, or
 //      that stands in the other set's file, and a listed index with no record;
-//   5. when no shard stopped, at its budget, by an error or by another's: finished indices other
-//      than exactly the plan's; and a shard stopped by another's failure that records one of its own.
+//   5. a shard whose own record does not end in exactly one of four ways (L1 of the first review of
+//      PR 261): its whole share; a stop at its budget; a failure of its own; or a stop by the shard
+//      the stop file names, which must be there and name it. So a shard that records no stop and
+//      lists less than its share is refused, whatever the others record.
 // The merged record's failure is that of the shard the stop file names, or else the first by shard
 // index; its spend is the shards' sum; and it is stopped at the budget if any shard was.
 import { join } from "node:path";
@@ -149,6 +151,9 @@ export function merge(specs: Spec[], count: number, heldOutSet: boolean, names: 
     held.push(h as Indexed[]);
   }
   if (problems.length > 0) return { problems };
+  // The shard the stop file names, read once, or null where there is none; one that names no shard
+  // that failed is refused below.
+  const stopIndex = stopFile === undefined ? null : /^(0|[1-9][0-9]*)$/.test(stopFile) ? Number(stopFile) : -1;
   const first = shards.at(0) as ShardRecord;
   for (const [i, s] of shards.entries()) {
     // Rule 2: the same plan, and the same run.
@@ -175,17 +180,16 @@ export function merge(specs: Spec[], count: number, heldOutSet: boolean, names: 
       }
     }
     for (const k of listed) if (recorded.get(k) !== 1) problems.push(`shard ${i} lists plan index ${k}, with ${recorded.get(k) ?? 0} records of it`);
-    if (s.stopped_by !== null && s.failure !== "") problems.push(`shard ${i} was stopped by shard ${s.stopped_by}'s failure, and records one of its own`);
-    if (s.stopped_by !== null && s.stopped_by >= count) problems.push(`shard ${i} was stopped by shard ${s.stopped_by}, no shard of ${count}`);
+    // Rule 5: one end of four, by the shard's own record.
+    const ends = [s.stopped_at_budget, s.failure !== "", s.stopped_by !== null].filter((x) => x).length;
+    const share = Array.from({ length: P }, (_, k) => k).filter((k) => k % count === i);
+    if (ends > 1) problems.push(`shard ${i} records more than one end: a budget stop, a failure of its own or a stop by another shard`);
+    if (ends === 0 && (listed.size !== share.length || !share.every((k) => listed.has(k)))) problems.push(`shard ${i} records no stop, and lists ${listed.size} of its share's ${share.length} runs`);
+    if (s.stopped_by !== null && s.stopped_by !== stopIndex) problems.push(`shard ${i} was stopped by shard ${s.stopped_by}, which the stop file does not name`);
   }
-  // Rule 5: with no shard stopped, every plan run finished once.
-  const stopped = shards.some((s) => s.stopped_at_budget || s.failure !== "" || s.stopped_by !== null);
-  const finished = shards.flatMap((s) => s.plan_indices).sort((a, b) => a - b);
-  if (!stopped && JSON.stringify(finished) !== JSON.stringify(Array.from({ length: P }, (_, k) => k))) problems.push(`no shard stopped, and ${finished.length} of the plan's ${P} runs finished`);
   let failure = "";
-  if (stopFile !== undefined) {
-    const at = /^(0|[1-9][0-9]*)$/.test(stopFile) ? Number(stopFile) : -1;
-    const by = own(shards, at) as ShardRecord | undefined;
+  if (stopIndex !== null) {
+    const by = own(shards, stopIndex) as ShardRecord | undefined;
     if (by === undefined || by.failure === "") problems.push("the stop file names no shard that failed");
     else failure = by.failure;
   } else failure = shards.find((s) => s.failure !== "")?.failure ?? "";

@@ -299,10 +299,49 @@ export function readSecretModule(file, text) {
     const home = ast.body.map((x) => (x.type === "ExportNamedDeclaration" ? x.declaration : x)).filter((x) => x?.type === "FunctionDeclaration" && x.id?.name === spawner.within);
     const outside = refs.filter((n) => n.node.name === spawner.word && !importAt.includes(n.node.loc.start.line) && !(home.length === 1 && n.node.start > home[0].start && n.node.end < home[0].end));
     if (home.length !== 1 || outside.length > 0) problems.push(`${file}: its call of ${spawner.word} is not inside its one function ${spawner.within}`);
+    problems.push(...spawnEnvProblems(file, ast, refs, spawner.word));
     problems.push(...spawnerExportProblems(file, ast));
   }
   return { problems, imports, builtins: [...new Set(builtins)].sort() };
 }
+/// The module that defines spawnEnv, the one builder of a child's environment; every other spawner
+/// imports it from there by its own name.
+const SPAWN_ENV_HOME = "benchmark/harness/build.ts";
+/// What is wrong with how a spawner's calls of `word` take their environment (M1 of the first review
+/// of PR 261): each call's third argument is an object literal with no spread and no computed key,
+/// whose one `env` is a direct call of spawnEnv; and spawnEnv is SPAWN_ENV_HOME's top-level
+/// function, or imported from it under its own name, and bound nowhere else in the module. So no
+/// call hands node an environment with a prototype, whose enumerable names node's spawn would read.
+/// Under the runtime, the substituted child_process refuses one of any other shape as well.
+export function spawnEnvProblems(file, ast, refs, word) {
+  const problems = [];
+  const calls = refs.filter((n) => n.node.name === word && n.parent?.type === "CallExpression" && n.key === "callee").map((n) => n.parent);
+  const keyOf = (p) => (p.computed ? null : p.key.type === "Identifier" ? p.key.name : p.key.type === "Literal" ? String(p.key.value) : null);
+  for (const c of calls) {
+    const o = c.arguments[2];
+    const props = o?.type === "ObjectExpression" ? o.properties : null;
+    const envs = props?.filter((p) => p.type === "Property" && keyOf(p) === "env") ?? [];
+    const ok =
+      c.arguments.length === 3 &&
+      props !== null &&
+      props.every((p) => p.type === "Property" && !p.computed && keyOf(p) !== null && p.kind === "init") &&
+      envs.length === 1 &&
+      envs[0].value.type === "CallExpression" &&
+      envs[0].value.callee.type === "Identifier" &&
+      envs[0].value.callee.name === "spawnEnv";
+    if (!ok) problems.push(`${file}:${c.loc.start.line}: its call of ${word} takes its environment otherwise than as \`env: spawnEnv(...)\` in an options literal with no spread or computed key`);
+  }
+  const top = ast.body.map((x) => (x.type === "ExportNamedDeclaration" ? x.declaration : x));
+  const defined = top.filter((x) => x?.type === "FunctionDeclaration" && x.id?.name === "spawnEnv").length;
+  const imported = ast.body.filter((x) => x.type === "ImportDeclaration" && x.source.value === "./build.ts").flatMap((x) => x.specifiers).filter((s) => s.local.name === "spawnEnv");
+  const importedOwn = imported.length === 1 && imported[0].type === "ImportSpecifier" && imported[0].imported.type === "Identifier" && imported[0].imported.name === "spawnEnv";
+  // Every other binding of the name: a declaration, a parameter, a pattern or an assignment.
+  const bindings = refs.filter((n) => n.node.name === "spawnEnv" && !(n.parent?.type === "CallExpression" && n.key === "callee") && !(n.parent?.type === "FunctionDeclaration" && n.key === "id" && top.includes(n.parent)) && !(n.parent?.type === "ImportSpecifier"));
+  const home = file === SPAWN_ENV_HOME ? defined === 1 && imported.length === 0 : defined === 0 && importedOwn;
+  if (!home || bindings.length > 0) problems.push(`${file}: spawnEnv is not ${file === SPAWN_ENV_HOME ? "its one top-level function" : `imported from ${SPAWN_ENV_HOME} under its own name`}, bound nowhere else`);
+  return problems;
+}
+
 /// What is wrong with a spawner's exports, on acorn's tree of its text stripped of types (G3 of the
 /// gate classes' design): an export is a function declaration, or a `const` whose value is a
 /// constant no importer can change. A type-only export erases with its types. The `const` forms,
@@ -1633,11 +1672,20 @@ export function consumerSteps(jobs = allJobs()) {
 /// each rule (condition 5 of V3).
 const LEDGER_KILL = '          if [ -n "${mine[$u]:-}" ]; then';
 const LEDGER_RANGE_FIND = '-uid +"$((FIRST_RUN_UID - 1))"';
-const LEDGER_FIND = 'find -P "$g" -xdev -mindepth 1 \\( "${owned[@]:1}" \\) -execdir chown -h -- "$uid:$gid" {} + || given=false';
+const LEDGER_FIND = 'find -P "$g" -xdev -mindepth 1 \\( "${batch[@]:1}" \\) -execdir chown -h -- "$uid:$gid" {} + || given=false';
+/// The give-back's uids, the step's own alone, as ranges, in batches of at most 200 (L6 of the first
+/// review of PR 261).
+const LEDGER_UIDS = '  mapfile -t uids <<< "$(printf \'%s\\n\' "${!mine[@]}" | sort -n)"';
+const LEDGER_BATCH = '        batch=("${ranges[@]:i:1000}")';
+/// The ledgers taken out of the key space once the namespace has ended (L3 of the first review of
+/// PR 261): the step's own, its entry in its parent's, and those it names by a key.
+const LEDGER_RETIRE = '    if [ -d "$LEDGERS/$key" ] && ! [ -L "$LEDGERS/$key" ] && mv -T -- "$LEDGERS/$key" "$LEDGERS/ended.$key.$tag"; then';
+const LEDGER_RETIRE_TREE = '      if { ! [ -e "$LEDGERS/$parent_key/step.$key" ] || mv -T -- "$LEDGERS/$parent_key/step.$key" "$LEDGERS/$parent_key/step.ended.$key.$tag"; } && retire_tree "ended.$key.$tag" 0; then';
+const LEDGER_RETIRE_CHILD = '    mv -T -- "$LEDGERS/$k" "$LEDGERS/ended.$k.$tag" || return 1';
 const LEDGER_CHILD = '      step.*) ledger_walk "${name#step.}" "$((depth + 1))" || return 1 ;;';
 const LEDGER_OTHER = "      *) return 1 ;;";
 const LEDGER_READ = '  if [ -n "$key" ] && ! listing="$(ledger_walk "$key" 0)"; then';
-const LEDGER_MADE = '    if ! mkdir -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then';
+const LEDGER_MADE = '      if mkdir -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then break; fi';
 const LEDGER_RECORD = '  : > "$STEP_LEDGERS/$step_key/uid.$run_uid" || refuse "the run\'s uid could not be written into its step\'s ledger"';
 const CALLER_FIRST = '[ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \\"\\$\\$\\" first, the shell its line runs in, with which it ends"';
 const CALLER_WALK_FROM = 'p="$PPID"';
@@ -1663,7 +1711,7 @@ export const ROOT_HALF_RULES = [
     problems: ({ step }) => [
       ...(once(step, LEDGER_KILL) ? [] : ["step-root.sh's run_uid_pids does not test a process's uids against the step's own, once"]),
       ...(step.includes(LEDGER_RANGE_FIND) || /FIRST_RUN_UID|LAST_RUN_UID/.test(functionBody(step, "run_uid_pids")) ? ["step-root.sh reads the whole range of run uids where it kills or gives back"] : []),
-      ...(step.includes(LEDGER_FIND) ? [] : ["step-root.sh's take-back gives back entries of other uids than the step's own"]),
+      ...(step.includes(LEDGER_FIND) && once(step, LEDGER_UIDS) && once(step, LEDGER_BATCH) ? [] : ["step-root.sh's take-back gives back entries of other uids than the step's own, or tests them otherwise than by their ranges in batches"]),
     ],
     plant: (t) => ({ ...t, step: t.step.replace(LEDGER_KILL, '          if [ "$u" -ge "$FIRST_RUN_UID" ] && [ "$u" -le "$LAST_RUN_UID" ]; then') }),
   },
@@ -1679,7 +1727,12 @@ export const ROOT_HALF_RULES = [
   {
     key: "a step's ledger is made exclusively, so that none left is inherited",
     problems: ({ step }) => (once(step, LEDGER_MADE) ? [] : ["step-root.sh does not make the step's ledger by a mkdir that fails on any entry of its name"]),
-    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_MADE, '    if ! mkdir -p -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then') }),
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_MADE, '      if mkdir -p -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then break; fi') }),
+  },
+  {
+    key: "a step's ledgers leave the key space once its namespace has ended, so that the next namespace of its inode makes its own",
+    problems: ({ step }) => (once(step, LEDGER_RETIRE) && once(step, LEDGER_RETIRE_TREE) && once(step, LEDGER_RETIRE_CHILD) ? [] : ["step-root.sh does not rename the step's ledgers, and their entries, out of the key space once its namespace has ended"]),
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_RETIRE_CHILD, "    true") }),
   },
   {
     key: "a run's uid is written into its step's ledger under the counter's lock, before any process runs as it",
@@ -1888,9 +1941,11 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
     ["another node line", { ...bench, steps: [...steps(bench), { run: "node -e 1" }] }],
     ["the run twice", { ...bench, steps: [...steps(bench), run] }],
     ["its status not kept", swap(" || status=$?", "")],
-    // The shard loop (SHARD_LOOP): each of its parts changed.
-    ["the shards' status not kept", swap('wait "$pid" || status=$?', 'wait "$pid"')],
-    ["the shards not waited for", swap('wait "$pid" || status=$?', "true")],
+    // The shard loop (SHARD_LOOP): each of its parts changed. Its wait keeps the first failing
+    // shard's status, as one process's run kept its first failure (L4 of the first review of PR 261).
+    ["the shards' status not kept", swap(SHARD_LOOP.after[3], 'wait "$pid"')],
+    ["the last failing shard's status kept, not the first", swap(SHARD_LOOP.after[3], 'wait "$pid" || status=$?')],
+    ["the shards not waited for", swap(SHARD_LOOP.after[3], "true")],
     ["one shard fewer", swap("for shard in 0 1 2 3 4 5 6 7; do", "for shard in 0 1 2 3 4 5 6; do")],
     ["a shard of another count", swap('--shard "$shard/8" &', '--shard "$shard/7" &')],
     ["the shards one after another", swap('--shard "$shard/8" &', '--shard "$shard/8" || status=$?')],
@@ -2500,6 +2555,21 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["benchmark/harness/build.ts", `${moduleSource("benchmark/harness/build.ts").replace("const r = spawnSync(", "const r = launch(")}\nfunction launch(c, a, o) { return spawnSync(c, a, o); }\n`],
     ["benchmark/harness/build.ts", moduleSource("benchmark/harness/build.ts").replace("export function runProcess(", "export function runProcessRenamed(")],
     ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("function mnSync(", "function mnSyncRenamed(")],
+    // M1 of the first review of PR 261: a call of spawnSync whose environment is not spawnEnv's,
+    // by a plain object, a variable, a spread after it, a computed key, a second env, or a
+    // spawnEnv of another binding.
+    ...[
+      ["env: spawnEnv(entries)", "env: Object.fromEntries(entries)"],
+      ["env: spawnEnv(entries)", "env: entries"],
+      ["env: spawnEnv(entries), stdio:", "env: spawnEnv(entries), ...extraOptions, stdio:"],
+      ["env: spawnEnv(entries), stdio:", '["env"]: spawnEnv(entries), stdio:'],
+      ["env: spawnEnv(entries), stdio:", "env: spawnEnv(entries), env: given, stdio:"],
+    ].map(([from, to]) => ["benchmark/harness/build.ts", moduleSource("benchmark/harness/build.ts").replace(from, to)]),
+    ["benchmark/harness/build.ts", `${moduleSource("benchmark/harness/build.ts")}\nfunction g(spawnEnv) { return spawnEnv; }\n`],
+    ["benchmark/harness/build.ts", moduleSource("benchmark/harness/build.ts").replace("export function spawnEnv(", "export function spawnEnvRenamed(")],
+    ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("return spawnSync(cmd, cmdArgs, { encoding: \"utf8\", cwd: dir, env: spawnEnv(Object.entries(childEnv()))", "return spawnSync(cmd, cmdArgs, { encoding: \"utf8\", cwd: dir, env: childEnv()")],
+    ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("  spawnEnv,\n} from \"./build.ts\";", "} from \"./build.ts\";\nconst spawnEnv = (e) => Object.fromEntries(e);")],
+    ["benchmark/harness/prelim.ts", moduleSource("benchmark/harness/prelim.ts").replace("  spawnEnv,\n} from \"./build.ts\";", "  childEnv as spawnEnv,\n} from \"./build.ts\";")],
   ]) {
     assert.ok(secretModuleProblems(file, text).length > 0, `the rule for a secret job's modules lets through, in ${file}: ${text}`);
   }

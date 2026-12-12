@@ -320,14 +320,15 @@ export const SHARD_ARG = ` --shard "$shard/${BENCH_SHARDS}"`;
 /// The one form in which a node line through the root half runs in the background, each shard's
 /// root half beside the others (V3 of the gate classes' design, which lets two root halves of one
 /// shell run at once): the lines right before it, the suffix it ends with, and the lines right
-/// after it, each read with its indentation taken off. The step's status is the last failing
-/// shard's, kept by the wait, so that ENTRY_EPILOGUE and the report run whatever it is, and the
+/// after it, each read with its indentation taken off. The step's status is the first failing
+/// shard's by its index, as one process kept its first failure (L4 of the first review of PR 261),
+/// kept by the wait, so that ENTRY_EPILOGUE and the report run whatever it is, and the
 /// step's last line ends with it. Each shard's root half names the step's shell as its caller, so
 /// a timeout that ends the shell ends every shard.
 export const SHARD_LOOP = {
   before: ["pids=()", `for shard in ${[...Array(BENCH_SHARDS).keys()].join(" ")}; do`],
   suffix: " &",
-  after: ['pids+=("$!")', "done", 'for pid in "${pids[@]}"; do', 'wait "$pid" || status=$?', "done"],
+  after: ['pids+=("$!")', "done", 'for pid in "${pids[@]}"; do', 'wait "$pid" || { s=$?; [ "$status" != 0 ] || status=$s; }', "done"],
 };
 /// Whether a line's arguments make it a shard of the loop.
 export const isSharded = (args) => args.endsWith(SHARD_ARG);

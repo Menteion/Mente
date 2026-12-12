@@ -207,15 +207,31 @@ export function recordedDiagnostics(lines: string[]): string[] {
 const SECRET_NAME = /key|token|secret|password|credential/i;
 
 /**
+ * The one builder of a child's environment (M1 of the first review of PR 261): an object with no
+ * prototype, holding as its own data each given entry whose value
+ * is a string and whose name does not look like a secret, a later entry over an earlier one, and
+ * frozen. Node's spawn reads an environment's names with `for ... in`, which reaches a
+ * prototype's enumerable names too, so a module's write of Object.prototype would otherwise become
+ * a variable of the child, an LD_PRELOAD of a program run outside the sandbox or a BASH_ENV of the
+ * shell that starts it. Every call of spawnSync takes its env from here, as the policy holds, and
+ * under the runtime the module a spawner gets for node's process builtin refuses an environment
+ * of any other shape (.github/scripts/lib/child-process-sync.mjs).
+ */
+export function spawnEnv(entries: readonly (readonly [string, unknown])[]): NodeJS.ProcessEnv {
+  const env: Record<string, string> = Object.create(null);
+  for (const [name, value] of entries) {
+    if (typeof name === "string" && typeof value === "string" && !SECRET_NAME.test(name)) setOwn(env, name, value);
+  }
+  return Object.freeze(env);
+}
+
+/**
  * The environment of every process the harness starts, the agent's programs among them: this
- * one's without any variable whose name looks like a secret, such as ANTHROPIC_API_KEY.
+ * one's without any variable whose name looks like a secret, such as ANTHROPIC_API_KEY, and with
+ * `extra` over it, built by spawnEnv.
  */
 export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!SECRET_NAME.test(name)) setOwn(env, name, value);
-  }
-  return { ...env, ...extra };
+  return spawnEnv([...Object.entries(process.env), ...Object.entries(extra)]);
 }
 
 /** The benchmark's sandbox, the repository's own: the one confinement of what runs beside a secret. */
@@ -474,7 +490,7 @@ const SPAWN_BUFFER = 16 * 1024 * 1024;
  * the first review of PR 257).
  *
  * It copies every input once, at its entry, and then checks and uses only the copy (G3 of the gate
- * classes' design): so a Proxy's trap, an own `constructor` or `Symbol.species`, or a getter that
+ * classes' design), and starts the child with an environment spawnEnv builds from the copy: so a Proxy's trap, an own `constructor` or `Symbol.species`, or a getter that
  * answers otherwise on a second read is consulted at most once, and `namedCommand`, the filter of
  * secret names and spawnSync all judge and start the same values.
  */
@@ -490,7 +506,7 @@ export function runProcess(command: string, args: readonly string[], opts: { cwd
   if (!argv.every((a): a is string => typeof a === "string")) throw new Error(`${cmd} was given an argument that is not a string`);
   const copied = argv as string[];
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) throw new Error(`${cmd} was given no finite time limit`);
-  const given: Record<string, string> = Object.assign(Object.create(null), Object.fromEntries(Object.entries(givenEnv ?? childEnv()).filter(([name, value]) => typeof value === "string" && !SECRET_NAME.test(name))));
+  const given = Object.entries(spawnEnv(Object.entries(givenEnv ?? childEnv())));
   const form = namedCommand(cmd, copied);
   if (UNDER_RUNTIME && form === "") {
     throw new Error(`${cmd} is no named form of a run under the runtime: only the benchmark's sandbox, the toolchains' probes and the sandbox check's fixed canaries are`);
@@ -500,9 +516,9 @@ export function runProcess(command: string, args: readonly string[], opts: { cwd
   // cwd, or one not made by benchmark/harness/step-fs.ts, is refused; nothing skips the seal.
   if (typeof cwd !== "string" || !isAbsolute(cwd)) throw new Error(`${cmd} was given no whole directory to start in: every child starts in a child directory of benchmark/harness/step-fs.ts`);
   seal(cwd);
-  const kept = form === "canary run" ? Object.fromEntries(Object.entries(given).filter(([name]) => CANARY_VARIABLES.includes(name))) : {};
-  const env = UNDER_RUNTIME && form !== "sandbox" ? { ...kept, PATH: SYSTEM_PATH } : given;
-  const r = spawnSync(cmd, copied, { cwd, env, stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: SPAWN_BUFFER, encoding: "utf8" });
+  const kept = form === "canary run" ? given.filter(([name]) => CANARY_VARIABLES.includes(name)) : [];
+  const entries: (readonly [string, string])[] = UNDER_RUNTIME && form !== "sandbox" ? [...kept, ["PATH", SYSTEM_PATH]] : given;
+  const r = spawnSync(cmd, copied, { cwd, env: spawnEnv(entries), stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: SPAWN_BUFFER, encoding: "utf8" });
   const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
   const timedOut = code === "ETIMEDOUT";
   const stdout = (r.stdout ?? "").slice(0, OUTPUT_CAP);

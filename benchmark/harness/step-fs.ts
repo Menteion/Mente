@@ -46,7 +46,7 @@
 // design): a child cannot link a file it does not own into a directory it was given. On Windows no
 // secret is present.
 
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** The most a step reads of one file. */
@@ -197,6 +197,26 @@ function vacant(p: string): string {
 /** Writes a new file; it fails if the name exists, link or not. */
 export function createFile(path: string, data: string): void {
   writeFileSync(vacant(writable(path)), data, { flag: "wx" });
+}
+
+/**
+ * Creates a file with its whole content at once (L2 of the first review of PR 261): the data goes
+ * to a new temporary file named for its writer, which is then linked to `path`, a link that fails
+ * if anything stands there; the temporary name goes either way. So no reader sees the file at
+ * `path` empty or half written, and of writers that race, the first one's content stands.
+ * `writer` tells the writers apart, as each shard of the bench step is: lowercase letters, digits
+ * and hyphens.
+ */
+export function publishFile(path: string, data: string, writer: string): void {
+  if (!/^[a-z0-9-]+$/.test(writer)) throw new Error(`step-fs: ${writer} names no writer`);
+  const p = vacant(writable(path));
+  const staged = vacant(join(dirname(p), `.${basename(p)}.${writer}.tmp`));
+  writeFileSync(staged, data, { flag: "wx" });
+  try {
+    linkSync(staged, p);
+  } finally {
+    rmSync(staged, { force: true });
+  }
 }
 
 /**

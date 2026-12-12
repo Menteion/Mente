@@ -33,6 +33,7 @@ import {
   recordedCases,
   recordedDiagnostics,
   sandboxed,
+  spawnEnv,
 } from "./build.ts";
 import {
   extractProgram,
@@ -108,8 +109,10 @@ function mnSync(confined: Confined, workdir: string, args: readonly string[], ti
   if (typeof sandbox !== "string" || sandbox === "" || typeof mn !== "string") throw new Error("an agent's program would run outside the sandbox");
   const [cmd, cmdArgs] = sandboxed(sandbox, dir, mn, argv as string[]);
   if (namedCommand(cmd, cmdArgs) !== "sandbox") throw new Error(`${sandbox} is not the benchmark's sandbox, benchmark/harness/sandbox.sh`);
-  const options = { encoding: "utf8" as const, cwd: dir, env: childEnv(), ...(timeout ? { timeout } : {}) };
-  return spawn === undefined ? spawnSync(cmd, cmdArgs, options) : spawn(cmd, cmdArgs, options);
+  // The environment spawnEnv builds, in the call itself, as the policy holds (M1 of the first
+  // review of PR 261); a time limit of 0 is none.
+  if (spawn !== undefined) return spawn(cmd, cmdArgs, { encoding: "utf8", cwd: dir, env: spawnEnv(Object.entries(childEnv())), timeout: timeout ?? 0 });
+  return spawnSync(cmd, cmdArgs, { encoding: "utf8", cwd: dir, env: spawnEnv(Object.entries(childEnv())), timeout: timeout ?? 0 });
 }
 
 /** What `mn check --json` reports for a module: each diagnostic's code, and its line with its fixes. */

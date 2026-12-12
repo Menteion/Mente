@@ -135,6 +135,37 @@ if [ "${1:-}" = --pair ]; then
   pair "${2:?the entry for A}"
   exit 0
 fi
+# 13x by the entry $1 as the outer step (above, where it runs). It prints whether the inner run's
+# entry was a run uid's while the outer step ran, whether it is the caller's once the outer step
+# has ended, whether a process of that uid is left, and whether any step's ledger is left.
+nest() {
+  local entry="$1" d="$runs/ledger-nest" outer nested_uid me first last
+  me="$(/usr/bin/id -u)"
+  first="$(/usr/bin/sed -n 's/^FIRST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+  last="$(/usr/bin/sed -n 's/^LAST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+  /usr/bin/rm -rf -- "$d"
+  /usr/bin/mkdir -p -- "$d/inner/run"
+  /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$d" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+    /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$1/inner" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$1/inner/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && echo n > f && exec /usr/bin/sleep 600" < /dev/null
+  ' nest "$d" < /dev/null > /dev/null 2>&1 &
+  outer=$!
+  for _ in $(/usr/bin/seq 300); do
+    if [ -s "$d/inner/run/f" ]; then break; fi
+    /usr/bin/sleep 0.1
+  done
+  nested_uid="$(/usr/bin/stat -c %u -- "$d/inner/run/f" 2> /dev/null || echo none)"
+  if [[ "$nested_uid" =~ ^[0-9]+$ ]] && [ "$nested_uid" -ge "$first" ] && [ "$nested_uid" -le "$last" ]; then printf 'run-uid'; else printf 'not-a-run-uid'; fi
+  kill -TERM "$outer" 2> /dev/null || true
+  wait "$outer" || true
+  if [ "$(/usr/bin/stat -c %u -- "$d/inner/run/f" 2> /dev/null || echo none)" = "$me" ]; then printf ' given'; else printf ' not-given'; fi
+  if [[ "$nested_uid" =~ ^[0-9]+$ ]] && /usr/bin/pgrep -u "$nested_uid" > /dev/null; then printf ' process-left'; else printf ' no-process'; fi
+  if [ -z "$(/usr/bin/ls -A -- "$ledgers")" ]; then printf ' no-ledger\n'; else printf ' ledger-left\n'; fi
+  /usr/bin/rm -rf -- "$d" 2> /dev/null || true
+}
+if [ "${1:-}" = --nest ]; then
+  nest "${2:?the entry of the outer step}"
+  exit 0
+fi
 # B of V3's guard: a shell that starts root halves by the entry $1, $2 of them, each with a sandboxed
 # run that writes a line into its working directory every tenth of a second, the shell waiting for
 # each to write before it starts the next, and the shell then killed, SIGKILL, right after the
@@ -464,26 +495,32 @@ is "13w, two root halves at once: B's run after A's end, B's entries, A's and B'
 # outer step, whose sudo the runner's user stops (condition 4 of V3). The inner root half's own
 # take-back never runs, since the kernel ends it with the outer namespace; the outer take-back walks
 # the inner ledger, which the inner root half named in the outer's, and gives back what its run
-# wrote, and both ledgers go.
-nest="$runs/ledger-nest"
-/usr/bin/rm -rf -- "$nest"
-/usr/bin/mkdir -p -- "$nest/inner/run"
-/usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$nest" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
-  /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$1/inner" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$1/inner/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && echo n > f && exec /usr/bin/sleep 600" < /dev/null
-' nest "$nest" < /dev/null > /dev/null 2>&1 &
-outer=$!
-for _ in $(/usr/bin/seq 300); do
-  if [ -s "$nest/inner/run/f" ]; then break; fi
-  /usr/bin/sleep 0.1
-done
-nested_uid="$(/usr/bin/stat -c %u -- "$nest/inner/run/f" 2> /dev/null || echo none)"
-is "13x control, the inner run's entry a run uid's while the outer step runs" yes "$(in_range "$nested_uid")"
-kill -TERM "$outer" 2> /dev/null || true
-wait "$outer" || true
-is "13x, the inner run's entry the caller's once the outer step has ended" "$runner_uid" "$(/usr/bin/stat -c %u -- "$nest/inner/run/f" 2> /dev/null || echo none)"
-is "13x, a process of the inner run's uid left" "" "$(if [[ "$nested_uid" =~ ^[0-9]+$ ]]; then /usr/bin/pgrep -u "$nested_uid" || true; fi)"
-is "13x, a step's ledger left" "" "$(/usr/bin/ls -A -- "$ledgers")"
-/usr/bin/rm -rf -- "$nest"
+# wrote, and both ledgers go. lock-sudo.sh shows the control before it locks sudo: a copy whose walk
+# skips the ledgers a ledger names leaves the inner run's entry its run uid's (L5 of the first
+# review of PR 261).
+is "13x, the inner run's entry a run uid's while the outer step runs, then the caller's, no process of its uid, the ledgers" "run-uid given no-process no-ledger" "$(nest "$step")"
+
+# 13x', two root halves one after the other inside one step that keeps sudo (L3 of the first review
+# of PR 261): the kernel very likely hands the second namespace the first one's inode, as its key,
+# while the outer step still runs; the first root half took its ledger out of the key space once
+# its namespace had ended, so the second makes its own and runs. Each prints its namespace's key;
+# whether the two keys were the same is printed, so that the run shows whether the plant met the
+# case. No ledger is left once the outer step has ended.
+seq_dir="$runs/ledger-sequence"
+/usr/bin/rm -rf -- "$seq_dir"
+/usr/bin/mkdir -p -- "$seq_dir/one" "$seq_dir/two"
+/usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$seq_dir" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+  a="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1/one" -- /usr/bin/stat -L -c %i /proc/self/ns/pid < /dev/null 2> /dev/null)"
+  sa=$?
+  b="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1/two" -- /usr/bin/stat -L -c %i /proc/self/ns/pid < /dev/null 2> /dev/null)"
+  sb=$?
+  printf "%s %s %s %s\n" "$sa" "$sb" "$a" "$b" > "$1/statuses"
+' sequence "$seq_dir" < /dev/null > /dev/null 2>&1 || true
+read -r seq_a seq_b key_a key_b < "$seq_dir/statuses" || true
+is "13x', two root halves in sequence inside one step: each ran" "0 0" "${seq_a:-none} ${seq_b:-none}"
+if [ -n "${key_a:-}" ] && [ "${key_a:-}" = "${key_b:-}" ]; then echo "13x', the second namespace had the first one's key"; else echo "13x', the second namespace had another key than the first: the plant did not meet the case this time"; fi
+is "13x', a step's ledger left by the two" "" "$(/usr/bin/ls -A -- "$ledgers")"
+/usr/bin/rm -rf -- "$seq_dir"
 
 # 13z: the root half ends with its caller, the shell its line names (B of V3's guard; the Fable
 # final pass of PR 260, F2). lock-sudo.sh shows the controls before it locks sudo: a copy whose

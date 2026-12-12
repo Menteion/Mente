@@ -278,6 +278,40 @@ lock() {
     *) fail "V3's control: a take-back of the whole range did not kill the run of the root half beside it ($paired), so 13w would show nothing" ;;
   esac
   echo "V3 control: a take-back of the whole range of run uids killed the run of the root half beside it"
+  # L5 of the first review of PR 261, two more controls of V3. The give-back: a copy whose find
+  # gives back every entry of the whole range of run uids, run as A beside B, gives B's entries back
+  # while B's run still writes them, where the real entry leaves them B's run uid's (13w). The walk:
+  # a copy whose ledger_walk skips the ledgers a ledger names, as the outer step of 13x, leaves the
+  # inner run's entry its run uid's, and the inner ledger, where the real entry gives it back.
+  control_text="$(sed -e 's/ \\( "${batch\[@\]:1}" \\) / -uid +"$((FIRST_RUN_UID - 1))" -uid -"$((LAST_RUN_UID + 1))" /' "$here/step-root.sh")"
+  if [ "$(grep -c 'batch\[@\]:1' <<< "$control_text")" != 0 ] || [ "$(grep -c -- '-uid +"$((FIRST_RUN_UID - 1))" -uid -"$((LAST_RUN_UID + 1))" -execdir' <<< "$control_text")" != 1 ]; then
+    fail "V3's give-back control was not built: step-root.sh's find is not where the control looks"
+  fi
+  printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+  paired="$(bash "$here/step-check.sh" --pair "$CONTROL")"
+  sudo -n rm -f "$CONTROL"
+  case "$paired" in
+    *\ not-a-run-uid\ *) ;;
+    *) fail "V3's give-back control: a give-back of the whole range left the entries of the root half beside it its run uid's ($paired), so 13w would show nothing" ;;
+  esac
+  echo "V3 give-back control: a give-back of the whole range of run uids gave back the entries of the root half beside it"
+  control_text="$(sed -e 's/^      step\.\*) ledger_walk "${name#step\.}" "$((depth + 1))" || return 1 ;;$/      step.*) ;;/' "$here/step-root.sh")"
+  if [ "$(grep -c '^      step\.\*) ;;$' <<< "$control_text")" != 1 ]; then
+    fail "V3's walk control was not built: step-root.sh's walk of the ledgers a ledger names is not where the control looks"
+  fi
+  printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+  local nested
+  nested="$(bash "$here/step-check.sh" --nest "$CONTROL")"
+  sudo -n rm -f "$CONTROL"
+  sudo -n rm -rf -- "$RUNNER_TEMP/runs/ledger-nest"
+  sudo -n find "$STEP_LEDGERS" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+  [ "$nested" = "run-uid not-given no-process ledger-left" ] || fail "V3's walk control: a take-back that skips the ledgers a ledger names gave back the inner run's entry or left no ledger ($nested), so 13x would show nothing"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "V3's walk control: a ledger is left after the control's clean-up"
+  echo "V3 walk control: a take-back that skips the ledgers a ledger names left the inner run's entry its run uid's"
   control_text="$(sed -e 's/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/' "$here/step-root.sh")"
   if [ "$(grep -c '^    key=1$' <<< "$control_text")" != 1 ]; then
     fail "V3's condition 2 was not planted: step-root.sh's key of the step's namespace is not where the plant looks"

@@ -293,7 +293,7 @@ jobs:
             pids+=("$!")
           done
           for pid in "${pids[@]}"; do
-            wait "$pid" || status=$?
+            wait "$pid" || { s=$?; [ "$status" != 0 ] || status=$s; }
           done
           echo "::$token::"
           case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac

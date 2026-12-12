@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { adoptRoot, childDir, createFile, existsStep, freshRoot, identityProblem, kindStep, listStep, READ_CAP, readChild, readStep, realPath, removeTree, replaceFile, seal, sharedStepDir, stepDir } from "./step-fs.ts";
@@ -404,6 +404,57 @@ const GUARDS: { name: string; find: string; replace: string; skip?: string; plan
       assert.notEqual(made, "", "the plant made no file");
       assert.equal(readFileSync(name, "utf8"), "old");
       assert.equal(readFileSync(made, "utf8"), "the other writer's");
+    },
+  },
+  // L2 of the first review of PR 261: the stop file, created with its content at once.
+  {
+    name: "publishFile names its writer by lowercase letters, digits and hyphens alone",
+    find: 'if (!/^[a-z0-9-]+$/.test(writer)) throw new Error(`step-fs: ${writer} names no writer`);',
+    replace: "",
+    plant: (m, dir) => {
+      const s = m.stepDir(m.adoptRoot(dir), "s");
+      assert.throws(() => m.publishFile(join(s, "a"), "1", "../x"), /names no writer/);
+    },
+  },
+  {
+    name: "publishFile links its staged file to its name, which fails on a file made there after the look",
+    find: "linkSync(staged, p);",
+    replace: "renameSync(staged, p);",
+    plant: (m, dir) => {
+      const name = join(m.stepDir(m.adoptRoot(dir), "s"), "a");
+      let made = false;
+      lstatHooked(
+        (p, when) => {
+          if (when === "after" && p === name && !made) {
+            made = true;
+            writeFileSync(name, "the other writer's");
+          }
+        },
+        () => assert.throws(() => m.publishFile(name, "mine", "w1"), (e: NodeJS.ErrnoException) => e.code === "EEXIST"),
+      );
+      assert.ok(made, "the plant made no file");
+      assert.equal(readFileSync(name, "utf8"), "the other writer's");
+    },
+  },
+  {
+    name: "publishFile opens its staged file with wx, which refuses a file made after the look at its name",
+    find: 'writeFileSync(staged, data, { flag: "wx" });',
+    replace: 'writeFileSync(staged, data, { flag: "w" });',
+    plant: (m, dir) => {
+      const name = join(m.stepDir(m.adoptRoot(dir), "s"), "a");
+      const staged = join(dirname(name), ".a.w1.tmp");
+      let made = false;
+      lstatHooked(
+        (p, when) => {
+          if (when === "after" && p === staged && !made) {
+            made = true;
+            writeFileSync(staged, "the other writer's");
+          }
+        },
+        () => assert.throws(() => m.publishFile(name, "mine", "w1"), (e: NodeJS.ErrnoException) => e.code === "EEXIST"),
+      );
+      assert.ok(made, "the plant made no file");
+      assert.equal(existsSync(name), false, "the file was published from another writer's staged file");
     },
   },
   {

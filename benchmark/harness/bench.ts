@@ -53,7 +53,7 @@ import {
   type Reply,
 } from "./api.ts";
 import { buildPlan, parseShard, planDigest, planOptions, shareOf, type Spec } from "./bench-plan.ts";
-import { adoptRoot, childDir, createFile, existsStep, readStep, removeTree, replaceFile, sharedStepDir, stepDir } from "./step-fs.ts";
+import { adoptRoot, childDir, createFile, existsStep, publishFile, readStep, removeTree, replaceFile, sharedStepDir, stepDir } from "./step-fs.ts";
 import { connectBroker } from "./step-net.ts";
 import {
   BUILD_MODES,
@@ -426,9 +426,10 @@ async function main(): Promise<void> {
       // the error's kind, never the task.
       failure = firstFailure(failure, e, spec.set, spec.name);
       budget.stopped = true;
-      // The stop file, created once, so that the first failing shard's index stands.
+      // The stop file, created once with its content, so that the first failing shard's index
+      // stands and no shard reads it empty (L2 of the first review of PR 261).
       try {
-        createFile(stopFile, String(shard.index));
+        publishFile(stopFile, String(shard.index), `shard-${shard.index}`);
       } catch {
         if (!existsStep(stopFile)) console.log("the stop file could not be created");
       }
