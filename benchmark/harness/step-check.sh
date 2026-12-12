@@ -93,20 +93,21 @@ starts() {
 }
 
 # V3 (the steps' ledgers of run uids): two root halves at once, A by the entry $1 and B by the
-# installed one, each with a sandboxed run of its own. B's run writes a line into its working
+# installed one, each with a sandboxed run of its own, both under one grant, as the bench step's
+# shards share theirs, so that A's give-back walks B's entries too. B's run writes a line into its working
 # directory every tenth of a second until B ends; A's run writes one file, and A then ends and takes
 # back. It prints whether B's run still writes a second after A's end (alive or killed), whether B's
 # entries are still its run uid's then, whether A's entries are the caller's again, and, after B
 # ends in turn, whether B's are, and whether any step's ledger is left.
 ledgers="$(/usr/bin/sed -n 's/^STEP_LEDGERS=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
 pair() {
-  local entry="$1" a="$runs/ledger-a" b="$runs/ledger-b" me bpid n1 n2 b_owner a_owner first last
+  local entry="$1" g="$runs/ledger-pair" a="$runs/ledger-pair/a" b="$runs/ledger-pair/b" me bpid n1 n2 b_owner a_owner first last
   me="$(/usr/bin/id -u)"
   first="$(/usr/bin/sed -n 's/^FIRST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
   last="$(/usr/bin/sed -n 's/^LAST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
-  /usr/bin/rm -rf -- "$a" "$b"
+  /usr/bin/rm -rf -- "$g"
   /usr/bin/mkdir -p -- "$a/run" "$b/run"
-  /usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$b" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+  /usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
     /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$1/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done" > /dev/null 2>&1 &
     while ! [ -e "$1/release" ]; do /usr/bin/sleep 0.1; done
   ' pair "$b" < /dev/null > /dev/null 2>&1 &
@@ -115,7 +116,7 @@ pair() {
     if [ -s "$b/run/tick" ]; then break; fi
     /usr/bin/sleep 0.1
   done
-  /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$a" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$a/run" /usr/bin/bash --noprofile --norc -c 'cd "$HOME" && echo a > f' < /dev/null > /dev/null 2>&1 || true
+  /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$a/run" /usr/bin/bash --noprofile --norc -c 'cd "$HOME" && echo a > f' < /dev/null > /dev/null 2>&1 || true
   n1="$(/usr/bin/wc -l < "$b/run/tick" 2> /dev/null || echo 0)"
   /usr/bin/sleep 1
   n2="$(/usr/bin/wc -l < "$b/run/tick" 2> /dev/null || echo 0)"
@@ -129,7 +130,7 @@ pair() {
   b_owner="$(/usr/bin/stat -c %u -- "$b/run/tick" 2> /dev/null || echo none)"
   if [ "$b_owner" = "$me" ]; then printf ' given'; else printf ' %s' "not-given"; fi
   if [ -z "$(/usr/bin/ls -A -- "$ledgers")" ]; then printf ' no-ledger\n'; else printf ' ledger-left\n'; fi
-  /usr/bin/rm -rf -- "$a" "$b"
+  /usr/bin/rm -rf -- "$g"
 }
 if [ "${1:-}" = --pair ]; then
   pair "${2:?the entry for A}"

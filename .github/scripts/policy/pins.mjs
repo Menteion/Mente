@@ -140,7 +140,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/mounts.sh", "1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
-  ["benchmark/harness/step-check.sh", "150bad6fa914eeb429df86a801b778399f5ab3b56df57ee94b9b9a4a3243e0d6"],
+  ["benchmark/harness/step-check.sh", "4493cfc8ba01ba8dfdecab7cf2cfd5c751088d2a9897f72210c7c39b3f3e7530"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
