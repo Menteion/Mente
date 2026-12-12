@@ -613,6 +613,22 @@ jobs:
       - name: Check the preliminary run's copy as its upload does
         if: steps.watch.outputs.run != 'false'
         run: /usr/bin/bash --noprofile --norc -p benchmark/harness/regular-files.sh "$RUNNER_TEMP/upload/prelim"
+      - name: Copy the probe's records as its job does
+        if: steps.watch.outputs.run != 'false'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/copy-records.sh probe "$RUNNER_TEMP/runs/probe" "$RUNNER_TEMP/upload/probe"
+      - name: Check the probe's copy as its upload does
+        if: steps.watch.outputs.run != 'false'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/regular-files.sh "$RUNNER_TEMP/upload/probe"
+      - name: Put the probe's copy where its check job downloads it
+        if: steps.watch.outputs.run != 'false'
+        run: cp -R "$RUNNER_TEMP/upload/probe" "$RUNNER_TEMP/probe-out"
+      - name: mn check reads every program
+        # probe.yml#check's own step, by its exact text, on the stub run's records, so that the job
+        # after the probe's secret job runs on every change and not first in a paid run (the probe
+        # of 2026-12-08, docs/escapes/probe-check-ran-mn-by-a-relative-path.md; consumerRunProblems
+        # in secrets-and-broker.test.mjs).
+        if: steps.watch.outputs.run != 'false'
+        run: node benchmark/harness/probe.ts --check "$RUNNER_TEMP/probe-out/" --mn "$GITHUB_WORKSPACE/target/release/mn"
       - name: Test the harness
         if: steps.watch.outputs.run != 'false'
         run: npm run test:harness

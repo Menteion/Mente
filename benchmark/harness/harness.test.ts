@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { inspect } from "node:util";
@@ -37,8 +37,11 @@ import {
   sandboxRoots,
   insideAny,
   menteCaseResult,
+  mnReport,
   namedCommand,
+  outputOf,
   printedOutcome,
+  programPathProblem,
   RECORDED_DIAGNOSTICS,
   RECORDED_GOT,
   recordedCases,
@@ -657,7 +660,11 @@ test("a command is wrapped in the sandbox when one is set, with every path made 
     assert.deepEqual(sandboxed("", w, "rustc", ["-o", "x", "main.rs"]), ["rustc", ["-o", "x", "main.rs"]]);
     // Sealed by the wrapping itself, with or without a sandbox (L2 of the first review of PR 260).
     assert.throws(() => createFile(join(w, "after"), "x"), /writes nothing in it/);
-    assert.deepEqual(sandboxed("", w, "target/release/mn", ["check"]), [resolve("target/release/mn"), ["check"]]);
+    // A relative program is refused, not resolved: the child would look it up in its own directory
+    // (M1 of the review of PR 262); a whole path passes as it is.
+    assert.throws(() => sandboxed("", w, "target/release/mn", ["check"]), /target\/release\/mn is a relative path/);
+    assert.throws(() => sandboxed("", w, join("target", "release", "mn"), ["check"]), /is a relative path/);
+    assert.deepEqual(sandboxed("", w, join(REPOSITORY, "target", "release", "mn"), ["check"]), [join(REPOSITORY, "target", "release", "mn"), ["check"]]);
     assert.deepEqual(sandboxed("benchmark/harness/sandbox.sh", w, "rustc", ["-o", "x", "main.rs"]), [
       BASH,
       [resolve("benchmark/harness/sandbox.sh"), w, "rustc", "-o", "x", "main.rs"],
@@ -733,16 +740,16 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   // given to bash got past a refusal of mn by its name. None of these is a form.
   const refused: [string, string[]][] = [
     [tools.mn, ["explain", "E0001"]],
-    [join("target", "release", "mn.exe"), []],
+    [join(REPOSITORY, "target", "release", "mn.exe"), []],
     [BASH, ["-c", 'mn explain "$1"', "x", "E0001"]],
     [BASH, [join(REPOSITORY, "benchmark", "harness", "leak.sh"), "/tmp", "mn", "explain"]],
     [BASH, [SANDBOX]],
     // The review of 41a54b6: bash found through PATH, where ~/.local/bin comes first.
     ["bash", [SANDBOX, ".", tools.mn, "explain", "E0001"]],
     [process.execPath, ["-e", "console.log(1)"]],
-    [join("bin", "rustc"), ["-o", "x", "main.rs"]],
-    [join("bin", "rustc"), ["--version"]],
-    [join("toolchain", "bin", "rustc.exe"), ["--print", "sysroot"]],
+    [join(REPOSITORY, "bin", "rustc"), ["-o", "x", "main.rs"]],
+    [join(REPOSITORY, "bin", "rustc"), ["--version"]],
+    [join(REPOSITORY, "toolchain", "bin", "rustc.exe"), ["--print", "sysroot"]],
     ["odin", ["version"]],
     ["odin", ["run", "."]],
     // Plant 2a of the design: a shell that writes, with no variable named like a secret anywhere.
@@ -3402,5 +3409,94 @@ test("runProcess copies every input once and judges and starts only the copy, an
     assert.ok(Object.isFrozen(RUST_FLAGS) && !RUST_FLAGS.includes("overflow-checks=off"));
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the probe's --check refuses a relative --mn, by name, before it starts anything (the probe of 2026-12-08)", () => {
+  // probe.yml#check once passed --mn target/release/mn, which a child started in a directory of the
+  // record looked up there and never found (docs/escapes/probe-check-ran-mn-by-a-relative-path.md).
+  // A relative path is refused, not resolved, so the test holds on any layout (L1 of the review of
+  // PR 262): no stand-in has to be put where a resolve against the working directory finds nothing.
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "mente-probe-relative-")));
+  try {
+    const dir = join(base, "record");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "results.json"), JSON.stringify({ programs: [{ file: "p.mn", stop_reason: "end_turn" }] }));
+    writeFileSync(join(dir, "p.mn"), "No program.\n");
+    const env = Object.fromEntries(Object.entries(process.env).filter(([n]) => n !== "ANTHROPIC_API_KEY"));
+    for (const mn of ["target/release/mn", join("target", "release", "mn")]) {
+      const r = spawnSync(process.execPath, ["benchmark/harness/probe.ts", "--check", dir, "--mn", mn], { env, encoding: "utf8", timeout: 60_000 });
+      assert.ok(r.status !== 0 && r.stderr.includes(`${mn} is a relative path`), `a relative --mn ${mn} was not refused by name:\n${r.stdout}${r.stderr}`);
+      rmSync(join(dir, "work"), { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the probe's --check runs mn by a whole --mn, and an mn that prints no report names itself (the probe of 2026-12-08)", { skip: process.platform === "win32" ? "the stand-in mn is a shell script" : false }, () => {
+  // As probe.yml#check runs it, on a record whose programs mn checks in a child directory of the
+  // record (docs/escapes/probe-check-ran-mn-by-a-relative-path.md).
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "mente-probe-check-")));
+  try {
+    const record = (dir: string) => {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "results.json"), JSON.stringify({ programs: [{ file: "p.mn", stop_reason: "end_turn" }] }));
+      writeFileSync(join(dir, "p.mn"), "No program.\n");
+    };
+    const standIn = (name: string, body: string) => {
+      const file = join(base, name);
+      writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      return file;
+    };
+    const run = (dir: string, mn: string) => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([n]) => n !== "ANTHROPIC_API_KEY"));
+      return spawnSync(process.execPath, ["benchmark/harness/probe.ts", "--check", dir, "--mn", mn], { env, encoding: "utf8", timeout: 60_000 });
+    };
+    const good = join(base, "good");
+    record(good);
+    const ok = run(good, standIn("mn-reports", 'printf \'{"diagnostics":[{"code":"E0001","message":"m","primary":{"line":1,"column":1}}]}\''));
+    assert.equal(ok.status, 0, `a whole --mn did not run:\n${ok.stdout}${ok.stderr}`);
+    assert.equal(JSON.parse(readFileSync(join(good, "results.json"), "utf8")).programs[0].diagnostics.length, 1);
+    const silent = join(base, "silent");
+    record(silent);
+    const failed = run(silent, standIn("mn-silent", "echo planted-failure >&2\nexit 3"));
+    assert.ok(failed.status !== 0 && failed.stderr.includes("printed no report") && failed.stderr.includes("status 3") && failed.stderr.includes("planted-failure"), `an mn that printed nothing did not name itself:\n${failed.stderr}`);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a program is started only by a bare name or a whole path, and one that never starts throws (M1 of the review of PR 262)", () => {
+  for (const cmd of ["rustc", "mn", process.execPath, join(REPOSITORY, "target", "release", "mn")]) assert.equal(programPathProblem(cmd), "", cmd);
+  for (const cmd of ["target/release/mn", join("target", "release", "mn"), "./mn", "bin\\rustc", "../mn"]) assert.match(programPathProblem(cmd), /is a relative path/, cmd);
+  const steps = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-start-"))));
+  try {
+    // Refused first, before the check of a form.
+    assert.throws(() => runProcess("target/release/mn", ["check"], { cwd: childDir(steps, "relative"), timeoutMs: 5000 }), /target\/release\/mn is a relative path/);
+    // Outside the runtime any whole path is let through: one that is not there never starts and
+    // throws, naming itself; one that is runs to its end.
+    assert.throws(() => runProcess(join(steps, "no-such-program"), [], { cwd: childDir(steps, "absent"), timeoutMs: 5000 }), /no-such-program did not start/);
+    const p = runProcess(process.execPath, ["-e", "process.exit(4)"], { cwd: childDir(steps, "ends"), timeoutMs: 30_000 });
+    assert.equal(p.status, 4);
+  } finally {
+    rmSync(steps, { recursive: true, force: true });
+  }
+});
+
+test("mn's report is read in one place, and output that is no report names mn's status and stderr (M2 of the review of PR 262)", () => {
+  const ran = (stdout: string, extra: object = {}) => ({ status: 0, signal: null, stdout, stderr: "", ...extra });
+  assert.deepEqual(mnReport(ran('{"diagnostics":[]}'), "mn", "p.mn"), []);
+  assert.equal(mnReport(ran('{"diagnostics":[{"code":"E0001","message":"m","primary":{"line":1,"column":2}}]}'), "mn", "p.mn")[0].code, "E0001");
+  for (const stdout of ["", "not json", "null", "[]", '{"diagnostics":{}}', '"x"']) {
+    assert.throws(() => mnReport(ran(stdout, { status: 3, stderr: "planted-failure" }), "/x/mn", "p.mn"), (e: Error) => e.message.includes("/x/mn check printed no report for p.mn") && e.message.includes("status 3") && e.message.includes("planted-failure"), JSON.stringify(stdout));
+  }
+  assert.throws(() => mnReport(ran("", { status: null, signal: "SIGKILL", timedOut: true }), "mn", "p.mn"), /signal SIGKILL, timed out/);
+  assert.equal(outputOf("rustc --version", { status: 0, signal: null, stdout: " rustc 1.0\n", stderr: "", timedOut: false }), "rustc 1.0");
+  assert.throws(() => outputOf("rustc --version", { status: 1, signal: null, stdout: "", stderr: "no toolchain", timedOut: false }), /rustc --version ended with status 1.*no toolchain/);
+  // Every reader of mn's report goes through mnReport: none parses mn's output itself.
+  for (const file of ["build.ts", "prelim.ts", "probe.ts"]) {
+    const text = readFileSync(join(REPOSITORY, "benchmark", "harness", file), "utf8");
+    assert.doesNotMatch(text.replace(/export function mnReport[\s\S]*?\n}\n/, ""), /JSON\.parse\(\s*(?:run|p|r)\.stdout/, `${file} parses mn's output itself`);
   }
 });

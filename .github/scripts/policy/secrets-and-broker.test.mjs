@@ -12,7 +12,7 @@ import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/pol
 import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, ENTRY_GUARD, ENTRY_GUARD_END, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, HOST_NS, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { GIT_ISOLATION } from "../lib/git-isolation.mjs";
-import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
+import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -1431,7 +1431,10 @@ export function nodeLineProblems(permission, key, job, want, all, envOf = stepEn
     .filter((s) => typeof s.run === "string")
     .flatMap((s) => logicalLines(s.run).map((l) => [l.trim(), s.run]));
   const scripts = Object.values(permission.steps).map((s) => s.script);
-  const starting = held.filter(([l]) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f))));
+  // In the harness, the steps of the jobs after a secret job, which run their script with no
+  // runtime and no secret, stand by their exact text (consumerRunProblems).
+  const consumers = all ? new Set() : new Set(consumerSteps().map((c) => c.run));
+  const starting = held.filter(([l]) => (all ? STARTS_NODE.test(l) : scripts.some((f) => l.includes(f)) && !consumers.has(l)));
   const expected = want.map(([envJob, line]) => [nodeLine(permission, envOf(envJob, line[0]), line), line[0], line[1]]);
   const base = (l) => (l.endsWith(KEEP_STATUS) ? l.slice(0, -KEEP_STATUS.length) : l);
   const found = [];
@@ -1529,6 +1532,95 @@ export function harnessRunProblems(harness) {
   return found;
 }
 
+/// What the harness's run of the jobs after a secret job lacks, read default-deny (L2 and L3 of the
+/// review of PR 262). Every job that needs a secret job, at any remove within its workflow, and is
+/// not one itself, reads what a secret job uploaded and so runs, unpaid, first in a paid dispatch.
+/// Each of its steps is one of three kinds, and any other is refused:
+/// - an action of CONSUMER_USES: a checkout that keeps no credential, the pinned node, an upload,
+///   and a download of an artifact a secret job of the same workflow uploads, which the harness
+///   mirrors by copying the stub run's records from that upload's path to this download's path,
+///   before it runs any step that reads them;
+/// - a setup step of consumerSetup(), compared whole: the leak check, the pinned toolchain and the
+///   build of mn;
+/// - any other step, which the harness runs as that whole step, every key but its `if` compared
+///   (name, run, env, shell, working-directory), under the same job defaults.
+/// probe.yml#check's mn check ran mn by a relative path from a child directory of the record, and
+/// died on its first program in the first dispatch after PR 260
+/// (docs/escapes/probe-check-ran-mn-by-a-relative-path.md).
+export function consumerRunProblems(harnessJob, jobs = allJobs()) {
+  const harness = steps(harnessJob);
+  const runAt = (run) => harness.findIndex((x) => String(x.run ?? "").trim() === run);
+  const found = [];
+  let read = 0;
+  for (const { file, id, job } of consumerJobs(jobs)) {
+    const uploads = new Map(
+      jobs
+        .filter((j) => j.file === file && SECRET_JOBS.has(`${file}#${j.id}`))
+        .flatMap((j) => steps(j.job))
+        .filter((s) => actionOf(s) === "actions/upload-artifact")
+        .map((s) => [String(s.with?.name), String(s.with?.path)]),
+    );
+    if (canonical(job.defaults) !== canonical(harnessJob.defaults)) found.push(`${file}#${id} runs under other defaults than the harness`);
+    let copied = -1;
+    for (const s of steps(job)) {
+      const where = `${file}#${id}'s step "${s.name ?? s.uses}"`;
+      if (typeof s.uses === "string") {
+        const action = actionOf(s);
+        if (!CONSUMER_USES.has(action)) found.push(`${where} uses ${s.uses}, which no rule of the jobs after a secret job allows`);
+        if (action === "actions/checkout" && s.with?.["persist-credentials"] !== false) found.push(`${where} keeps the checkout's credentials`);
+        if (action === "actions/download-artifact") {
+          const from = uploads.get(String(s.with?.name));
+          if (from === undefined) {
+            found.push(`${where} downloads ${s.with?.name}, which no secret job of ${file} uploads`);
+            continue;
+          }
+          const copy = `cp -R "${onRunner(from)}" "${onRunner(s.with?.path)}"`;
+          const at = runAt(copy);
+          if (at < 0) found.push(`the harness does not copy the stub run's records where ${where} downloads them: ${copy}`);
+          copied = Math.max(copied, at);
+        }
+        continue;
+      }
+      if (consumerSetup().some((x) => canonical(x) === canonical(s))) continue;
+      read += 1;
+      const at = harness.findIndex((x) => sameStep(x, s));
+      if (at < 0) found.push(`the harness does not run ${where} as that whole step: ${canonical(withoutIf(s))}`);
+      else if (at < copied) found.push(`the harness runs ${where} before it copies the records the step reads`);
+    }
+  }
+  if (read === 0) found.push("no job after a secret job runs a step of its own, so the rule reads nothing");
+  return found;
+}
+/// The actions a job after a secret job may use, by name.
+const CONSUMER_USES = new Set(["actions/checkout", "actions/setup-node", "actions/download-artifact", "actions/upload-artifact"]);
+/// The setup steps a job after a secret job may run, each compared whole.
+const consumerSetup = () => [LEAK_STEP, { name: "Install the toolchain rust-toolchain.toml pins", run: "rustup toolchain install" }, { name: "Build mn", run: "cargo build --locked --release --bin mn" }];
+const actionOf = (s) => String(s.uses ?? "").split("@")[0];
+const onRunner = (p) => String(p).replace(/\$\{\{\s*runner\.temp\s*\}\}/g, "$RUNNER_TEMP");
+const withoutIf = (s) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== "if"));
+const canonical = (v) => JSON.stringify(v, (_, x) => (x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x)) ?? "undefined";
+const sameStep = (a, b) => canonical(withoutIf(a)) === canonical(withoutIf(b));
+/// The jobs that need a secret job, at any remove within their workflow, and are not one.
+export function consumerJobs(jobs = allJobs()) {
+  const after = new Set();
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { file, id, job } of jobs) {
+      const key = `${file}#${id}`;
+      if (after.has(key) || SECRET_JOBS.has(key)) continue;
+      if (needsOf(job).some((n) => SECRET_JOBS.has(`${file}#${n}`) || after.has(`${file}#${n}`))) {
+        after.add(key);
+        grew = true;
+      }
+    }
+  }
+  return jobs.filter(({ file, id }) => after.has(`${file}#${id}`));
+}
+/// The node steps of the jobs after a secret job, each a one-line run.
+export function consumerSteps(jobs = allJobs()) {
+  return consumerJobs(jobs).flatMap(({ file, id, job }) => steps(job).filter((x) => typeof x.run === "string" && /^node\s/.test(x.run.trim())).map((x) => ({ where: `${file}#${id}`, name: x.name, run: x.run.trim() })));
+}
+
 check("each rule of a secret step's grants and doors refuses its plant, and with that rule alone taken out the plant passes", () => {
   const s = PERMISSION.steps.bench;
   const base = stepRuleContext("bench", s, closureOf(s.script));
@@ -1593,6 +1685,41 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   // probe's real run, or its plan, taken out is planted.
   const harness = HARNESS_NODE_LINES.get("harness.yml#fixtures");
   assert.deepEqual(harnessRunProblems(harness), []);
+  // The harness runs each step of probe.yml#check that is not an allowed action or a pinned setup
+  // step as that whole step, after it copies the stub run's records where the job downloads them;
+  // each way of breaking that, on either side, is planted.
+  const fixturesAt = allJobs().find(({ file, id }) => file === "harness.yml" && id === "fixtures");
+  const fixtures = fixturesAt.job;
+  const all0 = allJobs();
+  assert.deepEqual(consumerRunProblems(fixtures, all0), []);
+  assert.deepEqual(consumerJobs(all0).map(({ file, id }) => `${file}#${id}`), ["probe.yml#check"]);
+  const checkName = "mn check reads every program";
+  const copyRun = 'cp -R "$RUNNER_TEMP/upload/probe" "$RUNNER_TEMP/probe-out"';
+  const fs0 = steps(fixtures);
+  const checkAt = fs0.findIndex((x) => x.name === checkName);
+  const copyAt = fs0.findIndex((x) => String(x.run ?? "").trim() === copyRun);
+  assert.ok(checkAt > copyAt && copyAt >= 0, "the harness does not copy the records before its mn check");
+  const harnessWith = (list) => consumerRunProblems({ ...fixtures, steps: list }, all0);
+  const consumerWith = (edit) => consumerRunProblems(fixtures, all0.map((j) => (j.file === "probe.yml" && j.id === "check" ? { ...j, job: { ...j.job, steps: edit(steps(j.job)) } } : j)));
+  const swapped = fs0.map((x, i) => (i === copyAt ? fs0[checkAt] : i === checkAt ? fs0[copyAt] : x));
+  for (const [what, problems, want] of [
+    ["the step taken out of the harness", harnessWith(fs0.filter((_, i) => i !== checkAt)), `the harness does not run probe.yml#check's step "${checkName}" as that whole step`],
+    ["its run changed in the harness", harnessWith(fs0.map((x, i) => (i === checkAt ? { ...x, run: x.run.replace("--mn", "--mn-x") } : x))), "as that whole step"],
+    ["a working directory added in the harness", harnessWith(fs0.map((x, i) => (i === checkAt ? { ...x, "working-directory": "benchmark" } : x))), "as that whole step"],
+    ["an env added in the job", consumerWith((ss) => ss.map((x) => (x.name === checkName ? { ...x, env: { A: "1" } } : x))), "as that whole step"],
+    ["the copy taken out", harnessWith(fs0.filter((_, i) => i !== copyAt)), `the harness does not copy the stub run's records where probe.yml#check's step`],
+    ["the download path changed", consumerWith((ss) => ss.map((x) => (actionOf(x) === "actions/download-artifact" ? { ...x, with: { ...x.with, path: "${{ runner.temp }}/elsewhere" } } : x))), "does not copy the stub run's records"],
+    ["the copy after the step", harnessWith(swapped), "before it copies the records the step reads"],
+    ["an artifact no secret job uploads", consumerWith((ss) => ss.map((x) => (actionOf(x) === "actions/download-artifact" ? { ...x, with: { ...x.with, name: "other" } } : x))), "which no secret job of probe.yml uploads"],
+    ["an action outside the list", consumerWith((ss) => [...ss, { uses: "someone/action@0" }]), "which no rule of the jobs after a secret job allows"],
+    ["a checkout that keeps its credentials", consumerWith((ss) => ss.map((x) => (actionOf(x) === "actions/checkout" ? { ...x, with: {} } : x))), "keeps the checkout's credentials"],
+    ["a run of its own", consumerWith((ss) => [...ss, { name: "More", run: "echo planted" }]), `the harness does not run probe.yml#check's step "More" as that whole step`],
+    ["a setup step changed", consumerWith((ss) => ss.map((x) => (x.run === "rustup toolchain install" ? { ...x, run: "rustup toolchain install nightly" } : x))), "as that whole step"],
+    ["other defaults", consumerRunProblems({ ...fixtures, defaults: { run: { "working-directory": "benchmark" } } }, all0), "runs under other defaults than the harness"],
+  ]) {
+    assert.ok(problems.length > 0 && problems.every((p) => p.includes(want)), `${what}: ${JSON.stringify(problems)}`);
+  }
+  assert.deepEqual(consumerWith(() => [LEAK_STEP]), ["no job after a secret job runs a step of its own, so the rule reads nothing"]);
   const probeLine = SECRET_NODE_LINES.get("probe.yml#write").find(([e]) => e === "probe");
   const withoutLine = (want) => harness.filter(([j, l]) => !(j === "probe.yml#write" && JSON.stringify(l) === JSON.stringify(want)));
   assert.equal(withoutLine(probeLine).length, harness.length - 1);

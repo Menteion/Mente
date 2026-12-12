@@ -13,7 +13,7 @@
 //
 //   node benchmark/harness/bench.ts --budget <dollars> [--milestone M1] [--languages mente,rust,odin]
 //     [--models claude-sonnet-5-5,claude-haiku-5-5] [--runs 5] [--tasks all|<id>,<id>]
-//     [--held-out <dir>] [--shard 0/1] [--mn target/release/mn] [--native] [--rustc rustc]
+//     [--held-out <dir>] [--shard 0/1] [--mn <whole path>] [--native] [--rustc rustc]
 //     [--odin odin] [--sandbox benchmark/harness/sandbox.sh] [--out bench-out] --broker <socket>
 //
 // Agent programs can read files and open sockets, so it runs only with --sandbox, which runs every
@@ -61,6 +61,8 @@ import {
   checkUnderRuns,
   failureClass,
   insideAny,
+  LOCAL_MN,
+  outputOf,
   readSandboxRoots,
   recordedCases,
   recordedDiagnostics,
@@ -263,7 +265,7 @@ async function main(): Promise<void> {
   const plan = ARGS.includes("--plan");
   const pins = JSON.parse(readStep(join(here, "toolchains.json")));
   const tools: Tools = {
-    mn: option("mn", "target/release/mn"),
+    mn: option("mn", LOCAL_MN),
     native: ARGS.includes("--native"),
     rustc: option("rustc", ""),
     rustToolchain: option("rust-toolchain", pins.rust.toolchain),
@@ -305,7 +307,7 @@ async function main(): Promise<void> {
     if (!versions.rust.startsWith(`rustc ${pins.rust.toolchain} `)) throw new Error(`rustc is ${versions.rust}, not ${pins.rust.toolchain}`);
   }
   if (!plan && languages.includes("odin")) {
-    versions.odin = runProcess(tools.odin, ["version"], { cwd: childDir(tools.work, "version-odin"), timeoutMs: 60_000 }).stdout.trim();
+    versions.odin = outputOf("odin version", runProcess(tools.odin, ["version"], { cwd: childDir(tools.work, "version-odin"), timeoutMs: 60_000 }));
     if (!versions.odin.includes(pins.odin.release)) throw new Error(`odin is ${versions.odin}, not ${pins.odin.release}`);
   }
 
