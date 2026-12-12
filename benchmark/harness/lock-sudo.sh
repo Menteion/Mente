@@ -226,10 +226,11 @@ lock() {
   rmdir "$probe"
   [ "$fds" = "0 1 2 " ] || fail "the root half started its command with descriptors it was handed: $fds"
   # And the step's root half, the same way, with a grant named as its real path and stdin the null
-  # device, as every secret step's line gives it.
+  # device, as every secret step's line gives it, and this shell, of which it is a descendant, its
+  # caller.
   probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
-  fds="$(sudo -n /bin/bash -c 'exec 7< "$1" 8< "$2" 9< "$3" && exec "$4" --write "$5" -- /bin/sh -c "ls /proc/\$\$/fd"' check \
-    "$GITHUB_WORKSPACE" "$RUNNER_TEMP/runs" "$CONF" "$STEP" "$probe" < /dev/null | tr '\n' ' ')"
+  fds="$(sudo -n /bin/bash -c 'exec 7< "$1" 8< "$2" 9< "$3" && exec "$4" --caller "$6" --write "$5" -- /bin/sh -c "ls /proc/\$\$/fd"' check \
+    "$GITHUB_WORKSPACE" "$RUNNER_TEMP/runs" "$CONF" "$STEP" "$probe" "$$" < /dev/null | tr '\n' ' ')"
   rmdir "$probe"
   [ "$fds" = "0 1 2 " ] || fail "the step's root half started its command with descriptors it was handed: $fds"
   # 13t's control (the first review of PR 258, its finding M2): a copy of the step's root half

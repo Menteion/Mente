@@ -335,7 +335,7 @@ printf '%s\n' \
   'if [ "$#" -eq 1 ]; then' \
   '  exec 3>&1; if err="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1" -- /usr/bin/true < /dev/null 2>&1 >&3)"; then echo accepted; else printf "refused: %s\n" "$(printf "%s\n" "$err" | /usr/bin/grep -m 1 "^mente-step: " || true)"; fi' \
   'else' \
-  '  g="$1"; shift; exec /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$0" "$@" < /dev/null' \
+  '  g="$1"; shift; /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$0" "$@" < /dev/null' \
   'fi' > "$nest"
 nested_entry() {
   /usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$nest" "$@" < /dev/null 2> /dev/null || true
@@ -522,9 +522,10 @@ is "13z control, the watcher for a live caller named by its start time" yes "$([
 is "13z control, the target alive while the caller lives" yes "$(/usr/bin/sleep 0.5; kill -0 "$target" 2> /dev/null && echo yes || echo no)"
 kill -KILL "$sibling" 2> /dev/null || true
 wait "$sibling" 2> /dev/null || true
+# The target is this script's child, a zombie once ended until it is reaped: ended is gone or Z.
 ended=no
 for _ in $(/usr/bin/seq 50); do
-  if ! kill -0 "$target" 2> /dev/null; then
+  if [ "$(/usr/bin/cut -d" " -f3 "/proc/$target/stat" 2> /dev/null || echo gone)" != S ] && [ "$(/usr/bin/cut -d" " -f3 "/proc/$target/stat" 2> /dev/null || echo gone)" != R ]; then
     ended=yes
     break
   fi
