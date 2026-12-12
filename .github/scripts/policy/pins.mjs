@@ -195,7 +195,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/permission.json", "4465e1ca0649de1d835751664af4049bb6771d8060d5141421c8ecf75d44d228"],
   ["benchmark/harness/fixtures/held-out-set/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
   ["benchmark/harness/fixtures/held-out-set/reference.mjs", "e6a8f315189e7f685f4b55fe97a8801546526c5d97f0207e06754ce305dcd6e7"],
-  ["perf/lib.mjs", "50a7655bdb33ad75edfae449f25b56da1542ea1ab5de329ec0be58b0aceb268a"],
+  ["perf/lib.mjs", "1a3bb0bd5d04bd7e51b277f0a2adba1690cfc8a3b503fb10298af70cc48133f5"],
   ["perf/run.mjs", "3891cc92e4a573a92b5ae928d9ed395150c8b4552d6060a1e1aefb935db18bac"],
   ["tools/capped.mjs", "9c466385aaafb658781eb50b8d311160f7195da090f2f2f2203bdee33be58b63"],
   ["tools/capped.ps1", "7662a72e779dc359e6b579f29c7391f9ab764c38456971ea324a5df77301fea4"],

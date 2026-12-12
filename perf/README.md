@@ -53,6 +53,19 @@ node perf/run.mjs --mn target/release/mn --out perf-results.json
 node --test perf/run.test.mjs
 ```
 
+## The instruction gate's waivers
+
+A change that makes a kernel execute more instructions for a reason it cannot remove, such as a shift in Cranelift's register allocation that its own code does not choose, carries a waiver in a commit message's trailer, one per kernel and architecture (Norman, 2026-12-12):
+
+```text
+Kernel-Slower: <kernel> <arch> <limit>%: <reason>
+```
+
+- **What it covers.** The kernel it names, one of `perf/kernels`, on the architecture it names, `x86-64` or `aarch64`, up to its limit: a percentage above the 1% tolerance and at most 25%, set just above the measured value. Every other kernel and architecture is judged as before, and the named kernel past its limit fails, its reason naming the waiver it passed.
+- **Where it holds.** The job reads the trailers of the commits between its base and its run (`git log --format='%(trailers:key=Kernel-Slower,valueonly,unfold)' <base>..HEAD`), as the SMT cross-check reads `Smt-Drop`: on a pull request, its own commits; in the merge queue, the group's; on `main`, the push's. Once the pull request merges, its commits are in every later base, and the waiver holds nowhere again.
+- **What it prints.** The report names each waiver it applied, with the measured value, the limit and the reason; each waiver of the run's architecture that no kernel needed; and each trailer it refused. A trailer that is no waiver, or a second waiver of one kernel on one architecture, fails the run.
+- **Who approves it.** A pull request that carries one needs Norman's approval, which code-owner review of its commits and of `perf/` and the workflow holds; the pull request names the measurement behind each limit and what would remove the cause.
+
 ## Where the gap comes from
 
 What the disassembly of the x86-64 code `mn build` writes shows, at the commit of the first result (examined in an object built on Windows, whose code differs from Linux's only in the calling convention), together with the AArch64 counters below. These are observations to direct later work, not decisions: [`tight-loops`](../docs/design-review.md#tight-loops) is still proposed.
