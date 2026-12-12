@@ -103,6 +103,18 @@ fi
 #     this root half through its pidfd, whose stop ends the namespace and gives the grants back.
 #     It ends once this root half has ended. A pidfd names one process for its life, so a pid the
 #     kernel hands out again after the caller keeps nothing alive, and a poll's window there is none.
+# Nothing but its own end stops that link (W1 of the third verification of PR 261):
+#   - the watcher sends SIGCONT with the SIGTERM, so that a root half stopped, as sudo's relay of
+#     SIGTSTP stops it, takes the SIGTERM; if this root half has not ended 30 seconds later, it
+#     stops it, SIGSTOP, so that it reaps no child, and sends SIGKILL to each of its children, by a
+#     pidfd opened while it is still their parent, unshare among them, whose end ends the namespace
+#     (--kill-child), and then to this root half: nothing is given back then, and the job's last
+#     check finds the ledger left;
+#   - the watcher's oom_score_adj is -1000, written before it forks, or it refuses, so that the
+#     OOM killer never picks it;
+#   - the watcher holds the one writing end of a pipe whose reading end this root half's guard,
+#     a cat of root's, reads; the guard ends once the watcher is gone, whatever ended it, and this
+#     root half waits for the guard's end beside the namespace's, stops the step and fails.
 # Until the stop below is set, a SIGTERM ends this root half, which has started nothing yet.
 trap 'exit 143' TERM INT HUP
 [ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \"\$\$\" first, the shell its line runs in, with which it ends"
@@ -132,9 +144,13 @@ for _ in $(seq 64); do
   p="$parent"
 done
 [[ "$caller_start" =~ ^[0-9]+$ ]] || refuse "the caller $caller is not a process this root half was started from"
-WATCHER='use POSIX (); my ($caller, $start, $uid, $target) = @ARGV; sub fields { open(my $f, "<", "/proc/$_[0]/stat") or return (); local $/; my $s = <$f>; $s =~ s/\A.*\) //s; my @f = split / /, $s; return ($f[1], $f[19]) } sub ruid { open(my $f, "<", "/proc/$_[0]/status") or return ""; while (<$f>) { return $1 if /^Uid:\s+(\d+)/ } return "" } sub ready { my $in = ""; vec($in, $_, 1) = 1 for @_; my $n = select(my $out = $in, undef, undef, 0); return $n > 0 } my $c = syscall(434, $caller + 0, 0); $c >= 0 or die "mente-step: the caller $caller is gone\n"; my $t = syscall(434, $target + 0, 0); $t >= 0 or die "mente-step: no pidfd of the root half: $!\n"; my (undef, $now) = fields($caller); defined $now && $now eq $start && !ready($c) or die "mente-step: the caller $caller is gone\n"; ruid($caller) eq $uid or die "mente-step: the caller $caller is not a process of the user sudo names\n"; defined(my $w = fork) or die "mente-step: cannot fork: $!\n"; if ($w) { print "$w\n"; exit 0 } POSIX::setsid(); open(STDIN, "<", "/dev/null"); open(STDOUT, ">", "/dev/null"); open(STDERR, ">", "/dev/null"); while (1) { my $in = ""; vec($in, $c, 1) = 1; vec($in, $t, 1) = 1; my $n = select(my $out = $in, undef, undef, undef); next if $n < 0 && $!{EINTR}; if ($n < 0 || (vec($out, $c, 1) && !vec($out, $t, 1))) { syscall(424, $t, 15, 0, 0) } exit 0 }'
-watcher="$(perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")" || exit 2
+WATCHER='use POSIX (); my ($caller, $start, $uid, $target) = @ARGV; sub fields { open(my $f, "<", "/proc/$_[0]/stat") or return (); local $/; my $s = <$f>; $s =~ s/\A.*\) //s; my @f = split / /, $s; return ($f[1], $f[19], $f[0]) } sub ruid { open(my $f, "<", "/proc/$_[0]/status") or return ""; while (<$f>) { return $1 if /^Uid:\s+(\d+)/ } return "" } sub ready { my $in = ""; vec($in, $_, 1) = 1 for @_; my $n = select(my $out = $in, undef, undef, 0); return $n > 0 } sub signal { syscall(424, $_[0], $_[1], 0, 0) } sub ended { my ($fd, $wait) = @_; my $until = time + $wait; while (1) { my $in = ""; vec($in, $fd, 1) = 1; my $left = $until - time; return 0 if $left < 0; my $n = select(my $out = $in, undef, undef, $left); return 1 if $n > 0; next if $n < 0 && $!{EINTR}; return 0 } } my $c = syscall(434, $caller + 0, 0); $c >= 0 or die "mente-step: the caller $caller is gone\n"; my $t = syscall(434, $target + 0, 0); $t >= 0 or die "mente-step: no pidfd of the root half: $!\n"; my (undef, $now) = fields($caller); defined $now && $now eq $start && !ready($c) or die "mente-step: the caller $caller is gone\n"; ruid($caller) eq $uid or die "mente-step: the caller $caller is not a process of the user sudo names\n"; open(my $o, ">", "/proc/self/oom_score_adj") or die "mente-step: the watcher could not be kept from the OOM killer: $!\n"; print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n"; defined(my $w = fork) or die "mente-step: cannot fork: $!\n"; if ($w) { print "$w\n"; exit 0 } POSIX::setsid(); open(STDIN, "<", "/dev/null"); open(STDERR, ">", "/dev/null"); while (1) { my $in = ""; vec($in, $c, 1) = 1; vec($in, $t, 1) = 1; my $n = select(my $out = $in, undef, undef, undef); next if $n < 0 && $!{EINTR}; if ($n < 0 || (vec($out, $c, 1) && !vec($out, $t, 1))) { signal($t, 18); signal($t, 15); unless (ended($t, 30)) { signal($t, 19); for (1 .. 20) { my (undef, undef, $s) = fields($target); last if !defined $s || $s =~ /\A[TtZX]\z/; select(undef, undef, undef, 0.1) } my @k; if (open(my $f, "<", "/proc/$target/task/$target/children")) { my $l = <$f>; for my $p (split " ", defined $l ? $l : "") { my $k = syscall(434, $p + 0, 0); next if $k < 0; my ($pp) = fields($p); push @k, $k if defined $pp && $pp == $target } } signal($_, 9) for @k; signal($t, 9) } } exit 0 }'
+exec {watch_fd}< <(exec perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")
+read -r watcher <&"$watch_fd" || watcher=""
 [[ "$watcher" =~ ^[0-9]+$ ]] || refuse "the caller's watcher did not start"
+cat <&"$watch_fd" > /dev/null 2>&1 &
+guard=$!
+exec {watch_fd}<&-
 
 keep=false
 grants=()
@@ -364,12 +380,29 @@ unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
   ' step "$@" <&0 &
 ns=$!
 if $stopped; then stop; fi
+# The namespace's end is waited for beside the guard's, the reader of the watcher's pipe: a guard
+# that ends, the watcher gone or the guard itself killed, stops the step, which then fails (W1 of
+# the third verification of PR 261). A wait a trapped signal cuts short is waited again while the
+# namespace runs.
 status=0
+watching=("$guard")
 while :; do
-  wait "$ns"
+  ended=""
+  wait -n -p ended "$ns" "${watching[@]}"
   status=$?
-  running || break
+  if [ "$ended" = "$ns" ]; then break; fi
+  if [ -n "$ended" ]; then
+    echo "mente-step: the watcher of its caller is gone, so the step stops" >&2
+    watching=()
+    stop
+  fi
+  if ! running; then
+    wait "$ns"
+    status=$?
+    break
+  fi
 done
+if [ "${#watching[@]}" != 0 ]; then kill -KILL "$guard" 2> /dev/null || true; fi
 
 # The step's ledgers taken out of the key space once its namespace has ended (L3 of the first review
 # of PR 261): the kernel hands an ended namespace's inode to the next namespace first, so a ledger

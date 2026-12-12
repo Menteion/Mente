@@ -25,3 +25,23 @@ half left. lock-sudo.sh's control, before it locks sudo, runs the first under a 
 sends nothing and requires the run left alive, so that 13z is seen to fail where the watcher is
 missing. The whole group's kill has no such control: sudo dies with it, and the hangup of sudo's
 terminal ends the root half as well.
+
+The third verification of PR 261 found two more ways the same link could fail, and they are closed
+in the same pull request (W1). First, the runner's user may send SIGTSTP to its sudo, which relays
+it and leaves the root half stopped, with the watcher's one SIGTERM pending. Second, the watcher
+itself may die, by the OOM killer or otherwise, and nothing noticed. Now the watcher sends SIGCONT
+with the SIGTERM. If the root half has not ended 30 seconds later, the watcher stops it, kills each
+of its children by a pidfd (unshare among them, whose end ends the namespace) and then kills it.
+The watcher writes its own oom_score_adj, -1000, before it forks, or refuses. The root half also
+holds the reading end of a pipe whose one writing end the watcher holds, and stops its step and
+fails once that pipe is closed. Each has a plant with a control:
+- **The stop.** 13z, with a root half stopped through its sudo and its shell then killed, requires
+  the run ended; lock-sudo.sh's copy whose watcher sends no SIGCONT leaves it alive.
+- **The watcher alone.** step-check.sh shows the watcher, on the runner's own processes, ending a
+  stopped target and, past its bound, a target deaf to SIGTERM with its child. Each control is a
+  copy without that part, which leaves its target as it was.
+- **The watcher's loss.** lock-sudo.sh kills a real root half's watcher as root and requires the
+  step stopped and given back; its copy that does not wait for the guard leaves the run alive.
+- **The cgroups.** lock-sudo.sh's check refuses a runner on which the runner's user could write
+  any file of the cgroup the root halves run in, or of a cgroup above it. A plant gives one such
+  file to the user (F4).

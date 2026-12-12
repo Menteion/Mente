@@ -1701,8 +1701,19 @@ const WATCHER_OPEN = "my $c = syscall(434, $caller + 0, 0);";
 const WATCHER_SAME = "defined $now && $now eq $start && !ready($c) or die";
 const WATCHER_USER = 'ruid($caller) eq $uid or die';
 const WATCHER_TARGET = "my $t = syscall(434, $target + 0, 0);";
-const WATCHER_STOP = "syscall(424, $t, 15, 0, 0)";
-const WATCHER_START = 'watcher="$(perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")" || exit 2';
+const WATCHER_SIGNAL = "sub signal { syscall(424, $_[0], $_[1], 0, 0) }";
+const WATCHER_STOP = "signal($t, 15);";
+const WATCHER_START = 'exec {watch_fd}< <(exec perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")';
+/// W1 of the third verification of PR 261: the watcher's SIGCONT with its SIGTERM, its bound and
+/// the kills past it, its write of oom_score_adj before it forks, and the root half's guard.
+const WATCHER_CONT = "signal($t, 18); signal($t, 15);";
+const WATCHER_BOUND = "unless (ended($t, 30)) { signal($t, 19);";
+const WATCHER_KILL = "signal($_, 9) for @k; signal($t, 9)";
+const WATCHER_OOM = 'open(my $o, ">", "/proc/self/oom_score_adj") or die "mente-step: the watcher could not be kept from the OOM killer: $!\\n"; print {$o} "-1000\\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\\n";';
+const GUARD_START = 'cat <&"$watch_fd" > /dev/null 2>&1 &';
+const GUARD_WATCHED = 'watching=("$guard")';
+const GUARD_WAIT = '  wait -n -p ended "$ns" "${watching[@]}"';
+const GUARD_STOP = '    echo "mente-step: the watcher of its caller is gone, so the step stops" >&2';
 const watcherOf = (step) => step.split("\n").find((l) => l.startsWith("WATCHER='")) ?? "";
 const functionBody = (text, name) => {
   const lines = text.split("\n");
@@ -1800,8 +1811,33 @@ export const ROOT_HALF_RULES = [
   },
   {
     key: "the watcher stops its root half through a pidfd once the caller's is readable",
-    problems: ({ step }) => (watcherOf(step).includes(WATCHER_STOP) && watcherOf(step).includes(WATCHER_TARGET) && once(step, WATCHER_START) ? [] : ["step-root.sh's watcher does not send SIGTERM to its root half through a pidfd once its caller is gone, or is not started"]),
-    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_STOP, "0") }),
+    problems: ({ step }) => (watcherOf(step).includes(WATCHER_SIGNAL) && watcherOf(step).includes(WATCHER_STOP) && watcherOf(step).includes(WATCHER_TARGET) && once(step, WATCHER_START) ? [] : ["step-root.sh's watcher does not send SIGTERM to its root half through a pidfd once its caller is gone, or is not started"]),
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_SIGNAL, "sub signal { 0 }") }),
+  },
+  // W1 of the third verification of PR 261: nothing but its own end stops the link from the
+  // caller's end to the root half's. step-check.sh's 13z and lock-sudo.sh's controls run these live.
+  {
+    key: "the watcher sends SIGCONT with its SIGTERM, so that a stopped root half takes it",
+    problems: ({ step }) => (watcherOf(step).includes(WATCHER_CONT) ? [] : ["step-root.sh's watcher does not send SIGCONT with its SIGTERM"]),
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_CONT, WATCHER_STOP) }),
+  },
+  {
+    key: "the watcher kills its root half and its children once its bound has passed",
+    problems: ({ step }) => (watcherOf(step).includes(WATCHER_BOUND) && watcherOf(step).includes(WATCHER_KILL) ? [] : ["step-root.sh's watcher does not stop and kill its root half, and its children, once 30 seconds have passed"]),
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_KILL, "0") }),
+  },
+  {
+    key: "the watcher is kept from the OOM killer before it forks, or refuses",
+    problems: ({ step }) => {
+      const w = watcherOf(step);
+      return w.includes(WATCHER_OOM) && w.indexOf(WATCHER_OOM) < w.indexOf("fork") ? [] : ["step-root.sh's watcher does not write oom_score_adj -1000 before it forks, failing closed"];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(WATCHER_OOM, "") }),
+  },
+  {
+    key: "the root half stops its step once its watcher is gone",
+    problems: ({ step }) => (once(step, GUARD_START) && once(step, GUARD_WATCHED) && once(step, GUARD_WAIT) && once(step, GUARD_STOP) ? [] : ["step-root.sh does not wait for its guard of the watcher beside its namespace, stopping the step once the guard ends"]),
+    plant: (t) => ({ ...t, step: t.step.replace(GUARD_WATCHED, "watching=()") }),
   },
 ];
 export const rootHalfTextProblems = (texts, rules = ROOT_HALF_RULES) => rules.flatMap((r) => r.problems(texts));
@@ -1821,7 +1857,9 @@ check("each rule of a step's root half, its ledgers of run uids and its caller, 
   const lock = read("benchmark/harness/lock-sudo.sh");
   assert.ok(lock.includes(String.raw`s/          if \[ -n "\${mine\[\$u\]:-}" \]; then/`), "lock-sudo.sh's V3 control does not replace the test ROOT_HALF_RULES reads");
   assert.ok(lock.includes(String.raw`s/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/`), "lock-sudo.sh's plant of condition 2 does not replace the step's key");
-  assert.ok(lock.includes(String.raw`s/syscall(424, \$t, 15, 0, 0)/0/`), "lock-sudo.sh's control of B does not take out the signal ROOT_HALF_RULES reads");
+  assert.ok(lock.includes(String.raw`s/sub signal { syscall(424, \$_\[0\], \$_\[1\], 0, 0) }/sub signal { 0 }/`), "lock-sudo.sh's control of B does not take out the signal ROOT_HALF_RULES reads");
+  assert.ok(lock.includes(String.raw`s/signal(\$t, 18); //`), "lock-sudo.sh's control of W1's stop does not take out the SIGCONT ROOT_HALF_RULES reads");
+  assert.ok(lock.includes(String.raw`s/^watching=("\$guard")$/watching=()/`), "lock-sudo.sh's control of W1's loss of the watcher does not take out the guard ROOT_HALF_RULES reads");
   assert.ok(once(base.step, '    key="$(stat -L -c %i /proc/self/ns/pid)"'), "step-root.sh reads the step's key otherwise than lock-sudo.sh's plant replaces it");
 });
 

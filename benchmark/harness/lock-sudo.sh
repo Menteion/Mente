@@ -68,6 +68,89 @@ fail() {
   exit 1
 }
 
+# This shell's cgroup, the path of /proc/self/cgroup's unified line, or nothing.
+own_cgroup() {
+  sed -n 's/^0:://p' /proc/self/cgroup
+}
+# What the user may write of cgroup $1, a path from the cgroup root, and of every cgroup above it:
+# each such directory and each file in it, one line each. A path that is not one, or a cgroup root
+# that is not cgroup2's, is itself the problem.
+cgroup_problems() {
+  local rel="$1" d f
+  if [[ "$rel" != /* ]] || [[ "$rel" == *"/.."* ]] || [ "$(stat -f -c %T /sys/fs/cgroup 2> /dev/null)" != cgroup2fs ]; then
+    echo "no cgroup2 path names this shell's cgroup, so the cgroups a root half runs in are not checked: ${rel:-none}"
+    return 0
+  fi
+  d="/sys/fs/cgroup${rel%/}"
+  while :; do
+    if ! [ -d "$d" ]; then
+      echo "$d, a cgroup a root half runs in or under, is missing"
+    else
+      for f in "$d" "$d"/*; do
+        if [ "$f" != "$d" ] && [ -d "$f" ]; then continue; fi
+        if [ -w "$f" ]; then echo "$f, of a cgroup a root half runs in or under, is writable by $(id -un)"; fi
+      done
+    fi
+    [ "$d" = /sys/fs/cgroup ] && break
+    d="$(dirname "$d")"
+  done
+}
+# A control's copy of the step's root half, given as text, installed as root's at $CONTROL.
+install_control() {
+  printf '%s\n' "$1" | sudo -n tee "$CONTROL" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+}
+# The control's root halves stopped, and its copy removed. A root half held stopped takes SIGCONT
+# first, then its SIGTERM.
+end_control() {
+  sudo -n pkill -CONT -f -- "^/bin/bash $CONTROL --caller " || true
+  sudo -n pkill -TERM -f -- "^/bin/bash $CONTROL --caller " || true
+  for _ in $(seq 150); do
+    if ! pgrep -f -- "$CONTROL --caller " > /dev/null; then break; fi
+    sleep 0.1
+  done
+  ! pgrep -f -- "$CONTROL --caller " > /dev/null || fail "a control's root half did not end on SIGTERM"
+  sudo -n rm -f "$CONTROL"
+}
+# W1, the watcher's loss: a root half by the entry $1, with a sandboxed run that writes a line into
+# its working directory every tenth of a second, this shell its caller; once the run writes, its
+# watcher is killed, SIGKILL, as root. It prints whether the root half and its watcher ran in this
+# shell's cgroup (same-cgroup or other-cgroup), whether the run still writes once the root half
+# has had fifteen seconds to end (alive or ended), whether every entry under its grant is this
+# user's again, whether a step's ledger is left, and whether the root half is left.
+watcher_killed() {
+  local entry="$1" d="$RUNNER_TEMP/runs/watcher" half="" w="" n1 n2 out="" me
+  me="$(id -u)"
+  rm -rf -- "$d"
+  mkdir -p -- "$d/1/run"
+  sudo -n "$entry" --caller "$$" --keep-sudo --write "$d/1" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$d/1/run" /usr/bin/bash --noprofile --norc -c 'cd "$HOME" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done' < /dev/null > /dev/null 2>&1 &
+  for _ in $(seq 300); do
+    if [ -s "$d/1/run/tick" ]; then break; fi
+    sleep 0.1
+  done
+  half="$(pgrep -f -- "^/bin/bash $entry --caller $$ --keep-sudo --write $d/1 " || true)"
+  if [[ "$half" =~ ^[0-9]+$ ]]; then w="$(pgrep -f -- "^perl -e use POSIX .* $half\$" || true)"; fi
+  if ! [[ "$w" =~ ^[0-9]+$ ]]; then
+    echo "no-watcher"
+    return 0
+  fi
+  if [ "$(sed -n 's/^0:://p' "/proc/$half/cgroup")" = "$(own_cgroup)" ] && [ "$(sed -n 's/^0:://p' "/proc/$w/cgroup")" = "$(own_cgroup)" ]; then out+="same-cgroup "; else out+="other-cgroup "; fi
+  sudo -n kill -KILL "$w"
+  for _ in $(seq 150); do
+    if ! pgrep -f -- "--write $d/" > /dev/null; then break; fi
+    sleep 0.1
+  done
+  n1="$(wc -l < "$d/1/run/tick" 2> /dev/null || echo 0)"
+  sleep 1
+  n2="$(wc -l < "$d/1/run/tick" 2> /dev/null || echo 0)"
+  if [ "$n2" -gt "$n1" ]; then out+="alive "; else out+="ended "; fi
+  if [ -z "$(find "$d" ! -user "$me" -printf . 2> /dev/null)" ]; then out+="given "; else out+="not-given "; fi
+  if [ -z "$(ls -A -- "$STEP_LEDGERS")" ]; then out+="no-ledger "; else out+="ledger-left "; fi
+  if pgrep -f -- "--write $d/" > /dev/null; then out+="half-left"; else out+="no-half"; fi
+  echo "$out"
+}
+
 # What --check finds wrong, one line each; nothing when root is out of the user's reach.
 problems() {
   if sudo -n true 2> /dev/null; then echo "sudo -n true still runs as root"; fi
@@ -134,6 +217,11 @@ problems() {
     if [ "$(cat "/proc/sys/kernel/keys/$k" 2> /dev/null)" != 1 ]; then echo "kernel.keys.$k is not 1, the least the kernel takes, so a process of the user could make more kernel keys"; fi
   done
   if [ "$(cat /proc/sys/user/max_user_namespaces 2> /dev/null)" != 0 ]; then echo "user.max_user_namespaces is not 0, so a process of the user could make a user namespace"; fi
+  # No file of this shell's cgroup, or of any cgroup above it, and none of those directories, is
+  # writable by the user (F4 of the third verification of PR 261): the root half and its watcher run
+  # in the cgroup of the step's shell, every step's the runner's own, as lock lets the watcher's
+  # loss plant show, so no write of the user's freezes them, kills them, or moves them out.
+  cgroup_problems "$(own_cgroup)"
   case "$(cat /proc/sys/kernel/yama/ptrace_scope 2> /dev/null)" in
     2 | 3) ;;
     *) echo "Yama's ptrace_scope is not 2 or 3, so a process of the user could trace another" ;;
@@ -369,8 +457,8 @@ lock() {
   # the root half ends. Its root half is then stopped here, as sudo still allows, and gives back. No
   # control is run of 13z's kill of the shell's whole group: sudo dies with it, and the hangup of
   # sudo's terminal then ends the root half too, as this control was seen to show on PR 261's runner.
-  control_text="$(sed -e 's/syscall(424, \$t, 15, 0, 0)/0/' "$here/step-root.sh")"
-  if [ "$(grep -c 'syscall(424' <<< "$control_text")" != 0 ] || [ "$(grep -c 'syscall(424, \$t, 15, 0, 0)' "$here/step-root.sh")" != 1 ]; then
+  control_text="$(sed -e 's/sub signal { syscall(424, \$_\[0\], \$_\[1\], 0, 0) }/sub signal { 0 }/' "$here/step-root.sh")"
+  if [ "$(grep -c 'syscall(424' <<< "$control_text")" != 0 ] || [ "$(grep -o 'syscall(424' "$here/step-root.sh" | wc -l)" != 1 ]; then
     fail "B's control was not built: step-root.sh's watcher does not signal its root half where the control looks"
   fi
   printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
@@ -392,6 +480,60 @@ lock() {
   [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B's control: its root half left its ledger once stopped"
   rm -rf "$RUNNER_TEMP/runs/orphan"
   echo "B control: a root half whose watcher sends nothing outlived its killed shell, its run alive"
+  # W1 of the third verification of PR 261, the stop: a copy whose watcher sends no SIGCONT, its
+  # root half stopped through its sudo by SIGTSTP and its shell then killed (step-check.sh's orphan,
+  # 13z, stopped), leaves its run alive, which the real entry ends. The orphan then sends its sudo
+  # SIGCONT, and the root half takes the SIGTERM it held.
+  control_text="$(sed -e 's/signal(\$t, 18); //' "$here/step-root.sh")"
+  if [ "$(grep -c 'signal(\$t, 18)' <<< "$control_text")" != 0 ] || [ "$(grep -o 'signal(\$t, 18); ' "$here/step-root.sh" | wc -l)" != 1 ]; then
+    fail "W1's control of the stop was not built: step-root.sh's watcher does not send SIGCONT where the control looks"
+  fi
+  install_control "$control_text"
+  orphaned="$(bash "$here/step-check.sh" --orphan "$CONTROL" 1 started stopped)"
+  end_control
+  case "$orphaned" in
+    stopped\ alive\ *) ;;
+    *) fail "W1's control of the stop: a root half stopped through its sudo, whose watcher sends no SIGCONT, did not outlive its killed shell ($orphaned), so 13z would show nothing" ;;
+  esac
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "W1's control of the stop: its root half left its ledger once stopped"
+  rm -rf "$RUNNER_TEMP/runs/orphan"
+  echo "W1 control: a stopped root half whose watcher sends no SIGCONT outlived its killed shell, its run alive"
+  # W1, the watcher's loss: its watcher killed, SIGKILL, while its shell lives, the installed root
+  # half stops its step, its run with it, and gives back; the control, a copy whose root half does
+  # not wait for its guard, leaves its run alive. Each root half and its watcher run in the cgroup
+  # of the shell that started them, which problems() holds no file of writable by this user (F4).
+  local killed
+  killed="$(watcher_killed "$STEP")"
+  [ "$killed" = "same-cgroup ended given no-ledger no-half" ] || fail "W1: a root half whose watcher was killed did not stop and give back, or ran in another cgroup ($killed)"
+  control_text="$(sed -e 's/^watching=("\$guard")$/watching=()/' "$here/step-root.sh")"
+  if [ "$(grep -c '^watching=()$' <<< "$control_text")" != 1 ] || [ "$(grep -c '^watching=("\$guard")$' "$here/step-root.sh")" != 1 ]; then
+    fail "W1's control of the watcher's loss was not built: step-root.sh does not wait for its guard where the control looks"
+  fi
+  install_control "$control_text"
+  killed="$(watcher_killed "$CONTROL")"
+  end_control
+  case "$killed" in
+    same-cgroup\ alive\ *) ;;
+    *) fail "W1's control of the watcher's loss: a root half that does not wait for its guard did not outlive its killed watcher ($killed), so the plant would show nothing" ;;
+  esac
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "W1's control of the watcher's loss: its root half left its ledger once stopped"
+  rm -rf "$RUNNER_TEMP/runs/watcher"
+  echo "W1: a root half whose watcher was killed stopped and gave back; the control, which does not wait for its guard, outlived it"
+  # F4 of the third verification of PR 261, its plant: a cgroup made here below this shell's, one
+  # of its files given to this user, is found by the check problems() runs on this shell's own; the
+  # same cgroup root's alone is not.
+  local own plant found
+  own="$(own_cgroup)"
+  plant="${own%/}/mente-f4-plant"
+  sudo -n mkdir -- "/sys/fs/cgroup$plant"
+  found="$(cgroup_problems "$plant")"
+  sudo -n chown "$(id -u)" -- "/sys/fs/cgroup$plant/cgroup.kill"
+  local planted
+  planted="$(cgroup_problems "$plant")"
+  sudo -n rmdir -- "/sys/fs/cgroup$plant"
+  [ -z "$found" ] || fail "F4's control: a cgroup below this shell's, root's alone, was found writable: $found"
+  [ "$planted" = "/sys/fs/cgroup$plant/cgroup.kill, of a cgroup a root half runs in or under, is writable by $(id -un)" ] || fail "F4's plant: a cgroup file given to this user was not found writable: ${planted:-nothing}"
+  echo "F4 plant: a cgroup file this user may write, below this shell's cgroup, is found"
   # And a caller's pid the kernel hands out again at once keeps no root half alive (condition 1 of
   # B): in a PID namespace of its own, where root sets the next pid, a shell of the runner's starts
   # the root half and ends; root reaps it and at once starts a process that takes its pid, with

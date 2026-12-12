@@ -176,7 +176,12 @@ fi
 # half's own watcher of its caller is the one route by which it ends. With $4 group, the shell's
 # whole process group is killed instead, SIGKILL, every sudo of the shell with it, as a runner that
 # ends the step's whole process tree does (the escape runner-timeout-outlived-the-entry-guard). The
-# shell runs in a session of its own, so that its group is its own. It prints, of
+# shell runs in a session of its own, so that its group is its own. With $4 stopped, each sudo
+# is started in a session of its own and sent SIGTSTP, which it relays to its root half, as the
+# runner's user may (W1 of the third verification of PR 261); the shell waits, at most five
+# seconds a root half, until each is stopped, and is killed then, alone: it prints first whether
+# every root half was seen stopped (stopped or running), and, once the runs are looked at, each
+# sudo is sent SIGCONT so that it can end. It prints, of
 # each root half, whether its run still writes once the root halves have had fifteen seconds to end
 # (alive or ended); then whether every entry under the halves' grants is the caller's again,
 # whether any step's ledger is left, and whether any root half of the shell's is left.
@@ -187,8 +192,12 @@ orphan() {
   for i in $(/usr/bin/seq "$n"); do /usr/bin/mkdir -p -- "$d/$i/run"; done
   /usr/bin/setsid -w /usr/bin/bash --noprofile --norc -c '
     entry="$1" d="$2" n="$3" last="$4" how="$5"
+    alone=()
+    if [ "$how" = stopped ]; then alone=(/usr/bin/setsid); fi
+    sudos=()
     for i in $(/usr/bin/seq "$n"); do
-      /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$d/$i" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$d/$i/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done" < /dev/null > /dev/null 2>&1 &
+      "${alone[@]}" /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$d/$i" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$d/$i/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done" < /dev/null > /dev/null 2>&1 &
+      sudos+=("$!")
       if [ "$i" -lt "$n" ] || [ "$last" != at-once ]; then
         for _ in $(/usr/bin/seq 300); do
           if [ -s "$d/$i/run/tick" ]; then break; fi
@@ -196,6 +205,23 @@ orphan() {
         done
       fi
     done
+    if [ "$how" = stopped ]; then
+      for s in "${sudos[@]}"; do kill -TSTP "$s"; done
+      state=stopped
+      for i in $(/usr/bin/seq "$n"); do
+        seen=running
+        for _ in $(/usr/bin/seq 50); do
+          h="$(/usr/bin/pgrep -f -- "^/bin/bash $entry --caller $$ --keep-sudo --write $d/$i " || true)"
+          if [[ "$h" =~ ^[0-9]+$ ]] && [ "$(/usr/bin/cut -d" " -f3 "/proc/$h/stat" 2> /dev/null)" = T ]; then
+            seen=stopped
+            break
+          fi
+          /usr/bin/sleep 0.1
+        done
+        if [ "$seen" != stopped ]; then state=running; fi
+      done
+      echo "$state" > "$d/state"
+    fi
     if [ "$how" = group ]; then kill -KILL -- "-$$"; else kill -KILL "$$"; fi
   ' orphan "$entry" "$d" "$n" "$last" "$how" < /dev/null > /dev/null 2>&1 || true
   for _ in $(/usr/bin/seq 150); do
@@ -208,6 +234,15 @@ orphan() {
     n2="$(/usr/bin/wc -l < "$d/$i/run/tick" 2> /dev/null || echo 0)"
     if [ "$n2" -gt "$n1" ]; then out+="alive "; else out+="ended "; fi
   done
+  if [ "$how" = stopped ]; then
+    out="$(/usr/bin/cat "$d/state" 2> /dev/null || echo none) $out"
+    /usr/bin/rm -f -- "$d/state"
+    /usr/bin/pkill -CONT -u "$me" -f -- "^/usr/bin/sudo -n $entry --caller [0-9]+ --keep-sudo --write $d/" || true
+    for _ in $(/usr/bin/seq 150); do
+      if ! /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then break; fi
+      /usr/bin/sleep 0.1
+    done
+  fi
   if [ -z "$(/usr/bin/find "$d" ! -user "$me" -printf . 2> /dev/null)" ]; then out+="given "; else out+="not-given "; fi
   if [ -z "$(/usr/bin/ls -A -- "$ledgers")" ]; then out+="no-ledger "; else out+="ledger-left "; fi
   if /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then out+="half-left"; else out+="no-half"; fi
@@ -540,6 +575,11 @@ is "13z, a root half whose shell is killed right after its run starts: its run, 
 is "13z, two root halves of one shell, the shell killed right after the last one's run starts" "ended ended given no-ledger no-half" "$(orphan "$step" 2)"
 is "13z, a root half whose shell is killed at once, before it has read its caller" "ended given no-ledger no-half" "$(orphan "$step" 1 at-once)"
 is "13z, two root halves whose shell's whole process group, every sudo with it, is killed right after the last one's run starts" "ended ended given no-ledger no-half" "$(orphan "$step" 2 started group)"
+# W1 of the third verification of PR 261: a root half its sudo has stopped, on the runner's
+# SIGTSTP, still ends once its shell is killed, since its watcher sends SIGCONT with the SIGTERM.
+# lock-sudo.sh shows the control before it locks sudo: a copy whose watcher sends no SIGCONT
+# leaves the run alive.
+is "13z, a root half stopped through its sudo, its shell then killed: the stop, its run, the grant, the ledgers, the root half" "stopped ended given no-ledger no-half" "$(orphan "$step" 1 started stopped)"
 /usr/bin/rm -rf -- "$runs/orphan"
 # A line that names no caller, a live process that is not one of its ancestors, or an ancestor not
 # the runner's user's, starts nothing; the control, its own shell, starts.
@@ -559,6 +599,11 @@ is "13z, a line that names its caller after another option" yes "$(refused_by "$
 # start time, and then sends SIGTERM to its target once the caller is gone; it refuses a caller
 # named with another start time, as a pid the kernel handed out again would be, and one gone.
 watcher="$(/usr/bin/sed -n "s/^WATCHER='\(.*\)'$/\1/p" "$step")"
+# Its write of oom_score_adj -1000, which only root may make, taken out, so that it runs as the
+# runner's user; the whole watcher refuses to start as that user.
+oom='open(my $o, ">", "/proc/self/oom_score_adj") or die "mente-step: the watcher could not be kept from the OOM killer: $!\n"; print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n"; '
+as_user="${watcher/"$oom"/}"
+is "13z, the watcher's write of its oom_score_adj, found once" yes "$([ "${#as_user}" = "$((${#watcher} - ${#oom}))" ] && [ "${as_user/"$oom"/}" = "$as_user" ] && echo yes || echo no)"
 start_of() { /usr/bin/perl -e 'open(my $f, "<", "/proc/$ARGV[0]/stat") or die; local $/; my $s = <$f>; $s =~ s/\A.*\) //s; print((split / /, $s)[19], "\n")' "$1"; }
 /usr/bin/sleep 60 < /dev/null > /dev/null 2>&1 &
 target=$!
@@ -568,7 +613,11 @@ is "13z, the watcher for a caller named with another start time" yes "$(refused_
 gone=$!
 wait "$gone" || true
 is "13z, the watcher for a caller already gone" yes "$(refused_by "refused: $(/usr/bin/perl -e "$watcher" -- "$gone" 0 "$(/usr/bin/id -u)" "$target" 2>&1)" "is gone")"
-watching="$(/usr/bin/perl -e "$watcher" -- "$sibling" "$caller_start" "$(/usr/bin/id -u)" "$target" 2> /dev/null || true)"
+is "13z, the watcher, where it cannot keep itself from the OOM killer" yes "$(refused_by "refused: $(/usr/bin/perl -e "$watcher" -- "$sibling" "$caller_start" "$(/usr/bin/id -u)" "$target" 2>&1)" "could not be kept from the OOM killer")"
+# The watcher keeps its output, the pipe its root half's guard reads, until it ends: its pid is
+# read from a file.
+/usr/bin/perl -e "$as_user" -- "$sibling" "$caller_start" "$(/usr/bin/id -u)" "$target" > "$runs/watching" 2> /dev/null || true
+watching="$(/usr/bin/cat "$runs/watching")"
 is "13z control, the watcher for a live caller named by its start time" yes "$([[ "$watching" =~ ^[0-9]+$ ]] && echo yes || echo "no: $watching")"
 is "13z control, the target alive while the caller lives" yes "$(/usr/bin/sleep 0.5; kill -0 "$target" 2> /dev/null && echo yes || echo no)"
 kill -KILL "$sibling" 2> /dev/null || true
@@ -586,6 +635,80 @@ is "13z, the watcher's target ended once its caller was gone" yes "$ended"
 if [[ "$watching" =~ ^[0-9]+$ ]]; then kill -KILL "$watching" 2> /dev/null || true; fi
 kill -KILL "$target" 2> /dev/null || true
 wait "$target" 2> /dev/null || true
+# W1 of the third verification of PR 261, the watcher alone, on processes of the runner's user:
+#   - a target stopped, SIGSTOP, ends within three seconds once the caller is gone; the control, a
+#     watcher whose SIGCONT is taken out, leaves it stopped then;
+#   - a target deaf to SIGTERM, with a child, ends, its child with it, once the watcher's bound of
+#     30 seconds has passed: the watcher stops it, kills its children by their pidfds and then it;
+#     the control, a watcher whose bound's kill is taken out, leaves both alive.
+# Each pair runs at once, each target with a caller of its own.
+no_cont="${as_user/"signal(\$t, 18); "/}"
+no_kill="${as_user/"unless (ended(\$t, 30)) {"/"if (0) {"}"
+is "13z, the copies without the watcher's SIGCONT and without its bound's kill, built" yes "$([ "$no_cont" != "$as_user" ] && [ "$no_kill" != "$as_user" ] && echo yes || echo no)"
+state_of() {
+  local s
+  s="$(/usr/bin/cut -d" " -f3 "/proc/$1/stat" 2> /dev/null || echo gone)"
+  case "$s" in Z | X | gone) echo ended ;; *) echo "$s" ;; esac
+}
+deaf='$| = 1; $SIG{TERM} = "IGNORE"; my $k = fork // die; if (!$k) { exec "/usr/bin/sleep", "120" } print "$k\n"; sleep 120'
+w1_callers=()
+w1_watchers=()
+w1_targets=()
+w1_watch() {
+  local text="$1" target="$2" c
+  /usr/bin/sleep 120 < /dev/null > /dev/null 2>&1 &
+  c=$!
+  w1_callers+=("$c")
+  /usr/bin/perl -e "$text" -- "$c" "$(start_of "$c")" "$(/usr/bin/id -u)" "$target" > "$runs/w1-watcher" 2> /dev/null || true
+  w1_watchers+=("$(/usr/bin/cat "$runs/w1-watcher")")
+}
+/usr/bin/sleep 120 < /dev/null > /dev/null 2>&1 &
+stopped_target=$!
+/usr/bin/sleep 120 < /dev/null > /dev/null 2>&1 &
+stopped_control=$!
+kill -STOP "$stopped_target" "$stopped_control"
+/usr/bin/perl -e "$deaf" < /dev/null > "$runs/w1-deaf-target" 2> /dev/null &
+deaf_target=$!
+/usr/bin/perl -e "$deaf" < /dev/null > "$runs/w1-deaf-control" 2> /dev/null &
+deaf_control=$!
+w1_targets+=("$stopped_target" "$stopped_control" "$deaf_target" "$deaf_control")
+/usr/bin/sleep 0.5
+deaf_target_child="$(/usr/bin/cat "$runs/w1-deaf-target")"
+deaf_control_child="$(/usr/bin/cat "$runs/w1-deaf-control")"
+is "13z, the children of the targets deaf to SIGTERM, read" yes "$([[ "$deaf_target_child" =~ ^[0-9]+$ && "$deaf_control_child" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+w1_watch "$as_user" "$stopped_target"
+w1_watch "$no_cont" "$stopped_control"
+w1_watch "$as_user" "$deaf_target"
+w1_watch "$no_kill" "$deaf_control"
+for c in "${w1_callers[@]}"; do kill -KILL "$c" 2> /dev/null || true; done
+/usr/bin/sleep 3
+is "13z, a stopped target once the watcher's caller is gone" ended "$(state_of "$stopped_target")"
+is "13z control, a stopped target under a watcher with no SIGCONT" T "$(state_of "$stopped_control")"
+is "13z control, a target deaf to SIGTERM before the watcher's bound has passed" S "$(state_of "$deaf_target")"
+/usr/bin/sleep 33
+is "13z, a target deaf to SIGTERM once the watcher's bound has passed, and its child" "ended ended" "$(state_of "$deaf_target") $(state_of "$deaf_target_child")"
+is "13z control, a target deaf to SIGTERM under a watcher with no kill at its bound, and its child" "S S" "$(state_of "$deaf_control") $(state_of "$deaf_control_child")"
+for p in "${w1_watchers[@]}" "${w1_targets[@]}" "$deaf_target_child" "$deaf_control_child"; do
+  if [[ "$p" =~ ^[0-9]+$ ]]; then kill -KILL "$p" 2> /dev/null || true; fi
+done
+for p in "${w1_callers[@]}" "${w1_targets[@]}"; do wait "$p" 2> /dev/null || true; done
+/usr/bin/rm -f -- "$runs/watching" "$runs/w1-watcher" "$runs/w1-deaf-target" "$runs/w1-deaf-control"
+# The watcher of a root half the installed entry starts runs with oom_score_adj -1000.
+/usr/bin/sudo -n "$step" --caller "$$" --write "$grant" -- /usr/bin/sleep 3 < /dev/null > /dev/null 2>&1 &
+held=$!
+oom_seen=none
+for _ in $(/usr/bin/seq 50); do
+  h="$(/usr/bin/pgrep -f -- "^/bin/bash $step --caller $$ --write $grant " || true)"
+  w=""
+  if [[ "$h" =~ ^[0-9]+$ ]]; then w="$(/usr/bin/pgrep -f -- "^perl -e use POSIX .* $h\$" || true)"; fi
+  if [[ "$w" =~ ^[0-9]+$ ]]; then
+    oom_seen="$(/usr/bin/cat "/proc/$w/oom_score_adj" 2> /dev/null || echo gone)"
+    break
+  fi
+  /usr/bin/sleep 0.1
+done
+wait "$held" || true
+is "13z, the oom_score_adj of a running root half's watcher" -1000 "$oom_seen"
 # A root half inside a step that keeps sudo, its caller the shell inside the step that starts it,
 # that shell killed while the outer step goes on: the inner root half ends, its run with it, and
 # what the run wrote is the caller's again, before the outer step ends. The shell is killed only
