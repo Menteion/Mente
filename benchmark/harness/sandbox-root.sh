@@ -173,8 +173,13 @@ run_uid="$next"
 printf '%s\n' "$((next + 1))" > "$RUN_UIDS"
 step_key="$(stat -L -c %i /proc/self/ns/pid)"
 [[ "$step_key" =~ ^[0-9]+$ ]] || refuse "its PID namespace names no inode"
-if [ -d "$STEP_LEDGERS/$step_key" ] && ! [ -L "$STEP_LEDGERS/$step_key" ]; then
-  : > "$STEP_LEDGERS/$step_key/uid.$run_uid" || refuse "the run's uid could not be written into its step's ledger"
+shopt -s nullglob
+step_ledgers=("$STEP_LEDGERS/$step_key".*)
+shopt -u nullglob
+[ "${#step_ledgers[@]}" -le 1 ] || refuse "two ledgers name the namespace it is called in, so its uid could be written into neither"
+if [ "${#step_ledgers[@]}" = 1 ]; then
+  [[ "${step_ledgers[0]##*/}" =~ ^[0-9]+\.[A-Za-z0-9]+$ ]] && [ -d "${step_ledgers[0]}" ] && ! [ -L "${step_ledgers[0]}" ] || refuse "its step's ledger is not one"
+  : > "${step_ledgers[0]}/uid.$run_uid" || refuse "the run's uid could not be written into its step's ledger"
 fi
 exec 9>&-
 

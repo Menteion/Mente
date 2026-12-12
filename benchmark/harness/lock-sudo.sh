@@ -114,10 +114,10 @@ problems() {
   # The steps' ledgers: root's, which any user may list but none but root write; and none is left,
   # since each step's take-back removes its own once it has given its grants back, so a ledger left
   # is a take-back that failed closed, or a step the kernel ended past it (condition 2 of V3). Its
-  # name is the inode a root half read, digits alone.
+  # name is the inode a root half read and its root half's tag: letters, digits and dots alone.
   if [ "$(stat -c %u:%a "$STEP_LEDGERS" 2> /dev/null)" != "0:755" ] || [ -L "$STEP_LEDGERS" ]; then echo "$STEP_LEDGERS, the steps' ledgers of run uids, is not root's alone"; fi
   local left
-  left="$(find "$STEP_LEDGERS" -mindepth 1 -maxdepth 1 -printf '%f\n' 2> /dev/null | tr -cd '0-9\n' | tr '\n' ' ')"
+  left="$(find "$STEP_LEDGERS" -mindepth 1 -maxdepth 1 -printf '%f\n' 2> /dev/null | tr -cd '0-9A-Za-z.\n' | tr '\n' ' ')"
   if [ -n "$left" ]; then echo "a step's ledger of run uids is left, its take-back unfinished: $left"; fi
   # No user of the password database, and no subordinate range, holds a uid of the runs' range.
   if ! [[ "$FIRST_RUN_UID" =~ ^[0-9]+$ && "$LAST_RUN_UID" =~ ^[0-9]+$ ]] || [ "$FIRST_RUN_UID" -gt "$LAST_RUN_UID" ]; then
@@ -297,7 +297,7 @@ lock() {
     *) fail "V3's give-back control: a give-back of the whole range left the entries of the root half beside it its run uid's ($paired), so 13w would show nothing" ;;
   esac
   echo "V3 give-back control: a give-back of the whole range of run uids gave back the entries of the root half beside it"
-  control_text="$(sed -e 's/^      step\.\*) ledger_walk "${name#step\.}" "$((depth + 1))" || return 1 ;;$/      step.*) ;;/' "$here/step-root.sh")"
+  control_text="$(sed -e 's/^      step\.\*) ledger_walk "ended\.${name#step\.}" "$((depth + 1))" || return 1 ;;$/      step.*) ;;/' "$here/step-root.sh")"
   if [ "$(grep -c '^      step\.\*) ;;$' <<< "$control_text")" != 1 ]; then
     fail "V3's walk control was not built: step-root.sh's walk of the ledgers a ledger names is not where the control looks"
   fi
@@ -320,10 +320,10 @@ lock() {
   sudo -n chown root:root "$CONTROL"
   sudo -n chmod 0755 "$CONTROL"
   control_probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
-  sudo -n mkdir -m 0700 "$STEP_LEDGERS/1"
+  sudo -n mkdir -m 0700 "$STEP_LEDGERS/1.left"
   local left_ran fresh_ran
   left_ran="$(sudo -n "$CONTROL" --caller "$$" --write "$control_probe" -- /usr/bin/true < /dev/null 2>&1 > /dev/null && echo ran || true)"
-  sudo -n rmdir "$STEP_LEDGERS/1"
+  sudo -n rmdir "$STEP_LEDGERS/1.left"
   fresh_ran="$(sudo -n "$CONTROL" --caller "$$" --write "$control_probe" -- /usr/bin/true < /dev/null > /dev/null 2>&1 && echo ran || echo refused)"
   sudo -n rm -f "$CONTROL"
   rmdir "$control_probe"
@@ -334,6 +334,35 @@ lock() {
   [ "$fresh_ran" = ran ] || fail "V3's condition 2: the same step with no ledger left did not run, so the refusal shows nothing"
   [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "V3's condition 2: the step that ran left its ledger"
   echo "V3 condition 2: a step whose namespace's ledger is left stops before its command; with none left it runs and leaves none"
+  # V2 of the verification of PR 261: every name of a ledger holds its maker's tag, so a root half's
+  # renames and walk reach no other root half's ledger. While a step runs, a ledger of key 1 that
+  # another root half made, 1.foreign, stands beside the step's own, and the step's ledger is given
+  # an entry step.1.planted, a root half inside it killed before its mkdir: the step ends and gives
+  # back, and 1.foreign keeps its name and its entry.
+  sudo -n tee "$CONTROL" < "$here/step-root.sh" > /dev/null
+  sudo -n chown root:root "$CONTROL"
+  sudo -n chmod 0755 "$CONTROL"
+  control_probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
+  sudo -n "$CONTROL" --caller "$$" --write "$control_probe" -- /usr/bin/sleep 3 < /dev/null > /dev/null 2>&1 &
+  local foreign_pid=$! live="" tries foreign_status=0
+  for tries in $(seq 1 50); do
+    live="$(sudo -n find "$STEP_LEDGERS" -mindepth 1 -maxdepth 1 -name '[0-9]*.*' -printf '%f\n')"
+    [ -z "$live" ] || break
+    sleep 0.1
+  done
+  [ -n "$live" ] && [ "$(wc -l <<< "$live")" = 1 ] || fail "V2's plant: the running step's ledger did not stand alone: ${live:-none}"
+  sudo -n mkdir -m 0700 "$STEP_LEDGERS/1.foreign"
+  sudo -n touch "$STEP_LEDGERS/1.foreign/uid.$FIRST_RUN_UID" "$STEP_LEDGERS/$live/step.1.planted"
+  wait "$foreign_pid" || foreign_status=$?
+  local foreign_left
+  foreign_left="$(sudo -n find "$STEP_LEDGERS" -mindepth 1 -printf '%P\n' | sort | tr '\n' ' ')"
+  sudo -n rm -rf -- "$STEP_LEDGERS/1.foreign"
+  sudo -n rm -f "$CONTROL"
+  rmdir "$control_probe"
+  [ "$foreign_status" = 0 ] || fail "V2's plant: the step beside another root half's ledger did not end whole ($foreign_status)"
+  [ "$foreign_left" = "1.foreign 1.foreign/uid.$FIRST_RUN_UID " ] || fail "V2's plant: another root half's ledger was renamed or emptied, or the step left its own: $foreign_left"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "V2's plant: a ledger is left after its clean-up"
+  echo "V2 plant: a step whose ledger names a ledger of key 1 never made ended whole, and another root half's ledger of key 1 kept its name"
   # B of V3's guard, its control: a copy of the step's root half whose watcher sends no signal, its
   # shell killed right after its run starts (step-check.sh's orphan, 13z), leaves its run alive, which the
   # real entry ends. Its root half is then stopped here, as sudo still allows, and gives back.

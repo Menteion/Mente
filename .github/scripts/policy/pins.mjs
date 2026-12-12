@@ -92,12 +92,12 @@ export const PINNED_FILES = new Map([
   [".github/scripts/policy-judge.mjs", "d33b3d8299e87d9765f3c02676e243833e533f67791ea623a151d55ef521ba6f"],
   [".github/scripts/policy-preload.mjs", "044ca19711655368015a9245e72e1d5e143f6b356e6228885f57bbdea919811f"],
   [".github/scripts/policy-hooks.mjs", "57b978608fb9c90581fe5a8a806e1a9657c4d0f3c0c4be2b3e84ed43c2e605e3"],
-  [".github/scripts/lib/child-process-sync.mjs", "d0d911c2b3d9c68c65cabf53af78fb7d7a69bc7aa6d71a8e803e766c17899f2b"],
+  [".github/scripts/lib/child-process-sync.mjs", "4ef94e9d65b59a9374f339f19bf7d02d6ec94f203d9913334cf4f7a332052f0d"],
   [".github/scripts/lib/policy-runtime.mjs", "d1bf351385484c75035f477a41fe2e74a4a9d028b64d99fdae10693509907ca5"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "097fb3b2c95ee6c4eac537aa61f929c06222e76b9f1533eaf997eb5a44262848"],
   [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
-  [".github/scripts/policy-run.test.mjs", "50a171ad01790a040b316967a06b06f46d7e674cb3cca23f676bcdd6a7e6cb2d"],
+  [".github/scripts/policy-run.test.mjs", "41c7a394f17bad5f45fe9cad299cb71e7d67c78bb3778179989f02a9dbf7ed53"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -132,15 +132,15 @@ export const PINNED_FILES = new Map([
   // start-broker.sh's shape).
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
-  ["benchmark/harness/lock-sudo.sh", "e4b760a9cdd008e736e1207c9e2758c6670d761355b0e98491c86a2f52f90cab"],
-  ["benchmark/harness/sandbox-root.sh", "aeec460514ac30fb2b4fdefb4a7d2b045ac23cbbc07c2b508814b61b9cf41e9f"],
+  ["benchmark/harness/lock-sudo.sh", "87a3b6d2d73283c5d9dbebbe25f01ef388209fb4ebbc12785df579d31b5e215c"],
+  ["benchmark/harness/sandbox-root.sh", "5173a71f5d09304604592efa57352ac6246f771c94aec1f2b97a59b1333ebea2"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
-  ["benchmark/harness/step-root.sh", "a1cac7dd94d70f7f565c45ffc9b4b1090852d96e624c3d041026f98f4b16f31f"],
+  ["benchmark/harness/step-root.sh", "f7287a04ecf126a3cf10dddb48ae7fd4743d2c8d3de70420678853b8cf98aa14"],
   ["benchmark/harness/mounts.sh", "1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
-  ["benchmark/harness/step-check.sh", "4493cfc8ba01ba8dfdecab7cf2cfd5c751088d2a9897f72210c7c39b3f3e7530"],
+  ["benchmark/harness/step-check.sh", "6b177b5a60fc9eb8d965e3071823cc705d8cc9271a619367a47abd36f7354bbf"],
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
@@ -165,7 +165,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/toolchains.json", "cd656ee22820f70bb218457f5941066bde4d3ae758355251830646bcaf4034e8"],
   ["benchmark/harness/sandbox.sh", "70c245e75a0a860f9758690db5e19d01a5b36dd150052784285a5bc0385a797a"],
   ["benchmark/harness/sandbox-check.ts", "acd8e3e58c2535833c868b6bf52a8b1a9bfac318ba0f1999a11a1742e81dd3fe"],
-  ["benchmark/harness/build.ts", "1137c07c1b79b80db4f57faa653fe93d6e6fe3e8d6b2d4e797ae1feb1a56305b"],
+  ["benchmark/harness/build.ts", "e022725d14aa07888e4e2693092aa8ef981da364b92ed65b528f14dc3a18ee12"],
   ["benchmark/harness/languages.ts", "c20a2cc3728849d6262d207194cc64a28efed6be7421a71da191602e8d668200"],
   ["benchmark/harness/tasks.ts", "b9386ec2e03484721e3e05feb0b86c1ba35710c883f418473e188fe7045b2240"],
   ["benchmark/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
@@ -191,7 +191,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "39d6aef0484b64eca0897ed1de1b766efe74189f5b2ef1d461807589019b34f8"],
   ["benchmark/harness/step-fs.test.ts", "08d41c9d790c7d6208a357ab7b90935f646557004f731cb25e378d497a1e1f7a"],
-  ["benchmark/harness/harness.test.ts", "dc866c7220ed8936c66ef6c7ce781efb9ab24d0326385c33515ec37e06e3e932"],
+  ["benchmark/harness/harness.test.ts", "cd1ce2a8d7b17ac7ee01d79f91f4698ddbd2888789333a159851b94c416ffc26"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

@@ -207,10 +207,27 @@ export function recordedDiagnostics(lines: string[]): string[] {
 const SECRET_NAME = /key|token|secret|password|credential/i;
 
 /**
+ * The only names a child's environment holds, each one a child is known to read (F1 of the
+ * verification of PR 261): the search path, the home and temporary directories, the locale, the
+ * toolchains' homes and choice, the runner's temporary directory that sandbox.sh reads, the
+ * canary's two variables, and the names a program on Windows needs to start. Any other name is
+ * dropped, whatever the parent holds, so that BASH_ENV, LD_PRELOAD, NODE_OPTIONS and every name a
+ * later release of a tool reads reach no child. Compared in upper case, as Windows reads names.
+ */
+const CHILD_NAMES: ReadonlySet<string> = new Set([
+  "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME",
+  "RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN", "ODIN_ROOT", "RUNNER_TEMP",
+  "BENCH_CANARY_NEEDLE", "BENCH_CANARY_ENV",
+  "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH",
+  "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+  "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+]);
+
+/**
  * The one builder of a child's environment (M1 of the first review of PR 261): an object with no
  * prototype, holding as its own data each given entry whose value
- * is a string and whose name does not look like a secret, a later entry over an earlier one, and
- * frozen. Node's spawn reads an environment's names with `for ... in`, which reaches a
+ * is a string and whose name is one of CHILD_NAMES and does not look like a secret, a later entry
+ * over an earlier one, and frozen. Node's spawn reads an environment's names with `for ... in`, which reaches a
  * prototype's enumerable names too, so a module's write of Object.prototype would otherwise become
  * a variable of the child, an LD_PRELOAD of a program run outside the sandbox or a BASH_ENV of the
  * shell that starts it. Every call of spawnSync takes its env from here, as the policy holds, and
@@ -220,14 +237,14 @@ const SECRET_NAME = /key|token|secret|password|credential/i;
 export function spawnEnv(entries: readonly (readonly [string, unknown])[]): NodeJS.ProcessEnv {
   const env: Record<string, string> = Object.create(null);
   for (const [name, value] of entries) {
-    if (typeof name === "string" && typeof value === "string" && !SECRET_NAME.test(name)) setOwn(env, name, value);
+    if (typeof name === "string" && typeof value === "string" && CHILD_NAMES.has(name.toUpperCase()) && !SECRET_NAME.test(name)) setOwn(env, name, value);
   }
   return Object.freeze(env);
 }
 
 /**
  * The environment of every process the harness starts, the agent's programs among them: this
- * one's without any variable whose name looks like a secret, such as ANTHROPIC_API_KEY, and with
+ * one's names of CHILD_NAMES alone, none that looks like a secret, such as ANTHROPIC_API_KEY, with
  * `extra` over it, built by spawnEnv.
  */
 export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {

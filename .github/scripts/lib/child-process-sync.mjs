@@ -13,10 +13,30 @@
 // options are copied once, and only the copy is checked; node is handed the copy with an
 // environment of this module's own, a new object with no prototype made from the values checked,
 // since node writes the permission model's flags into the environment it is given.
+//
+// The arguments are checked too, and only a copy is handed on (V1 of the verification of PR 261):
+// node takes a second argument that is no array as the options and ignores the third, so a check
+// of the third alone would let a child start with options no check read. The command is a string,
+// and the arguments an array of strings, each read once.
 import { execFileSync as nodeExecFileSync, spawnSync as nodeSpawnSync } from "node:child_process";
 
 const { create, defineProperty, getPrototypeOf, hasOwn, isFrozen, getOwnPropertyDescriptor } = Object;
 const { ownKeys } = Reflect;
+const { isArray } = Array;
+
+/** The command and a copy of its arguments, an array of strings; otherwise it throws. */
+function argv(command, args) {
+  if (typeof command !== "string") throw new Error("a child starts only by a command that is a string");
+  if (!isArray(args)) throw new Error("a child starts only with its arguments as an array of strings");
+  const n = args.length;
+  const copy = [];
+  for (let i = 0; i < n; i++) {
+    const a = args[i];
+    if (typeof a !== "string") throw new Error("a child starts only with its arguments as an array of strings");
+    defineProperty(copy, i, { value: a, writable: true, enumerable: true, configurable: true });
+  }
+  return copy;
+}
 
 /** The options, copied once, whose environment has spawnEnv's shape; otherwise it throws. */
 function checked(options) {
@@ -42,9 +62,11 @@ function checked(options) {
 }
 
 export function spawnSync(command, args, options) {
-  return nodeSpawnSync(command, args, checked(options));
+  const copy = argv(command, args);
+  return nodeSpawnSync(command, copy, checked(options));
 }
 
 export function execFileSync(file, args, options) {
-  return nodeExecFileSync(file, args, checked(options));
+  const copy = argv(file, args);
+  return nodeExecFileSync(file, copy, checked(options));
 }

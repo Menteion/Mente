@@ -504,22 +504,27 @@ is "13x, the inner run's entry a run uid's while the outer step runs, then the c
 # 13x', two root halves one after the other inside one step that keeps sudo (L3 of the first review
 # of PR 261): the kernel very likely hands the second namespace the first one's inode, as its key,
 # while the outer step still runs; the first root half took its ledger out of the key space once
-# its namespace had ended, so the second makes its own and runs. Each prints its namespace's key;
-# whether the two keys were the same is printed, so that the run shows whether the plant met the
-# case. No ledger is left once the outer step has ended.
+# its namespace had ended, so the second makes its own and runs. Each prints its namespace's key,
+# and the pair is tried again, up to 20 times, until the two keys are the same; a run in which they
+# never are fails, since the plant then never met its case (F2 of the verification of PR 261). No
+# ledger is left once the outer step has ended.
 seq_dir="$runs/ledger-sequence"
 /usr/bin/rm -rf -- "$seq_dir"
 /usr/bin/mkdir -p -- "$seq_dir/one" "$seq_dir/two"
 /usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$seq_dir" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
-  a="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1/one" -- /usr/bin/stat -L -c %i /proc/self/ns/pid < /dev/null 2> /dev/null)"
-  sa=$?
-  b="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1/two" -- /usr/bin/stat -L -c %i /proc/self/ns/pid < /dev/null 2> /dev/null)"
-  sb=$?
-  printf "%s %s %s %s\n" "$sa" "$sb" "$a" "$b" > "$1/statuses"
+  for tries in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    a="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1/one" -- /usr/bin/stat -L -c %i /proc/self/ns/pid < /dev/null 2> /dev/null)"
+    sa=$?
+    b="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1/two" -- /usr/bin/stat -L -c %i /proc/self/ns/pid < /dev/null 2> /dev/null)"
+    sb=$?
+    printf "%s %s %s %s %s\n" "$sa" "$sb" "$a" "$b" "$tries" > "$1/statuses"
+    if [ "$sa" != 0 ] || [ "$sb" != 0 ] || { [ -n "$a" ] && [ "$a" = "$b" ]; }; then break; fi
+  done
 ' sequence "$seq_dir" < /dev/null > /dev/null 2>&1 || true
-read -r seq_a seq_b key_a key_b < "$seq_dir/statuses" || true
+read -r seq_a seq_b key_a key_b seq_tries < "$seq_dir/statuses" || true
 is "13x', two root halves in sequence inside one step: each ran" "0 0" "${seq_a:-none} ${seq_b:-none}"
-if [ -n "${key_a:-}" ] && [ "${key_a:-}" = "${key_b:-}" ]; then echo "13x', the second namespace had the first one's key"; else echo "13x', the second namespace had another key than the first: the plant did not meet the case this time"; fi
+if [ -n "${key_a:-}" ] && [ "${key_a:-}" = "${key_b:-}" ]; then same=same; else same=different; fi
+is "13x', the second namespace had the first one's key, in ${seq_tries:-no} tries" same "$same"
 is "13x', a step's ledger left by the two" "" "$(/usr/bin/ls -A -- "$ledgers")"
 /usr/bin/rm -rf -- "$seq_dir"
 

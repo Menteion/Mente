@@ -867,6 +867,38 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   }
 });
 
+test("a name no child is known to read, BASH_ENV, LD_PRELOAD or NODE_OPTIONS among them, reaches no child (F1 of the verification of PR 261)", () => {
+  const steps = adoptRoot(realpathSync(mkdtempSync(join(tmpdir(), "mente-names-"))));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), "mente-names-env-")));
+  const planted = { BASH_ENV: join(outside, "sourced.sh"), LD_PRELOAD: join(outside, "no-such.so"), NODE_OPTIONS: "--title=planted", MENTE_PLANTED: "planted" };
+  writeFileSync(planted.BASH_ENV, "echo sourced\n");
+  const saved = Object.fromEntries(Object.keys(planted).map((n) => [n, process.env[n]]));
+  const show = "console.log(['BASH_ENV', 'LD_PRELOAD', 'NODE_OPTIONS', 'MENTE_PLANTED'].map((n) => process.env[n] ?? 'unset').join(' '))";
+  try {
+    // The control: node's own spawn with the parent's environment hands each name to the child.
+    Object.assign(process.env, planted);
+    const control = spawnSync(process.execPath, ["-e", show], { encoding: "utf8", env: { ...process.env } });
+    assert.match(control.stdout, /sourced\.sh \S*no-such\.so --title=planted planted/, "the control did not hand the parent's names to the child, so the plant proves nothing");
+    const env = childEnv();
+    for (const n of Object.keys(planted)) assert.equal(env[n], undefined, `${n} reached a child's environment`);
+    const p = runProcess(process.execPath, ["-e", show], { cwd: childDir(steps, "names-node"), env: process.env, timeoutMs: 30_000 });
+    assert.equal(p.stdout.trim(), "unset unset unset unset");
+    if (process.platform !== "win32") {
+      const b = runProcess("/usr/bin/bash", ["-c", "echo ran"], { cwd: childDir(steps, "names-bash"), env: process.env, timeoutMs: 30_000 });
+      assert.equal(b.stdout.trim(), "ran", "BASH_ENV reached the shell a child starts");
+      const control2 = spawnSync("/usr/bin/bash", ["-c", "echo ran"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", BASH_ENV: planted.BASH_ENV } });
+      assert.equal(control2.stdout.trim(), "sourced\nran", "the control's shell did not read BASH_ENV, so the plant proves nothing");
+    }
+  } finally {
+    for (const [n, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[n];
+      else process.env[n] = v;
+    }
+    rmSync(outside, { recursive: true, force: true });
+    rmSync(steps, { recursive: true, force: true });
+  }
+});
+
 test("own and setOwn reach only own properties, whatever the key makes of itself", () => {
   // The re-check of da58409: a key whose toString answered "a" first and "__proto__" after passed
   // the check of an own "a" and then read Object.prototype, which setOwn then wrote.
@@ -895,7 +927,7 @@ test("the processes the harness starts, the agent's programs among them, see no 
   try {
     const env = childEnv({ RUSTUP_TOOLCHAIN: "1.97.1" });
     assert.equal(env.BENCH_TEST_API_KEY, undefined);
-    assert.equal(env.BENCH_TEST_PLAIN, "plain");
+    assert.equal(env.BENCH_TEST_PLAIN, undefined, "a name no child is known to read reached the child's environment");
     assert.equal(env.RUSTUP_TOOLCHAIN, "1.97.1");
     assert.ok(Object.keys(env).every((k) => !/anthropic_api_key|token/i.test(k)));
   } finally {
@@ -3421,11 +3453,11 @@ test("runProcess copies every input once and judges and starts only the copy, an
     assert.equal(consulted, 1, "slice does not consult the planted species, so the plant proves nothing");
     // An env whose getter answers a planted PATH on its second read: the child gets the first.
     let got = 0;
-    const env = Object.defineProperty({ ...plain }, "MENTE_G3_PATH", {
+    const env = Object.defineProperty({ ...plain }, "ODIN_ROOT", {
       enumerable: true,
       get: () => (got++ === 0 ? "first" : "planted"),
     });
-    const read = runProcess(process.execPath, ["-e", "process.stdout.write(process.env.MENTE_G3_PATH)"], { cwd: childDir(root, "env"), env, timeoutMs: 30_000 });
+    const read = runProcess(process.execPath, ["-e", "process.stdout.write(process.env.ODIN_ROOT)"], { cwd: childDir(root, "env"), env, timeoutMs: 30_000 });
     assert.deepEqual([read.stdout, got], ["first", 1], "an env's getter was read more than once, or its second answer reached the child");
     // An opts whose cwd getter answers a directory the step never made past its first read: the
     // child starts in the first, which was sealed, the getter read once (the code before G3 read

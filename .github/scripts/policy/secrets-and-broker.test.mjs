@@ -1678,15 +1678,21 @@ const LEDGER_FIND = 'find -P "$g" -xdev -mindepth 1 \\( "${batch[@]:1}" \\) -exe
 const LEDGER_UIDS = '  mapfile -t uids <<< "$(printf \'%s\\n\' "${!mine[@]}" | sort -n)"';
 const LEDGER_BATCH = '        batch=("${ranges[@]:i:1000}")';
 /// The ledgers taken out of the key space once the namespace has ended (L3 of the first review of
-/// PR 261): the step's own, its entry in its parent's, and those it names by a key.
-const LEDGER_RETIRE = '    if [ -d "$LEDGERS/$key" ] && ! [ -L "$LEDGERS/$key" ] && mv -T -- "$LEDGERS/$key" "$LEDGERS/ended.$key.$tag"; then';
-const LEDGER_RETIRE_TREE = '      if { ! [ -e "$LEDGERS/$parent_key/step.$key" ] || mv -T -- "$LEDGERS/$parent_key/step.$key" "$LEDGERS/$parent_key/step.ended.$key.$tag"; } && retire_tree "ended.$key.$tag" 0; then';
-const LEDGER_RETIRE_CHILD = '    mv -T -- "$LEDGERS/$k" "$LEDGERS/ended.$k.$tag" || return 1';
-const LEDGER_CHILD = '      step.*) ledger_walk "${name#step.}" "$((depth + 1))" || return 1 ;;';
+/// PR 261): the step's own, found by its root half's tag, and those its entries name.
+const LEDGER_RETIRE_TREE = '  made=("$LEDGERS"/[0-9]*".$tag")';
+const LEDGER_RETIRE = '    if mv -T -- "$LEDGERS/$name" "$LEDGERS/ended.$name" && retire_tree "ended.$name" 0; then walk_root="ended.$name"; fi';
+const LEDGER_RETIRE_CHILD = '    if [ -d "$LEDGERS/$k" ] && ! [ -L "$LEDGERS/$k" ]; then mv -T -- "$LEDGERS/$k" "$LEDGERS/ended.$k" || return 1; fi';
+const LEDGER_CHILD = '      step.*) ledger_walk "ended.${name#step.}" "$((depth + 1))" || return 1 ;;';
 const LEDGER_OTHER = "      *) return 1 ;;";
 const LEDGER_READ = '  if [ -n "$key" ] && ! listing="$(ledger_walk "$key" 0)"; then';
-const LEDGER_MADE = '      if mkdir -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then break; fi';
-const LEDGER_RECORD = '  : > "$STEP_LEDGERS/$step_key/uid.$run_uid" || refuse "the run\'s uid could not be written into its step\'s ledger"';
+const LEDGER_MADE = '    if ! mkdir -m 0700 -- "$STEP_LEDGERS/$key.$STEP_TAG"; then';
+const LEDGER_RECORD = '  : > "${step_ledgers[0]}/uid.$run_uid" || refuse "the run\'s uid could not be written into its step\'s ledger"';
+/// Every name of a ledger holds its maker's tag beside its key (V2 of the verification of PR 261):
+/// the entry in the parent's ledger, written in the same hold of the lock as the mkdir, before it;
+/// the entries retire_tree reads; and the one ledger of its namespace the sandbox writes into.
+const LEDGER_ENTRY = '      : > "${parents[0]}/step.$key.$STEP_TAG"';
+const LEDGER_ENTRY_READ = '    [[ "$k" =~ ^[0-9]+\\.[A-Za-z0-9]+$ ]] || return 1';
+const LEDGER_RECORD_ONE = '[ "${#step_ledgers[@]}" -le 1 ] || refuse "two ledgers name the namespace it is called in, so its uid could be written into neither"';
 const CALLER_FIRST = '[ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \\"\\$\\$\\" first, the shell its line runs in, with which it ends"';
 const CALLER_WALK_FROM = 'p="$PPID"';
 const CALLER_WALK_FOUND = '  if [ "$p" = "$caller" ]; then';
@@ -1727,7 +1733,22 @@ export const ROOT_HALF_RULES = [
   {
     key: "a step's ledger is made exclusively, so that none left is inherited",
     problems: ({ step }) => (once(step, LEDGER_MADE) ? [] : ["step-root.sh does not make the step's ledger by a mkdir that fails on any entry of its name"]),
-    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_MADE, '      if mkdir -p -m 0700 -- "$STEP_LEDGERS/$key" 2> /dev/null; then break; fi') }),
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_MADE, '    if ! mkdir -p -m 0700 -- "$STEP_LEDGERS/$key.$STEP_TAG"; then') }),
+  },
+  {
+    key: "every name of a ledger holds its maker's tag, so that no rename or entry reaches another root half's ledger",
+    problems: ({ step, sandbox }) => {
+      const lines = step.split("\n");
+      const entry = lines.indexOf(LEDGER_ENTRY);
+      const made = lines.findIndex((l) => l.startsWith("    if ! mkdir ") && l.includes('"$STEP_LEDGERS/$key.$STEP_TAG"; then'));
+      const between = entry >= 0 && made > entry ? lines.slice(entry, made) : [];
+      return [
+        ...(once(step, LEDGER_ENTRY) && between.length > 0 && !between.some((l) => /exec 9>&-|flock/.test(l)) ? [] : ["step-root.sh does not name the step's ledger in its parent's by its key and tag, in the hold of the lock that makes it, before the mkdir"]),
+        ...(once(step, LEDGER_ENTRY_READ) ? [] : ["step-root.sh's retire_tree reads an entry that is not a key and a tag"]),
+        ...(once(sandbox, LEDGER_RECORD_ONE) ? [] : ["sandbox-root.sh writes a run's uid where two ledgers name its namespace"]),
+      ];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(LEDGER_ENTRY, '      : > "${parents[0]}/step.$key"') }),
   },
   {
     key: "a step's ledgers leave the key space once its namespace has ended, so that the next namespace of its inode makes its own",

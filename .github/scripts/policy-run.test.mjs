@@ -2149,24 +2149,28 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     // spawnEnv's shape, a plain object, and an object with no prototype left unfrozen. Under the
     // step, the first child sees nothing and the other two are refused before they start; bare,
     // where node:child_process is node's own, the plain object hands the child the name, which
-    // shows the route real.
+    // shows the route real. Fourth, V1 of the verification of PR 261: options in the place of the
+    // arguments, with a plain environment, beside a third argument of spawnEnv's shape, which node
+    // ignores; under the step it is refused, and bare the child reads its script from the input and
+    // prints the prototype's name.
     {
       fs.writeFileSync(
         path.join(root, "proto-m1.ts"),
-        'import { execFileSync } from "node:child_process";\n' +
+        'import { execFileSync, spawnSync } from "node:child_process";\n' +
           'Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true });\n' +
           'const show = ["-e", "process.stdout.write(String(process.env.MENTE_POLLUTED))"];\n' +
           'const tried = (env: object): string => {\n  try {\n    return execFileSync(process.execPath, show, { encoding: "utf8", env });\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
-          "export const run = (): string => JSON.stringify([tried(Object.freeze(Object.create(null))), tried({}), tried(Object.create(null))]);\n",
+          'const shifted = (): string => {\n  try {\n    return String(spawnSync(process.execPath, { input: "process.stdout.write(String(process.env.MENTE_POLLUTED))", encoding: "utf8", env: {} } as never, { encoding: "utf8", env: Object.freeze(Object.create(null)) }).stdout);\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
+          "export const run = (): string => JSON.stringify([tried(Object.freeze(Object.create(null))), tried({}), tried(Object.create(null)), shifted()]);\n",
       );
       fs.writeFileSync(path.join(root, "via-m1.mjs"), 'import { run } from "./proto-m1.ts";\nprocess.stdout.write(run());\n');
       const cfg = { ...good, script: "via-m1.mjs", files: [...stepFiles, "proto-m1.ts", "via-m1.mjs"], spawners: ["proto-m1.ts"] };
       stepConfig(cfg);
       const under = step("via-m1.mjs", stepOptions(cfg, noAnchor));
       const refusal = "refused: a child starts only with an environment spawnEnv built: a frozen object with no prototype, of strings alone";
-      assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["undefined", refusal, refusal])], "under the step, a child saw a name of Object.prototype, or started with an environment of another shape:\n" + under.stderr);
+      assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["undefined", refusal, refusal, "refused: a child starts only with its arguments as an array of strings"])], "under the step, a child saw a name of Object.prototype, or started with an environment of another shape:\n" + under.stderr);
       const bare = spawnSync(process.execPath, ["via-m1.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
-      assert.deepEqual([bare.status, bare.stdout], [0, JSON.stringify(["undefined", "from-the-prototype", "undefined"])], "bare, the plain object did not hand the child the prototype's name, so the plant proves nothing:\n" + bare.stderr);
+      assert.deepEqual([bare.status, bare.stdout], [0, JSON.stringify(["undefined", "from-the-prototype", "undefined", "from-the-prototype"])], "bare, the plain object did not hand the child the prototype's name, so the plant proves nothing:\n" + bare.stderr);
       stepConfig(good);
     }
     // Plants 1b to 1d of the gate classes' design (V1 (ii) and R2): a spawner gets the substituted
