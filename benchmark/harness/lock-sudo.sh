@@ -344,17 +344,28 @@ lock() {
       echo "$((c - 1))" > /proc/sys/kernel/ns_last_pid
       sleep 30 &
       again=$!
-      if [ "$again" != "$c" ]; then echo "not-reused $c $again"; exit 0; fi
+      # Whatever the try shows, the namespace ends only once its root half has ended and taken
+      # back, since its end kills every process in it, the root half too, before it removes its
+      # ledger.
+      result=alive
       for _ in $(seq 150); do
-        if ! pgrep -f -- "--write $d" > /dev/null; then echo ended; exit 0; fi
+        if ! pgrep -f -- "--write $d" > /dev/null; then result=ended; break; fi
         sleep 0.1
       done
-      echo alive
+      if [ "$result" = alive ]; then
+        pkill -TERM -f -- "--write $d" || true
+        for _ in $(seq 150); do
+          if ! pgrep -f -- "--write $d" > /dev/null; then break; fi
+          sleep 0.1
+        done
+      fi
+      if [ "$again" != "$c" ]; then echo "not-reused $c $again"; else echo "$result"; fi
     ' reuse "$(id -un)" "$STEP" "$RUNNER_TEMP/runs/reuse")"
     case "$reused" in not-reused*) echo "B: try $try, the pid was taken before the plant took it" ;; *) break ;; esac
   done
   rmdir "$RUNNER_TEMP/runs/reuse"
   [ "$reused" = ended ] || fail "B: a root half whose caller's pid was handed out again did not end ($reused)"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B: the tries of a reused pid left a ledger"
   echo "B: a root half whose caller's pid the kernel handed out again at once ended all the same"
   # The least the kernel takes: it refuses 0 for either (measured on the runner, PR 258).
   sudo -n sysctl -q -w kernel.keys.maxkeys=1 kernel.keys.maxbytes=1

@@ -132,7 +132,7 @@ export const PINNED_FILES = new Map([
   // start-broker.sh's shape).
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
-  ["benchmark/harness/lock-sudo.sh", "9b649921d9bee79b0248e902d69b38641b50e835b88465bc2fbd1a4b994c570c"],
+  ["benchmark/harness/lock-sudo.sh", "71a1dd2f41959ff51b2afa39780181937fb2a904034a25ba7cc9eb9ae33959d6"],
   ["benchmark/harness/sandbox-root.sh", "aeec460514ac30fb2b4fdefb4a7d2b045ac23cbbc07c2b508814b61b9cf41e9f"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
