@@ -196,6 +196,18 @@ impl Int {
         }
     }
 
+    /// The type an operation takes an operand of these types as (item 4): its one type, or the
+    /// smallest standard type that holds them all, so that `y -= x + w` for a `u16` `x` and a
+    /// `u128` `w` is an operation with a `u128` operand, checked against `u128`. Literals alone,
+    /// and types no standard type holds together, give none. Tier 1 and the lowering to MIR
+    /// both read it, so that a check Tier 1 records is the one MIR keeps or leaves out.
+    pub fn operand_type(self) -> Option<IntTy> {
+        match self {
+            Int::One(t) | Int::Mixed(Some(t)) => Some(t),
+            Int::Literal | Int::Mixed(None) => None,
+        }
+    }
+
     /// The smallest standard type that holds this one's values, if there is one.
     fn holder(self) -> Option<IntTy> {
         match self {

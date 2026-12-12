@@ -51,6 +51,7 @@ core-calculus/clauses_that_change_state.mn 1406 2 - -
 core-calculus/comparison_literal_outside_the_type_it_takes.mn 0 0 - -
 core-calculus/comparison_literal_takes_the_other_operands_type.mn 58737 42 716 44
 core-calculus/complement_lies_within_its_operands_type.mn 282984 246 1545 47
+core-calculus/compound_assignment_by_a_mixed_right_side.mn 12128 18 123 21
 core-calculus/compound_assignment_joins_its_value.mn 68006 53 429 76
 core-calculus/compound_assignment_reads_its_place_first.mn 17110 8 - -
 core-calculus/condition_computed_before_its_statement.mn 101238 24 132 150
@@ -157,7 +158,7 @@ core-calculus/mut_argument_of_val.mn 992 0 - -
 core-calculus/mut_fields_of_one_binding.mn 2941 3 - -
 core-calculus/mut_parameter_bounded_by_another.mn 12065 7 47 9
 core-calculus/named_arguments_to_a_function.mn 2315 0 - -
-core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 24042 12 231 16
+core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 18045 12 231 16
 core-calculus/narrowing_refused_at_returns_on_either_side.mn 11782 6 - -
 core-calculus/narrowing_that_always_traps.mn 1892 1 - -
 core-calculus/narrowing_that_may_trap.mn 1922 1 17 3
@@ -205,9 +206,9 @@ core-calculus/requires_not_proven_at_a_call.mn 6887 4 - -
 core-calculus/requires_walked_on_entry_alone.mn 4500 4 40 2
 core-calculus/return_from_an_expression_body.mn 13547 8 104 9
 core-calculus/shadowing.mn 0 0 - -
-core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn 62625 60 460 2
+core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn 62625 62 460 2
 core-calculus/slots_of_branches_share_the_stack.mn 15203 13 259 26
-core-calculus/slots_review_arrays.mn 63576 71 494 1060  # interp: a loop with a measure over arrays of a KiB, of as many rounds as its argument
+core-calculus/slots_review_arrays.mn 63576 71 494 1060
 core-calculus/slots_review_fragments.mn 9144 21 144 18
 core-calculus/slots_review_generated_35.mn 13893417 519 2636 266  # tier1: a generated program of the review of pull request 183: 93 variables over 16-element arrays and nested loops, whose state Tier 1 copies at each check
 core-calculus/slots_review_generated_9.mn 87147 186 829 35

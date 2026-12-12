@@ -1175,16 +1175,13 @@ fn int_range(t: IntTy) -> (i128, i128) {
     (-(t.min_magnitude() as i128), t.max() as i128)
 }
 
+/// The integer type an operation takes a value of static type `t` as ([`Int::operand_type`]),
+/// as the lowering to MIR does: an operand of mixed types that `u128` holds is a `u128` one,
+/// whose operation is checked against `u128`, so Tier 1 records that check too.
 fn int_of(t: &Ty) -> Option<IntTy> {
     match t {
-        Ty::Int(Int::One(t)) => Some(*t),
-        Ty::Int(Int::Literal | Int::Mixed(_))
-        | Ty::Bool
-        | Ty::Array(..)
-        | Ty::Struct(_)
-        | Ty::Enum(_)
-        | Ty::Unit
-        | Ty::Any => None,
+        Ty::Int(i) => i.operand_type(),
+        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
     }
 }
 
@@ -9604,6 +9601,43 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A compound assignment whose right side mixes a `u128` with a narrower type is an
+    /// operation with a `u128` operand ([`Int::operand_type`]), checked against `u128` at the
+    /// right side's span, where the right side's own check is keyed too. Tier 1 once took that
+    /// operand as of no type and recorded only the right side's check, which it proves, so MIR
+    /// left out the operation's: `y -= x + w` ran past `u128` below 0 (seeds 124733977 and
+    /// 31191511 of the nightly generated programs). Each arithmetic operator's check is
+    /// recorded, and the subtraction's, which a run with `x` at 1 fails, stays unproven.
+    #[test]
+    fn test_a_compound_assignment_by_a_mixed_right_side_checks_its_operation() {
+        for (op, proven) in [
+            ("+=", true),
+            ("-=", false),
+            ("*=", true),
+            ("/=", true),
+            ("%=", true),
+        ] {
+            let src = format!(
+                "pub fn f(x: u16) -> u8 {{\n  var y: u8 = 1\n  val w: u128 = x\n  y {} x + w\n  y\n}}",
+                op
+            );
+            let wide: Vec<bool> = report(&src)
+                .obligations
+                .iter()
+                .filter(|o| {
+                    o.kind == ObligationKind::Range
+                        && (o.span.line, o.span.col) == (5, 8)
+                        && o.tag == Tag::Into("u128")
+                })
+                .map(|o| o.proven)
+                .collect();
+            // The right side's check and the operation's, both at the right side's span, on the
+            // fourth line of the function and the fifth of its module.
+            assert_eq!(wide.len(), 2, "{}: {:?}", op, wide);
+            assert_eq!(wide.iter().all(|p| *p), proven, "{}: {:?}", op, wide);
+        }
     }
 
     /// Where the left operand of `and` decided that the right one does not run, only the right

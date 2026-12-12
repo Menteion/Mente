@@ -328,9 +328,12 @@ const LITERALS: &[&str] = &[
 /// A literal whose type comes from an operand beyond the operation it stands in, by what the
 /// checker's table says of it (`core-calculus.md`, item 5): it takes the type of every operand of
 /// its expression, so beside `a` in `a + 3 + b` it takes the type that holds `a`'s and `b`'s.
+/// And an operand of mixed types that a 128-bit type holds, as a compound assignment's right
+/// side beside a narrower place, whose operation is checked against that type (item 4).
 const EXPRESSIONS: &[&str] = &[
     "literal that takes a type from beyond its own operation",
     "literal of a compound assignment that takes its place's wider type",
+    "compound assignment by a right side that mixes a 128-bit type with a narrower one",
 ];
 
 /// What a comparison's operands are, by what the checker's table says of its literals
@@ -1401,7 +1404,7 @@ fn reached_literals(f: &CheckedFn, seen: &mut BTreeSet<String>) {
 /// value's own.
 fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     let typed = |e: ExprId| match &f.typing.exprs[e.0 as usize] {
-        Ty::Int(Int::One(t) | Int::Mixed(Some(t))) => Some(*t),
+        Ty::Int(i) => i.operand_type(),
         _ => None,
     };
     for (k, e) in f.syntax.tree.exprs.iter().enumerate() {
@@ -1449,11 +1452,18 @@ fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         let (Some(at), Some(own)) = (int(place), int(value)) else {
             continue;
         };
-        let holder = |i: Int| match i {
-            Int::One(t) | Int::Mixed(Some(t)) => Some(t),
-            Int::Literal | Int::Mixed(None) => None,
-        };
-        let (Some(wide), Some(own)) = (holder(at.join(own)), holder(own)) else {
+        // A right side of mixed types that a 128-bit type holds, beside a narrower place: its
+        // operation is checked against that type at the right side's span, beside the right
+        // side's own check (`docs/escapes/compound-check-hidden-by-its-right-side.md`).
+        if let (Int::Mixed(Some(w)), Some(p)) = (own, at.operand_type()) {
+            if w.bits == 128 && p.bits < 128 {
+                seen.insert(
+                    "compound assignment by a right side that mixes a 128-bit type with a narrower one"
+                        .to_string(),
+                );
+            }
+        }
+        let (Some(wide), Some(own)) = (at.join(own).operand_type(), own.operand_type()) else {
             continue;
         };
         let span = tree.expr(*value).span;
