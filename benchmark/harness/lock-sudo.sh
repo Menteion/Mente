@@ -117,8 +117,9 @@ end_control() {
   sudo -n rm -f "$CONTROL"
 }
 # The watcher of the root half whose pid is $ARGV[0]: the process run as `perl -e <program>` whose
-# last argument is that pid, read whole from /proc, which a pattern over a long line may not be.
-WATCHER_OF='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /\A[0-9]+\z/ } readdir $d) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my $l = <$f>; next unless defined $l; my @a = split /\0/, $l; print "$p\n" if @a > 3 && $a[0] eq "perl" && $a[1] eq "-e" && $a[-1] eq $ARGV[0] }'
+# last argument is that pid, read whole from /proc, which a pattern over a long line may not be;
+# never this finder itself, whose own line ends the same way.
+WATCHER_OF='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /\A[0-9]+\z/ } readdir $d) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my $l = <$f>; next unless defined $l; my @a = split /\0/, $l; print "$p\n" if $p != $$ && @a > 3 && $a[0] eq "perl" && $a[1] eq "-e" && $a[-1] eq $ARGV[0] }'
 # W1, the watcher's loss: a root half by the entry $1, with a sandboxed run that writes a line into
 # its working directory every tenth of a second, this shell its caller; once the run writes, its
 # watcher is killed, SIGKILL, as root. It prints whether the root half and its watcher ran in this

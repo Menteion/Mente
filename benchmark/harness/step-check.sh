@@ -705,8 +705,8 @@ for p in "${w1_callers[@]}" "${w1_targets[@]}"; do wait "$p" 2> /dev/null || tru
 /usr/bin/rm -f -- "$runs/watching" "$runs/w1-watcher" "$runs/w1-deaf-target" "$runs/w1-deaf-control"
 # The watcher of a root half the installed entry starts runs with oom_score_adj -1000. It is the
 # process run as `perl -e <program>` whose last argument is the root half's pid, read whole from
-# /proc.
-watcher_of='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /\A[0-9]+\z/ } readdir $d) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my $l = <$f>; next unless defined $l; my @a = split /\0/, $l; print "$p\n" if @a > 3 && $a[0] eq "perl" && $a[1] eq "-e" && $a[-1] eq $ARGV[0] }'
+# /proc, never this finder itself, whose own line ends the same way.
+watcher_of='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /\A[0-9]+\z/ } readdir $d) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my $l = <$f>; next unless defined $l; my @a = split /\0/, $l; print "$p\n" if $p != $$ && @a > 3 && $a[0] eq "perl" && $a[1] eq "-e" && $a[-1] eq $ARGV[0] }'
 /usr/bin/sudo -n "$step" --caller "$$" --write "$grant" -- /usr/bin/sleep 3 < /dev/null > /dev/null 2>&1 &
 held=$!
 oom_seen=none
