@@ -95,7 +95,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/child-process-sync.mjs", "4ef94e9d65b59a9374f339f19bf7d02d6ec94f203d9913334cf4f7a332052f0d"],
   [".github/scripts/lib/policy-runtime.mjs", "d1bf351385484c75035f477a41fe2e74a4a9d028b64d99fdae10693509907ca5"],
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
-  [".github/scripts/lib/gate-files.mjs", "097fb3b2c95ee6c4eac537aa61f929c06222e76b9f1533eaf997eb5a44262848"],
+  [".github/scripts/lib/gate-files.mjs", "d6b51379941d373b9f96183e62e6e721f97ba5626784794d341c3235ed0f9a55"],
   [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
   [".github/scripts/policy-run.test.mjs", "41c7a394f17bad5f45fe9cad299cb71e7d67c78bb3778179989f02a9dbf7ed53"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
@@ -201,7 +201,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/permission.json", "be6c8768c2def41d6b2597fd93a68b1f467349448d52afc2cd941266e9e807af"],
   ["benchmark/harness/fixtures/held-out-set/own.mjs", "ec189cfb8e26ba2394424f1ed7922323786abde7c85c09b0f98eefca08f49330"],
   ["benchmark/harness/fixtures/held-out-set/reference.mjs", "e6a8f315189e7f685f4b55fe97a8801546526c5d97f0207e06754ce305dcd6e7"],
-  ["perf/lib.mjs", "50a7655bdb33ad75edfae449f25b56da1542ea1ab5de329ec0be58b0aceb268a"],
+  ["perf/lib.mjs", "5ac72599adb1fde594b0af1d31e997c6fa29a6d318dd760c31d67b6e78bc89b8"],
   ["perf/run.mjs", "3891cc92e4a573a92b5ae928d9ed395150c8b4552d6060a1e1aefb935db18bac"],
   ["tools/capped.mjs", "9c466385aaafb658781eb50b8d311160f7195da090f2f2f2203bdee33be58b63"],
   ["tools/capped.ps1", "7662a72e779dc359e6b579f29c7391f9ab764c38456971ea324a5df77301fea4"],
@@ -287,6 +287,7 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/compiler/mente-cli/src/front-matter/"], extensions: [".txt", ".md"], why: "the cases of the front matter's reader, which its gate test reads" },
   { patterns: ["/compiler/mente-cli/tests/golden/work.txt"], why: "the golden the work test compares" },
   { patterns: ["/tools/evidence-reporter.jsonl"], why: "the case the evidence reporter's test reads" },
+  { patterns: ["/perf/waivers/"], extensions: [".md", ".gitkeep"], why: "the waivers of the kernels' instruction gate, each the code owner's approval of one Kernel-Slower trailer, which perf/lib.mjs reads and its tests hold" },
 ]);
 /// A file that runs as a script: a JavaScript or TypeScript module by its name, a shell or
 /// PowerShell script, or a file whose first bytes are `#!`, which a shell runs whatever its name.

@@ -40,6 +40,7 @@
 # The performance gate.
 /perf/run.mjs @Dancraft3746
 /perf/lib.mjs @Dancraft3746
+/perf/waivers/ @Dancraft3746
 
 # The benchmark corpus's lock, its checker and the checker's test, the reference solutions it loads beside the
 # held-out set, the one script that reads the held-out set's commit for it, and the one helper

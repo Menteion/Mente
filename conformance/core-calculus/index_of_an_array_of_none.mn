@@ -1,0 +1,7 @@
+// expect: E0508
+module conformance
+// An array of 0 holds no index, so an index of one traps wherever it is reached, whatever its
+// value (core-calculus.md, item 8; typed-operations-that-always-trap): Tier 1 says so in a rule
+// of its own, with no bounds to name, which the program generator reads as no bounds.
+
+pub fn indexed(xs: [0]u8, i: usize) -> u8 = xs[i]
