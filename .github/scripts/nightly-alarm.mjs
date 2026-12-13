@@ -14,7 +14,7 @@
 // Every call has a time limit and is tried again on an answer that may pass on a second try.
 import { NIGHTLIES, detailsBody, errorLines, failingJobs, failureBody, keepAlarm, keepRunning, lastRealRun, verdict } from "./lib/nightly-alarm.mjs";
 
-const env = process.env;
+const env = { ...process.env };
 for (const name of ["GITHUB_TOKEN", "RESULTS", "GITHUB_API_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_SERVER_URL", "GITHUB_SHA", "GITHUB_WORKFLOW", "GITHUB_WORKFLOW_REF"]) {
   if (!env[name]) {
     console.error(`nightly-alarm: ${name} is not set`);

@@ -310,29 +310,21 @@ export function bodyMain(args, readFile) {
   return { lines: [...found, "Edit the text and run this again; the Commits check runs the same rules on GitHub."], code: 1 };
 }
 
-/// git's arguments for the Commits check's reads of the commits reachable from `head` and not from
-/// `base`, which its caller runs isolated as the gate scripts run git (GIT_ISOLATION before them,
-/// gitEnv's environment, whose GIT_GRAFT_FILE names no graft): whether the repository is shallow,
-/// which the reader refuses, since a cut parent ends git's list early; the commits' ids, oldest
-/// first, with no replacement object and no commit-graph file standing in for the parents the
-/// objects store; then each commit object as it is stored, which `cat-file --batch` reads for the
-/// ids on its input. No `--format`, option of git's log or configuration shapes what is read (the
-/// T3 bug hunt of 19bfe68b: a message holding the separators of the old form, \x1e and \x1f, ended
-/// its own record early and hid its CJK text in a record whose id nothing checked; the first review
-/// of pull request 274, its findings 1 and 2: a graft hid a commit from git's list).
-export const shallowArgs = () => ["rev-parse", "--is-shallow-repository"];
-export const idsArgs = (base, head) => ["--no-replace-objects", "-c", "core.commitGraph=false", "rev-list", "--reverse", `${base}..${head}`];
-export const objectsArgs = () => ["--no-replace-objects", "cat-file", "--batch"];
-
-/// The commits reachable from `head` and not from `base`, oldest first, read through `git(args,
-/// input)`, which runs git with the arguments given and returns its output's bytes: refused in a
-/// shallow repository; else git's list of their ids, then each commit read from its object as
-/// stored (readCommits).
+/// The commits reachable from `head` and not from `base`, oldest first, read through `git`, whose
+/// reads its caller gives as lib/git.mjs runs them, each with its arguments fixed and isolated:
+/// `isShallow()`, git's answer to whether the repository is shallow, which the reader refuses,
+/// since a cut parent ends git's list early; `revList(base, head)`, the commits' ids, oldest first,
+/// with no replacement object and no commit-graph file standing in for the parents the objects
+/// store; and `catFileBatch(ids)`, each commit object as it is stored. No `--format`, option of
+/// git's log or configuration shapes what is read (the T3 bug hunt of 19bfe68b: a message holding
+/// the separators of the old form, \x1e and \x1f, ended its own record early and hid its CJK text in
+/// a record whose id nothing checked; the first review of pull request 274, its findings 1 and 2: a
+/// graft hid a commit from git's list).
 export function commitsBetween(git, base, head) {
-  const shallow = git(shallowArgs()).toString("latin1").trim();
+  const shallow = git.isShallow();
   if (shallow !== "false") throw new Error(`the repository is shallow (git says ${JSON.stringify(shallow)}), so its list of the commits could stop at a parent it cuts off`);
-  const ids = git(idsArgs(base, head)).toString("latin1").split("\n").filter((id) => id !== "");
-  return readCommits(ids, ids.length === 0 ? Buffer.alloc(0) : git(objectsArgs(), `${ids.join("\n")}\n`));
+  const ids = git.revList(base, head);
+  return readCommits(ids, git.catFileBatch(ids));
 }
 
 /// The commits git lists, `ids` in its order, read from `out`, the bytes `cat-file --batch` printed

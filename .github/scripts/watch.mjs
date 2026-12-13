@@ -13,7 +13,7 @@ const changed = (cwd) => (base, head) =>
     .filter((f) => f !== "");
 
 try {
-  main(process.argv.slice(2), process.env, process.cwd(), changed(process.cwd()));
+  main(process.argv.slice(2), { ...process.env }, process.cwd(), changed(process.cwd()));
 } catch (e) {
   console.error(`error: ${e.message}`);
   process.exit(1);

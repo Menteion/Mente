@@ -21,6 +21,7 @@
     ".github/scripts/policy/repo.mjs",
     ".github/scripts/policy/sandbox.mjs",
     ".github/scripts/policy/secrets.mjs",
+    ".github/scripts/policy/starters.mjs",
     ".github/scripts/policy/toolchain.mjs",
     ".github/scripts/policy/workflows.mjs"
   ],

@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import { main } from "./lib/test-times.mjs";
 
-process.exitCode = main(process.argv.slice(2), process.env, {
+process.exitCode = main(process.argv.slice(2), { ...process.env }, {
   read: (file) => fs.readFileSync(file, "utf8"),
   out: (text) => console.log(text),
   err: (text) => console.error(text),

@@ -4,14 +4,13 @@
 // output holds a line only for a finding (the review of 560ccd9: a line feed alone made every
 // shard read its listing as wrong). It reads, for `tree`, the files git tracks in the working
 // directory, the tree judged, with their modes, so that a symbolic link shows as one.
-import { execFileSync } from "node:child_process";
-import { GIT_ISOLATION, gitEnv } from "./lib/git-isolation.mjs";
+import { lsFilesStaged } from "./lib/git.mjs";
 import { main } from "./lib/mutants-floor.mjs";
 
-/// The files git tracks in the working directory, each `{ path, mode }`, git isolated from every
-/// program the repository's configuration names and from any fetch (lib/git-isolation.mjs).
+/// The files git tracks in the working directory, each `{ path, mode }`, read by lib/git.mjs's
+/// fixed read, isolated from every program the repository's configuration names and from any fetch.
 const tracked = () =>
-  execFileSync("git", [...GIT_ISOLATION, "ls-files", "-s", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: gitEnv(process.env) })
+  lsFilesStaged(process.cwd())
     .split("\0")
     .filter(Boolean)
     .map((entry) => {

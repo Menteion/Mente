@@ -2,7 +2,8 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, idsArgs, shallowArgs, objectsArgs, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
+import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
+import { GIT_READS, batchInput } from "../lib/git-isolation.mjs";
 import { read } from "./repo.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -58,10 +59,17 @@ check("each commit is read from its object as stored, for exactly the ids git li
   // hunt of 19bfe68b: a message holding the old form's separators, \x1e and \x1f, hid its CJK text).
   // Nor a commit-graph file, and a shallow repository is refused: git's list follows the parents
   // the objects store (the first review of pull request 274, its finding 2).
-  assert.deepEqual(shallowArgs(), ["rev-parse", "--is-shallow-repository"]);
-  assert.deepEqual(idsArgs("b", "h"), ["--no-replace-objects", "-c", "core.commitGraph=false", "rev-list", "--reverse", "b..h"]);
-  assert.deepEqual(objectsArgs(), ["--no-replace-objects", "cat-file", "--batch"]);
   const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  assert.deepEqual(GIT_READS.isShallow(), ["rev-parse", "--is-shallow-repository"]);
+  assert.deepEqual(GIT_READS.revList(b, a), ["--no-replace-objects", "-c", "core.commitGraph=false", "rev-list", "--reverse", `${b}..${a}`]);
+  assert.deepEqual(GIT_READS.catFileBatch(), ["--no-replace-objects", "cat-file", "--batch"]);
+  assert.equal(batchInput([a, b]), `${a}\n${b}\n`);
+  // Each id a full commit id: never an option, a range or a name git would resolve.
+  for (const bad of ["--exec=x", "HEAD", "a".repeat(39), "A".repeat(40), `${a}..${b}`, `${a}\n`]) {
+    assert.throws(() => GIT_READS.revList(bad, a), /the base is no full commit id/);
+    assert.throws(() => GIT_READS.revList(a, bad), /the head is no full commit id/);
+    assert.throws(() => batchInput([a, bad]), /an object is no full commit id/);
+  }
   const headers = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n";
   const object = (message, extra = "") => Buffer.concat([Buffer.from(`${headers}${extra}\n`, "latin1"), Buffer.isBuffer(message) ? message : Buffer.from(message, "utf8")]);
   const batch = (...records) => Buffer.concat(records.flatMap(([id, bytes]) => [Buffer.from(`${id} commit ${bytes.length}\n`), bytes, Buffer.from("\n")]));

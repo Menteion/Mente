@@ -1,0 +1,291 @@
+// Which gate code may start a process, and how (the design for pull request 274's N1, as its review
+// changed it, C1 to C7). Every module node can load under .github/scripts is read whole by acorn
+// (js.mjs) and judged by default-deny: what it may import, how it may name `process`, and which
+// program each of its calls of a spawner starts. A module starts a process only where STARTERS gives
+// it the spawner's import, and only the programs its entry names; git only through lib/git.mjs,
+// whose reads are fixed (GIT_READS). Every shell file under .github/scripts and benchmark stands in
+// SHELL_FILES with its kind. Round 1 of this rule read the text `child_process` in .mjs files and
+// trusted its exemptions by name, which seven planted starters passed (the verification of 274, N1).
+//
+// What no reading closes, stated: a computed member key on an object the module holds
+// (`process.stdout[k]`), which reaches what its value reaches; held by each file's pin and the code
+// owner's review. A program named git planted on PATH through node:fs, closed by the gate shell's
+// exact environment, env -i with PATH=/usr/bin:/bin, which the gate classes add job by job. Test modules
+// (*.test.mjs) start processes in their fixtures, held by their pins, and no other module imports
+// one. Gate modules outside .github/scripts (benchmark/check.mjs, benchmark/harness/*.ts) are held by
+// the rules for a secret job's modules (readSecretModule), not by these.
+
+import path from "node:path";
+import { readModule } from "./js.mjs";
+
+const DIR = ".github/scripts/";
+/// What node runs as a module by its name, which the set takes whole; of them only ES modules read
+/// as such stand: `.cjs` and `.cts` are CommonJS, whose `module.require` loads anything (C2), and
+/// TypeScript and JSX are no gate script's today.
+const LOADABLE = /\.(mjs|cjs|js|ts|mts|cts|jsx|tsx)$/;
+const STANDS = /\.(mjs|js)$/;
+const TEST = /\.test\.mjs$/;
+/// The vendored modules, held byte for byte by VENDORED (lib/vendored.mjs): imported, not judged.
+const VENDOR = `${DIR}vendor/`;
+
+/// The builtins any gate module may import, as measured: none starts a process or loads code.
+export const SHARED_BUILTINS = new Set(["node:fs", "node:path", "node:url", "node:crypto", "node:os", "node:assert/strict"]);
+/// The members of `process` a gate module may name, each only as `process.<member>`, as measured.
+/// `binding`, `_linkedBinding`, `dlopen`, `getBuiltinModule`, `execve` and the rest are not here.
+export const PROCESS_MEMBERS = new Set(["argv", "cwd", "env", "execArgv", "exit", "exitCode", "platform", "stderr", "stdout"]);
+
+/// Each module that imports a builtin outside SHARED_BUILTINS, judged by what it does: the names it
+/// takes from each (by name, no default and no namespace), the programs each call of a spawner it
+/// takes starts, as a string literal (null: its caller's, for the runtime's substitute), whether no
+/// module may import it, and the names of the rules it may use, for the runtime alone.
+export const STARTERS = new Map([
+  [`${DIR}lib/git.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["git"], why: "the one place a gate module starts git, by its fixed reads (GIT_READS)" }],
+  [`${DIR}action-pins.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["git"], why: "raw: git ls-remote of an action's repository, briefed (briefs/git-callers-isolated.md)" }],
+  [`${DIR}build-time-code.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["cargo", "git"], why: "raw: cargo metadata and git ls-files, briefed (briefs/git-callers-isolated.md)" }],
+  [`${DIR}guard-whole.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["git"], why: "raw: git ls-files of the Markdown files, briefed (briefs/git-callers-isolated.md)" }],
+  [`${DIR}watch.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["git"], why: "raw: git diff of the change's files, briefed (briefs/git-callers-isolated.md)" }],
+  [`${DIR}lib/child-process-sync.mjs`, { imports: { "node:child_process": ["execFileSync", "spawnSync"] }, programs: null, unimported: true, why: "the runtime's substitute for node:child_process in a secret step, loaded by its hooks alone, which starts the program its caller names" }],
+  [`${DIR}lib/policy-launch.mjs`, { imports: { "node:test": ["run"], "node:test/reporters": ["spec"] }, programs: [], why: "the policy's launcher: node:test's run starts node for each test file" }],
+  [`${DIR}policy-collect.mjs`, { imports: { "node:module": ["stripTypeScriptTypes"] }, programs: [], why: "strips TypeScript's types, which starts nothing" }],
+  [`${DIR}policy/starters.mjs`, { imports: {}, programs: [], names: ["constructor"], why: "this rule, which spells the name it refuses" }],
+  [`${DIR}policy-preload.mjs`, { imports: { "node:module": ["register"] }, programs: [], unimported: true, names: ["Function", "globalThis", "process", "this"], why: "the policy's runtime, loaded by node's --import alone, which hardens process and the globals" }],
+]);
+
+/// Names no gate module refers to: other names for the global object, code from strings, and
+/// CommonJS's loaders.
+const REFUSED = new Set(["globalThis", "global", "eval", "Function", "require", "module", "exports"]);
+/// The members of `process` that call a function they are given with `process` as its `this`.
+const LISTENING = new Set(["on", "once", "addListener", "prependListener", "prependOnceListener", "emit", "removeListener", "off", "nextTick"]);
+
+/// Every node of a syntax tree, depth first, with its ancestors, each `{ node, key }`.
+function* walk(node, up = []) {
+  if (node === null || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const n of node) yield* walk(n, up);
+    return;
+  }
+  if (typeof node.type !== "string") return;
+  yield { node, up };
+  for (const [key, value] of Object.entries(node)) if (key !== "loc" && value !== null && typeof value === "object") yield* walk(value, [...up, { node, key }]);
+}
+const parentOf = (up, k = 1) => up[up.length - k] ?? { node: null, key: null };
+
+/// Whether an Identifier is a name the code refers to or binds: not a property's or a member's
+/// name, a label, or the other module's name in an import or an export.
+function isReference(node, up) {
+  const { node: p, key } = parentOf(up);
+  if (p === null) return true;
+  if ((p.type === "MemberExpression" || p.type === "MetaProperty") && key === "property" && !p.computed) return false;
+  if ((p.type === "Property" || p.type === "MethodDefinition" || p.type === "PropertyDefinition") && key === "key" && !p.computed && !p.shorthand) return false;
+  if (p.type === "MetaProperty") return false;
+  if ((p.type === "LabeledStatement" || p.type === "BreakStatement" || p.type === "ContinueStatement") && key === "label") return false;
+  if ((p.type === "ImportSpecifier" && key === "imported") || (p.type === "ExportSpecifier" && key === "exported")) return false;
+  return true;
+}
+
+/// Whether `this` here is an instance or a class: inside a class's own method or field, through
+/// arrow functions alone (C3: in a listener of `process`, `this` is `process`).
+function thisOfClass(up) {
+  for (let k = up.length - 1; k >= 0; k--) {
+    const { node, key } = up[k];
+    if (node.type === "ArrowFunctionExpression") continue;
+    if (node.type === "PropertyDefinition" && key === "value") return true;
+    if (node.type === "StaticBlock") return true;
+    if (node.type === "FunctionExpression") return up[k - 1]?.node.type === "MethodDefinition";
+    if (node.type === "FunctionDeclaration" || node.type === "Program") return false;
+  }
+  return false;
+}
+
+/// Whether the node at the end of `up` stands where ESTree makes a reference a write target.
+function written(node, up) {
+  const { node: p, key } = parentOf(up);
+  if (p === null) return false;
+  if (p.type === "AssignmentExpression" && key === "left") return true;
+  if (p.type === "UpdateExpression") return true;
+  if (p.type === "UnaryExpression" && p.operator === "delete") return true;
+  if ((p.type === "ForInStatement" || p.type === "ForOfStatement") && key === "left") return true;
+  if (p.type === "ArrayPattern" || p.type === "RestElement") return true;
+  if (p.type === "AssignmentPattern" && key === "left") return true;
+  if (p.type === "Property" && key === "value" && parentOf(up, 2).node?.type === "ObjectPattern") return true;
+  return false;
+}
+
+/// The problems of one module and the files its relative imports name. `targets` holds the modules
+/// it may import, `tests` the test modules.
+export function moduleProblems(file, text, { targets, tests }) {
+  const problems = [];
+  const imports = [];
+  if (!STANDS.test(file)) return { problems: [`${file}: no .mjs or .js module, which node would load other than as an ES module, or as TypeScript the policy does not read (C2)`], imports };
+  let ast;
+  try {
+    ({ ast } = readModule(file, text));
+  } catch (e) {
+    return { problems: [e.message], imports };
+  }
+  const entry = STARTERS.get(file) ?? { imports: {}, programs: [] };
+  const allowedNames = new Set(entry.names ?? []);
+  const spawners = new Set();
+  const all = [...walk(ast)];
+  for (const { node } of all) {
+    const at = `${file}:${node.loc.start.line}`;
+    if (node.type === "ImportExpression") problems.push(`${at}: import(), a load at run time, not a static import`);
+    if (node.type === "ExportAllDeclaration" || (node.type === "ExportNamedDeclaration" && node.source)) problems.push(`${at}: export ... from, which hands on another module's names`);
+    if (node.type !== "ImportDeclaration") continue;
+    const spec = String(node.source.value);
+    if (spec.startsWith("./") || spec.startsWith("../")) {
+      if (/[?#%\\]/.test(spec)) {
+        problems.push(`${at}: ${spec}, a specifier with a query, a fragment, an escape or a backslash`);
+        continue;
+      }
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+      if (tests.has(target)) problems.push(`${at}: ${spec}, a test module, which no gate module imports`);
+      else if (!targets.has(target)) problems.push(`${at}: ${spec}, no tracked module of .github/scripts`);
+      else imports.push(target);
+    } else if (SHARED_BUILTINS.has(spec)) {
+      continue;
+    } else if (spec.startsWith("node:") && Object.hasOwn(entry.imports, spec)) {
+      for (const s of node.specifiers) {
+        if (s.type !== "ImportSpecifier" || !entry.imports[spec].includes(s.imported.name)) problems.push(`${at}: ${spec} other than by the names STARTERS gives it, ${entry.imports[spec].join(", ")}`);
+        else if (spec === "node:child_process") spawners.add(s.local.name);
+      }
+    } else {
+      problems.push(`${at}: ${spec}, which no gate module of this file imports: a builtin outside SHARED_BUILTINS and its entry, a bare name, a package or a URL`);
+    }
+  }
+  for (const { node, up } of all) {
+    const at = `${file}:${node.loc?.start.line}`;
+    if (node.type === "ThisExpression" && !allowedNames.has("this") && !thisOfClass(up)) problems.push(`${at}: this, outside a class's own method or field`);
+    if (!allowedNames.has("constructor") && ((node.type === "Literal" && node.value === "constructor") || (node.type === "TemplateElement" && node.value.cooked === "constructor"))) problems.push(`${at}: "constructor", the way to Function`);
+    if (node.type !== "Identifier") continue;
+    if (node.name === "constructor") {
+      const { node: p, key } = parentOf(up);
+      if (!allowedNames.has("constructor") && !(p.type === "MethodDefinition" && p.kind === "constructor" && key === "key" && !p.computed)) problems.push(`${at}: constructor, other than defining a class's, the way to Function`);
+      continue;
+    }
+    if (!isReference(node, up)) continue;
+    const { node: p, key } = parentOf(up);
+    if (REFUSED.has(node.name) && !allowedNames.has(node.name)) problems.push(`${at}: ${node.name}, which reaches the globals, code from strings or a loader by another name`);
+    if (spawners.has(node.name) && p.type !== "ImportSpecifier") {
+      if (!(p.type === "CallExpression" && key === "callee")) problems.push(`${at}: ${node.name} other than called, which hands on a spawner`);
+      else if (entry.programs !== null) {
+        const program = p.arguments[0];
+        if (!(program?.type === "Literal" && entry.programs.includes(program.value))) problems.push(`${at}: ${node.name} starts a program other than ${entry.programs.join(" or ")}, named by a literal`);
+      }
+    }
+    if (node.name !== "process" || allowedNames.has("process")) continue;
+    const member = p.type === "MemberExpression" && key === "object" && !p.computed && !p.optional ? p.property.name : null;
+    if (member === null || !PROCESS_MEMBERS.has(member)) {
+      problems.push(`${at}: process other than as process.${[...PROCESS_MEMBERS].join(", process.")}`);
+      continue;
+    }
+    if (member !== "env") continue;
+    // process.env only read, a member at a time, or copied whole (C4).
+    const outer = up.slice(0, -1);
+    const { node: q, key: qk } = parentOf(outer);
+    if (q?.type === "MemberExpression" && qk === "object") {
+      if (written(q, outer.slice(0, -1))) problems.push(`${at}: process.env written, which every process the module starts inherits`);
+    } else if (!(q?.type === "SpreadElement" && parentOf(outer, 2).node?.type === "ObjectExpression")) {
+      problems.push(`${at}: process.env other than a member read or a { ...process.env } copy`);
+    }
+  }
+  // A listener of `process` only an arrow function written in place, whose `this` is not process.
+  for (const { node } of all) {
+    if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression" || node.callee.object.type !== "Identifier" || node.callee.object.name !== "process") continue;
+    if (!allowedNames.has("process")) continue;
+    if (!LISTENING.has(node.callee.property?.name)) continue;
+    if (!node.arguments.every((a) => a.type === "Literal" || a.type === "ArrowFunctionExpression")) problems.push(`${file}:${node.loc.start.line}: process.${node.callee.property.name} given other than literals and arrow functions, which it would call with process as this`);
+  }
+  return { problems, imports };
+}
+
+/// The problems of every module node can load under .github/scripts, among `tracked` files whose
+/// text `read` gives: each judged (moduleProblems), no package.json that would make a .js file
+/// CommonJS (C2), each entry of STARTERS a module of the set, and no module importing one whose
+/// entry says none does.
+export function startersProblems(tracked, read) {
+  const problems = [];
+  const files = tracked.filter((f) => f.startsWith(DIR));
+  for (const f of files) if (path.posix.basename(f) === "package.json") problems.push(`${f}: a package.json under .github/scripts, which could make its .js files CommonJS`);
+  const loadable = files.filter((f) => LOADABLE.test(f) && !f.startsWith(VENDOR));
+  const tests = new Set(loadable.filter((f) => TEST.test(f)));
+  const modules = loadable.filter((f) => !tests.has(f));
+  const targets = new Set([...modules, ...files.filter((f) => f.startsWith(VENDOR) && STANDS.test(f))]);
+  const importedBy = new Map();
+  for (const f of modules) {
+    const r = moduleProblems(f, read(f), { targets, tests });
+    problems.push(...r.problems);
+    for (const t of r.imports) importedBy.set(t, [...(importedBy.get(t) ?? []), f]);
+  }
+  for (const [f, entry] of STARTERS) {
+    if (!modules.includes(f)) problems.push(`STARTERS names ${f}, no module of .github/scripts`);
+    if (entry.unimported && importedBy.has(f)) problems.push(`${f} is imported by ${importedBy.get(f).join(", ")}, which its entry says no module does`);
+  }
+  return problems;
+}
+
+/// Every shell file under .github/scripts and benchmark, with its kind (C6): `isolated`, git only
+/// by its one isolated line (heldOutCommitProblems holds it); `raw`, git outside the isolation,
+/// briefed (briefs/git-callers-isolated.md); `no git`, which names no git program. A new file fails
+/// until it is classified here.
+export const SHELL_FILES = new Map([
+  ["benchmark/held-out-commit.sh", "isolated"],
+  [".github/scripts/commit-on-main.sh", "raw"],
+  [".github/scripts/publish-tag.sh", "raw"],
+  ["benchmark/harness/fetch-held-out.sh", "raw"],
+  ...[
+    ".github/scripts/fixtures/limits-flags.sh",
+    ".github/scripts/fixtures/memory-guard-rounds.sh",
+    ".github/scripts/fixtures/sandbox-env.sh",
+    ".github/scripts/fixtures/source-limits.sh",
+    ".github/scripts/fixtures/timeout.sh",
+    ".github/scripts/install-mdbook.sh",
+    ".github/scripts/install-nextest.sh",
+    ".github/scripts/job-limits.ps1",
+    ".github/scripts/limits.sh",
+    ".github/scripts/memory-guard.sh",
+    ".github/scripts/overflow-proof.sh",
+    ".github/scripts/test-sandbox-env.sh",
+    ".github/scripts/test-sandbox.sh",
+    ".github/scripts/tools.sh",
+    "benchmark/harness/copy-records.sh",
+    "benchmark/harness/install-toolchains.sh",
+    "benchmark/harness/lock-sudo.sh",
+    "benchmark/harness/mounts.sh",
+    "benchmark/harness/no-sandbox-left.sh",
+    "benchmark/harness/regular-files.sh",
+    "benchmark/harness/sandbox-root.sh",
+    "benchmark/harness/sandbox.sh",
+    "benchmark/harness/start-broker.sh",
+    "benchmark/harness/step-check.sh",
+    "benchmark/harness/step-root.sh",
+    "benchmark/harness/stop-broker.sh",
+    "benchmark/harness/timeout-plant.sh",
+  ].map((f) => [f, "no git"]),
+]);
+
+/// The shell files among `tracked`: a .sh or .ps1 file, or one with no extension that starts with
+/// `#!`, under .github/scripts or benchmark.
+export const shellFiles = (tracked, read) =>
+  tracked.filter((f) => (f.startsWith(DIR) || f.startsWith("benchmark/")) && (/\.(sh|ps1)$/.test(f) || (!path.posix.basename(f).includes(".") && read(f).startsWith("#!"))));
+
+/// git where a command stands: at a line's start, after an operator, `$(` or a backquote, after a
+/// keyword that runs a command, or after a program that runs its arguments, by any directory. A
+/// cross-check of the kind `no git`, which is a declaration held by review: a shell file can start
+/// git by a name no reading sees (`"$G"`, `g""it`), as the design states.
+const GIT_COMMAND = /(^|[;&|(`]|\b(?:then|do|else|exec|command|env|xargs|sudo|time|nohup)\s)\s*(?:\S*\/)?git(?=\s|$)/m;
+
+/// The problems of the shell files: the set equal to SHELL_FILES, and no `no git` file starting
+/// git, its comments aside.
+export function shellProblems(tracked, read) {
+  const problems = [];
+  const found = shellFiles(tracked, read);
+  for (const f of found) if (!SHELL_FILES.has(f)) problems.push(`${f}: a shell file SHELL_FILES does not classify`);
+  for (const f of SHELL_FILES.keys()) if (!found.includes(f)) problems.push(`SHELL_FILES names ${f}, no shell file of the tree`);
+  for (const f of found) {
+    if (SHELL_FILES.get(f) !== "no git") continue;
+    const code = read(f).split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    if (GIT_COMMAND.test(code)) problems.push(`${f}: starts git, which SHELL_FILES says it does not`);
+  }
+  return problems;
+}
