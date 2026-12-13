@@ -1,0 +1,21 @@
+// expect: E0502
+module conformance
+// Operands are evaluated left to right (core-calculus.md, item 10), so a `guard` before a
+// statement proves nothing of a binding that a call earlier in the statement passes `mut`: the
+// operand after the call reads the value the call left. Tier 1 cannot rule out that `y` is 0
+// where `needs` takes it, though the `guard` held it within 2 to 79 before `clear` ran.
+
+fn clear(mut a: u32) -> u32 {
+  a = 0
+  0
+}
+
+fn needs(a: u32[2..=79]) -> u32 = a
+
+pub fn f(x: u32) -> u32 {
+  var y: u32 = x
+  guard y >= 2 and y <= 79 else {
+    return 0
+  }
+  clear(mut y) + needs(y)
+}

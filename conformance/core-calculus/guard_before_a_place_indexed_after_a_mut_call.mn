@@ -1,0 +1,34 @@
+// expect: E0502
+module conformance
+// Arguments are evaluated left to right (core-calculus.md, item 10), the index of a place
+// passed `mut` among them at its own position. So in `f(bump(mut j), mut v[h(mut w, j) % 2])`
+// the `j` that `h` takes is read after `bump` changed it, and a `guard` before the statement
+// proves nothing of it: Tier 1 cannot rule out that it is 0 where `h` needs 2 to 79.
+
+fn bump(mut a: u32) -> u32 {
+  a = 0
+  0
+}
+
+fn h(mut w: u32, b: u32[2..=79]) -> u32 {
+  w = b
+  0
+}
+
+fn f(a: u32, mut b: u32) {
+  b = a
+}
+
+pub fn g(j0: u32, w0: u32) -> u32 {
+  var j: u32 = j0
+  var w: u32 = w0
+  var v: [2]u32 = [j0, w0]
+  guard j >= 2 and j <= 79 else {
+    return 0
+  }
+  f(bump(mut j), mut v[h(mut w, j) % 2])
+  w = j
+  j = w
+  v[0] = w
+  j ^ w ^ v[0] ^ v[1]
+}
