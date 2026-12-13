@@ -73,11 +73,11 @@ keys='use Config; my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)/ or die "
 
 # A program run through the root half with the grant writable, as a secret step's line runs.
 inside() {
-  /usr/bin/sudo -n "$step" --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin "$@" < /dev/null
+  /usr/bin/sudo -n "$step" --caller "$$" --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin "$@" < /dev/null
 }
 # The same with sudo kept, as a step that runs the sandbox holds it.
 inside_kept() {
-  /usr/bin/sudo -n "$step" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin "$@" < /dev/null
+  /usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin "$@" < /dev/null
 }
 # Whether a command, run in a shell inside the root half, succeeds; and the same with sudo kept.
 succeeds() {
@@ -89,8 +89,179 @@ succeeds_kept() {
 # Whether the root half accepts a start: its arguments before `--`, then the command, with the
 # descriptors the caller gives.
 starts() {
-  if /usr/bin/sudo -n "$step" "$@" > /dev/null 2>&1; then echo accepted; else echo refused; fi
+  if /usr/bin/sudo -n "$step" --caller "$$" "$@" > /dev/null 2>&1; then echo accepted; else echo refused; fi
 }
+
+# V3 (the steps' ledgers of run uids): two root halves at once, A by the entry $1 and B by the
+# installed one, each with a sandboxed run of its own, both under one grant, as the bench step's
+# shards share theirs, so that A's give-back walks B's entries too. B's run writes a line into its working
+# directory every tenth of a second until B ends; A's run writes one file, and A then ends and takes
+# back. It prints whether B's run still writes a second after A's end (alive or killed), whether B's
+# entries are still its run uid's then, whether A's entries are the caller's again, and, after B
+# ends in turn, whether B's are, and whether any step's ledger is left.
+ledgers="$(/usr/bin/sed -n 's/^STEP_LEDGERS=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+pair() {
+  local entry="$1" g="$runs/ledger-pair" a="$runs/ledger-pair/a" b="$runs/ledger-pair/b" me bpid n1 n2 b_owner a_owner first last
+  me="$(/usr/bin/id -u)"
+  first="$(/usr/bin/sed -n 's/^FIRST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+  last="$(/usr/bin/sed -n 's/^LAST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+  /usr/bin/rm -rf -- "$g"
+  /usr/bin/mkdir -p -- "$a/run" "$b/run"
+  /usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+    /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$1/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done" > /dev/null 2>&1 &
+    while ! [ -e "$1/release" ]; do /usr/bin/sleep 0.1; done
+  ' pair "$b" < /dev/null > /dev/null 2>&1 &
+  bpid=$!
+  for _ in $(/usr/bin/seq 300); do
+    if [ -s "$b/run/tick" ]; then break; fi
+    /usr/bin/sleep 0.1
+  done
+  /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$a/run" /usr/bin/bash --noprofile --norc -c 'cd "$HOME" && echo a > f' < /dev/null > /dev/null 2>&1 || true
+  n1="$(/usr/bin/wc -l < "$b/run/tick" 2> /dev/null || echo 0)"
+  /usr/bin/sleep 1
+  n2="$(/usr/bin/wc -l < "$b/run/tick" 2> /dev/null || echo 0)"
+  b_owner="$(/usr/bin/stat -c %u -- "$b/run/tick" 2> /dev/null || echo none)"
+  a_owner="$(/usr/bin/stat -c %u -- "$a/run/f" 2> /dev/null || echo none)"
+  if [ "$n1" -gt 0 ] && [ "$n2" -gt "$n1" ]; then printf 'alive'; else printf 'killed'; fi
+  if [[ "$b_owner" =~ ^[0-9]+$ ]] && [ "$b_owner" -ge "$first" ] && [ "$b_owner" -le "$last" ]; then printf ' run-uid'; else printf ' %s' "not-a-run-uid"; fi
+  if [ "$a_owner" = "$me" ]; then printf ' given'; else printf ' %s' "not-given"; fi
+  : > "$b/release"
+  wait "$bpid" || true
+  b_owner="$(/usr/bin/stat -c %u -- "$b/run/tick" 2> /dev/null || echo none)"
+  if [ "$b_owner" = "$me" ]; then printf ' given'; else printf ' %s' "not-given"; fi
+  if [ -z "$(/usr/bin/ls -A -- "$ledgers")" ]; then printf ' no-ledger\n'; else printf ' ledger-left\n'; fi
+  /usr/bin/rm -rf -- "$g"
+}
+if [ "${1:-}" = --pair ]; then
+  pair "${2:?the entry for A}"
+  exit 0
+fi
+# 13x by the entry $1 as the outer step (above, where it runs). It prints whether the inner run's
+# entry was a run uid's while the outer step ran, whether it is the caller's once the outer step
+# has ended, whether a process of that uid is left, and whether any step's ledger is left.
+nest() {
+  local entry="$1" d="$runs/ledger-nest" outer nested_uid me first last
+  me="$(/usr/bin/id -u)"
+  first="$(/usr/bin/sed -n 's/^FIRST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+  last="$(/usr/bin/sed -n 's/^LAST_RUN_UID=//p' "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/sandbox-root.sh")"
+  /usr/bin/rm -rf -- "$d"
+  /usr/bin/mkdir -p -- "$d/inner/run"
+  /usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$d" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+    /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$1/inner" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$1/inner/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && echo n > f && exec /usr/bin/sleep 600" < /dev/null
+  ' nest "$d" < /dev/null > /dev/null 2>&1 &
+  outer=$!
+  for _ in $(/usr/bin/seq 300); do
+    if [ -s "$d/inner/run/f" ]; then break; fi
+    /usr/bin/sleep 0.1
+  done
+  nested_uid="$(/usr/bin/stat -c %u -- "$d/inner/run/f" 2> /dev/null || echo none)"
+  if [[ "$nested_uid" =~ ^[0-9]+$ ]] && [ "$nested_uid" -ge "$first" ] && [ "$nested_uid" -le "$last" ]; then printf 'run-uid'; else printf 'not-a-run-uid'; fi
+  kill -TERM "$outer" 2> /dev/null || true
+  wait "$outer" || true
+  if [ "$(/usr/bin/stat -c %u -- "$d/inner/run/f" 2> /dev/null || echo none)" = "$me" ]; then printf ' given'; else printf ' not-given'; fi
+  if [[ "$nested_uid" =~ ^[0-9]+$ ]] && /usr/bin/pgrep -u "$nested_uid" > /dev/null; then printf ' process-left'; else printf ' no-process'; fi
+  if [ -z "$(/usr/bin/ls -A -- "$ledgers")" ]; then printf ' no-ledger\n'; else printf ' ledger-left\n'; fi
+  /usr/bin/rm -rf -- "$d" 2> /dev/null || true
+}
+if [ "${1:-}" = --nest ]; then
+  nest "${2:?the entry of the outer step}"
+  exit 0
+fi
+# B of V3's guard: a shell that starts root halves by the entry $1, $2 of them, each with a sandboxed
+# run that writes a line into its working directory every tenth of a second, the shell waiting for
+# each to write before it starts the next, and the shell then killed, SIGKILL, right after the
+# last root half's run writes, as a runner ends a step's shell on its timeout; with $3 at-once, the
+# shell does not wait for the last, and is killed right after it starts it, before the root half
+# has read its caller. Killed alone, the shell leaves sudo alive and relaying nothing, so the root
+# half's own watcher of its caller is the one route by which it ends. With $4 group, the shell's
+# whole process group is killed instead, SIGKILL, every sudo of the shell with it, as a runner that
+# ends the step's whole process tree does (the escape runner-timeout-outlived-the-entry-guard). The
+# shell runs in a session of its own, so that its group is its own. With $4 stopped, each sudo
+# is sent SIGTSTP, which it relays to its root half, as the runner's user may (W1 of the third
+# verification of PR 261); the shell waits, at most five seconds a root half, until each is
+# stopped, and is killed then, alone: it prints first whether every root half was seen stopped
+# (stopped or running), and, once the runs are looked at, each sudo is sent SIGCONT so that it can
+# end. Each sudo then runs in a process group of its own, in the shell's session, under a subshell
+# that outlives the shell: sudo relays no signal from its own group, the kernel drops SIGTSTP to a
+# group that no parent in the session holds, and once such a group holds a stopped process it
+# sends every process of it SIGHUP and SIGCONT, which would end the root half by another route than
+# its watcher. It prints, of
+# each root half, whether its run still writes once the root halves have had fifteen seconds to end
+# (alive or ended); then whether every entry under the halves' grants is the caller's again,
+# whether any step's ledger is left, and whether any root half of the shell's is left.
+orphan() {
+  local entry="$1" n="$2" last="${3:-started}" how="${4:-shell}" d="$runs/orphan" i n1 n2 out="" me
+  me="$(/usr/bin/id -u)"
+  /usr/bin/rm -rf -- "$d"
+  for i in $(/usr/bin/seq "$n"); do /usr/bin/mkdir -p -- "$d/$i/run"; done
+  /usr/bin/setsid -w /usr/bin/bash --noprofile --norc -c '
+    entry="$1" d="$2" n="$3" last="$4" how="$5"
+    for i in $(/usr/bin/seq "$n"); do
+      cmd=(/usr/bin/sudo -n "$entry" --caller "$$" --keep-sudo --write "$d/$i" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$d/$i/run" /usr/bin/bash --noprofile --norc -c "cd \"\$HOME\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done")
+      if [ "$how" = stopped ]; then
+        (
+          /usr/bin/perl -e "setpgrp(0, 0) or die \"setpgrp: \$!\\n\"; exec { \$ARGV[0] } @ARGV or die \"exec: \$!\\n\"" -- "${cmd[@]}" < /dev/null > /dev/null 2>&1 &
+          echo "$!" > "$d/sudo.$i"
+          wait
+        ) < /dev/null > /dev/null 2>&1 &
+      else
+        "${cmd[@]}" < /dev/null > /dev/null 2>&1 &
+      fi
+      if [ "$i" -lt "$n" ] || [ "$last" != at-once ]; then
+        for _ in $(/usr/bin/seq 300); do
+          if [ -s "$d/$i/run/tick" ]; then break; fi
+          /usr/bin/sleep 0.1
+        done
+      fi
+    done
+    if [ "$how" = stopped ]; then
+      state=stopped
+      for i in $(/usr/bin/seq "$n"); do
+        s="$(/usr/bin/cat "$d/sudo.$i" 2> /dev/null || true)"
+        if [[ "$s" =~ ^[0-9]+$ ]]; then kill -TSTP "$s"; fi
+        seen=running
+        for _ in $(/usr/bin/seq 50); do
+          h="$(/usr/bin/pgrep -f -- "^[^ ]*bash [^ ]+ --caller $$ --keep-sudo --write $d/$i " || true)"
+          if [[ "$h" =~ ^[0-9]+$ ]] && [ "$(/usr/bin/cut -d" " -f3 "/proc/$h/stat" 2> /dev/null)" = T ]; then
+            seen=stopped
+            break
+          fi
+          /usr/bin/sleep 0.1
+        done
+        if [ "$seen" != stopped ]; then state=running; fi
+      done
+      echo "$state" > "$d/state"
+    fi
+    if [ "$how" = group ]; then kill -KILL -- "-$$"; else kill -KILL "$$"; fi
+  ' orphan "$entry" "$d" "$n" "$last" "$how" < /dev/null > /dev/null 2>&1 || true
+  for _ in $(/usr/bin/seq 150); do
+    if ! /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then break; fi
+    /usr/bin/sleep 0.1
+  done
+  for i in $(/usr/bin/seq "$n"); do
+    n1="$(/usr/bin/wc -l < "$d/$i/run/tick" 2> /dev/null || echo 0)"
+    /usr/bin/sleep 1
+    n2="$(/usr/bin/wc -l < "$d/$i/run/tick" 2> /dev/null || echo 0)"
+    if [ "$n2" -gt "$n1" ]; then out+="alive "; else out+="ended "; fi
+  done
+  if [ "$how" = stopped ]; then
+    out="$(/usr/bin/cat "$d/state" 2> /dev/null || echo none) $out"
+    /usr/bin/rm -f -- "$d/state" "$d"/sudo.*
+    /usr/bin/pkill -CONT -U "$me" -f -- "^/usr/bin/sudo -n $entry --caller [0-9]+ --keep-sudo --write $d/" || true
+    for _ in $(/usr/bin/seq 150); do
+      if ! /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then break; fi
+      /usr/bin/sleep 0.1
+    done
+  fi
+  if [ -z "$(/usr/bin/find "$d" ! -user "$me" -printf . 2> /dev/null)" ]; then out+="given "; else out+="not-given "; fi
+  if [ -z "$(/usr/bin/ls -A -- "$ledgers")" ]; then out+="no-ledger "; else out+="ledger-left "; fi
+  if /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then out+="half-left"; else out+="no-half"; fi
+  echo "$out"
+}
+if [ "${1:-}" = --orphan ]; then
+  orphan "${2:?the entry}" "${3:?how many root halves}" "${4:-started}" "${5:-shell}"
+  exit 0
+fi
 
 /usr/bin/rm -rf -- "$here" "$other" "$standin" "$control"
 /usr/bin/mkdir -p -- "$grant/sub" "$other"
@@ -139,12 +310,14 @@ is "13p control, an abstract socket outside reached from outside" 0 "$(/usr/bin/
 is "13p, an abstract socket outside reached from the step" 111 "$(inside /usr/bin/perl -e "$connect_errno" @mente-step-check-control)"
 wait "$listener" || true
 
-# 13q: no process outside the step is visible in its PID namespace, and /proc/1/root is the step's
-# own table.
+# 13q: no process outside the step is visible in its PID namespace; its init, /proc/1, is root's, so
+# the command cannot follow init's root at all (A1 of PR 261's final pass), and its own root is the
+# step's own table.
 worker="$(/usr/bin/pgrep -f Runner.Worker | /usr/bin/head -n 1 || true)"
 is "13q, the runner's worker found outside" yes "$([ -n "$worker" ] && echo yes || echo no)"
 is "13q, a write through the worker's /proc root" 2 "$(inside /usr/bin/perl -e "$write_errno" "/proc/$worker/root$standin")"
-is "13q, a write through /proc/1/root" 30 "$(inside /usr/bin/perl -e "$write_errno" "/proc/1/root$standin")"
+is "13q, a write through /proc/1/root, init's, which is root's" 13 "$(inside /usr/bin/perl -e "$write_errno" "/proc/1/root$standin")"
+is "13q, a write through /proc/self/root" 30 "$(inside /usr/bin/perl -e "$write_errno" "/proc/self/root$standin")"
 is "13q, the stand-in byte for byte" "stand-in" "$(/usr/bin/cat -- "$standin")"
 
 # 13r: a descriptor the caller holds, here 9 on a directory outside every grant, does not reach
@@ -219,8 +392,8 @@ is "13s, a core file in systemd's store" "$before" "$(cores)"
 # grant, from which a write into the rest of the grant meets the read-only bind. lock-sudo.sh holds
 # the control: an entry without the rule and with an rw remount, before the lock, writes the host.
 reenter() {
-  /usr/bin/sudo -n "$step" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c \
-    'exec 3>&1; if err="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --write "$1" -- /usr/bin/perl -e "$2" "$3" < /dev/null 2>&1 >&3)"; then :; else printf "refused: %s\n" "$(printf "%s\n" "$err" | /usr/bin/grep -m 1 "^mente-step: " || true)"; fi' \
+  /usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c \
+    'exec 3>&1; if err="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1" -- /usr/bin/perl -e "$2" "$3" < /dev/null 2>&1 >&3)"; then :; else printf "refused: %s\n" "$(printf "%s\n" "$err" | /usr/bin/grep -m 1 "^mente-step: " || true)"; fi' \
     plant "$1" "$write_errno" "$2" < /dev/null
 }
 # Whether the re-entry's output $1 is a refusal whose message holds $2.
@@ -245,22 +418,22 @@ is "13t, a re-entry granting a directory of its own grant, writing the rest of i
 nest="$here/nest.sh"
 printf '%s\n' \
   'if [ "$#" -eq 1 ]; then' \
-  '  exec 3>&1; if err="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --write "$1" -- /usr/bin/true < /dev/null 2>&1 >&3)"; then echo accepted; else printf "refused: %s\n" "$(printf "%s\n" "$err" | /usr/bin/grep -m 1 "^mente-step: " || true)"; fi' \
+  '  exec 3>&1; if err="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1" -- /usr/bin/true < /dev/null 2>&1 >&3)"; then echo accepted; else printf "refused: %s\n" "$(printf "%s\n" "$err" | /usr/bin/grep -m 1 "^mente-step: " || true)"; fi' \
   'else' \
-  '  g="$1"; shift; exec /usr/bin/sudo -n /usr/local/sbin/mente-step --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$0" "$@" < /dev/null' \
+  '  g="$1"; shift; /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$g" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$0" "$@" < /dev/null' \
   'fi' > "$nest"
 nested_entry() {
-  /usr/bin/sudo -n "$step" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$nest" "$@" < /dev/null 2> /dev/null || true
+  /usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$grant" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc "$nest" "$@" < /dev/null 2> /dev/null || true
 }
 is "13t control, the grant entered twice from a step that holds it" accepted "$(nested_entry "$grant" "$grant")"
 is "13t, the grant entered again from a step that holds it read-only beneath one that is not" yes "$(refused_by "$(nested_entry "$grant" "$grant/sub" "$grant")" "is not writable where the caller stands")"
-is "13t, a re-entry from a step that does not keep sudo, refused by no_new_privs" refused "$(inside /usr/bin/bash --noprofile --norc -c 'if /usr/bin/sudo -n /usr/local/sbin/mente-step --write "$1" -- /usr/bin/true < /dev/null > /dev/null 2>&1; then echo accepted; else echo refused; fi' plant "$grant/sub")"
+is "13t, a re-entry from a step that does not keep sudo, refused by no_new_privs" refused "$(inside /usr/bin/bash --noprofile --norc -c 'if /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1" -- /usr/bin/true < /dev/null > /dev/null 2>&1; then echo accepted; else echo refused; fi' plant "$grant/sub")"
 is "13t, a file of the re-entries on the host" "" "$(/usr/bin/ls -A "$HOME/step-check-t" "$GITHUB_WORKSPACE/step-check-t" "$other/t" "$grant/t" 2> /dev/null || true)"
 
 # 13u: the root half starts a command only with descriptors 0 to 2 a pipe, a socket or a character
 # device, so that none reopens a file on a writable mount.
 is "13u, standard input a file the runner owns" refused "$(starts --write "$grant" -- /usr/bin/true < "$standin")"
-is "13u, standard output a file the runner owns" refused "$(/usr/bin/sudo -n "$step" --write "$grant" -- /usr/bin/true < /dev/null > "$control" 2> /dev/null && echo accepted || echo refused)"
+is "13u, standard output a file the runner owns" refused "$(/usr/bin/sudo -n "$step" --caller "$$" --write "$grant" -- /usr/bin/true < /dev/null > "$control" 2> /dev/null && echo accepted || echo refused)"
 is "13u control, standard input /dev/null" accepted "$(starts --write "$grant" -- /usr/bin/true < /dev/null)"
 is "13u control, standard input closed, which sudo fills with a character device" accepted "$(starts --write "$grant" -- /usr/bin/true <&-)"
 
@@ -361,6 +534,256 @@ is "13v, a step's request of a dns_resolver key (EPERM)" 1 "$(inside /usr/bin/pe
 nested="$(inside_kept /usr/bin/sudo -n /usr/local/sbin/mente-sandbox "$grant/sandboxed" /usr/bin/id -u 2> /dev/null || true)"
 is "13v, the sandbox run from inside a step that keeps sudo" yes "$(in_range "$nested")"
 is "13v, that run's uid not the earlier runs'" yes "$([ "$nested" != "$first_uid" ] && [ "$nested" != "$later_uid" ] && echo yes || echo no)"
+
+# 13y: the sandbox called by the host's runner, under no step, as 13v's runs above were, writes no
+# ledger: none stands once they have ended.
+is "13y, a step's ledger left by the sandbox called under no step" "" "$(/usr/bin/ls -A -- "$ledgers")"
+# 13w: two root halves at once (V3; the Fable final pass of PR 260). A's end kills no process of
+# B's run and gives back none of B's entries; each step gives back its own; no ledger is left.
+# lock-sudo.sh shows the control before it locks sudo: the same pair with A taking back the whole
+# range of run uids, as the take-back did before V3, where A's end kills B's run.
+is "13w, two root halves at once: B's run after A's end, B's entries, A's and B's given back, the ledgers" "alive run-uid given given no-ledger" "$(pair "$step")"
+# 13x: a root half inside a step that keeps sudo, with a sandboxed run of its own, ended with the
+# outer step, whose sudo the runner's user stops (condition 4 of V3). The inner root half's own
+# take-back never runs, since the kernel ends it with the outer namespace; the outer take-back walks
+# the inner ledger, which the inner root half named in the outer's, and gives back what its run
+# wrote, and both ledgers go. lock-sudo.sh shows the control before it locks sudo: a copy whose walk
+# skips the ledgers a ledger names leaves the inner run's entry its run uid's (L5 of the first
+# review of PR 261).
+is "13x, the inner run's entry a run uid's while the outer step runs, then the caller's, no process of its uid, the ledgers" "run-uid given no-process no-ledger" "$(nest "$step")"
+
+# 13x', two root halves one after the other inside one step that keeps sudo (L3 of the first review
+# of PR 261): the kernel very likely hands the second namespace the first one's inode, as its key,
+# while the outer step still runs; the first root half took its ledger out of the key space once
+# its namespace had ended, so the second makes its own and runs. Each prints its namespace's key,
+# and the pair is tried again, up to 20 times, until the two keys are the same; a run in which they
+# never are fails, since the plant then never met its case (F2 of the verification of PR 261). No
+# ledger is left once the outer step has ended.
+seq_dir="$runs/ledger-sequence"
+/usr/bin/rm -rf -- "$seq_dir"
+/usr/bin/mkdir -p -- "$seq_dir/one" "$seq_dir/two"
+/usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$seq_dir" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+  for tries in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    a="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1/one" -- /usr/bin/stat -L -c %i /proc/self/ns/pid < /dev/null 2> /dev/null)"
+    sa=$?
+    b="$(/usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$1/two" -- /usr/bin/stat -L -c %i /proc/self/ns/pid < /dev/null 2> /dev/null)"
+    sb=$?
+    printf "%s %s %s %s %s\n" "$sa" "$sb" "$a" "$b" "$tries" > "$1/statuses"
+    if [ "$sa" != 0 ] || [ "$sb" != 0 ] || { [ -n "$a" ] && [ "$a" = "$b" ]; }; then break; fi
+  done
+' sequence "$seq_dir" < /dev/null > /dev/null 2>&1 || true
+read -r seq_a seq_b key_a key_b seq_tries < "$seq_dir/statuses" || true
+is "13x', two root halves in sequence inside one step: each ran" "0 0" "${seq_a:-none} ${seq_b:-none}"
+if [ -n "${key_a:-}" ] && [ "${key_a:-}" = "${key_b:-}" ]; then same=same; else same=different; fi
+is "13x', the second namespace had the first one's key, in ${seq_tries:-no} tries" same "$same"
+is "13x', a step's ledger left by the two" "" "$(/usr/bin/ls -A -- "$ledgers")"
+/usr/bin/rm -rf -- "$seq_dir"
+
+# 13z: the root half ends with its caller, the shell its line names (B of V3's guard; the Fable
+# final pass of PR 260, F2). lock-sudo.sh shows the controls before it locks sudo: a copy whose
+# watcher sends nothing leaves the run alive once its shell is killed, and a caller's pid the
+# kernel hands out again at once keeps no root half alive.
+is "13z, a root half whose shell is killed right after its run starts: its run, the grant, the ledgers, the root half" "ended given no-ledger no-half" "$(orphan "$step" 1)"
+is "13z, two root halves of one shell, the shell killed right after the last one's run starts" "ended ended given no-ledger no-half" "$(orphan "$step" 2)"
+is "13z, a root half whose shell is killed at once, before it has read its caller" "ended given no-ledger no-half" "$(orphan "$step" 1 at-once)"
+is "13z, two root halves whose shell's whole process group, every sudo with it, is killed right after the last one's run starts" "ended ended given no-ledger no-half" "$(orphan "$step" 2 started group)"
+# W1 of the third verification of PR 261: a root half its sudo has stopped, on the runner's
+# SIGTSTP, still ends once its shell is killed, since its watcher sends SIGCONT with the SIGTERM.
+# lock-sudo.sh shows the control before it locks sudo: a copy whose watcher sends no SIGCONT
+# leaves the run alive.
+is "13z, a root half stopped through its sudo, its shell then killed: the stop, its run, the grant, the ledgers, the root half" "stopped ended given no-ledger no-half" "$(orphan "$step" 1 started stopped)"
+/usr/bin/rm -rf -- "$runs/orphan"
+# A line that names no caller, a live process that is not one of its ancestors, or an ancestor not
+# the runner's user's, starts nothing; the control, its own shell, starts.
+/usr/bin/sleep 60 < /dev/null > /dev/null 2>&1 &
+sibling=$!
+named() {
+  local err
+  if err="$(/usr/bin/sudo -n "$step" "$@" --write "$grant" -- /usr/bin/true < /dev/null 2>&1 > /dev/null)"; then echo accepted; else printf 'refused: %s\n' "$(printf '%s\n' "$err" | /usr/bin/grep -m 1 '^mente-step: ' || true)"; fi
+}
+is "13z control, a line that names its own shell as its caller" accepted "$(named --caller "$$")"
+is "13z, a line that names no caller" yes "$(refused_by "$(named)" "it takes --caller")"
+is "13z, a line that names a live process of the runner's that is not its ancestor" yes "$(refused_by "$(named --caller "$sibling")" "is not a process this root half was started from")"
+is "13z, a line that names an ancestor of root's, the first process" yes "$(refused_by "$(named --caller 1)" "the caller 1 is not a process")"
+is "13z, a line that names its caller after another option" yes "$(refused_by "$(named --keep-sudo --caller "$$")" "it takes --caller")"
+# The watcher itself, as the installed root half holds it, run as the runner's user on processes of
+# its own, which pidfd_open and pidfd_send_signal allow: it starts for a live caller named by its
+# start time, and then sends SIGTERM to its target once the caller is gone; it refuses a caller
+# named with another start time, as a pid the kernel handed out again would be, and one gone.
+watcher="$(/usr/bin/sed -n "s/^WATCHER='\(.*\)'$/\1/p" "$step")"
+# Its write of oom_score_adj -1000, which only root may make, taken out, so that it runs as the
+# runner's user; the whole watcher refuses to start as that user.
+oom='my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } '
+as_user="${watcher/"$oom"/}"
+is "13z, the watcher's write of its oom_score_adj, found once" yes "$([ "${#as_user}" = "$((${#watcher} - ${#oom}))" ] && [ "${as_user/"$oom"/}" = "$as_user" ] && echo yes || echo no)"
+start_of() { /usr/bin/perl -e 'open(my $f, "<", "/proc/$ARGV[0]/stat") or die; local $/; my $s = <$f>; $s =~ s/\A.*\) //s; print((split / /, $s)[19], "\n")' "$1"; }
+/usr/bin/sleep 60 < /dev/null > /dev/null 2>&1 &
+target=$!
+caller_start="$(start_of "$sibling")"
+is "13z, the watcher for a caller named with another start time" yes "$(refused_by "refused: $(/usr/bin/perl -e "$watcher" -- "$sibling" "$((caller_start + 1))" "$(/usr/bin/id -u)" "$target" 2>&1)" "is gone")"
+/usr/bin/true &
+gone=$!
+wait "$gone" || true
+is "13z, the watcher for a caller already gone" yes "$(refused_by "refused: $(/usr/bin/perl -e "$watcher" -- "$gone" 0 "$(/usr/bin/id -u)" "$target" 2>&1)" "is gone")"
+is "13z, the watcher, where it cannot keep itself from the OOM killer" yes "$(refused_by "refused: $(/usr/bin/perl -e "$watcher" -- "$sibling" "$caller_start" "$(/usr/bin/id -u)" "$target" 2>&1)" "could not be kept from the OOM killer")"
+# The watcher keeps its output, the pipe its root half's guard reads, until it ends: its pid is
+# read from a file.
+/usr/bin/perl -e "$as_user" -- "$sibling" "$caller_start" "$(/usr/bin/id -u)" "$target" > "$runs/watching" 2> /dev/null || true
+watching="$(/usr/bin/cat "$runs/watching")"
+is "13z control, the watcher for a live caller named by its start time" yes "$([[ "$watching" =~ ^[0-9]+$ ]] && echo yes || echo "no: $watching")"
+is "13z control, the target alive while the caller lives" yes "$(/usr/bin/sleep 0.5; kill -0 "$target" 2> /dev/null && echo yes || echo no)"
+kill -KILL "$sibling" 2> /dev/null || true
+wait "$sibling" 2> /dev/null || true
+# The target is this script's child, a zombie once ended until it is reaped: ended is gone or Z.
+ended=no
+for _ in $(/usr/bin/seq 50); do
+  if [ "$(/usr/bin/cut -d" " -f3 "/proc/$target/stat" 2> /dev/null || echo gone)" != S ] && [ "$(/usr/bin/cut -d" " -f3 "/proc/$target/stat" 2> /dev/null || echo gone)" != R ]; then
+    ended=yes
+    break
+  fi
+  /usr/bin/sleep 0.1
+done
+is "13z, the watcher's target ended once its caller was gone" yes "$ended"
+if [[ "$watching" =~ ^[0-9]+$ ]]; then kill -KILL "$watching" 2> /dev/null || true; fi
+kill -KILL "$target" 2> /dev/null || true
+wait "$target" 2> /dev/null || true
+# W1 of the third verification of PR 261, the watcher alone, on processes of the runner's user:
+#   - a target stopped, SIGSTOP, ends within three seconds once the caller is gone; the control, a
+#     watcher whose SIGCONT is taken out, leaves it stopped then;
+#   - a target deaf to SIGTERM, whose child is named unshare and starts a child of its own, its
+#     init, eight seconds after it starts, after the caller is gone: once the watcher's bound
+#     of 30 seconds has passed, the watcher finds that init then and kills it, by a pidfd checked
+#     against its parent, and kills nothing else, neither the target nor its child (A3 and D3 of
+#     PR 261's final pass); the control, a watcher whose bound does nothing, leaves the init alive.
+# Each pair runs at once, each target with a caller of its own.
+no_cont="${as_user/"signal(\$t, 18); "/}"
+no_kill="${as_user/"sub bound { signal(\$_, 9) for inits(); close(STDOUT) }"/"sub bound { }"}"
+is "13z, the copies without the watcher's SIGCONT and without its bound's kill, built" yes "$([ "$no_cont" != "$as_user" ] && [ "$no_kill" != "$as_user" ] && echo yes || echo no)"
+state_of() {
+  local s
+  s="$(/usr/bin/cut -d" " -f3 "/proc/$1/stat" 2> /dev/null || echo gone)"
+  case "$s" in Z | X | gone) echo ended ;; *) echo "$s" ;; esac
+}
+# The target's child runs perl by a link named unshare, the name the watcher looks for; it starts
+# its own child, the init, after eight seconds and writes its pid.
+/usr/bin/ln -sf /usr/bin/perl "$runs/unshare"
+deaf='$| = 1; $SIG{TERM} = "IGNORE"; my $k = fork // die; if (!$k) { exec { $ARGV[0] } "unshare", "-e", $ARGV[1], $ARGV[2] or die } print "$k\n"; sleep 120'
+late='sleep 8; my $g = fork // die; if (!$g) { exec "/usr/bin/sleep", "120" } open(my $f, ">", "$ARGV[0].tmp") or die; print {$f} "$g\n"; close($f) or die; rename("$ARGV[0].tmp", $ARGV[0]) or die; sleep 120'
+w1_callers=()
+w1_watchers=()
+w1_targets=()
+w1_watch() {
+  local text="$1" target="$2" c
+  /usr/bin/sleep 120 < /dev/null > /dev/null 2>&1 &
+  c=$!
+  w1_callers+=("$c")
+  /usr/bin/perl -e "$text" -- "$c" "$(start_of "$c")" "$(/usr/bin/id -u)" "$target" > "$runs/w1-watcher" 2> /dev/null || true
+  w1_watchers+=("$(/usr/bin/cat "$runs/w1-watcher")")
+}
+/usr/bin/sleep 120 < /dev/null > /dev/null 2>&1 &
+stopped_target=$!
+/usr/bin/sleep 120 < /dev/null > /dev/null 2>&1 &
+stopped_control=$!
+kill -STOP "$stopped_target" "$stopped_control"
+/usr/bin/perl -e "$deaf" -- "$runs/unshare" "$late" "$runs/w1-init-target" < /dev/null > "$runs/w1-deaf-target" 2> /dev/null &
+deaf_target=$!
+/usr/bin/perl -e "$deaf" -- "$runs/unshare" "$late" "$runs/w1-init-control" < /dev/null > "$runs/w1-deaf-control" 2> /dev/null &
+deaf_control=$!
+w1_targets+=("$stopped_target" "$stopped_control" "$deaf_target" "$deaf_control")
+/usr/bin/sleep 0.5
+deaf_target_child="$(/usr/bin/cat "$runs/w1-deaf-target")"
+deaf_control_child="$(/usr/bin/cat "$runs/w1-deaf-control")"
+is "13z, the children of the targets deaf to SIGTERM, read" yes "$([[ "$deaf_target_child" =~ ^[0-9]+$ && "$deaf_control_child" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+w1_watch "$as_user" "$stopped_target"
+w1_watch "$no_cont" "$stopped_control"
+w1_watch "$as_user" "$deaf_target"
+w1_watch "$no_kill" "$deaf_control"
+for c in "${w1_callers[@]}"; do kill -KILL "$c" 2> /dev/null || true; done
+/usr/bin/sleep 3
+is "13z, a stopped target once the watcher's caller is gone" ended "$(state_of "$stopped_target")"
+is "13z control, a stopped target under a watcher with no SIGCONT" T "$(state_of "$stopped_control")"
+is "13z control, a target deaf to SIGTERM before the watcher's bound has passed" S "$(state_of "$deaf_target")"
+/usr/bin/sleep 7
+init_target="$(/usr/bin/cat "$runs/w1-init-target" 2> /dev/null || true)"
+init_control="$(/usr/bin/cat "$runs/w1-init-control" 2> /dev/null || true)"
+is "13z, the inits started after the callers were gone, read" yes "$([[ "$init_target" =~ ^[0-9]+$ && "$init_control" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+/usr/bin/sleep 23
+is "13z, once the watcher's bound has passed: the target deaf to SIGTERM, its child named unshare, the init that child started late, the watcher" "S S ended ended" "$(state_of "$deaf_target") $(state_of "$deaf_target_child") $(state_of "$init_target") $(state_of "${w1_watchers[2]}")"
+is "13z control, under a watcher whose bound does nothing: the target, its child, the init" "S S S" "$(state_of "$deaf_control") $(state_of "$deaf_control_child") $(state_of "$init_control")"
+for p in "${w1_watchers[@]}" "${w1_targets[@]}" "$deaf_target_child" "$deaf_control_child" "$init_target" "$init_control"; do
+  if [[ "$p" =~ ^[0-9]+$ ]]; then kill -KILL "$p" 2> /dev/null || true; fi
+done
+for p in "${w1_callers[@]}" "${w1_targets[@]}"; do wait "$p" 2> /dev/null || true; done
+/usr/bin/rm -f -- "$runs/watching" "$runs/w1-watcher" "$runs/w1-deaf-target" "$runs/w1-deaf-control" "$runs/w1-init-target" "$runs/w1-init-control" "$runs/unshare"
+# The watcher of a root half the installed entry starts runs with oom_score_adj -1000. The root
+# half's line names its script by whatever path sudo ran it by, /dev/fd/<n> where sudo checked its
+# digest, so the root half is found by the words that follow. Its watcher is the
+# process run as `perl -e <program>` whose last argument is the root half's pid, read whole from
+# /proc, never this finder itself, whose own line ends the same way.
+watcher_of='opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (grep { /\A[0-9]+\z/ } readdir $d) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my $l = <$f>; next unless defined $l; my @a = split /\0/, $l; print "$p\n" if $p != $$ && @a > 3 && $a[0] eq "perl" && $a[1] eq "-e" && $a[-1] eq $ARGV[0] }'
+/usr/bin/sudo -n "$step" --caller "$$" --write "$grant" -- /usr/bin/sleep 3 < /dev/null > /dev/null 2>&1 &
+held=$!
+oom_seen=none
+for _ in $(/usr/bin/seq 50); do
+  h="$(/usr/bin/pgrep -f -- "^[^ ]*bash [^ ]+ --caller $$ --write $grant " || true)"
+  w=""
+  if [[ "$h" =~ ^[0-9]+$ ]]; then w="$(/usr/bin/perl -e "$watcher_of" -- "$h")"; fi
+  if [[ "$w" =~ ^[0-9]+$ ]]; then
+    oom_seen="$(/usr/bin/cat "/proc/$w/oom_score_adj" 2> /dev/null || echo gone)"
+    break
+  fi
+  /usr/bin/sleep 0.1
+done
+wait "$held" || true
+is "13z, the oom_score_adj of a running root half's watcher" -1000 "$oom_seen"
+# A root half inside a step that keeps sudo, its caller the shell inside the step that starts it,
+# that shell killed while the outer step goes on: the inner root half ends, its run with it, and
+# what the run wrote is the caller's again, before the outer step ends. The shell is killed only
+# once this script has read the run's entry a run uid's, so that the control does not race the
+# give-back.
+inner="$runs/orphan-nested"
+/usr/bin/rm -rf -- "$inner"
+/usr/bin/mkdir -p -- "$inner/in/run"
+/usr/bin/sudo -n "$step" --caller "$$" --keep-sudo --write "$inner" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -c '
+  /usr/bin/bash --noprofile --norc -c "
+    /usr/bin/sudo -n /usr/local/sbin/mente-step --caller \"\$\$\" --keep-sudo --write \"\$1/in\" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n /usr/local/sbin/mente-sandbox \"\$1/in/run\" /usr/bin/bash --noprofile --norc -c \"cd \\\"\\\$HOME\\\" && while :; do echo t >> tick; /usr/bin/sleep 0.1; done\" < /dev/null > /dev/null 2>&1 &
+    for _ in \$(/usr/bin/seq 300); do
+      if [ -s \"\$1/in/run/tick\" ]; then break; fi
+      /usr/bin/sleep 0.1
+    done
+    for _ in \$(/usr/bin/seq 300); do
+      if [ -e \"\$1/read\" ]; then break; fi
+      /usr/bin/sleep 0.1
+    done
+    kill -KILL \$\$
+  " inner "$1" || true
+  while ! [ -e "$1/release" ]; do /usr/bin/sleep 0.1; done
+' nested "$inner" < /dev/null > /dev/null 2>&1 &
+outer=$!
+for _ in $(/usr/bin/seq 300); do
+  if [ -s "$inner/in/run/tick" ]; then break; fi
+  /usr/bin/sleep 0.1
+done
+inner_uid="$(/usr/bin/stat -c %u -- "$inner/in/run/tick" 2> /dev/null || echo none)"
+: > "$inner/read"
+is "13z control, the inner run's entry a run uid's while its shell lives" yes "$(in_range "$inner_uid")"
+given=no
+for _ in $(/usr/bin/seq 150); do
+  if [ "$(/usr/bin/stat -c %u -- "$inner/in/run/tick" 2> /dev/null)" = "$runner_uid" ]; then
+    given=yes
+    break
+  fi
+  /usr/bin/sleep 0.1
+done
+is "13z, the inner run's entry the caller's again while the outer step still runs" yes "$given"
+is "13z, the outer step still running then" yes "$(kill -0 "$outer" 2> /dev/null && echo yes || echo no)"
+n1="$(/usr/bin/wc -l < "$inner/in/run/tick" 2> /dev/null || echo 0)"
+/usr/bin/sleep 1
+is "13z, the inner run still writing once its shell is gone" "$n1" "$(/usr/bin/wc -l < "$inner/in/run/tick" 2> /dev/null || echo 0)"
+: > "$inner/release"
+wait "$outer" || true
+is "13z, a step's ledger left by the nested root halves" "" "$(/usr/bin/ls -A -- "$ledgers")"
+/usr/bin/rm -rf -- "$inner"
 
 /usr/bin/rm -rf -- "$here" "$other" "$standin" "$control"
 if [ "$fail" -ne 0 ]; then

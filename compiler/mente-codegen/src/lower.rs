@@ -323,7 +323,7 @@ impl Shape {
     /// Bytes in memory.
     pub fn size(&self) -> u32 {
         match self {
-            Shape::Int(t) => t.bits / 8,
+            Shape::Int(t) => t.byte_size(),
             Shape::Bool => 1,
             Shape::Array(n, e) => n * e.size(),
             Shape::Struct(s) => s.size,
@@ -390,15 +390,9 @@ const USIZE: IntTy = IntTy::new(64, false);
 /// The type a loop keeps its measure in, which is never negative there.
 const MEASURE: IntTy = IntTy::new(128, false);
 
-/// The type an operation takes an operand of these types as, which Tier 1 reads too, so that
-/// a check it records is keyed as this lowering keys it.
-fn int_ty(i: &SemaInt) -> Option<SemaIntTy> {
-    i.operand_type()
-}
-
 /// The MIR type of an integer type.
 pub fn mir(t: SemaIntTy) -> IntTy {
-    IntTy::new(t.bits as u8, t.signed)
+    IntTy::new(t.machine_bits(), t.signed)
 }
 
 /// The narrowest of `i64`, `u64`, `i128` and `u128` that holds every value from `lo` to `hi`.
@@ -418,7 +412,7 @@ fn with_leaf(t: &SemaTy, leaf: SemaIntTy) -> Result<Shape, String> {
 
 /// The integer type of the checker that is the machine type `m`.
 fn named(m: IntTy) -> Result<SemaIntTy, String> {
-    let name = format!("{}{}", if m.signed { "i" } else { "u" }, m.bits);
+    let name = m.to_string();
     SemaIntTy::named(&name).ok_or_else(|| format!("a machine type `{}` without a name", name))
 }
 
@@ -2089,7 +2083,7 @@ impl<'a> Lower<'a> {
         (a, ta): (NodeId, IntTy),
         (b, tb): (NodeId, IntTy),
     ) -> Result<NodeId, String> {
-        if let Some(c) = common(ta, tb) {
+        if let Some(c) = ta.common(tb) {
             let a = self.cast(a, ta, c);
             let b = self.cast(b, tb, c);
             return Ok(self.inst(Op::Cmp(op), Ty::Bool, &[a, b]));
@@ -2326,15 +2320,7 @@ impl<'a> Lower<'a> {
     /// Whether `t` is an integer of no one type, the element of an array literal whose elements
     /// have different integer types.
     fn mixed(&self, t: &SemaTy) -> bool {
-        match t {
-            SemaTy::Int(i) => int_ty(i).is_none(),
-            SemaTy::Bool
-            | SemaTy::Array(..)
-            | SemaTy::Struct(_)
-            | SemaTy::Enum(_)
-            | SemaTy::Unit
-            | SemaTy::Any => false,
-        }
+        t.as_int().is_some_and(|i| i.operand_type().is_none())
     }
 
     /// Whether `t` is such an integer, or an array whose elements are, at any depth.
@@ -3001,30 +2987,16 @@ impl<'a> Lower<'a> {
     /// The 128-bit type an operation on `operands` is checked against at its operator, if any,
     /// as Tier 1 reads it (`Int::checked_at_operator`).
     fn checked_at_operator(&self, operands: &[ExprId]) -> Option<SemaIntTy> {
-        SemaInt::checked_at_operator(operands.iter().filter_map(|e| {
-            match &self.s.f.typing.exprs[e.0 as usize] {
-                SemaTy::Int(i) => Some(*i),
-                SemaTy::Bool
-                | SemaTy::Array(..)
-                | SemaTy::Struct(_)
-                | SemaTy::Enum(_)
-                | SemaTy::Unit
-                | SemaTy::Any => None,
-            }
-        }))
+        SemaInt::checked_at_operator(
+            operands
+                .iter()
+                .filter_map(|e| self.s.f.typing.exprs[e.0 as usize].as_int()),
+        )
     }
 
     /// The integer type of an expression, as the interpreter's operations take it.
     fn int_of(&self, e: ExprId) -> Option<SemaIntTy> {
-        match &self.s.f.typing.exprs[e.0 as usize] {
-            SemaTy::Int(i) => int_ty(i),
-            SemaTy::Bool
-            | SemaTy::Array(..)
-            | SemaTy::Struct(_)
-            | SemaTy::Enum(_)
-            | SemaTy::Unit
-            | SemaTy::Any => None,
-        }
+        self.s.f.typing.exprs[e.0 as usize].operand_type()
     }
 
     fn logic(&mut self, op: BinaryOp, lhs: ExprId, rhs: ExprId) -> Result<V, String> {
@@ -3322,8 +3294,8 @@ impl<'a> Lower<'a> {
         // whose negation the operator checks, it never traps.
         if let ExprKind::Int { value, .. } = self.tree().expr(operand).kind {
             if self
-                .int_of(operand)
-                .is_none_or(|w| w.signed || w.bits < 128)
+                .checked_at_operator(&[operand])
+                .is_none_or(|w| w.signed)
             {
                 let n = Num::new(value != 0, value);
                 let m = machine(n, n).ok_or("a literal beyond 128 bits")?;
@@ -3408,7 +3380,7 @@ impl<'a> Lower<'a> {
                 let w = mir(t);
                 // The amount lies within the type's width: the shift takes the amount a guard
                 // lets through, or one Tier 1 proved does.
-                let last = Num::new(false, u128::from(t.bits) - 1);
+                let last = Num::new(false, u128::from(t.shift_amounts()) - 1);
                 let within = Fact::Within(Num::ZERO, last.min(tb.max()));
                 let amount = self.id(by, Role::Shift);
                 let b = if self.proven(ObligationKind::Shift, amount) {
@@ -3416,7 +3388,7 @@ impl<'a> Lower<'a> {
                 } else {
                     let zero = self.int(tb, Num::ZERO);
                     let ge = self.inst(Op::Cmp(CmpOp::Ge), Ty::Bool, &[b, zero]);
-                    let width = Num::new(false, u128::from(t.bits));
+                    let width = Num::new(false, u128::from(t.shift_amounts()));
                     let below = if tb.holds(width) {
                         let n = self.int(tb, width);
                         self.inst(Op::Cmp(CmpOp::Lt), Ty::Bool, &[b, n])
@@ -3424,7 +3396,7 @@ impl<'a> Lower<'a> {
                         self.bool(true)
                     };
                     let ok = self.inst(Op::Bits(BitOp::And), Ty::Bool, &[ge, below]);
-                    let after = format!(" is outside 0 ..= {}", t.bits - 1);
+                    let after = format!(" is outside 0 ..= {}", t.shift_amounts() - 1);
                     self.guard(
                         ok,
                         ("shift-amount", &["shift amount ", &after]),
@@ -3743,33 +3715,11 @@ impl<'a> Lower<'a> {
     }
 }
 
-/// The integer type in which two of `a` and `b` compare, when there is one: a u128 and a
-/// signed type have none.
-fn common(a: IntTy, b: IntTy) -> Option<IntTy> {
-    if a == b {
-        return Some(a);
-    }
-    match (a.signed, b.signed) {
-        (false, false) | (true, true) => Some(IntTy::new(a.bits.max(b.bits), a.signed)),
-        _ => {
-            let (u, s) = if a.signed { (b, a) } else { (a, b) };
-            if u.bits == 128 {
-                return None;
-            }
-            Some(IntTy::new(s.bits.max(u.bits * 2), true))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const U16: SemaIntTy = SemaIntTy {
-        name: "u16",
-        signed: false,
-        bits: 16,
-    };
+    const U16: SemaIntTy = mente_sema::types::INT_TYPES[2];
 
     /// Every machine type the lowering takes from a static range refuses a value that has none,
     /// never giving it a width of its own: an array join, an exact literal, a scalar join and an
@@ -5050,16 +5000,16 @@ pub fn passes(mut r: R) -> u8 = set(mut r)
         );
         assert_eq!(machine(n(-1), Num::new(false, u128::MAX)), None);
         assert_eq!(
-            common(IntTy::new(8, false), IntTy::new(64, true)),
+            IntTy::new(8, false).common(IntTy::new(64, true)),
             Some(IntTy::new(64, true))
         );
         assert_eq!(
-            common(IntTy::new(64, false), IntTy::new(8, true)),
+            IntTy::new(64, false).common(IntTy::new(8, true)),
             Some(IntTy::new(128, true))
         );
-        assert_eq!(common(IntTy::new(128, false), IntTy::new(8, true)), None);
+        assert_eq!(IntTy::new(128, false).common(IntTy::new(8, true)), None);
         assert_eq!(
-            common(IntTy::new(16, true), IntTy::new(32, true)),
+            IntTy::new(16, true).common(IntTy::new(32, true)),
             Some(IntTy::new(32, true))
         );
     }

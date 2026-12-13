@@ -131,10 +131,10 @@ impl Int {
         bits & mask(t)
     }
 
-    /// The value of `t` whose two's-complement bits are the low `t.bits` bits of `bits`.
+    /// The value of `t` whose two's-complement bits are the low [`width`] bits of `bits`.
     pub fn from_bits(bits: u128, t: IntTy) -> Int {
         let bits = bits & mask(t);
-        if t.signed && bits >> (t.bits - 1) & 1 == 1 {
+        if t.signed && bits >> (width(t) - 1) & 1 == 1 {
             Int::new(true, bits.wrapping_neg() & mask(t))
         } else {
             Int::from_u128(bits)
@@ -142,12 +142,20 @@ impl Int {
     }
 }
 
-/// The low `t.bits` bits set.
+/// The bits a value of `t` is kept in, as a mask of the low bits, which the interpreter derives
+/// from the range of `t` by itself: the checker keeps a type's width to itself, and the
+/// interpreter shares no reading of it with the paths it checks.
 fn mask(t: IntTy) -> u128 {
-    match t.bits {
-        128 => u128::MAX,
-        bits => (1 << bits) - 1,
+    if t.signed {
+        t.max() * 2 + 1
+    } else {
+        t.max()
     }
+}
+
+/// The width of `t` in bits, from [`mask`].
+pub fn width(t: IntTy) -> u32 {
+    mask(t).count_ones()
 }
 
 impl Ord for Int {

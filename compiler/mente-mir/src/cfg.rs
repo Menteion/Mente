@@ -39,9 +39,14 @@ pub struct TrapId(pub u32);
 pub struct FactId(pub u32);
 
 /// An integer type: its width in bits (8, 16, 32, 64 or 128) and whether it is signed.
+///
+/// Its width is private to this module, as the checker's is to its `types.rs`: a reader
+/// outside it asks the method named for its question (the amounts a shift takes, the bytes a
+/// value fills, the type two compare in), so that no reader writes a copy of one of those facts
+/// from the width.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct IntTy {
-    pub bits: u8,
+    bits: u8,
     pub signed: bool,
 }
 
@@ -76,8 +81,37 @@ impl IntTy {
     }
 
     /// Bytes in memory.
-    pub fn bytes(self) -> u32 {
+    pub fn byte_size(self) -> u32 {
         u32::from(self.bits) / 8
+    }
+
+    /// The amounts a shift of a value of the type may take are 0 up to one below this.
+    pub fn shift_amounts(self) -> u32 {
+        u32::from(self.bits)
+    }
+
+    /// The integer type in which a value of this type and one of `other` compare, when there
+    /// is one: a `u128` and a signed type have none.
+    pub fn common(self, other: IntTy) -> Option<IntTy> {
+        if self == other {
+            return Some(self);
+        }
+        match (self.signed, other.signed) {
+            (false, false) | (true, true) => {
+                Some(IntTy::new(self.bits.max(other.bits), self.signed))
+            }
+            _ => {
+                let (u, s) = if self.signed {
+                    (other, self)
+                } else {
+                    (self, other)
+                };
+                if u.bits == 128 {
+                    return None;
+                }
+                Some(IntTy::new(s.bits.max(u.bits * 2), true))
+            }
+        }
     }
 }
 
@@ -183,7 +217,7 @@ impl Mems {
     /// The bytes memory of the shape `id` takes.
     pub fn size(&self, id: MemId) -> Option<u32> {
         Some(match self.get(id)? {
-            Mem::Int(t) => t.bytes(),
+            Mem::Int(t) => t.byte_size(),
             Mem::Bool => 1,
             Mem::Empty => 0,
             Mem::Array { len, elem } => len.checked_mul(self.size(*elem)?)?,
@@ -1998,9 +2032,9 @@ impl Memory {
     pub fn store(&mut self, at: u64, v: Val, ty: Ty) -> Result<(), Stop> {
         match (v, ty) {
             (Val::Int(n), Ty::Int(t)) => {
-                let r = self.range(at, t.bytes() as usize)?;
+                let r = self.range(at, t.byte_size() as usize)?;
                 let bits = n.to_bits(t).to_le_bytes();
-                self.bytes[r].copy_from_slice(&bits[..t.bytes() as usize]);
+                self.bytes[r].copy_from_slice(&bits[..t.byte_size() as usize]);
             }
             (Val::Bool(b), Ty::Bool) => {
                 let r = self.range(at, 1)?;
@@ -2014,9 +2048,9 @@ impl Memory {
     pub fn load(&self, at: u64, ty: Ty) -> Result<Val, Stop> {
         match ty {
             Ty::Int(t) => {
-                let r = self.range(at, t.bytes() as usize)?;
+                let r = self.range(at, t.byte_size() as usize)?;
                 let mut bits = [0u8; 16];
-                bits[..t.bytes() as usize].copy_from_slice(&self.bytes[r]);
+                bits[..t.byte_size() as usize].copy_from_slice(&self.bytes[r]);
                 Ok(Val::Int(Num::from_bits(u128::from_le_bytes(bits), t)))
             }
             Ty::Bool => Ok(Val::Bool(self.bytes[self.range(at, 1)?.start] != 0)),
@@ -3063,7 +3097,7 @@ mod tests {
         assert!(!IntTy::new(8, true).holds(Num::from_i128(-129)));
         assert!(IntTy::new(8, true).holds(Num::from_i128(-128)));
         assert_eq!(I128.min().to_string(), i128::MIN.to_string());
-        assert_eq!(U128.bytes(), 16);
+        assert_eq!(U128.byte_size(), 16);
     }
 
     #[test]

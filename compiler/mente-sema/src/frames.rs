@@ -146,7 +146,7 @@ fn is_scalar(t: &Ty) -> bool {
 }
 
 fn bytes(i: IntTy) -> u128 {
-    u128::from(i.bits / 8)
+    u128::from(i.byte_size())
 }
 
 impl Count<'_> {

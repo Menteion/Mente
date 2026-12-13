@@ -1389,7 +1389,7 @@ fn edges(shape: &Shape) -> Vec<Scalar> {
                 .collect()
         }
         Shape::Int(t) if t.signed => {
-            let max = (1u128 << (t.bits - 1)) - 1;
+            let max = t.max();
             vec![
                 Scalar::Int(false, 0),
                 Scalar::Int(false, max),
@@ -1399,11 +1399,7 @@ fn edges(shape: &Shape) -> Vec<Scalar> {
             ]
         }
         Shape::Int(t) => {
-            let max = if t.bits >= 128 {
-                u128::MAX
-            } else {
-                (1u128 << t.bits) - 1
-            };
+            let max = t.max();
             vec![
                 Scalar::Int(false, 0),
                 Scalar::Int(false, max),
@@ -3545,7 +3541,12 @@ mod tests {
     #[test]
     fn test_functions_are_called_on_the_edges_of_their_types() {
         use mente_sema::types::IntTy;
-        let int = |name: &'static str, signed, bits| Shape::Int(IntTy { name, signed, bits });
+        // A standard type, by its name, its sign and width written beside it as a check.
+        let int = |name: &str, signed: bool, bits: u8| {
+            let t = IntTy::named(name).unwrap();
+            assert_eq!((t.signed, t.machine_bits()), (signed, bits));
+            Shape::Int(t)
+        };
         assert_eq!(
             edges(&int("i8", true, 8)),
             vec![

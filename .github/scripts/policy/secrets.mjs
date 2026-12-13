@@ -110,13 +110,49 @@ const WRITE_OPTIONS = ["out", "write-probe"];
 /// entry derives exactly the entry's declared `writes`, which stepOptions grants.
 export function writesOf(entry, args) {
   if (WRITES_EVERYWHERE.has(entry)) return ["*"];
-  return WRITE_OPTIONS.flatMap((name) => {
+  return optionGrants(args, WRITE_OPTIONS);
+}
+
+/// The grants `<dir>/*` of the directories the options `names` of a line name, in that order, a path
+/// relative to the workspace taken under $GITHUB_WORKSPACE.
+const optionGrants = (args, names) =>
+  names.flatMap((name) => {
     const m = new RegExp(`(?:^|\\s)--${name}\\s+("[^"]*"|[^\\s"]+)`).exec(args);
     if (!m) return [];
     const out = m[1].replace(/^"(.*)"$/, "$1");
     return [`${out.startsWith("$") || out.startsWith("/") ? out : `$GITHUB_WORKSPACE/${out}`}/*`];
   });
+
+/// The option of a line that names a directory only the step's children write: the sandbox
+/// check's --canary, where rustc and odin, each started by a named form of build.ts with fixed
+/// output paths, write the control's canary and the Odin control's output (V1 (i) of the design of
+/// step 3b). The root half binds it writable, as it binds a write; the step's node is granted no
+/// write there, so no module of the step writes what the control runs outside the sandbox.
+const CHILD_WRITE_OPTIONS = ["canary"];
+/// The children's writes of the step `entry` run with `args`: exactly what its --canary names, as
+/// `<dir>/*`; none for WRITES_EVERYWHERE's step, which runs on the host, through no root half, and
+/// none where it names no --canary. A check: each line of an entry derives exactly the entry's
+/// declared `childWrites`, or none where it declares none.
+export function childWritesOf(entry, args) {
+  if (WRITES_EVERYWHERE.has(entry)) return [];
+  return optionGrants(args, CHILD_WRITE_OPTIONS);
 }
+
+/// The places the named forms of benchmark/harness/build.ts start or read outside the sandbox, as
+/// a secret step's grants spell them (V1 (i) and row 13 of the design of step 3b): the directories
+/// of SYSTEM_PATH, BASH among them; the toolchains, rustc under the line's RUSTUP_HOME,
+/// /home/runner/work/_temp/rustup, which is $RUNNER_TEMP/rustup, and odin, the line's --odin, which
+/// install-toolchains.sh installs under $RUNNER_TEMP/odin; the sandbox's script; and the canary's
+/// fixtures. No write of a secret step's node lies over any of them (formPathProblems), so that no
+/// module of a step replaces what a form starts, or what it finds on its PATH.
+export const FORM_PATHS = [
+  "/usr/bin",
+  "/bin",
+  "$RUNNER_TEMP/rustup",
+  "$RUNNER_TEMP/odin",
+  "$GITHUB_WORKSPACE/benchmark/harness/sandbox.sh",
+  "$GITHUB_WORKSPACE/benchmark/harness/fixtures/canary",
+];
 
 /// The entries of permission.json's `steps` that run on the host, outside the root half: each
 /// marked `"host": true`, which the preload reads to skip the namespace check, and each only in the
@@ -129,10 +165,11 @@ export const isHost = (permission, entry) => permission.steps[entry].host === tr
 export const STEP_ENTRY = "/usr/local/sbin/mente-step";
 /// The runs root, under which every grant of a line through the root half lies.
 export const RUNS_ROOT = "$RUNNER_TEMP/runs/";
-/// The directories the root half binds writable for a line: each of its writes, `<dir>/*`, as
-/// `<dir>`. A write everywhere, or one outside the runs root, has none, and derives no line.
+/// The directories the root half binds writable for a line: each of its writes, then each of its
+/// children's writes (`childWrites`), `<dir>/*`, as `<dir>`. A write everywhere, or one outside the
+/// runs root, has none, and derives no line.
 export function writeDirs(permission, entry) {
-  return permission.steps[entry].writes.map((w) => {
+  return [...permission.steps[entry].writes, ...(permission.steps[entry].childWrites ?? [])].map((w) => {
     if (!w.endsWith("/*") || !w.startsWith(RUNS_ROOT) || w.length <= RUNS_ROOT.length + 2) throw new Error(`permission.json's step ${entry} writes ${w}, which no root half grants: every grant lies under ${RUNS_ROOT}`);
     return w.slice(0, -2);
   });
@@ -148,28 +185,25 @@ export const HOST_NS = 'MENTE_HOST_NS="$host_ns"';
 /// so that nothing the step prints is read as one, and each directory the root half binds, made
 /// the runner's user's; and the one line it runs right after, whatever the line's status, which
 /// starts them again. The token is a shell variable: env -i keeps it out of the step, and the step's
-/// own PID namespace keeps the shell's /proc out of its sight. Last, ENTRY_GUARD, and after the
-/// epilogue, ENTRY_GUARD_END.
+/// own PID namespace keeps the shell's /proc out of its sight.
 export const entryPrelude = (dirs) => [
   'host_ns="$(/usr/bin/readlink /proc/self/ns/pid),$(/usr/bin/readlink /proc/self/ns/mnt),$(/usr/bin/readlink /proc/self/ns/net),$(/usr/bin/readlink /proc/self/ns/ipc)"',
   'token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom)"',
   'token="${token//[!0-9a-f]/}"',
   'echo "::stop-commands::$token"',
   ...(dirs.length === 0 ? [] : [`/usr/bin/mkdir -p -- ${dirs.map((d) => `"${d}"`).join(" ")}`]),
-  ENTRY_GUARD,
 ];
 export const ENTRY_EPILOGUE = 'echo "::$token::"';
-/// The step's guard (the Fable final pass of PR 260, F2): on a timeout or a cancellation the runner
-/// signals the step's shell alone, by its PID, SIGINT, then SIGTERM, then SIGKILL, and never the
-/// sudo the shell waits for, so the root half's stop never ran and the step's run outlived it. A
-/// process of the shell's, started right before the line, watches the shell; once the shell is
-/// gone, whatever signal ended it, it sends SIGTERM to the sudo the shell last started, which
-/// relays it to the root half, whose stop ends the step's namespace and gives its grants back.
-/// The runner's user may signal that sudo, whose real uid is its own. ENTRY_GUARD_END, right after
-/// the epilogue, ends the guard once the line has ended of itself.
-export const ENTRY_GUARD =
-  '( s=""; while kill -0 "$$" 2> /dev/null; do s="$(/usr/bin/pgrep -n -P "$$" -x sudo || true)"; sleep 0.2; done; if [ -n "$s" ]; then kill -TERM "$s" 2> /dev/null || true; fi ) & guard=$!';
-export const ENTRY_GUARD_END = 'kill "$guard" 2> /dev/null || true';
+/// The caller a root half watches (the Fable final pass of PR 260, F2; B of V3's guard): on a
+/// timeout or a cancellation the runner signals the step's shell alone, by its PID, SIGINT, then
+/// SIGTERM, then SIGKILL, and never the sudo the shell waits for. So every line that enters a root
+/// half names the shell it runs in, first: the root half checks, as root, that it is one of its
+/// ancestors and a process of the runner's user, holds a pidfd of it from a watcher of root's, and
+/// stops itself once the shell is gone, whatever ended it, with no window between the shell's end
+/// and its own, and nothing of the runner's user trusted to relay it (benchmark/harness/step-root.sh).
+/// This replaces PR 260's ENTRY_GUARD, a process of the runner's user that polled the shell and
+/// signalled the sudo it had last seen, which left a window for a root half started last.
+export const STEP_CALLER = '--caller "$$"';
 
 /// The entries whose line the sandbox check's plants surround (benchmark/harness/sandbox-check.ts).
 export const CANARY_ENTRIES = new Set(["sandbox-check", "sandbox-check-host"]);
@@ -191,11 +225,12 @@ const optionValue = (args, name) => new RegExp(`(?:^|\\s)--${name}\\s+("[^"]*"|[
 export function canaryPlant(args) {
   const out = optionValue(args, "out");
   const probe = optionValue(args, "write-probe");
+  const canary = optionValue(args, "canary");
   const record = `${out.slice(0, -1)}/held-out/held-out-1-rust-model-1"`;
   return [
     'if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker exists: the sandbox check runs before the broker starts"; exit 1; fi',
-    `/usr/bin/rm -rf -- ${out} ${probe}`,
-    `/usr/bin/mkdir -p -- ${record} ${probe} "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"`,
+    `/usr/bin/rm -rf -- ${out} ${probe} ${canary}`,
+    `/usr/bin/mkdir -p -- ${record} ${probe} ${canary} "$HOME/.config" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks"`,
     `for f in "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in/tasks/held-out-task.md" ${record.slice(0, -1)}/record.json"; do echo ${CANARY_MARKER} > "$f"; done`,
     `/usr/bin/awk 'NR > 1 && substr($8, 1, 1) == "/" { print $8 }' /proc/net/unix > ${out.slice(0, -1)}/host-sockets.txt"`,
     '/usr/bin/mkdir -m 0755 -- "$RUNNER_TEMP/broker"',
@@ -214,7 +249,7 @@ export function canaryClean(args) {
   return [
     'kill "$listener" 2> /dev/null || true',
     'wait "$listener" 2> /dev/null || true',
-    `/usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" ${optionValue(args, "write-probe")}`,
+    `/usr/bin/rm -rf -- "$RUNNER_TEMP/broker" "$HOME/.config/bench-sandbox-canary-marker" "$GITHUB_WORKSPACE/.held-out-stand-in" ${optionValue(args, "write-probe")} ${optionValue(args, "canary")}`,
     'if [ -e "$RUNNER_TEMP/broker" ] || [ -L "$RUNNER_TEMP/broker" ]; then echo "$RUNNER_TEMP/broker is still there"; exit 1; fi',
   ];
 }
@@ -248,9 +283,10 @@ export function nodeWords(permission, { pinned, passed }, [entry, args]) {
   const s = permission.steps[entry];
   const host = isHost(permission, entry);
   return [
-    ...(host ? [] : ["< /dev/null /usr/bin/sudo -n", STEP_ENTRY, ...(keepsSudo(args) ? ["--keep-sudo"] : []), ...writeDirs(permission, entry).flatMap((d) => ["--write", `"${d}"`]), "--"]),
+    ...(host ? [] : ["< /dev/null /usr/bin/sudo -n", STEP_ENTRY, STEP_CALLER, ...(keepsSudo(args) ? ["--keep-sudo"] : []), ...writeDirs(permission, entry).flatMap((d) => ["--write", `"${d}"`]), "--"]),
     "/usr/bin/env -i",
     ...pinned.map(([name, value]) => `${name}=${value}`),
+    ...Object.entries(s.env ?? {}).map(([name, value]) => `${name}=${value}`),
     ...passed.map((name) => `${name}="$${name}"`),
     ...(host ? [] : [HOST_NS]),
     `MENTE_RUNTIME=${RUNTIME_CONFIG}`,
@@ -273,9 +309,32 @@ export const planOf = ([entry, args]) => [entry, `${args} --plan`];
 /// root half carries it, so that ENTRY_EPILOGUE runs whatever the line's status.
 export const KEEP_STATUS = " || status=$?";
 
-const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe"';
-const SANDBOX_CHECK_HOST_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check-host" --write-probe "$RUNNER_TEMP/runs/write-probe-host" --host';
+const SANDBOX_CHECK_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check" --write-probe "$RUNNER_TEMP/runs/write-probe" --canary "$RUNNER_TEMP/runs/canary"';
+const SANDBOX_CHECK_HOST_ARGS = '--odin "$ODIN" --sandbox "$SANDBOX" --out "$RUNNER_TEMP/runs/sandbox-check-host" --write-probe "$RUNNER_TEMP/runs/write-probe-host" --canary "$RUNNER_TEMP/runs/canary-host" --host';
 const BENCH_ARGS = '--budget "$BUDGET" --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" --mn "$RUNNER_TEMP/bin/mn" --odin "$ODIN" --sandbox "$SANDBOX" "${held_out[@]}" --out "$RUNNER_TEMP/runs/bench" --broker "$RUNNER_TEMP/broker/socket"';
+/// The benchmark's shards (benchmark/harness/bench-plan.ts): the bench step runs its line once for
+/// each, in the one loop SHARD_LOOP pins, and the merge reads as many.
+export const BENCH_SHARDS = 8;
+/// The argument a sharded line ends with, its shard named by the loop's variable.
+export const SHARD_ARG = ` --shard "$shard/${BENCH_SHARDS}"`;
+/// The one form in which a node line through the root half runs in the background, each shard's
+/// root half beside the others (V3 of the gate classes' design, which lets two root halves of one
+/// shell run at once): the lines right before it, the suffix it ends with, and the lines right
+/// after it, each read with its indentation taken off. The step's status is the first failing
+/// shard's by its index, as one process kept its first failure (L4 of the first review of PR 261),
+/// kept by the wait, so that ENTRY_EPILOGUE and the report run whatever it is, and the
+/// step's last line ends with it. Each shard's root half names the step's shell as its caller, so
+/// a timeout that ends the shell ends every shard.
+export const SHARD_LOOP = {
+  before: ["pids=()", `for shard in ${[...Array(BENCH_SHARDS).keys()].join(" ")}; do`],
+  suffix: " &",
+  after: ['pids+=("$!")', "done", 'for pid in "${pids[@]}"; do', 'wait "$pid" || { s=$?; [ "$status" != 0 ] || status=$s; }', "done"],
+};
+/// Whether a line's arguments make it a shard of the loop.
+export const isSharded = (args) => args.endsWith(SHARD_ARG);
+/// The line a sharded line stands for outside the loop: its plan runs once, with no shard.
+export const unsharded = ([entry, args]) => [entry, isSharded(args) ? args.slice(0, -SHARD_ARG.length) : args];
+const MERGE_ARGS = `--shards ${BENCH_SHARDS} --models "$MODELS" --languages "$LANGUAGES" --milestone "$MILESTONE" --runs "$RUNS" --tasks "$TASKS" "\${held_out[@]}" --out "$RUNNER_TEMP/runs/bench"`;
 const PRELIM_ARGS = '--sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket"';
 const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket"';
 /// How a step that calls the API, or checks the held-out set, reads when it fails: its line ends
@@ -287,6 +346,7 @@ const PROBE_ARGS = '--runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/p
 export const STATUS_REPORTS = new Map([
   ["sandbox-check", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["bench", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
+  ["bench-merge", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["prelim", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["probe", 'case "$status" in 96) echo "the runtime refused to start the step" ;; 97) echo "the runtime refused a load" ;; esac'],
   ["check", 'case "$status" in 0) ;; 1) echo "the held-out set does not match corpus.lock" ;; 96) echo "the runtime refused to start the held-out check" ;; 97) echo "the runtime refused a module or builtin of the held-out check (its names are kept out of this public log)" ;; *) echo "the held-out check ended with status $status" ;; esac'],
@@ -299,8 +359,9 @@ export const SECRET_NODE_LINES = new Map([
     "benchmark.yml#bench",
     [
       ["sandbox-check", SANDBOX_CHECK_ARGS],
-      ["check", "--held-out held-out-set > /dev/null 2>&1"],
-      ["bench", BENCH_ARGS],
+      ["check", '--held-out held-out-set --held-out-commit "$HELD_OUT_COMMIT" > /dev/null 2>&1'],
+      ["bench", `${BENCH_ARGS}${SHARD_ARG}`],
+      ["bench-merge", MERGE_ARGS],
     ],
   ],
   [
@@ -360,12 +421,13 @@ export const HARNESS_NODE_LINES = new Map([
     [
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "sandbox-check")],
       ["benchmark.yml#bench", ["sandbox-check-host", SANDBOX_CHECK_HOST_ARGS]],
-      ["benchmark.yml#bench", planOf(secretLine("benchmark.yml#bench", "bench"))],
+      ["benchmark.yml#bench", planOf(unsharded(secretLine("benchmark.yml#bench", "bench")))],
       ["prelim.yml#prelim", planOf(secretLine("prelim.yml#prelim", "prelim"))],
       ["probe.yml#write", planOf(secretLine("probe.yml#write", "probe"))],
       ["benchmark.yml#bench", ["check", ""]],
-      ["benchmark.yml#bench", ["check", `--held-out held-out-set 2> ${HELD_OUT_CHECK_FIFO}`]],
+      ["benchmark.yml#bench", ["check", `--held-out held-out-set --held-out-commit "$HELD_OUT_COMMIT" 2> ${HELD_OUT_CHECK_FIFO}`]],
       ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench")],
+      ["benchmark.yml#bench", secretLine("benchmark.yml#bench", "bench-merge")],
       ["prelim.yml#prelim", secretLine("prelim.yml#prelim", "prelim")],
       ["probe.yml#write", secretLine("probe.yml#write", "probe")],
     ],
@@ -417,11 +479,11 @@ export const ALONE_STEP = {
 /// the first review of PR 257: a held-out program could leave its build directory unwritable, so
 /// that the removal failed and the upload went on). Every place a held-out run writes lies under
 /// these two: the set itself, and bench's `held-out`, which holds the held-out runs' records and,
-/// in `held-out/work`, their builds (the first review of PR 260, M1), as a harness test checks;
-/// the tree is made writable first, since a program may leave a directory of its build unwritable,
-/// and anything still there after the removal fails the step, so that the copy, which waits on it,
-/// never runs. bench removes `held-out/work` whole at its end, so finding it here means a held-out
-/// build was left, by a timeout, a kill or a build directory bench could not remove: the step
+/// in each shard's `held-out/work-<i>`, their builds (the first review of PR 260, M1), as a harness
+/// test checks; the tree is made writable first, since a program may leave a directory of its build
+/// unwritable, and anything still there after the removal fails the step, so that the copy, which
+/// waits on it, never runs. Each shard of bench removes its `held-out/work-<i>` whole at its end, so
+/// finding one here means a held-out build was left, by a timeout, a kill or a build directory bench could not remove: the step
 /// removes it with the rest and says so in its output `left`, and HELD_OUT_LEFT_STEP, after the
 /// upload, fails the job on it. Failing this step instead would lose the public records of such a
 /// run, since the copy waits on its success (the verification of PR 260, and its second, N1).
@@ -436,7 +498,7 @@ export const REMOVE_HELD_OUT_STEP = {
   // that names only the two fixed places.
   run:
     "exec 3>&1 > /dev/null 2>&1\n" +
-    'left=false; if [ -e "$RUNNER_TEMP/runs/bench/held-out/work" ] || [ -L "$RUNNER_TEMP/runs/bench/held-out/work" ]; then left=true; fi\n' +
+    'left=false; for w in "$RUNNER_TEMP/runs/bench/held-out"/work*; do if [ -e "$w" ] || [ -L "$w" ]; then left=true; fi; done\n' +
     'chmod -R u+rwX -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true\n' +
     'rm -rf -- held-out-set "$RUNNER_TEMP/runs/bench/held-out" || true\n' +
     'for p in held-out-set "$RUNNER_TEMP/runs/bench/held-out"; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p is still there" >&3; exit 1; fi; done\n' +
@@ -453,7 +515,7 @@ export const OWN_MESSAGE = /^echo "(?:[^"$`\\]|\$p\b)*" >&3$/;
 export const HELD_OUT_LEFT_STEP = {
   name: "Fail on a held-out build tree the run left",
   if: "always() && steps.removal.outputs.left == 'true'",
-  run: 'echo "the run left $RUNNER_TEMP/runs/bench/held-out/work, which bench removes at its end; the removal took it"\nexit 1\n',
+  run: 'echo "the run left a held-out build tree in $RUNNER_TEMP/runs/bench/held-out, which bench removes at its end; the removal took it"\nexit 1\n',
 };
 
 /// The script that copies a harness script's own records, by their places alone, out of its

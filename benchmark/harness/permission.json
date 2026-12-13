@@ -30,6 +30,9 @@
         "$RUNNER_TEMP/runs/sandbox-check/*",
         "$RUNNER_TEMP/runs/write-probe/*"
       ],
+      "childWrites": [
+        "$RUNNER_TEMP/runs/canary/*"
+      ],
       "files": [
         "benchmark/harness/build.ts",
         "benchmark/harness/languages.ts",
@@ -49,7 +52,10 @@
       "fsFiles": [
         "benchmark/harness/step-fs.ts"
       ],
-      "netFiles": []
+      "netFiles": [],
+      "env": {
+        "BENCH_CANARY_DRIVER": "BENCH-DRIVER-MARKER-7f3a91c2"
+      }
     },
     "sandbox-check-host": {
       "script": "benchmark/harness/sandbox-check.ts",
@@ -79,7 +85,10 @@
         "benchmark/harness/step-fs.ts"
       ],
       "netFiles": [],
-      "host": true
+      "host": true,
+      "env": {
+        "BENCH_CANARY_DRIVER": "BENCH-DRIVER-MARKER-7f3a91c2"
+      }
     },
     "check": {
       "script": "benchmark/check.mjs",
@@ -101,9 +110,7 @@
         "path",
         "url"
       ],
-      "spawners": [
-        "benchmark/check.mjs"
-      ],
+      "spawners": [],
       "fsFiles": [
         "benchmark/harness/step-fs.ts"
       ],
@@ -121,6 +128,7 @@
       ],
       "files": [
         "benchmark/harness/api.ts",
+        "benchmark/harness/bench-plan.ts",
         "benchmark/harness/bench.ts",
         "benchmark/harness/broker-rules.ts",
         "benchmark/harness/brokered.ts",
@@ -149,6 +157,40 @@
       "netFiles": [
         "benchmark/harness/step-net.ts"
       ]
+    },
+    "bench-merge": {
+      "script": "benchmark/harness/bench-merge.ts",
+      "reads": [
+        "$GITHUB_WORKSPACE/*",
+        "$RUNNER_TEMP/*"
+      ],
+      "writes": [
+        "$RUNNER_TEMP/runs/bench/*"
+      ],
+      "files": [
+        "benchmark/harness/api.ts",
+        "benchmark/harness/bench-merge.ts",
+        "benchmark/harness/bench-plan.ts",
+        "benchmark/harness/broker-rules.ts",
+        "benchmark/harness/brokered.ts",
+        "benchmark/harness/languages.ts",
+        "benchmark/harness/prompts.ts",
+        "benchmark/harness/report.ts",
+        "benchmark/harness/step-fs.ts",
+        "benchmark/harness/tasks.ts",
+        "benchmark/own.mjs"
+      ],
+      "builtins": [
+        "crypto",
+        "fs",
+        "path",
+        "url"
+      ],
+      "spawners": [],
+      "fsFiles": [
+        "benchmark/harness/step-fs.ts"
+      ],
+      "netFiles": []
     },
     "prelim": {
       "script": "benchmark/harness/prelim.ts",
