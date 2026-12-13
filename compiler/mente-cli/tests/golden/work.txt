@@ -266,6 +266,7 @@ diagnostics/function_before_struct.mn 0 0 - -
 diagnostics/layout_after_a_function.mn 0 0 - -
 diagnostics/names_and_types_in_source_order.mn 0 0 - -
 ghost-contracts-and-totality/break_in_a_decreases.mn 0 0 - -
+ghost-contracts-and-totality/break_in_a_loop_condition_in_a_requires.mn 0 0 - -
 ghost-contracts-and-totality/break_in_a_requires.mn 0 0 - -
 ghost-contracts-and-totality/break_in_an_ensures.mn 0 0 - -
 ghost-contracts-and-totality/break_in_an_invariant.mn 0 0 - -
@@ -321,7 +322,7 @@ ghost-contracts-and-totality/total_while_without_decreases.mn 4199 1 - -
 ghost-contracts-and-totality/total_with_decreases_in_the_signature.mn 7574 1 16 1000004  # interp: a countdown from its argument's extreme runs to the interpreter's step limit
 ghost-contracts-and-totality/total_with_decreases_on_the_loop.mn 17230 5 44 1000005  # interp: a countdown from its argument's extreme runs to the interpreter's step limit
 ghost-contracts-and-totality/total_without_a_loop.mn 995 1 7 0
-ghost-contracts-and-totality/trap_or_inner_loop_leave_in_a_clause.mn 25238 4 75 48
+ghost-contracts-and-totality/trap_or_inner_loop_leave_in_a_clause.mn 35768 5 115 71
 grammar/arm_holding_an_assignment.mn 0 0 - -
 grammar/assignment_to_a_sum.mn 0 0 - -
 grammar/binary_digit_out_of_base.mn 0 0 - -
