@@ -111,7 +111,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
   [".github/scripts/mutants-floor.mjs", "7e1488ec018f0d3f363ac7b6998cf99f8287d0ac5bd6d8aa8e1cc6b2bebcf8f0"],
   [".github/scripts/lib/mutants-floor.mjs", "687e9bab4553969a7ba9ada603ec7c738345497ed0075a1bf8a5cb70a8b32693"],
-  [".github/scripts/lib/git-isolation.mjs", "8db0ae819b17c5e29600c41cceeff5abebdbc423172290a68904fd4044d5fd11"],
+  [".github/scripts/lib/git-isolation.mjs", "50e824af21d18bcdb840f08d90de699aa25f6004f22ad671cf57d12fcc41fad3"],
   [".github/scripts/watch.mjs", "0c52d1b6d26c07455cd09e0ba74086de0636584b42a3100973a793de8b0bba17"],
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
   [".github/scripts/action-pins.mjs", "bd00d9668bd34d435875f03a526af5329e156df0c5669167f72e2be4f4a9518d"],
@@ -152,7 +152,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/fetch-held-out.sh", "134b589593c17d649e88f61cea3fbbaa6e237191ba24f3d0d6c5dd665604d559"],
   // The one reader of the held-out set beside the checker, which fetch-held-out.sh and the check
   // step run for its commit (G1 (a) of the gate classes design).
-  ["benchmark/held-out-commit.sh", "f17975c4b640bd81fafff2efa12eb60cd7fdb9b2c4385ebd12ed48464c1daf36"],
+  ["benchmark/held-out-commit.sh", "f797716722ad8c0f4fa0fdfc7ced80c8799061317d89f4409c00ed0ad15aaced"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
   ["benchmark/harness/broker.ts", "c1a52354f9dbf7228e2b6e3a2f7cf194938f381cd914b432779c8239083f510e"],
   // Every file a secret job runs before its secret steps, with every module those import: none of
