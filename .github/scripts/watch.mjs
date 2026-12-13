@@ -13,7 +13,7 @@ const changed = (cwd) => (base, head) =>
     .filter((f) => f !== "");
 
 try {
-  main(process.argv.slice(2), { ...process.env }, process.cwd(), changed(process.cwd()));
+  main(process.argv.slice(2), { GITHUB_EVENT_NAME: process.env.GITHUB_EVENT_NAME, GITHUB_EVENT_PATH: process.env.GITHUB_EVENT_PATH, GITHUB_OUTPUT: process.env.GITHUB_OUTPUT, GITHUB_STEP_SUMMARY: process.env.GITHUB_STEP_SUMMARY }, process.cwd(), changed(process.cwd()));
 } catch (e) {
   console.error(`error: ${e.message}`);
   process.exit(1);
