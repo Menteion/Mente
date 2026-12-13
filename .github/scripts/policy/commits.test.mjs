@@ -2,8 +2,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, idsArgs, objectsArgs, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
-import { GIT_ISOLATION } from "../lib/git-isolation.mjs";
+import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, idsArgs, shallowArgs, objectsArgs, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
 import { read } from "./repo.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -57,8 +56,11 @@ check("the Commits check refuses unfinished subjects, CJK text and a changed bas
 check("each commit is read from its object as stored, for exactly the ids git lists, or refused", () => {
   // No format, log option, configuration or replacement object shapes what is read (the T3 bug
   // hunt of 19bfe68b: a message holding the old form's separators, \x1e and \x1f, hid its CJK text).
-  assert.deepEqual(idsArgs("b", "h"), [...GIT_ISOLATION, "--no-replace-objects", "rev-list", "--reverse", "b..h"]);
-  assert.deepEqual(objectsArgs(), [...GIT_ISOLATION, "--no-replace-objects", "cat-file", "--batch"]);
+  // Nor a commit-graph file, and a shallow repository is refused: git's list follows the parents
+  // the objects store (the first review of pull request 274, its finding 2).
+  assert.deepEqual(shallowArgs(), ["rev-parse", "--is-shallow-repository"]);
+  assert.deepEqual(idsArgs("b", "h"), ["--no-replace-objects", "-c", "core.commitGraph=false", "rev-list", "--reverse", "b..h"]);
+  assert.deepEqual(objectsArgs(), ["--no-replace-objects", "cat-file", "--batch"]);
   const [a, b] = ["a".repeat(40), "b".repeat(40)];
   const headers = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n";
   const object = (message, extra = "") => Buffer.concat([Buffer.from(`${headers}${extra}\n`, "latin1"), Buffer.isBuffer(message) ? message : Buffer.from(message, "utf8")]);
@@ -81,6 +83,9 @@ check("each commit is read from its object as stored, for exactly the ids git li
     [[a], batch([a, object("x\n")]).subarray(0, -1)],
     [[a, b], batch([a, object("x\n")])],
     [[a], batch([a, object("x\n")], [b, object("y\n")])],
+    // The lengths line up, but the byte after the object is not its newline (the first review of
+    // pull request 274, its finding 6: only this case holds that check).
+    [[a, b], Buffer.from(`${a} commit 2\nxyZ${b} commit 1\ny\n`)],
   ]) {
     assert.throws(() => readCommits(ids, out), /git's object/, `objects ${JSON.stringify(out.toString("latin1"))} for ${ids.length} ids are read`);
   }
@@ -93,6 +98,13 @@ check("each commit is read from its object as stored, for exactly the ids git li
   assert.match(refused(object("\nLater subject\n")), /starts with a blank line/);
   assert.match(refused(object(" \t\nLater subject\n")), /starts with a blank line/);
   assert.match(refused(object("Fine subject\nwip: joined by git\n")), /runs on to a second line/);
+  // git's blank line holds spaces, tabs and carriage returns alone: a line of a form feed or a
+  // vertical tab is text it joins to the subject, or the subject itself (finding 4 of the review).
+  for (const ws of ["\f", "\v"]) {
+    assert.match(refused(object(`Fine subject\n${ws}\nwip: after it\n`)), /runs on to a second line/, `a line of ${JSON.stringify(ws)} ends the subject`);
+    assert.equal(refused(object(`${ws}\nwip: after it\n`)), "its subject runs on to a second line, which git's tools join to it: end the subject with a blank line", `a subject of ${JSON.stringify(ws)} is read as a blank line`);
+  }
+  assert.equal(refused(object("Fine subject\n\r\nBody\n")), null, "a line of a carriage return alone, which git reads as blank, is refused");
   assert.match(refused(Buffer.from(headers, "latin1")), /no blank line after its headers/);
   for (const ok of ["Subject", "Subject\n", "Subject\n\nBody\nmore\n", "Subject\n \nBody\n", "", "\n"]) assert.equal(refused(object(ok)), null, `${JSON.stringify(ok)} is refused`);
   // A byte order mark is kept as text, never dropped before the subject is judged.

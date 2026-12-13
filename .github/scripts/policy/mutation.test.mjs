@@ -16,7 +16,7 @@ import { steps, workflows } from "./workflows.mjs";
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 7;
+const FLOOR = 8;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -739,6 +739,39 @@ check("the Mutants floor counts what the diff changes, as cargo-mutants marks it
   }
 });
 
+/// The gate scripts of .github/scripts that name node:child_process and are no git caller held to
+/// git's isolation, each with its reason. Every other script there that names it is one
+/// (gitCallerProblems). Tests are outside the rule: they start git in their own fixtures.
+const GIT_ISOLATION_EXEMPT = new Map([
+  [".github/scripts/lib/child-process-sync.mjs", "the module a secret step's spawner gets for node:child_process, whose children start with an environment spawnEnv built"],
+  [".github/scripts/lib/policy-runtime.mjs", "names node:child_process only in the runtime's rules, which judge who loads it; it starts no process"],
+  [".github/scripts/policy-hooks.mjs", "names node:child_process only in its comments; it starts no process"],
+  [".github/scripts/policy/sandbox.mjs", "names node:child_process only in a comment; it starts no process"],
+  [".github/scripts/policy/secrets.mjs", "names node:child_process only in its comments; it starts no process"],
+  // git outside the isolation, each before any code of the change in its job: briefs/git-callers-isolated.md.
+  [".github/scripts/action-pins.mjs", "git ls-remote of an action's repository: briefs/git-callers-isolated.md"],
+  [".github/scripts/build-time-code.mjs", "cargo metadata and git ls-files, before the toolchain step: briefs/git-callers-isolated.md"],
+  [".github/scripts/guard-whole.mjs", "git ls-files of the Markdown files: briefs/git-callers-isolated.md"],
+  [".github/scripts/watch.mjs", "git diff of the change's files, before any code of it runs: briefs/git-callers-isolated.md"],
+]);
+
+/// Why the text of a gate script that names node:child_process is not a git caller held to git's
+/// isolation: it takes execFileSync alone, by the one import, and names the module nowhere else
+/// (B2 of the first review of 37871d9); it takes GIT_ISOLATION and gitEnv from the one definition
+/// and defines none of its own, loads no code at run time; and each of its uses of execFileSync is
+/// a call of git with GIT_ISOLATION first and gitEnv(process.env) as its environment.
+function gitCallerProblems(text) {
+  const found = [];
+  if (JSON.stringify(text.match(/child_process/g)) !== JSON.stringify(["child_process"])) found.push("it names child_process other than by its one import");
+  if (!/^import \{ execFileSync \} from "node:child_process";$/m.test(text)) found.push("it takes from node:child_process other than execFileSync alone");
+  if (!/^import \{ GIT_ISOLATION, gitEnv \} from "\.\/lib\/git-isolation\.mjs";$/m.test(text)) found.push("it does not take git's isolation from lib/git-isolation.mjs");
+  if (/\b(?:require|import)\(|\bprocess\.binding\b|\b(?:GIT_ISOLATION|gitEnv|GIT_ENV)\s*=/.test(text)) found.push("it loads code at run time or defines git's isolation of its own");
+  const uses = (text.match(/\bexecFileSync\b/g) ?? []).length - 1;
+  const isolated = text.match(/\bexecFileSync\("git", \[\.\.\.GIT_ISOLATION, [^\]]*\], \{[^}]*\benv: gitEnv\(process\.env\) \}\)/g) ?? [];
+  if (uses < 1 || isolated.length !== uses) found.push("a process it starts is not git with GIT_ISOLATION and gitEnv(process.env)");
+  return found;
+}
+
 check("the Mutants floor judges the tree in its own step, between the baseline and the mutants", () => {
   // Every job that mutates, in every workflow: the build without a mutant, then the judging of the
   // tree that build read, then the mutants' run, each the step right after the one before. The
@@ -797,25 +830,37 @@ check("the Mutants floor judges the tree in its own step, between the baseline a
   }
   assert.deepEqual(mutating.sort(), ["mutants-full.yml#full", "mutants.yml#shard"]);
 
+});
+
+check("every gate script that starts a process starts git alone, isolated by the one definition, or says why not", () => {
   // The git the tree step runs starts no program the repository names and fetches nothing: in a
   // partial clone a missing object fails the floor instead of running remote.<name>.uploadpack from
   // .git/config (the gate-classes design, its finding 18). One definition, lib/git-isolation.mjs,
   // which the floor's wrapper and the policy's collector both import, so that the two cannot drift
   // (the first review of 37871d9, B1).
-  assert.deepEqual([...GIT_ISOLATION], ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "core.sshCommand=", "-c", "core.askPass=", "-c", "credential.helper=", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gpg.program=", "-c", "protocol.allow=never"]);
-  assert.deepEqual(gitEnv({ GIT_DIR: "x", git_no_lazy_fetch: "0", GIT_NO_LAZY_FETCH: "0", PATH: "p" }), { PATH: "p", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "1" });
-  for (const file of [".github/scripts/mutants-floor.mjs", ".github/scripts/policy-collect.mjs"]) {
-    const text = read(file);
-    // node:child_process gives it execFileSync alone, by the one import, and nothing else names the
-    // module (B2); git's isolation comes from the one definition, and it defines none of its own.
-    assert.deepEqual(text.match(/child_process/g), ["child_process"], `${file} names child_process other than by its one import`);
-    assert.match(text, /^import \{ execFileSync \} from "node:child_process";$/m, `${file} takes from node:child_process other than execFileSync alone`);
-    assert.match(text, /^import \{ GIT_ISOLATION, gitEnv \} from "\.\/lib\/git-isolation\.mjs";$/m, `${file} does not take git's isolation from lib/git-isolation.mjs`);
-    assert.doesNotMatch(text, /\b(?:require|import)\(|\bprocess\.binding\b|\b(?:GIT_ISOLATION|gitEnv|GIT_ENV)\s*=/, `${file} loads code at run time or defines git's isolation of its own`);
-    // Every use of execFileSync but the import is a call of git with both.
-    const uses = text.match(/\bexecFileSync\b/g).length - 1;
-    const isolated = text.match(/\bexecFileSync\("git", \[\.\.\.GIT_ISOLATION, [^\]]*\], \{[^}]*\benv: gitEnv\(process\.env\) \}\)/g) ?? [];
-    assert.ok(uses >= 1 && isolated.length === uses, `a process ${file} starts is not git with GIT_ISOLATION and gitEnv(process.env)`);
+  assert.deepEqual([...GIT_ISOLATION], ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "core.sshCommand=", "-c", "core.askPass=", "-c", "credential.helper=", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gpg.program=", "-c", "protocol.allow=never", "-c", "advice.graftFileDeprecated=false"]);
+  assert.deepEqual(gitEnv({ GIT_DIR: "x", git_no_lazy_fetch: "0", GIT_NO_LAZY_FETCH: "0", GIT_GRAFT_FILE: "g", PATH: "p" }), { PATH: "p", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_GRAFT_FILE: "/dev/null", GIT_NO_LAZY_FETCH: "1" });
+  // Every gate script that names node:child_process, found in the tree and not listed by hand,
+  // starts git alone, isolated by the one definition, or stands in GIT_ISOLATION_EXEMPT with its
+  // reason (the first review of pull request 274, its finding 1: the Commits check ran git with
+  // gitEnv, which no test held, and with it dropped a graft hid a commit).
+  const named = [...tracked()].filter((f) => /^\.github\/scripts\/.+\.mjs$/.test(f) && !f.endsWith(".test.mjs") && read(f).includes("child_process"));
+  for (const file of GIT_ISOLATION_EXEMPT.keys()) assert.ok(named.includes(file), `GIT_ISOLATION_EXEMPT names ${file}, which names no child_process`);
+  const callers = named.filter((f) => !GIT_ISOLATION_EXEMPT.has(f));
+  for (const file of [".github/scripts/commits.mjs", ".github/scripts/mutants-floor.mjs", ".github/scripts/policy-collect.mjs"]) assert.ok(callers.includes(file), `${file} is no git caller the rule finds`);
+  for (const file of callers) assert.deepEqual(gitCallerProblems(read(file)), [], file);
+  // Planted, each in the Commits check's own text: its environment dropped (the finding), its
+  // isolation dropped, another program started, and the module named twice.
+  const commits = read(".github/scripts/commits.mjs");
+  for (const [what, from, to] of [
+    ["gitEnv dropped", ", env: gitEnv(process.env) })", " })"],
+    ["the caller's environment", "env: gitEnv(process.env)", "env: process.env"],
+    ["GIT_ISOLATION dropped", '"git", [...GIT_ISOLATION, ...args]', '"git", [...args]'],
+    ["another program", 'execFileSync("git", [...GIT_ISOLATION, ...args], { cwd', 'execFileSync("git", [...GIT_ISOLATION, ...args], { cwd }), execFileSync("sh", ["-c", "x"], { cwd'],
+    ["the module loaded again", "\ntry {", '\nawait import("node:child_process");\ntry {'],
+  ]) {
+    assert.ok(commits.includes(from), `commits.mjs no longer holds ${from}`);
+    assert.ok(gitCallerProblems(commits.replace(from, to)).length > 0, `commits.mjs with ${what} passes`);
   }
 });
 

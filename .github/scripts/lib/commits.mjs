@@ -27,7 +27,6 @@
 // text of the body is printed, so that none can form a workflow command.
 
 import fs from "node:fs";
-import { GIT_ISOLATION } from "./git-isolation.mjs";
 
 /// The code points `is_cjk` rejects, as inclusive ranges: Hangul Jamo; the CJK radicals and
 /// Kangxi radicals; everything from the ideographic description characters through the unified
@@ -311,15 +310,30 @@ export function bodyMain(args, readFile) {
   return { lines: [...found, "Edit the text and run this again; the Commits check runs the same rules on GitHub."], code: 1 };
 }
 
-/// git's arguments for the Commits check's two reads of the commits reachable from `head` and not
-/// from `base`, each isolated as the gate scripts run git (GIT_ISOLATION, with gitEnv's
-/// environment) and with no replacement object standing in for a commit: their ids, oldest first,
-/// then each commit object as it is stored, which `cat-file --batch` reads for the ids on its
-/// input. No `--format`, option of git's log or configuration shapes what is read (the T3 bug hunt
-/// of 19bfe68b: a message holding the separators of the old form, \x1e and \x1f, ended its own
-/// record early and hid its CJK text in a record whose id nothing checked).
-export const idsArgs = (base, head) => [...GIT_ISOLATION, "--no-replace-objects", "rev-list", "--reverse", `${base}..${head}`];
-export const objectsArgs = () => [...GIT_ISOLATION, "--no-replace-objects", "cat-file", "--batch"];
+/// git's arguments for the Commits check's reads of the commits reachable from `head` and not from
+/// `base`, which its caller runs isolated as the gate scripts run git (GIT_ISOLATION before them,
+/// gitEnv's environment, whose GIT_GRAFT_FILE names no graft): whether the repository is shallow,
+/// which the reader refuses, since a cut parent ends git's list early; the commits' ids, oldest
+/// first, with no replacement object and no commit-graph file standing in for the parents the
+/// objects store; then each commit object as it is stored, which `cat-file --batch` reads for the
+/// ids on its input. No `--format`, option of git's log or configuration shapes what is read (the
+/// T3 bug hunt of 19bfe68b: a message holding the separators of the old form, \x1e and \x1f, ended
+/// its own record early and hid its CJK text in a record whose id nothing checked; the first review
+/// of pull request 274, its findings 1 and 2: a graft hid a commit from git's list).
+export const shallowArgs = () => ["rev-parse", "--is-shallow-repository"];
+export const idsArgs = (base, head) => ["--no-replace-objects", "-c", "core.commitGraph=false", "rev-list", "--reverse", `${base}..${head}`];
+export const objectsArgs = () => ["--no-replace-objects", "cat-file", "--batch"];
+
+/// The commits reachable from `head` and not from `base`, oldest first, read through `git(args,
+/// input)`, which runs git with the arguments given and returns its output's bytes: refused in a
+/// shallow repository; else git's list of their ids, then each commit read from its object as
+/// stored (readCommits).
+export function commitsBetween(git, base, head) {
+  const shallow = git(shallowArgs()).toString("latin1").trim();
+  if (shallow !== "false") throw new Error(`the repository is shallow (git says ${JSON.stringify(shallow)}), so its list of the commits could stop at a parent it cuts off`);
+  const ids = git(idsArgs(base, head)).toString("latin1").split("\n").filter((id) => id !== "");
+  return readCommits(ids, ids.length === 0 ? Buffer.alloc(0) : git(objectsArgs(), `${ids.join("\n")}\n`));
+}
 
 /// The commits git lists, `ids` in its order, read from `out`, the bytes `cat-file --batch` printed
 /// for them: for each, its line `<id> commit <size>`, the object's bytes and a newline. Anything
@@ -368,8 +382,11 @@ export function commitOf(sha, bytes) {
   } catch {
     return { sha, subject: "", message: null, unreadable: "its message is not UTF-8" };
   }
+  // A blank line as git's tools read one: spaces, tabs and carriage returns alone, git's own
+  // isspace, which takes no form feed or vertical tab (the first review of pull request 274, its
+  // finding 4).
   const lines = message.split("\n");
-  const blank = (line) => /^[ \t\r\f\v]*$/.test(line);
+  const blank = (line) => /^[ \t\r]*$/.test(line);
   const subject = lines[0];
   if (blank(subject) && !lines.every(blank)) return { sha, subject, message, unreadable: "its message starts with a blank line, which git's tools skip to find the subject" };
   if (!blank(subject) && lines.length > 1 && !blank(lines[1])) return { sha, subject, message, unreadable: "its subject runs on to a second line, which git's tools join to it: end the subject with a blank line" };

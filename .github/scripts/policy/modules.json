@@ -30,7 +30,7 @@
     ".github/scripts/policy/commits.test.mjs": 6,
     ".github/scripts/policy/instruments.test.mjs": 10,
     ".github/scripts/policy/local-tools.test.mjs": 6,
-    ".github/scripts/policy/mutation.test.mjs": 7,
+    ".github/scripts/policy/mutation.test.mjs": 8,
     ".github/scripts/policy/nightly-alarm.test.mjs": 3,
     ".github/scripts/policy/pins-and-owners.test.mjs": 4,
     ".github/scripts/policy/required-checks.test.mjs": 10,

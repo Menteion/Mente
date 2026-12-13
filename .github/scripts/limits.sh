@@ -50,15 +50,18 @@ if [ "${#limits_found[@]}" -gt 0 ]; then
   exit 1
 fi
 # Nor may a variable change how the tests are built or run. Every variable of a family that cargo,
-# rustc, rustdoc, rustup, nextest, bash or the dynamic loader reads is refused, but the two the
-# jobs set to one value, compared whole, and the three that only say where a tool lives or how
-# it prints. The variables are read by name from `env -0`, so a value is one value whatever it
-# holds (the T3 bug hunt of 19bfe68b: `RUSTFLAGS=$'-D warnings\n-C overflow-checks=off'` passed a
-# check of `env`'s lines, its first line allowed and its second named nothing). Windows reads a
-# name in any case, so the families are matched in upper case. Outside the families, and so held
-# by review and by the policy's rule over what a job sets: PATH, HOME, TMPDIR and the variables of
-# git, node and a proxy. The check stands until every gate job runs under the built environment of
-# gate-shell.sh, and goes with the last (the gate-classes design, page B, B3).
+# rustc, rustdoc, rustup, nextest, Rust's test harness and standard library, bash or the dynamic
+# loader and C library read is refused, but six: two the jobs set to one value, compared whole
+# (RUSTFLAGS and NEXTEST_PROFILE), and four the jobs set with any value, three that say where a
+# tool lives or how it prints (CARGO_HOME, RUSTUP_HOME, CARGO_TERM_COLOR) and the commit of
+# cargo-mutants the mutation runs build (CARGO_MUTANTS_REV). The variables are read by name from
+# `env -0`, so a value is one value whatever it holds (the T3 bug hunt of 19bfe68b:
+# `RUSTFLAGS=$'-D warnings\n-C overflow-checks=off'` passed a check of `env`'s lines, its first
+# line allowed and its second named nothing). Windows reads a name in any case, so the families are
+# matched in upper case. Outside the families, and so held by review and by the policy's rule over
+# what a job sets: PATH, HOME, TMPDIR and the variables of git, node and a proxy. The check stands
+# until every gate job runs under the built environment of gate-shell.sh, and goes with the last
+# (the gate-classes design, page B, B3).
 limits_refused=()
 while IFS= read -r -d '' limits_entry; do
   limits_name=${limits_entry%%=*}
@@ -66,7 +69,7 @@ while IFS= read -r -d '' limits_entry; do
     CARGO_HOME | RUSTUP_HOME | CARGO_TERM_COLOR | CARGO_MUTANTS_REV) ;;
     RUSTFLAGS) if [ "$limits_entry" != "RUSTFLAGS=-D warnings" ]; then limits_refused+=("$limits_name"); fi ;;
     NEXTEST_PROFILE) if [ "$limits_entry" != "NEXTEST_PROFILE=mutants" ]; then limits_refused+=("$limits_name"); fi ;;
-    CARGO_* | RUSTC* | RUSTDOC* | RUSTUP_* | NEXTEST_* | BASH_ENV | BASH_FUNC_* | LD_* | DYLD_*) limits_refused+=("$limits_name") ;;
+    CARGO_* | __CARGO_* | RUSTC* | RUSTDOC* | RUSTUP_* | RUST_* | NEXTEST_* | BASH_ENV | BASH_FUNC_* | SHELLOPTS | BASHOPTS | PS4 | ENV | LD_* | DYLD_* | GLIBC_TUNABLES | GCONV_PATH) limits_refused+=("$limits_name") ;;
   esac
 done < <(env -0)
 if [ "${#limits_refused[@]}" -gt 0 ]; then

@@ -231,7 +231,7 @@ check("limits.sh refuses an alias, a runner or a compiler from outside the repos
     // Sourced on a runner the script knows no limits for, it stops either at a refusal or at the
     // case of the runner, after every refusal passed.
     const run = (vars, cargoHome = home) => {
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|NEXTEST_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_|BASH_ENV|BASH_FUNC_|LD_|DYLD_)/i.test(k)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|__CARGO_|NEXTEST_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_|RUST_|BASH_ENV|BASH_FUNC_|LD_|DYLD_|GLIBC_TUNABLES$|GCONV_PATH$|SHELLOPTS$|BASHOPTS$|PS4$|ENV$)/i.test(k)));
       const r = spawnSync(bashPath(), ["-eo", "pipefail", ".github/scripts/fixtures/source-limits.sh"], { cwd: ROOT, encoding: "utf8", env: { ...env, ...vars, CARGO_HOME: cargoHome.replace(/\\/g, "/"), RUNNER_OS: "Elsewhere" }, timeout: 30000 });
       return `${r.stdout}${r.stderr}`;
     };
@@ -244,7 +244,7 @@ check("limits.sh refuses an alias, a runner or a compiler from outside the repos
     // Under the mutation runs' profile, and only there, every build caps the lints at warnings; a
     // cap already in the environment is refused, which could undo the Rust jobs' `-D warnings`.
     const flags = (vars) => {
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|NEXTEST_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_|BASH_ENV|BASH_FUNC_|LD_|DYLD_)/i.test(k)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|__CARGO_|NEXTEST_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_|RUST_|BASH_ENV|BASH_FUNC_|LD_|DYLD_|GLIBC_TUNABLES$|GCONV_PATH$|SHELLOPTS$|BASHOPTS$|PS4$|ENV$)/i.test(k)));
       const r = spawnSync(bashPath(), ["-eo", "pipefail", ".github/scripts/fixtures/limits-flags.sh"], { cwd: ROOT, encoding: "utf8", env: { ...env, ...vars, CARGO_HOME: home.replace(/\\/g, "/"), RUNNER_OS: "Elsewhere" }, timeout: 30000 });
       return /flags=\[([^\]]*)\]/.exec(r.stdout)?.[1];
     };
@@ -289,6 +289,17 @@ check("limits.sh refuses an alias, a runner or a compiler from outside the repos
       { LD_LIBRARY_PATH: "/tmp" },
       { DYLD_INSERT_LIBRARIES: "/tmp/x.dylib" },
       { "BASH_FUNC_cargo%%": "() { :; }" },
+      // Rust's test harness and standard library, cargo's internal names, bash's options and
+      // prompt, and the C library's (the first review of pull request 274, its finding 5).
+      { RUST_MIN_STACK: "1" },
+      { RUST_TEST_THREADS: "1" },
+      { __CARGO_FIX_PLZ: "1" },
+      { SHELLOPTS: "braceexpand:hashall:interactive-comments" },
+      { BASHOPTS: "checkwinsize" },
+      { PS4: "+ " },
+      { ENV: "/nonexistent" },
+      { GCONV_PATH: "/nonexistent" },
+      { GLIBC_TUNABLES: "" },
     ]) {
       assert.match(run(vars), /::error::a variable above would change what the tests run/, `limits.sh lets through ${JSON.stringify(vars)}`);
     }
@@ -1028,7 +1039,7 @@ check("the Commits check fails on every event while a base change is newer than 
     const env = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !k.startsWith("GITHUB_")));
     // Every pull request's body declares what it is (root-cause-first).
     const DECLARED = "Not a fix: a fixture of the Commits check's run test.";
-    const spawnWith = (eventName, payload, body = DECLARED) =>
+    const spawnWith = (eventName, payload, body = DECLARED, extra = {}) =>
       new Promise((done) => {
         api.body = body;
         const event = path.join(dir, "event.json");
@@ -1037,6 +1048,7 @@ check("the Commits check fails on every event while a base change is newer than 
           cwd: dir,
           env: {
             ...env,
+            ...extra,
             GITHUB_EVENT_NAME: eventName,
             GITHUB_EVENT_PATH: event,
             GITHUB_REPOSITORY: "o/r",
@@ -1045,11 +1057,13 @@ check("the Commits check fails on every event while a base change is newer than 
           },
         });
         let stdout = "";
+        let stderr = "";
         child.stdout.on("data", (d) => (stdout += d));
-        child.on("close", (status) => done({ status, stdout }));
+        child.stderr.on("data", (d) => (stderr += d));
+        child.on("close", (status) => done({ status, stdout, stderr }));
       });
-    const run = (head, action, changes) =>
-      spawnWith("pull_request", { action, changes, pull_request: { number: 7, base: { sha: base }, head: { sha: head } } });
+    const run = (head, action, changes, extra = {}) =>
+      spawnWith("pull_request", { action, changes, pull_request: { number: 7, base: { sha: base }, head: { sha: head } } }, DECLARED, extra);
     const change = (at) => ({ event: "base_ref_changed", created_at: at });
     const first = push("b\n");
     // A body with no declaration fails, read from the API as it stands, not from the event's copy,
@@ -1100,10 +1114,10 @@ check("the Commits check fails on every event while a base change is newer than 
       api.runs.set(id, [{ created_at: "2026-11-12T13:00:00Z" }]);
       return id;
     };
-    const refusedAt = async (id, says, why) => {
-      const r = await run(id, "synchronize");
+    const refusedAt = async (id, says, why, extra = {}) => {
+      const r = await run(id, "synchronize", undefined, extra);
       assert.equal(r.status, 1, why);
-      assert.match(r.stdout, says, why);
+      assert.match(`${r.stdout}${r.stderr}`, says, why);
     };
     // A message holding the old form's separators: \x1e and \x1f ended its record early and hid
     // its CJK text in a record of its own making, whose id nothing checked.
@@ -1120,6 +1134,35 @@ check("the Commits check fails on every event while a base change is newer than 
     await refusedAt(joined, /::error::commit [0-9a-f]{7}: its subject runs on to a second line/, "a first paragraph of two lines was read as git's log shows it");
     // A message in another encoding, which git's log re-encodes before it is read.
     await refusedAt(planted(Buffer.from("Caf\xe9 fix\n", "latin1"), "-c", "i18n.commitEncoding=ISO-8859-1"), /::error::commit [0-9a-f]{7}: its message is in the encoding "ISO-8859-1", not UTF-8/, "a message in another encoding was read re-encoded");
+    // A graft, from the environment or from the repository, and a shallow file each cut the commit
+    // `wip: hidden` out of git's list of what `clean` adds to `second`, which every plain git below
+    // shows; the check reads the parents the objects store, or refuses the repository (the first
+    // review of pull request 274, its findings 1 and 2).
+    const hidden = planted("wip: hidden\n");
+    const message = path.join(dir, ".git", "clean-message");
+    fs.writeFileSync(message, "Clean subject\n");
+    const clean = sh("commit-tree", sh("rev-parse", `${second}^{tree}`), "-p", hidden, "-F", message);
+    api.runs.set(clean, [{ created_at: "2026-11-12T13:00:00Z" }]);
+    const listed = (extra = {}) => execFileSync("git", ["rev-list", `${second}..${clean}`], { cwd: dir, env: { ...GIT_TEST_ENV, ...extra }, encoding: "utf8" }).trim().split("\n");
+    assert.equal(listed().length, 2, "the plant's two commits are not both listed without a graft");
+    const graft = path.join(dir, ".git", "planted-grafts");
+    fs.writeFileSync(graft, `${clean} ${second}\n`);
+    assert.deepEqual(listed({ GIT_GRAFT_FILE: graft }), [clean], "a graft file in the environment does not hide the commit from plain git");
+    await refusedAt(clean, /::error::commit [0-9a-f]{7} "wip: hidden": its subject starts with "wip"/, "a graft file in the check's environment hid a commit", { GIT_GRAFT_FILE: graft });
+    fs.copyFileSync(graft, path.join(dir, ".git", "info", "grafts"));
+    try {
+      assert.deepEqual(listed(), [clean], "the repository's grafts do not hide the commit from plain git");
+      await refusedAt(clean, /::error::commit [0-9a-f]{7} "wip: hidden": its subject starts with "wip"/, "the repository's grafts hid a commit");
+    } finally {
+      fs.rmSync(path.join(dir, ".git", "info", "grafts"));
+    }
+    fs.writeFileSync(path.join(dir, ".git", "shallow"), `${clean}\n`);
+    try {
+      assert.deepEqual(listed(), [clean], "a shallow file does not cut the commit from plain git's list");
+      await refusedAt(clean, /^error: the repository is shallow/m, "a shallow repository's list of the commits was read");
+    } finally {
+      fs.rmSync(path.join(dir, ".git", "shallow"));
+    }
     // In the merge queue, the pull request's head comes from the API: the group's branch names the
     // base, and the group's commit merges the head into it.
     api.head = second;
