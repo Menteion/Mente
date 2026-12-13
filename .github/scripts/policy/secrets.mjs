@@ -2,6 +2,7 @@
 // and the broker's, and the shell they run in.
 
 import { stepOptions } from "../lib/policy-runtime.mjs";
+import { envFile } from "../lib/tool-env.mjs";
 
 /// Every job that holds a secret, each with the job of its workflow that builds mn for it (or none)
 /// and whether it runs agent code. Each names the environment `benchmark`, the one place the
@@ -39,50 +40,13 @@ export const SECRET_SHELL = "/usr/bin/bash --noprofile --norc -p -eo pipefail {0
 export const RUNTIME_CONFIG = "benchmark/harness/permission.json";
 export const PRELOAD = ".github/scripts/policy-preload.mjs";
 
-/// The environment's names a secret job pins, each with its reason: those whose value changes what
-/// runs. Each job pins them literally in its file of JOB_ENV_DIR, one `NAME=value` a line, and its
-/// node steps run with those lines alone and the passed names (PASSED_FILE) their scripts read. A
-/// closed list: no other name stands in a job's file.
-export const JOB_ENV_NAMES = new Map([
-  ["PATH", "where rustc and the other programs a step starts by name are found"],
-  ["HOME", "the runner's user's home, which rustup and the sandbox check read"],
-  ["CARGO_HOME", "where rustup's proxies are"],
-  ["RUSTUP_HOME", "the toolchain the job installed, under the runner's temp"],
-  ["CI", "the sandbox check refuses to skip the sandbox in CI"],
-]);
-/// The directory of the pinned environment files, one per secret job.
-export const JOB_ENV_DIR = ".github/tool-env";
-/// The names a step may take from the job's environment as they are, each with its reason, one
-/// `NAME: reason` a line; a step passes those of them its scripts read.
-export const PASSED_FILE = `${JOB_ENV_DIR}/passed.txt`;
+/// The pinned environments, read from lib/tool-env.mjs, the one definition gate-shell.sh shares:
+/// a secret job pins the names of ENV_NAMES literally in its file of JOB_ENV_DIR, and its node steps
+/// run with those lines alone and the passed names (PASSED_FILE) their scripts read.
+export { ENV_NAMES as JOB_ENV_NAMES, ENV_DIR as JOB_ENV_DIR, PASSED_FILE, parseEnvFile as parseJobEnv, parsePassed } from "../lib/tool-env.mjs";
 /// The pinned environment file of the job `key` (`workflow.yml#job`), on the runner the secret jobs
 /// run on.
-export const jobEnvFile = (key) => `${JOB_ENV_DIR}/${key.replace(/\.yml#/, ".")}.Linux-X64.env`;
-/// A line of a pinned file: a name and a literal value no shell word splits or expands.
-const JOB_ENV_LINE = /^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:+-]*)$/;
-/// The pinned file's text, as [name, value] pairs in its order, or an error naming what is wrong.
-export function parseJobEnv(text) {
-  const pairs = [];
-  for (const line of text.split("\n").filter((l) => l !== "")) {
-    const m = JOB_ENV_LINE.exec(line);
-    if (!m) throw new Error(`the line ${JSON.stringify(line)} is no NAME=value with a literal value`);
-    if (!JOB_ENV_NAMES.has(m[1])) throw new Error(`${m[1]} is none of the names a job pins (JOB_ENV_NAMES)`);
-    if (pairs.some(([n]) => n === m[1])) throw new Error(`${m[1]} stands twice`);
-    pairs.push([m[1], m[2]]);
-  }
-  return pairs;
-}
-/// The passed names' file, as a Map from each name to its reason, or an error.
-export function parsePassed(text) {
-  const names = new Map();
-  for (const line of text.split("\n").filter((l) => l !== "")) {
-    const m = /^([A-Z][A-Z0-9_]*): (\S.*)$/.exec(line);
-    if (!m) throw new Error(`the line ${JSON.stringify(line)} is no NAME: reason`);
-    if (names.has(m[1])) throw new Error(`${m[1]} stands twice`);
-    names.set(m[1], m[2]);
-  }
-  return names;
-}
+export const jobEnvFile = (key) => envFile(key);
 
 /// The steps that may read everywhere, with their reasons, and the one that may write everywhere:
 /// the sandbox check, whose control run, unconfined on purpose, looks for what an escape could leave

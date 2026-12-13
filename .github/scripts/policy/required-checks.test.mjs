@@ -3,7 +3,8 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { FACTS, read } from "./repo.mjs";
+import { FACTS, read, tracked } from "./repo.mjs";
+import { GATE_SHELL, GATE_SHELL_JOBS, GATE_SHELL_SCRIPT, gateShellProblems, gateShellScriptProblems } from "./gate-shell.mjs";
 import { SANDBOX_SOURCES, runnersOf } from "./sandbox.mjs";
 import { SHARD_LOOP } from "./secrets.mjs";
 import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, needsOf, normalize, requiredChecks, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
@@ -12,7 +13,7 @@ import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, WATCH_FORMS, WORKFLOWS, a
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 10;
+const FLOOR = 11;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -233,10 +234,12 @@ check("every required job runs the commands it exists for, in steps that cannot 
         const where = `${stepKey(file, id, s)}, which runs ${command}`;
         assert.ok(!("continue-on-error" in s), `${where}, may fail quietly`);
         const shell = [s.shell, job.defaults?.run?.shell, doc.defaults?.run?.shell].find((x) => x !== undefined);
-        // bash, named or the default of a Linux runner: pwsh ends with the last native command's
-        // code, so a line after the gate command could decide the step (the fourth review).
-        assert.ok(shell === "bash" || (shell === undefined && (runnersOf(job) ?? []).every((r) => r.startsWith("ubuntu-"))), `${where}, runs in ${shell ?? "the runner's default shell"}, not bash`);
-        const pipefail = shell === "bash";
+        // bash, named or the default of a Linux runner, or GATE_SHELL on a job under it, which runs
+        // the script under -euo pipefail: pwsh ends with the last native command's code, so a line
+        // after the gate command could decide the step (the fourth review).
+        const gated = GATE_SHELL_JOBS.has(key) && shell === GATE_SHELL;
+        assert.ok(gated || shell === "bash" || (shell === undefined && (runnersOf(job) ?? []).every((r) => r.startsWith("ubuntu-"))), `${where}, runs in ${shell ?? "the runner's default shell"}, not bash`);
+        const pipefail = gated || shell === "bash";
         assert.deepEqual(gateLineProblems(s.run, command, pipefail, NESTED_GATES.has(`${key}: ${command}`)), [], `${where}: its failure could pass the step`);
         const condition = normalize(s.if ?? "");
         const allowed = hasWatch(job) ? WATCH_FORMS.includes(condition) : !("if" in s);
@@ -495,6 +498,67 @@ export function aggregateProblems(key, doc, job) {
   }
   return found;
 }
+
+check("every run step of a job under GATE_SHELL is its declared line, run in the environment built from its job's file", () => {
+  const declared = gateCommands();
+  const readOrNull = (f) => (tracked().has(f) ? read(f) : null);
+  const jobs = new Map(requiredJobs().map((j) => [`${j.file}#${j.id}`, j]));
+  for (const key of GATE_SHELL_JOBS.keys()) {
+    const j = jobs.get(key);
+    assert.ok(j !== undefined && declared.has(key), `GATE_SHELL_JOBS names ${key}, which is no required job with declared lines`);
+    assert.deepEqual(gateShellProblems(j.file, j.doc, j.id, j.job, declared.get(key), readOrNull), [], key);
+  }
+  assert.deepEqual(gateShellScriptProblems(read(GATE_SHELL_SCRIPT)), [], GATE_SHELL_SCRIPT);
+  // Planted: each a job the rule refuses, beside the job it holds, which passes.
+  const env = { ".github/tool-env/w.j.Linux-X64.env": "PATH=/usr/bin:/bin\nHOME=/home/runner\nCI=true\n" };
+  const readPlanted = (f) => env[f] ?? null;
+  const good = () => ({
+    "runs-on": "ubuntu-24.04",
+    defaults: { run: { shell: GATE_SHELL } },
+    steps: [{ uses: "actions/checkout@x" }, { name: "Gate", env: { GITHUB_TOKEN: "t" }, run: "node gate.mjs \"$HOME\" \"$RUNNER_TEMP\"\n" }],
+  });
+  const lines = ['node gate.mjs "$HOME" "$RUNNER_TEMP"'];
+  const verdict = (job, doc = {}, l = lines, r = readPlanted) => gateShellProblems("w.yml", doc, "j", job, l, r);
+  assert.deepEqual(verdict(good()), [], "the job the rule holds is refused");
+  const plants = [
+    ["an undeclared step before the gate", (j) => j.steps.splice(1, 0, { run: "exit 0" })],
+    ["the gate with a word added", (j) => (j.steps[1].run = 'node gate.mjs "$HOME" "$RUNNER_TEMP" || true')],
+    ["the gate as the second line of its step", (j) => (j.steps[1].run = 'true\nnode gate.mjs "$HOME" "$RUNNER_TEMP"')],
+    ["a line continued by a backslash", (j) => (j.steps[1].run = 'node gate.mjs \\\n"$HOME" "$RUNNER_TEMP"')],
+    ["an expression the runner substitutes", (j) => (j.steps[1].run = 'node gate.mjs "${{ github.sha }}"')],
+    ["a step's own shell", (j) => (j.steps[1].shell = "bash")],
+    ["the runner's default shell", (j) => delete j.defaults],
+    ["a working directory", (j) => (j.steps[1]["working-directory"] = "x")],
+    ["a job's default working directory", (j) => (j.defaults.run["working-directory"] = "x")],
+    ["continue-on-error", (j) => (j.steps[1]["continue-on-error"] = true)],
+    ["a gate that runs only on failure", (j) => (j.steps[1].if = "failure()")],
+    ["a pinned name mapped in env:", (j) => (j.steps[1].env.PATH = "/evil")],
+    ["a name of no passed family mapped in env:", (j) => (j.steps[1].env.NODE_OPTIONS = "--require=x")],
+    ["a name the line expands that nothing pins or passes", (j) => (j.steps[1].run = 'node gate.mjs "$HOME" "$RUNNER_TEMP" "$BASH_ENV"')],
+    ["a runner no file stands for", (j) => (j["runs-on"] = "ubuntu-24.04-arm")],
+  ];
+  for (const [what, plant] of plants) {
+    const j = good();
+    plant(j);
+    assert.ok(verdict(j).length > 0, `${what} passes the rule`);
+  }
+  assert.ok(verdict(good(), { defaults: { run: { "working-directory": "x" } } }).length > 0, "a workflow's default working directory passes the rule");
+  assert.ok(verdict(good(), {}, lines, () => null).length > 0, "a job with no pinned file passes the rule");
+  for (const text of ["PATH=/usr/bin:/bin\nLD_PRELOAD=/x.so\n", "PATH=/usr/bin:$HOME\n", "GITHUB_TOKEN=x\n"]) {
+    assert.ok(verdict(good(), {}, lines, (f) => (f in env ? text : null)).length > 0, `a pinned file of ${JSON.stringify(text)} passes the rule`);
+  }
+  // gate-shell.sh's text, each part of what it must apply taken out.
+  const script = read(GATE_SHELL_SCRIPT);
+  for (const [what, from, to] of [
+    ["the line pattern widened", "[A-Za-z0-9_./:+-]*$ ]]", "[^ ]*$ ]]"],
+    ["a family added", '"${!RUNNER_@}"; do', '"${!RUNNER_@}" "${!NODE_@}"; do'],
+    ["env -i dropped", "exec /usr/bin/env -i ", "exec /usr/bin/env "],
+    ["its own PATH dropped", "\nPATH=/usr/bin:/bin\n", "\n"],
+  ]) {
+    assert.ok(script.includes(from), `gate-shell.sh no longer holds ${from}`);
+    assert.ok(gateShellScriptProblems(script.replace(from, to)).length > 0, `gate-shell.sh with ${what} passes`);
+  }
+});
 
 check("every required check is one job that runs on every pull request and in the merge queue", () => {
   const jobs = allJobs();

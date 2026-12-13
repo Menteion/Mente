@@ -33,11 +33,18 @@ jobs:
     name: Commits
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    defaults:
+      run:
+        # Every run step is its declared line of .github/gate-commands.txt, run in the environment
+        # .github/tool-env/commits.commits.Linux-X64.env builds (.github/scripts/policy/gate-shell.mjs).
+        shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Hold the step's environment to the job's file
+        run: node .github/scripts/gate-env.mjs
       - name: Check the subjects, the text and the base
         env:
           # The script reads the pull request's text from the API, as it stands, on every event,

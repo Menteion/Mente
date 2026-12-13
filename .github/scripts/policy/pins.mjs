@@ -63,6 +63,8 @@ export const PINNED_FILES = new Map([
   // changes this digest too.
   [".github/scripts/policy/modules.json", "d1dcefbecc261fd6bc12d2d5bbe760d42a41fcff44a96817304e09d8414f595a"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
+  [".github/scripts/gate-env.mjs", "a2c041741c2eae811c9b4200ecdc2f586da75fedc6e29fc72bc401f71e3fe3b9"],
+  [".github/scripts/gate-shell.sh", "499956909d4e7f2cc840f9ad0cb35581343fb7708841ad09708684d9755a0fad"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
   [".github/scripts/lib/job-object.cs", "aa78b142be7db5de8cf53593b6a5eaf9c62f378a85d4584ec341476345bec908"],
@@ -122,6 +124,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/yaml.mjs", "41f3af88165de49806ae89831f16882da82044be4c4ee1566a9d3ef317bf1368"],
   [".github/scripts/lib/commits.mjs", "abd15ca4c30853c0c7f1f7677b08ed14a198ddc4553009fd29bd2437862a7064"],
   [".github/scripts/commits.mjs", "5fec3afabec160c713cc8d8426a97242895fce9711d0f88dedaa30296ca76996"],
+  [".github/scripts/lib/tool-env.mjs", "59f15cc3f48a920dc825feb5cbef54d1c6b82a9f53f8846c0cbf918ee9646380"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
   // The guard over spec-guard's report and every comment of a Markdown file, which verify:docs
@@ -179,6 +182,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/graph-whole.mjs", "beac67dd171cf959e5bff97d2a6e7a3c8f5d00d12defabc0882280817a79a4ec"],
   [".github/scripts/vendor/acorn-upgrade.mjs", "6bd04815dc30128d8cc1ed083f2f026a6bc71eae3a0142772e162902c7da9b90"],
   [".github/tool-env/benchmark.bench.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
+  [".github/tool-env/commits.commits.Linux-X64.env", "fa2b8f315cb1d37e5bed7f1d4bd8eb48a74072da7f9797357db5b18a470d57a7"],
   [".github/tool-env/passed.txt", "8f3ad0d8f5555ac1ca269afd149ee0ebd055302cc3cc8c8ca6795e905f3891d0"],
   [".github/tool-env/prelim.prelim.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
   [".github/tool-env/probe.write.Linux-X64.env", "36ed80cae7350755647fd8ed6cc378545a508ffbf620599b93ea8812147b137c"],

@@ -126,7 +126,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 32;
+const FLOOR = 33;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -700,6 +700,7 @@ const LINK_RUNS = new Map([
   [".github/scripts/action-pins.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/action-pins.mjs, which takes no arguments" }],
   [".github/scripts/build-time-code.mjs", { args: ["--no-such-option"], status: 2, says: "::error::usage: node .github/scripts/build-time-code.mjs [--before-toolchain]" }],
   [".github/scripts/commits.mjs", { args: ["--no-such-option"], status: 1, says: "error: GITHUB_EVENT_PATH is not set" }],
+  [".github/scripts/gate-env.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/gate-env.mjs, which takes no arguments" }],
   [".github/scripts/fuzz-summary.mjs", { args: ["--no-such-option"], status: 2, says: "usage: fuzz-summary.mjs <fuzz output> <title> <mn fuzz's status>" }],
   [".github/scripts/graph-whole.mjs", { args: ["--no-such-option"], status: 1, says: "spec-graph's report on standard input is not JSON: Unexpected end of JSON input" }],
   [".github/scripts/guard-whole.mjs", { args: ["--no-such-option"], status: 1, says: "spec-guard's report on standard input is not JSON: Unexpected end of JSON input" }],
@@ -3470,4 +3471,97 @@ check("a secret step's start is refused outside its root half's namespaces, by e
   const options = stepOptions({ reads: ["$GITHUB_WORKSPACE/*"], writes: [], spawners: [] }, (a) => `$${a}`);
   assert.deepEqual(options.filter((o) => o.startsWith("--allow-fs-read=/proc")), STEP_PROC_READS.map((p) => `--allow-fs-read=${p}`));
   assert.ok(options.indexOf(`--allow-fs-read=${STEP_PROC_READS[0]}`) < options.indexOf("--allow-fs-read=$GITHUB_WORKSPACE/*"));
+});
+
+// Page B's GATE_SHELL and page C's built environment, by what gate-shell.sh does: the step's script
+// sees exactly the job's pinned lines, the passed families and bash's own names, whatever an earlier
+// step wrote to $GITHUB_ENV or $GITHUB_PATH; and on Linux every hop is an exec, so the script runs
+// as the process the runner started (D4-2). Each beside a control that shows the route real.
+check("a step under GATE_SHELL runs its script in the built environment alone, as the process the runner started", () => {
+  const linux = process.platform === "linux";
+  const bash = linux ? "/usr/bin/bash" : "C:/Program Files/Git/usr/bin/bash.exe";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-shell-"));
+  try {
+    const shellScript = path.join(ROOT, ".github/scripts/gate-shell.sh");
+    fs.mkdirSync(path.join(dir, ".github/tool-env"), { recursive: true });
+    const envText = "PATH=/usr/bin:/bin\nHOME=/home/runner\nCI=true\n";
+    fs.writeFileSync(path.join(dir, ".github/tool-env/w.j.Linux-X64.env"), envText);
+    // The planted names, as an earlier step's writes to $GITHUB_ENV and $GITHUB_PATH would leave them.
+    const marker = path.join(dir, "ran").replace(/\\/g, "/");
+    const fake = path.join(dir, "fake");
+    fs.mkdirSync(fake);
+    fs.writeFileSync(path.join(fake, "git"), `#!/bin/sh\necho fake-git >> "${marker}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "bash-env.sh"), `echo bash-env >> "${marker}"\n`);
+    const outer = {
+      GITHUB_WORKFLOW_REF: "Owner/Repo/.github/workflows/w.yml@refs/heads/x",
+      GITHUB_JOB: "j",
+      GITHUB_TOKEN: "t",
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      RUNNER_TEMP: dir,
+      PATH: `${fake.replace(/\\/g, "/")}:/usr/bin:/bin`,
+      BASH_ENV: path.join(dir, "bash-env.sh").replace(/\\/g, "/"),
+      "BASH_FUNC_git%%": `() { echo func-git >> "${marker}"; }`,
+      NODE_OPTIONS: "--require=/planted.js",
+      RUSTC_WRAPPER: "/bin/true",
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "/bin/true",
+      HOME: "/planted-home",
+    };
+    if (!linux) Object.assign(outer, { SYSTEMROOT: process.env.SYSTEMROOT, WINDIR: process.env.WINDIR });
+    const step = path.join(dir, "step.sh");
+    fs.writeFileSync(step, `git --version > /dev/null 2>&1 || true\n/usr/bin/env -0 > "${path.join(dir, "env").replace(/\\/g, "/")}"\necho "$$" > "${path.join(dir, "pid").replace(/\\/g, "/")}"\n`);
+    const run = (args) => {
+      for (const f of ["ran", "env", "pid"]) fs.rmSync(path.join(dir, f), { force: true });
+      const r = spawnSync(bash, args, { cwd: dir, env: outer, encoding: "utf8" });
+      const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8") : "");
+      return { status: r.status, stderr: r.stderr, pid: r.pid, ran: read("ran"), env: read("env"), shellPid: read("pid").trim() };
+    };
+    const gated = run(["--noprofile", "--norc", "-p", shellScript, step]);
+    assert.equal(gated.status, 0, `the step under gate-shell.sh failed: ${gated.stderr}`);
+    assert.equal(gated.ran, "", "BASH_ENV, an imported function or a PATH an earlier step wrote ran in the step under gate-shell.sh");
+    const names = gated.env.split("\0").filter((l) => l !== "").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]);
+    const expected = [
+      ...envText.split("\n").filter((l) => l !== "").map((l) => l.split("=")),
+      ...Object.entries(outer).filter(([n]) => /^(GITHUB|RUNNER)_/.test(n)),
+    ];
+    const bashOwn = new Set(["PWD", "SHLVL", "_", ...(linux ? [] : ["SYSTEMROOT", "WINDIR", "MSYSTEM"])]);
+    assert.deepEqual(names.filter(([n]) => !bashOwn.has(n)).sort(), expected.sort(), "the step's environment is not exactly the pinned file and the passed families");
+    // Control: the same step, the same names, under the runner's own shell, where they reach it.
+    const bare = run(["--noprofile", "--norc", "-e", step]);
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.ok(/func-git|fake-git/.test(bare.ran) && bare.env.includes("NODE_OPTIONS=--require=/planted.js"), `the planted names did not reach the step under the runner's own shell, so the plant proves nothing: ${bare.ran}`);
+    // Refused: a pinned line that expands, a passed family's name pinned, a name outside the closed
+    // list, no file, and a workflow's name that is no plain word; each fails before the step runs.
+    const refuse = (what, change) => {
+      const was = { ...outer };
+      const saved = fs.readFileSync(path.join(dir, ".github/tool-env/w.j.Linux-X64.env"), "utf8");
+      change();
+      try {
+        const r = run(["--noprofile", "--norc", "-p", shellScript, step]);
+        assert.ok(r.status !== 0 && r.env === "", `${what}: the step ran (${r.status})`);
+      } finally {
+        for (const k of Object.keys(outer)) delete outer[k];
+        Object.assign(outer, was);
+        fs.writeFileSync(path.join(dir, ".github/tool-env/w.j.Linux-X64.env"), saved);
+      }
+    };
+    const envPath = path.join(dir, ".github/tool-env/w.j.Linux-X64.env");
+    refuse("a value that expands", () => fs.writeFileSync(envPath, "PATH=$HOME/bin:/usr/bin\n"));
+    refuse("a passed family's name pinned", () => fs.writeFileSync(envPath, "PATH=/usr/bin\nGITHUB_TOKEN=x\n"));
+    refuse("a job with no file", () => (outer.GITHUB_JOB = "other"));
+    refuse("a workflow's name that is no plain word", () => (outer.GITHUB_WORKFLOW_REF = "Owner/Repo/.github/workflows/w.j.yml@x"));
+    if (!linux) return;
+    // D4-2: the step's shell is the process the runner started, reached by an exec at every hop.
+    assert.equal(gated.shellPid, String(gated.pid), "the step's shell is not the process started as the step's shell: a hop of gate-shell.sh forked");
+    // Control: gate-shell.sh with the exec of env dropped forks there, and the pids differ.
+    const forked = path.join(dir, "gate-shell-forked.sh");
+    const text = fs.readFileSync(shellScript, "utf8");
+    assert.ok(text.includes("\nexec /usr/bin/env -i "), "gate-shell.sh no longer execs env");
+    fs.writeFileSync(forked, text.replace("\nexec /usr/bin/env -i ", "\n/usr/bin/env -i "));
+    const control = run(["--noprofile", "--norc", "-p", forked, step]);
+    assert.equal(control.status, 0, control.stderr);
+    assert.notEqual(control.shellPid, String(control.pid), "a gate-shell.sh that forks kept the pid, so the plant proves nothing");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

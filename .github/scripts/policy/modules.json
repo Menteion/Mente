@@ -16,6 +16,7 @@
     ".github/scripts/policy/test-runs.test.mjs"
   ],
   "libraries": [
+    ".github/scripts/policy/gate-shell.mjs",
     ".github/scripts/policy/js.mjs",
     ".github/scripts/policy/pins.mjs",
     ".github/scripts/policy/repo.mjs",
@@ -34,7 +35,7 @@
     ".github/scripts/policy/mutation.test.mjs": 8,
     ".github/scripts/policy/nightly-alarm.test.mjs": 3,
     ".github/scripts/policy/pins-and-owners.test.mjs": 4,
-    ".github/scripts/policy/required-checks.test.mjs": 10,
+    ".github/scripts/policy/required-checks.test.mjs": 11,
     ".github/scripts/policy/sandbox.test.mjs": 5,
     ".github/scripts/policy/secrets-and-broker.test.mjs": 11,
     ".github/scripts/policy/site.test.mjs": 1,
