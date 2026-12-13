@@ -5438,13 +5438,6 @@ impl<'a> Fx<'a> {
                 self.block(&mut o, *otherwise, None);
                 self.assume(st, &c, true);
             }
-            // Inside a routed `ensures` walked at a return, a `return` ends the clause's path and
-            // walks nothing more: walking the `ensures` again at it would never end, and main
-            // walks nothing of the clause. The checker refuses a `return`, a `break` or a
-            // `continue` that leaves a clause (`E0237`) before Tier 1 walks it, so this arm is
-            // reached by no program the checker passes on; it stays, so that a walk of such a
-            // clause ends. Held by review only.
-            StmtKind::Return(_) if self.clause => st.set_empty(),
             StmtKind::Return(value) => {
                 let span = value.map_or(tree.stmt(s).span, |e| self.span(e));
                 let place = format!("the result of `{}`", self.syntax.name);
@@ -12612,11 +12605,10 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
         );
     }
 
-    /// A `return` inside a routed `ensures`, which Tier 1 walks at each return, ends the clause's
-    /// path there and walks nothing more, as main walks nothing of the clause: walking the
-    /// `ensures` again at it would never end (the final pass of pull request 229 found `mn check`
-    /// overflowing its stack). Such a clause is now refused (`E0237`) before Tier 1 walks it, and
-    /// the check ends with that one error.
+    /// A `return` inside a routed `ensures`, which Tier 1 walks at each return, would walk the
+    /// `ensures` again at it without end (the final pass of pull request 229 found `mn check`
+    /// overflowing its stack). Such a clause is refused (`E0237`) before Tier 1 walks it, so the
+    /// check ends with that one error, and Tier 1 has no arm of its own for it.
     #[test]
     fn test_a_return_inside_a_routed_ensures_ends_its_path() {
         for early in ["7", "2"] {
