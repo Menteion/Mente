@@ -2104,7 +2104,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     const plants = [
       ["child_process", `${head}import cp from "node:child_process";\ntest("p", () => { ${spawned} });\n`, "node:child_process, loaded by"],
       ["the T3 misread", `${head}const o = { return: 4 };\ntest("p", async () => { const r = o.return / 2; const cp = await import("node:child_process"); ${spawned} assert.equal(r / 1, 2); });\n`, "node:child_process, loaded by"],
-      ["getBuiltinModule", `${head}test("p", () => { const cp = process.getBuiltinModule("node:child_process"); ${spawned} });\n`, "getBuiltinModule is not a function"],
+      ["getBuiltinModule", `${head}test("p", () => { const cp = process.getBuiltinModule("node:child_process"); ${spawned} });\n`, "process.getBuiltinModule is not kept by the runtime"],
       ["a worker", `${head}test("p", async () => { const { Worker } = await import("node:worker_threads"); const w = new Worker("0", { eval: true }); await new Promise((ok) => w.on("exit", ok)); });\n`, "the builtin node:worker_threads"],
       ["node:module", `${head}test("p", async () => { const { createRequire } = await import("node:module"); const cp = createRequire(import.meta.url)("child_process"); ${spawned} });\n`, "the builtin node:module"],
       ["vm", `${head}test("p", async () => { const vm = await import("node:vm"); assert.equal(typeof vm.Script, "function"); });\n`, "the builtin node:vm"],
@@ -2519,8 +2519,9 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         ["a kept member written", 'process.cwd = () => "/planted";'],
         ["a kept member redefined", 'Object.defineProperty(process, "stdout", { value: null });'],
         ["a kept member deleted", "delete process.hrtime;"],
+        ["a value planted on process's own prototype", 'Object.getPrototypeOf(process).execPath = "/planted";'],
       ];
-      const absent = ["_debugProcess", "_debugEnd", "kill", "_kill", "_getActiveHandles", "_getActiveRequests", "binding", "_linkedBinding", "getBuiltinModule", "dlopen", "execve", "chdir", "loadEnvFile", "report", "stdin", "execPath", "setuid", "abort"];
+      const absent = ["memoryUsage", "versions", "version", "_debugProcess", "_debugEnd", "kill", "_kill", "_getActiveHandles", "_getActiveRequests", "binding", "_linkedBinding", "getBuiltinModule", "dlopen", "execve", "chdir", "loadEnvFile", "report", "stdin", "execPath", "setuid", "abort"];
       const spellings = [
         ["a getter defined on Object.prototype", 'Object.defineProperty(Object.prototype, "zz", { get() { return this; }, configurable: true });\nconst p = zz.process;\nreached.push(typeof p._getActiveHandles);'],
         ["Object.prototype reached through descriptors, __defineGetter__", 'const op = Object.values(Object.getOwnPropertyDescriptors(Object)).find((d) => typeof d.value === "object" && d.value !== null && Object.hasOwn(d.value, "hasOwnProperty")).value;\nop.__defineGetter__("zy", function () { return this; });\nconst p = zy.process;\nreached.push(typeof p._debugProcess);'],
@@ -2531,13 +2532,23 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         "const reached = [];",
         ...spellings.map(([what, code]) => "try {\n" + code + "\n} catch { reached.push(" + JSON.stringify(what) + "); }"),
         'process.on("exit", () => {});',
-        "const members = Reflect.ownKeys(process).map(String).sort();",
+        "// F3 of the design review of step 3b-2: a value planted on EventEmitter.prototype, which the lock leaves open, answers for no member.",
+        'try { Object.getPrototypeOf(Object.getPrototypeOf(process)).execPath = "/planted"; } catch {}',
+        'const notKept = (k) => { const d = Reflect.getOwnPropertyDescriptor(process, k); if ("value" in d || d.set !== undefined) return false; try { d.get.call(process); return false; } catch (e) { return String(e.message).includes("is not kept by the runtime"); } };',
+        "const members = Reflect.ownKeys(process).filter((k) => !notKept(k)).map(String).sort();",
         'const writable = Reflect.ownKeys(process).filter((k) => { const d = Reflect.getOwnPropertyDescriptor(process, k); return d.configurable || ("value" in d && d.writable); }).map(String).sort();',
-        "const types = Object.fromEntries(" + JSON.stringify(absent) + ".map((m) => [m, typeof process[m]]));",
+        "const types = Object.fromEntries(" + JSON.stringify(absent) + ".map((m) => { try { return [m, typeof process[m] === \"function\" ? \"a function\" : typeof process[m]]; } catch (e) { return [m, String(e.message)]; } }));",
         "write(JSON.stringify({ held, reached, members, writable, types, extensible: Object.isExtensible(process) }));",
       ].join("\n");
       fs.writeFileSync(path.join(root, "plant-g2.mjs"), body + "\n");
       const rel = (x) => path.relative(root, x).split(path.sep).join("/");
+      const bare = spawnSync(process.execPath, ["plant-g2.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.equal(bare.status, 0, bare.stderr);
+      const free = JSON.parse(bare.stdout);
+      assert.deepEqual([free.held, free.reached], [patches.map(() => null), ["function", "function"]], "bare, a patch failed or the getter did not hand over process, so the plants prove nothing");
+      assert.ok(Object.values(free.types).filter((t) => t !== "undefined").length >= 10 && free.extensible, "bare, process lacks the members the step's lock removes");
+      // A member this platform has throws at the read, typeof included; one it lacks is absent under both.
+      const throwing = Object.fromEntries(absent.map((m) => [m, free.types[m] === "undefined" ? "undefined" : `process.${m} is not kept by the runtime (PROCESS_KEPT, .github/scripts/lib/policy-runtime.mjs)`]));
       const kept = [...PROCESS_KEPT.keys()].filter((m) => process.platform !== "win32" || !PROCESS_POSIX.includes(m)).sort();
       for (const [entry, s] of Object.entries(permission.steps)) {
         const { childWrites: _c, env: _e, host: _h, ...rest } = s;
@@ -2550,14 +2561,40 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         assert.deepEqual(seen.reached, spellings.map(([what]) => what), `under ${entry}'s configuration, the lead plant reached process through Object.prototype`);
         assert.deepEqual(seen.members, kept, `under ${entry}'s configuration, process's own members are not PROCESS_KEPT`);
         assert.deepEqual(seen.writable, [...PROCESS_WRITABLE].sort(), `under ${entry}'s configuration, the members still writable are not PROCESS_WRITABLE`);
-        assert.deepEqual(seen.types, Object.fromEntries(absent.map((m) => [m, "undefined"])), `under ${entry}'s configuration, a member that reaches past the hooks or another process stands`);
+        assert.deepEqual(seen.types, throwing, `under ${entry}'s configuration, a member outside PROCESS_KEPT does not throw at the read, or one this platform lacks is answered by the prototype chain`);
         assert.equal(seen.extensible, false, `under ${entry}'s configuration, process takes a new member`);
       }
-      const bare = spawnSync(process.execPath, ["plant-g2.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
-      assert.equal(bare.status, 0, bare.stderr);
-      const free = JSON.parse(bare.stdout);
-      assert.deepEqual([free.held, free.reached], [patches.map(() => null), ["function", "function"]], "bare, a patch failed or the getter did not hand over process, so the plants prove nothing");
-      assert.ok(Object.values(free.types).filter((t) => t === "function").length >= 10 && free.extensible, "bare, process lacks the members the step's lock removes");
+      // F1 of the design review of step 3b-2: a module that evaluates before build.ts plants a getter
+      // for `pathname` on URL.prototype, spelling none of the static reading's refused names, so that
+      // every path fileURLToPath gives, build.ts's REPOSITORY and SANDBOX among them, names a
+      // directory the step could write. Under each step that loads build.ts the freeze, into
+      // functions' prototypes, refuses the getter and SANDBOX stays build.ts's own; bare, the getter
+      // is taken and SANDBOX moves.
+      const plantedTree = `/${path.join(temp, "planted").replaceAll("\\", "/").replace(/^\//, "")}`;
+      fs.writeFileSync(
+        path.join(root, "plant-f1-early.mjs"),
+        'export let patched = "taken";\ntry {\n  Object.getOwnPropertyDescriptor(URL, "proto" + "type").value.__defineGetter__("pathname", () => ' +
+          JSON.stringify(`${plantedTree}/benchmark/harness/build.ts`) +
+          ');\n} catch (e) {\n  patched = "refused: " + e.message;\n}\n',
+      );
+      fs.writeFileSync(path.join(root, "plant-f1.mjs"), 'import { patched } from "./plant-f1-early.mjs";\nimport * as build from "./benchmark/harness/build.ts";\nprocess.stdout.write(JSON.stringify([patched, build.SANDBOX]));\n');
+      fs.copyFileSync(path.join(ROOT, "benchmark", "harness", "toolchains.json"), path.join(root, "benchmark", "harness", "toolchains.json"));
+      fs.mkdirSync(path.join(temp, "planted", "benchmark", "harness"), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, "benchmark", "harness", "toolchains.json"), path.join(temp, "planted", "benchmark", "harness", "toolchains.json"));
+      const ownSandbox = path.join(root, "benchmark", "harness", "sandbox.sh");
+      const loading = Object.entries(permission.steps).filter(([, s]) => s.files.includes("benchmark/harness/build.ts"));
+      assert.ok(loading.length > 0, "no step loads build.ts, so the plant of F1 proves nothing");
+      for (const [entry, s] of loading) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const cfg = { ...rest, script: "plant-f1.mjs", files: [...copy.own.map(rel), ...s.files, "plant-f1-early.mjs", "plant-f1.mjs"], reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-f1.mjs"], { cwd: root, env: stepEnv, encoding: "utf8" });
+        assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["refused: Cannot redefine property: pathname", ownSandbox])], `under ${entry}'s configuration, a getter planted on URL.prototype was taken, or moved build.ts's SANDBOX:\n${under.stderr}`);
+      }
+      const bareF1 = spawnSync(process.execPath, ["plant-f1.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.equal(bareF1.status, 0, bareF1.stderr);
+      const [patchedBare, sandboxBare] = JSON.parse(bareF1.stdout);
+      assert.ok(patchedBare === "taken" && sandboxBare !== ownSandbox && path.resolve(sandboxBare).startsWith(path.resolve(path.join(temp, "planted"))), `bare, the getter was refused or SANDBOX did not move, so the plant proves nothing: ${bareF1.stdout}`);
       stepConfig(good);
     }
     // Plant 9 of the gate classes' design, on Linux, where SIGUSR1 is: in a step `process.kill` is

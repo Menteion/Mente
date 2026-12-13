@@ -34,12 +34,17 @@ export const RUNTIME_BUILTINS = new Map([
 
 /// The own members of `process` the preload keeps, by `String(key)`, each with its reason: what read
 /// it in a run of the policy's tests or of a secret step (G2 of the design of step 3b). Every other
-/// own member is deleted before any module runs, whatever node adds later: an allowlist, so
-/// `binding`, `_linkedBinding`, `getBuiltinModule`, `dlopen`, `execve`, `report`, `kill`, `_kill`,
-/// `_debugProcess`, `_getActiveHandles`, `chdir`, `loadEnvFile`, `stdin` and the rest are gone with
-/// no list of them. Each kept member is then locked (non-configurable, and a data member
-/// non-writable unless PROCESS_WRITABLE names it), and `process` made non-extensible. A member node
-/// defines non-configurable cannot be deleted, so it is listed here or the run refuses to start.
+/// own member, whatever node adds later, becomes before any module runs a non-configurable accessor
+/// with no setter whose getter throws and names it: an allowlist, so `binding`, `_linkedBinding`,
+/// `getBuiltinModule`, `dlopen`, `execve`, `report`, `kill`, `_kill`, `_debugProcess`,
+/// `_getActiveHandles`, `chdir`, `loadEnvFile`, `stdin`, `execPath` and the rest throw at the read
+/// with no list of them. A deleted member would read as `undefined`, which a guard such as `typeof`
+/// takes for "this platform lacks it", and a value planted on the prototype chain would answer for
+/// it (F3 of the design review of step 3b-2). Each kept member is locked (non-configurable, and a
+/// data member non-writable unless PROCESS_WRITABLE names it), and its value frozen unless
+/// PROCESS_OPEN names it; a kept member that is absent, outside PROCESS_POSIX on Windows, refuses
+/// the start, so that no guard in a reader takes its absent branch in a run that started. Then
+/// `process` takes no new member and its own prototype object is frozen.
 /// Measured with node 24.22.1 (the preload's reads replaced by accessors that record their first
 /// reader), and held by the harness, which runs every secret step's line under the lock on every
 /// change; `getuid` the measurement cannot see on Windows, where node has none, and the step's code
@@ -78,8 +83,15 @@ export const PROCESS_KEPT = new Map([
 /// The kept data members node itself writes after the preload, measured as PROCESS_KEPT is: each
 /// stays writable, and the rest of the kept data members are not. Accessors keep their setters.
 export const PROCESS_WRITABLE = ["_eventsCount"];
-/// The kept members node holds only on some systems: absent elsewhere, so not missing there.
+/// The kept members node holds only on some systems: absent on Windows, so not missing there.
 export const PROCESS_POSIX = ["getuid"];
+/// The kept members whose values node itself changes after the preload, so the preload leaves them
+/// unfrozen: G5's inventory lists what each holds open.
+export const PROCESS_OPEN = new Map([
+  ["stdout", "a net.Socket or a tty stream, whose state node's streams write on every write (node:net:724)"],
+  ["stderr", "as stdout"],
+  ["_events", "the listeners of process.on, which node:events writes"],
+]);
 
 /// The members of `process` the preload fixes before any module runs (R3 of the design of step 3b,
 /// the first part of G2): the lists it replaces with frozen copies, and the values it locks as they
