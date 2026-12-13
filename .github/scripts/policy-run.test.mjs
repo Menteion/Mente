@@ -1069,6 +1069,36 @@ check("the Commits check fails on every event while a base change is newer than 
     const second = push("c\n");
     api.runs.set(second, [{ created_at: "2026-11-12T13:00:00Z" }]);
     assert.equal((await run(second, "synchronize")).status, 0);
+    // Each commit is read from its object as stored, for exactly the ids git lists (the T3 bug hunt
+    // of 19bfe68b, and the gate-classes design, page C, L1 and C-6). Each plant is a commit on
+    // `second` that git's log shows clean, which the check refuses; HEAD stays where it is.
+    const planted = (message, ...config) => {
+      const file = path.join(dir, ".git", "planted-message");
+      fs.writeFileSync(file, message);
+      const id = sh(...config, "commit-tree", sh("rev-parse", `${second}^{tree}`), "-p", second, "-F", file);
+      api.runs.set(id, [{ created_at: "2026-11-12T13:00:00Z" }]);
+      return id;
+    };
+    const refusedAt = async (id, says, why) => {
+      const r = await run(id, "synchronize");
+      assert.equal(r.status, 1, why);
+      assert.match(r.stdout, says, why);
+    };
+    // A message holding the old form's separators: \x1e and \x1f ended its record early and hid
+    // its CJK text in a record of its own making, whose id nothing checked.
+    await refusedAt(planted("Fine subject\n\nBody line.\n\x1e\u4e2d hidden\x1fok\x1fok\n"), /::error::commit [0-9a-f]{7} "Fine subject": CJK text in its message, line 4/, "a message that holds the old form's separators hid its CJK text");
+    // A replacement object: git's log shows the clean commit that stands in for the one pushed.
+    const unfinished = planted("wip: replaced\n");
+    sh("replace", unfinished, planted("Clean subject\n"));
+    assert.equal(sh("log", "-1", "--format=%s", unfinished), "Clean subject", "the replacement does not stand in for the commit in git's log");
+    await refusedAt(unfinished, /::error::commit [0-9a-f]{7} "wip: replaced": its subject starts with "wip"/, "a replacement object stood in for the commit pushed");
+    sh("replace", "-d", unfinished);
+    // A subject of two lines: git's log joins them, and the subject judged would not be the first.
+    const joined = planted("Fine subject\nwip: joined\n");
+    assert.equal(sh("log", "-1", "--format=%s", joined), "Fine subject wip: joined", "git's log does not join the first paragraph's lines");
+    await refusedAt(joined, /::error::commit [0-9a-f]{7}: its subject runs on to a second line/, "a first paragraph of two lines was read as git's log shows it");
+    // A message in another encoding, which git's log re-encodes before it is read.
+    await refusedAt(planted(Buffer.from("Caf\xe9 fix\n", "latin1"), "-c", "i18n.commitEncoding=ISO-8859-1"), /::error::commit [0-9a-f]{7}: its message is in the encoding "ISO-8859-1", not UTF-8/, "a message in another encoding was read re-encoded");
     // In the merge queue, the pull request's head comes from the API: the group's branch names the
     // base, and the group's commit merges the head into it.
     api.head = second;

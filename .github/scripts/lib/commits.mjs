@@ -27,6 +27,7 @@
 // text of the body is printed, so that none can form a workflow command.
 
 import fs from "node:fs";
+import { GIT_ISOLATION } from "./git-isolation.mjs";
 
 /// The code points `is_cjk` rejects, as inclusive ranges: Hangul Jamo; the CJK radicals and
 /// Kangxi radicals; everything from the ideographic description characters through the unified
@@ -262,6 +263,8 @@ export function problems(commits, pullRequest, baseChanged = false) {
   if (baseChanged) found.push("base changed: push a commit to re-run the instruments");
   for (const c of commits) {
     const short = c.sha.slice(0, 7);
+    if (c.unreadable) found.push(`commit ${short}: ${c.unreadable}`);
+    if (c.message === null) continue;
     const why = badSubject(c.subject);
     if (why) found.push(`commit ${short} ${JSON.stringify(c.subject)}: its subject ${why}`);
     const lines = cjkLines(c.message);
@@ -308,17 +311,69 @@ export function bodyMain(args, readFile) {
   return { lines: [...found, "Edit the text and run this again; the Commits check runs the same rules on GitHub."], code: 1 };
 }
 
-/// The commits of git's log in the form .github/scripts/commits.mjs asks for, oldest first: each
-/// record its id, its subject and its message, separated by \x1f and ended by \x1e.
-export function parseLog(out) {
-  return out
-    .split("\x1e")
-    .map((record) => record.replace(/^\n/, ""))
-    .filter((record) => record !== "")
-    .map((record) => {
-      const [sha, subject, message] = record.split("\x1f");
-      return { sha, subject, message };
-    });
+/// git's arguments for the Commits check's two reads of the commits reachable from `head` and not
+/// from `base`, each isolated as the gate scripts run git (GIT_ISOLATION, with gitEnv's
+/// environment) and with no replacement object standing in for a commit: their ids, oldest first,
+/// then each commit object as it is stored, which `cat-file --batch` reads for the ids on its
+/// input. No `--format`, option of git's log or configuration shapes what is read (the T3 bug hunt
+/// of 19bfe68b: a message holding the separators of the old form, \x1e and \x1f, ended its own
+/// record early and hid its CJK text in a record whose id nothing checked).
+export const idsArgs = (base, head) => [...GIT_ISOLATION, "--no-replace-objects", "rev-list", "--reverse", `${base}..${head}`];
+export const objectsArgs = () => [...GIT_ISOLATION, "--no-replace-objects", "cat-file", "--batch"];
+
+/// The commits git lists, `ids` in its order, read from `out`, the bytes `cat-file --batch` printed
+/// for them: for each, its line `<id> commit <size>`, the object's bytes and a newline. Anything
+/// else is an error, never a commit of its bytes' own making. Each is read by commitOf.
+export function readCommits(ids, out) {
+  const commits = [];
+  let at = 0;
+  for (const id of ids) {
+    const eol = out.indexOf(0x0a, at);
+    if (eol < 0) throw new Error(`git's objects end before commit ${id}`);
+    const line = out.toString("latin1", at, eol);
+    const m = /^([0-9a-f]{40}|[0-9a-f]{64}) commit (\d+)$/.exec(line);
+    if (!m || m[1] !== id) throw new Error(`git's objects name ${JSON.stringify(line)} where its list of commits names ${id}`);
+    const start = eol + 1;
+    const end = start + Number(m[2]);
+    if (end >= out.length || out[end] !== 0x0a) throw new Error(`git's object ${id} is not the ${m[2]} bytes and the newline its line names`);
+    commits.push(commitOf(id, out.subarray(start, end)));
+    at = end + 1;
+  }
+  if (at !== out.length) throw new Error("git's objects hold more than the commits it lists");
+  return commits;
+}
+
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/// A commit object's subject and message, as git's tools show them, or why it cannot be read so:
+/// `{ sha, subject, message, unreadable }`, `message` null where its bytes are not the message.
+/// - The message is the bytes after the headers' blank line, decoded as UTF-8 with no byte
+///   replaced and a byte order mark kept as text; an `encoding` header other than UTF-8, a NUL or
+///   bytes that are not UTF-8 are refused, since git's tools would show other text than the bytes.
+/// - The subject is the message's first line. git's tools skip blank lines before it and join the
+///   lines of its first paragraph, so a message that starts with a blank line, or whose first
+///   paragraph holds a second line, is refused: no subject is shown that is not the one judged.
+export function commitOf(sha, bytes) {
+  const split = bytes.indexOf("\n\n");
+  if (split < 0) return { sha, subject: "", message: null, unreadable: "it has no blank line after its headers" };
+  for (const header of bytes.toString("latin1", 0, split).split("\n")) {
+    const m = /^encoding (.*)$/.exec(header);
+    if (m && !/^utf-?8$/i.test(m[1])) return { sha, subject: "", message: null, unreadable: `its message is in the encoding ${JSON.stringify(m[1])}, not UTF-8` };
+  }
+  const raw = bytes.subarray(split + 2);
+  if (raw.includes(0)) return { sha, subject: "", message: null, unreadable: "its message holds a NUL" };
+  let message;
+  try {
+    message = UTF8.decode(raw);
+  } catch {
+    return { sha, subject: "", message: null, unreadable: "its message is not UTF-8" };
+  }
+  const lines = message.split("\n");
+  const blank = (line) => /^[ \t\r\f\v]*$/.test(line);
+  const subject = lines[0];
+  if (blank(subject) && !lines.every(blank)) return { sha, subject, message, unreadable: "its message starts with a blank line, which git's tools skip to find the subject" };
+  if (!blank(subject) && lines.length > 1 && !blank(lines[1])) return { sha, subject, message, unreadable: "its subject runs on to a second line, which git's tools join to it: end the subject with a blank line" };
+  return { sha, subject, message, unreadable: null };
 }
 
 /// Whether the pull request's base changed after its head was pushed: the newest
