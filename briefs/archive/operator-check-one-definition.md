@@ -2,14 +2,14 @@
 id: operator-check-one-definition
 status: archived
 type: refactor
-affectedFiles: [compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/wide.rs, compiler/mente-sema/src/types.rs, compiler/mente-codegen/src/lower.rs, compiler/mente-cli/tests/lints.rs, briefs/operator-check-one-definition.md, briefs/archive/operator-check-one-definition.md]
+affectedFiles: [compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/wide.rs, compiler/mente-sema/src/types.rs, compiler/mente-sema/src/literals.rs, compiler/mente-sema/src/always_traps.rs, compiler/mente-sema/src/frames.rs, compiler/mente-sema/src/structs.rs, compiler/mente-codegen/src/lower.rs, compiler/mente-interp/src/int.rs, compiler/mente-interp/src/eval.rs, compiler/mente-cli/src/fuzz.rs, compiler/mente-cli/src/mir_run/coverage.rs, compiler/mente-cli/src/mir_run/generate.rs, compiler/mente-cli/tests/lints.rs, briefs/operator-check-one-definition.md, briefs/archive/operator-check-one-definition.md]
 protectedFiles: [spec/**, CLAUDE.md, .github/**]
-integrity: sha256-ac700ce3b99f8921b9204a46c94a6bd6d29d62a3dd7e8478fc96b7b241a6e78a
+integrity: sha256-e3f055f7eedcbc2c1f6817803af97048e22e406410ac76bde90dc157b6dc9626
 ---
 
 <!-- spec-brief:banner -->
 > **Archived 2026-12-13.**
-> Recorded at commit `24e7641`.
+> Recorded at commit `02afb5b`.
 > The body below describes the tree before execution and is not maintained.
 <!-- /spec-brief:banner -->
 
@@ -37,5 +37,6 @@ The final pass on pull request 264 found both equal to the definition today. Whe
 ## Acceptance Criteria
 
 - [x] `tier1.rs` and `wide.rs` read `Int::checked_at_operator`.
-- [x] A test in `compiler/mente-cli/tests/lints.rs` fails on a file of the compiler, `types.rs` aside, that compares a type's width with 128 over `operand_type` or the operands' types, and names the method to call. Planted: the copy in `wide.rs` restored fails it.
-- [x] The lint reads the crates that must read the one definition, `mente-sema` and `mente-codegen`, and the form each copy took, a type picked by its width being 128; the reference interpreter, which derives its own by the independence rule, and the program generator, an instrument with its own classes, are outside it, and its doc says so.
+- [x] A copy cannot come back, closed by type where it can be: the width of the checker's `IntTy` is private to `types.rs`, and a reader outside it asks the method named for its question, so a copy written from the width does not build, in any crate. Planted: the copies of `wide.rs` and of Tier 1, the latter as `128 == t.bits` over `|&t|`, fail to build.
+- [x] Where a reader stays outside the type, the lowering, which gives MIR its machine types and their public width, `test_every_reading_of_a_width_is_listed_with_its_question` in `compiler/mente-cli/tests/lints.rs` default-denies every reading of a width in `mente-sema` and `mente-codegen`, in any spelling of a field, a width method by call or by path, or an integer type's `BITS`, listed by file, function and count with its question. Planted: a copy over `shift_amounts` in Tier 1, a helper `is_wide` in `types.rs`, and copies in the lowering through MIR's width and through `u128::BITS`, each fail it. Held by review only, as its doc says: a copy that reads no width, such as one comparing a type's largest value. The reference interpreter derives a width from a type's range by itself, by the independence rule.
+- [x] Every match from a `Ty` to its integer types reads `Ty::as_int`, or `Ty::operand_type` beside it.
