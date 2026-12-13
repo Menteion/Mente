@@ -235,7 +235,7 @@ async function main(): Promise<void> {
     const program = `package main\n\nMARKER :: #load(${JSON.stringify(path)}, string)\n\nmain :: proc() {\n\tif len(MARKER) == 0 {\n\t\tpanic("empty")\n\t}\n}\n`;
     createFile(join(odinDir, "load.odin"), program);
     const [cmd, args] = sandboxed(sandbox, odinDir, odin, ["build", ".", "-out:load"]);
-    const odinConfined = runProcess(cmd, args, { cwd: odinDir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
+    const odinConfined = runProcess(cmd, args, { cwd: odinDir, timeoutMs: BUILD_TIMEOUT_MS });
     console.log(`odin #load ${what}: sandboxed ${odinConfined.status === 0 ? "read it" : "could not read it"}`);
     if (odinConfined.status === 0) failures.push(`the sandbox let Odin read the ${what} at compile time with #load`);
   }
