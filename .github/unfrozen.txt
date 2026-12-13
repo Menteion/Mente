@@ -25,6 +25,8 @@ globalThis[Symbol(undici.globalDispatcher.2)][Symbol(options)] open: (extensible
 globalThis[Symbol(undici.globalDispatcher.2)][Symbol(clients)] open: (extensible)
 globalThis[Symbol(undici.globalDispatcher.2)][Symbol(origins)] open: (extensible)
 globalThis[Symbol(undici.globalDispatcher.2)]<proto> open: (extensible) constructor stats Symbol(running) Symbol(dispatch) Symbol(close) Symbol(destroy)
+globalThis[Symbol(undici.globalDispatcher.2)]<proto>.constructor<proto> open: (extensible) length name
+globalThis[Symbol(undici.globalDispatcher.2)]<proto>.constructor<proto><proto> open: (extensible) length name
 globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto> open: (extensible) constructor webSocketOptions eventSourceOptions destroyed closed close destroy dispatch
 globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto><proto> open: (extensible) constructor dispatch close destroy compose request stream pipeline upgrade connect
 globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto><proto>.request open: (extensible) length name prototype RequestHandler
@@ -111,6 +113,9 @@ globalThis.crypto open: (extensible)
 [node:crypto]
 # A parent class or object reached through [[Prototype]], which the freeze does not follow (the stream bases, EventEmitter, Crypto and SubtleCrypto): node writes to them on its instances, as the design of step 3b says of EventEmitter.prototype. A method a frozen object inherits from one could still be replaced by a module the step loads, each of which its code owner reviews.
 node:crypto.KeyObject<proto> open: (extensible) length name prototype
+node:crypto.Cipheriv<proto> open: (extensible) length name prototype
+node:crypto.Cipheriv<proto><proto> open: (extensible) length name prototype
+node:crypto.KeyObject.prototype<proto> open: (extensible) constructor
 node:crypto.Sign<proto> open: (extensible) length name prototype WritableState fromWeb toWeb
 node:crypto.webcrypto<proto> open: (extensible) constructor subtle getRandomValues randomUUID Symbol(Symbol.toStringTag)
 node:crypto.subtle<proto> open: (extensible) constructor encrypt decrypt sign verify digest generateKey deriveKey deriveBits importKey exportKey wrapKey unwrapKey getPublicKey encapsulateBits encapsulateKey decapsulateBits decapsulateKey Symbol(Symbol.toStringTag)
@@ -138,6 +143,7 @@ node:fs.ReadStream<proto> open: (extensible) length name prototype ReadableState
 node:fs.WriteStream<proto> open: (extensible) length name prototype WritableState fromWeb toWeb
 node:fs.Utf8Stream<proto> open: (extensible) length name prototype addAbortListener once on getEventListeners getMaxListeners listenerCount EventEmitter usingDomains captureRejectionSymbol EventEmitterAsyncResource errorMonitor setMaxListeners init
 node:fs.Stats.prototype<proto> open: (extensible) constructor isDirectory isFile isBlockDevice isCharacterDevice isSymbolicLink isFIFO isSocket
+node:fs.Stats<proto><proto> open: (extensible) length name prototype
 node:fs.ReadStream.prototype<proto> open: (extensible) constructor destroy _undestroy _destroy push unshift isPaused setEncoding read _read pipe unpipe on addListener removeListener off removeAllListeners resume pause wrap iterator compose drop filter flatMap map take every forEach reduce toArray some find Symbol(nodejs.rejection) Symbol(Symbol.asyncDispose) Symbol(Symbol.asyncIterator) Symbol(Stream.toAsyncStreamable)
 node:fs.ReadStream<proto><proto> open: (extensible) length name prototype isDestroyed isDisturbed isErrored isReadable isWritable Readable Writable Duplex Transform PassThrough duplexPair pipeline addAbortSignal finished destroy compose setDefaultHighWaterMark getDefaultHighWaterMark promises Stream _isArrayBufferView _isUint8Array _uint8ArrayToBuffer
 node:fs.WriteStream.prototype<proto> open: (extensible) constructor pipe write cork uncork setDefaultEncoding _write _writev end destroy _undestroy _destroy Symbol(nodejs.rejection) Symbol(Symbol.asyncDispose)

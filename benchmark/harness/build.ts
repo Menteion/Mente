@@ -127,7 +127,8 @@ export function sandboxed(sandbox: string, workdir: string, cmd: string, args: s
   const problem = programPathProblem(cmd);
   if (problem !== "") throw new Error(problem);
   if (!sandbox) return [cmd, args];
-  return [BASH, [resolve(sandbox), resolve(workdir), cmd, ...args]];
+  // The benchmark's own sandbox is given as SANDBOX itself, the one word its named form takes.
+  return [BASH, [samePath(sandbox, SANDBOX) ? SANDBOX : resolve(sandbox), resolve(workdir), cmd, ...args]];
 }
 
 /**
@@ -399,7 +400,9 @@ const sameArgs = (a: readonly string[], b: readonly string[]) => a.length === b.
  * no path a step could have written, so no program a step wrote runs outside the sandbox.
  */
 export function formOf(cmd: string, args: readonly string[], f: Readonly<Fixed>): string {
-  if (cmd === f.bash && args.length >= 3 && samePath(own(args, 0), f.sandbox)) return "sandbox";
+  // The script's word is the constant itself, never a path judged by resolving it: bash reads a
+  // relative word from the child's directory, not the step's (the final review of 32c4dcea, N1).
+  if (cmd === f.bash && args.length >= 3 && own(args, 0) === f.sandbox) return "sandbox";
   if (f.rustc !== "" && cmd === f.rustc) {
     if (sameArgs(args, ["--version"])) return "rustc version";
     if (f.canaryExe !== "" && sameArgs(args, [...RUST_FLAGS, "-o", f.canaryExe, f.canarySrc])) return "canary build";
