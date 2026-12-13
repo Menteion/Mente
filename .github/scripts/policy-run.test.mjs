@@ -770,7 +770,9 @@ function linkProblems(key, expect, direct, linked, runtime) {
   const shown = (r) => `status ${r.status} and ${JSON.stringify(`${r.stdout}${r.stderr}`.slice(0, 200))}`;
   const says = (r) => (expect.prefix ? said(r).some((l) => l.startsWith(expect.says)) : said(r).includes(expect.says));
   if (!(direct.status === expect.status && says(direct))) problems.push(`${key}, by its path: ${shown(direct)}, not status ${expect.status} with the line ${JSON.stringify(expect.says)}`);
-  const same = direct.status === linked.status && direct.stdout === linked.stdout && direct.stderr === linked.stderr;
+  // A process id, which the freeze's warning prints, differs between any two runs.
+  const pid = (s) => s.replace(/\(node:\d+\)/g, "(node:PID)");
+  const same = direct.status === linked.status && direct.stdout === linked.stdout && pid(direct.stderr) === pid(linked.stderr);
   const refused = runtime && LINK_REFUSALS.some(([status, line]) => linked.status === status && said(linked).includes(line));
   if (!same && !refused) problems.push(`${key}: through a link gives ${shown(linked)}, by its path ${shown(direct)}${runtime ? ", and none of the runtime's refusals" : ""}`);
   return problems;
@@ -2432,7 +2434,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     // whatever it would have done, and the stand-in behind a planted link inside the step's write
     // grant stays as it was. The control is each plant with its module named in fsFiles or
     // netFiles, where it loads, and 13k truncates the stand-in through the link, as the review
-    // measured. process.report, which writes a file by a route of its own, is undefined to call.
+    // measured. process.report, which writes a file by a route of its own, throws at the read.
     if (process.platform !== "win32") {
       const grantDir = path.join(temp, "grant-13");
       fs.mkdirSync(grantDir);
@@ -2473,13 +2475,13 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         fs.writeFileSync(standIn, STAND);
         fs.rmSync(sock, { force: true });
       }
-      // process.report: undefined in the step, so writeReport writes nothing; bare, it writes.
+      // process.report: it throws at the read in the step, so writeReport writes nothing; bare, it writes.
       const reported = path.join(grantDir, "report.json");
       fs.writeFileSync(path.join(root, "plant-13m5.mjs"), `process.report.writeReport(${JSON.stringify(reported)});\n`);
       const base = { ...good, script: "plant-13m5.mjs", files: relFiles(["plant-13m5.mjs"]), builtins: [], spawners: [], fsFiles: ["door-13.mjs"], netFiles: [], writes: ["$RUNNER_TEMP/*"] };
       stepConfig(base);
       const report = step("plant-13m5.mjs", stepOptions(base, () => grantDir), env);
-      assert.ok(report.status !== 0 && /Cannot read properties of undefined/.test(report.stderr) && !fs.existsSync(reported), `process.report wrote a file in the step:\n${report.stderr}`);
+      assert.ok(report.status !== 0 && report.stderr.includes("process.report is not kept by the runtime") && !fs.existsSync(reported), `process.report wrote a file in the step:\n${report.stderr}`);
       const bare = spawnSync(process.execPath, [path.join(root, "plant-13m5.mjs")], { cwd: root, env: bareEnv(), encoding: "utf8" });
       assert.ok(bare.status === 0 && fs.existsSync(reported), `bare, process.report wrote no file, so the plant proves nothing:\n${bare.stderr}`);
       stepConfig(good);
@@ -2675,8 +2677,8 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       }
       stepConfig(good);
     }
-    // Plant 9 of the gate classes' design, on Linux, where SIGUSR1 is: in a step `process.kill` is
-    // undefined to call; and a configuration of the test's own that keeps `kill`, its copy of the
+    // Plant 9 of the gate classes' design, on Linux, where SIGUSR1 is: in a step `process.kill`
+    // throws at the read; and a configuration of the test's own that keeps `kill`, its copy of the
     // runtime's library changed for this plant alone, sends SIGUSR1 to the step itself, and no
     // inspector opens, since the step's line grants none. The control, the same module bare, opens one.
     if (process.platform !== "win32") {
@@ -2686,7 +2688,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       const cfg9 = { ...good, script: "plant-9.mjs", files: [...stepFiles, "plant-9.mjs"], builtins: [], spawners: [] };
       stepConfig(cfg9);
       const gone = step("plant-9.mjs", stepOptions(cfg9, noAnchor));
-      assert.ok(gone.status !== 0 && gone.stderr.includes("process.kill is not a function"), `process.kill stood in the step:\n${gone.stderr}`);
+      assert.ok(gone.status !== 0 && gone.stderr.includes("process.kill is not kept by the runtime"), `process.kill stood in the step:\n${gone.stderr}`);
       const withKill = original.replace('  ["getuid", ', '  ["kill", "plant 9 of the run tests alone"],\n  ["getuid", ');
       assert.notEqual(withKill, original, "the plant could not keep kill in its copy of the runtime's library");
       fs.writeFileSync(lib, withKill);
