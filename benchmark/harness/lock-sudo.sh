@@ -174,6 +174,13 @@ TRAP_STOP='trap stop TERM INT HUP'
 TRAP_DEAF='trap : TERM INT HUP'
 CONT_UNSHARE='    kill -CONT "$ns" 2> /dev/null || true'
 WATCHER_LEAVES='POSIX::setsid();'
+# The verification of 6612bd6e, its three lows: the root half's scan for init, its stop once the
+# scan has not found init while unshare runs, and the default-deny of its check that init has ended.
+SCAN_SEES='      init_pid="$c"'
+SCAN_LOST='if [ -z "$init_pid" ] && running; then'
+NEVER_SEEN='  [ -n "$init_pid" ] || return 1'
+READER='  s="$(/usr/bin/perl -e "$READ_STAT" "/proc/$init_pid/stat")"'
+READ_FAILS='  [ "$rc" = 0 ] || return 1'
 # The text $1 with $2, found in it exactly once, replaced by $3; a failure naming $4 otherwise.
 swap() {
   local rest="${1#*"$2"}"
@@ -777,6 +784,48 @@ lock() {
   [ "$p5_left" = "ended given no-ledger no-half" ] || fail "P5: a root half whose unshare was held stopped did not end its namespace and give back ($p5_left)"
   [ "$p5c_left" = "ended not-given ledger-left half-left" ] || fail "P5's control: a root half that does not continue unshare gave back, or its namespace lived on ($p5c_left)"
   echo "P4 and P5: with init or unshare held stopped, the namespace ended and the root half gave back; without the SIGCONT to unshare, nothing was given back"
+  # The three lows of the verification of 6612bd6e, each a default-deny of the check that init has
+  # ended before anything is given back:
+  #   - q3, a copy whose scan never finds init: once its 10 seconds have passed with unshare still
+  #     running, the root half stops the step and gives nothing back; its control, without that
+  #     stop, runs on;
+  #   - q3c then, its unshare killed by root: its init, never seen, ends by its own parent-death
+  #     signal, and the root half gives nothing back; q1c, the same but with an init never seen
+  #     taken to have ended, as before, gives back;
+  #   - q2, a copy whose reader of init's stat cannot run, its unshare killed: init's end is never
+  #     read, and nothing is given back; q2c, the same but with a reader's failure taken for init
+  #     gone, as before, gives back.
+  local blind
+  blind="$(swap "$text" "$SCAN_SEES" "      :" "its scan's naming of init")"
+  install_cell q3 "$blind"
+  install_cell q3c "$(swap "$blind" "$SCAN_LOST" "if false; then" "its stop on a scan that found no init")"
+  install_cell q1c "$(swap "$(swap "$blind" "$SCAN_LOST" "if false; then" "its stop on a scan that found no init")" "$NEVER_SEEN" "  [ -n \"\$init_pid\" ] || return 0" "its denial for an init never seen")"
+  install_cell q2 "$(swap "$text" "$READER" "  s=\"\$(/usr/bin/mente-no-reader -e \"\$READ_STAT\" \"/proc/\$init_pid/stat\")\"" "its reader of init's stat")"
+  install_cell q2c "$(swap "$(swap "$text" "$READER" "  s=\"\$(/usr/bin/mente-no-reader -e \"\$READ_STAT\" \"/proc/\$init_pid/stat\")\"" "its reader of init's stat")" "$READ_FAILS" "  [ \"\$rc\" = 0 ] || return 0" "its denial for a reader's failure")"
+  for cell in q3 q3c q1c q2 q2c; do cell_start "$cell" "$CONTROL-$cell"; done
+  cell_ready q3 q3c q1c q2 q2c
+  sleep 13
+  local q3_seen q3_left q3c_left q1c_left q2_left q2c_left
+  q3_seen="$(cell_ticks q3) $(cell_ticks q3c) $(cell_ticks q1c)"
+  q3_left="$(cell_left q3 5)"
+  for cell in q3c q1c q2 q2c; do
+    # shellcheck disable=SC2046
+    signal_same KILL $(cell_pid "$cell" unshare)
+  done
+  sleep 2
+  q3c_left="$(cell_left q3c 20)"
+  q1c_left="$(cell_left q1c 20)"
+  q2_left="$(cell_left q2 20)"
+  q2c_left="$(cell_left q2c 20)"
+  kill_callers q3 q3c q1c q2 q2c
+  cell_end q3 q3c q1c q2 q2c
+  [ "$q3_seen" = "ended alive alive" ] || fail "the scan for init: once 10 seconds had passed with no init found, the runs of q3, q3c and q1c were $q3_seen, not ended alive alive"
+  [ "$q3_left" = "ended not-given ledger-left no-half" ] || fail "the scan for init: a root half that never found init gave back, or did not end ($q3_left)"
+  [ "$q3c_left" = "ended not-given ledger-left no-half" ] || fail "an init never seen: its root half gave back, or its namespace did not end ($q3c_left)"
+  [ "$q1c_left" = "ended given no-ledger no-half" ] || fail "an init never seen, its control: the root half that takes it to have ended did not give back ($q1c_left), so the plant would show nothing"
+  [ "$q2_left" = "ended not-given ledger-left no-half" ] || fail "a reader of init's stat that cannot run: its root half gave back, or its namespace did not end ($q2_left)"
+  [ "$q2c_left" = "ended given no-ledger no-half" ] || fail "a reader of init's stat that cannot run, its control: the root half that takes the failure for init gone did not give back ($q2c_left), so the plant would show nothing"
+  echo "The verification of 6612bd6e: a scan that found no init stopped its step, an init never seen and a reader that could not run each gave nothing back; their controls, as before, ran on or gave back"
   # F4 of the third verification of PR 261, its plant: a cgroup made here below this shell's, one
   # of its files given to this user, is found by the check problems() runs on this shell's own; the
   # same cgroup root's alone is not.

@@ -1724,7 +1724,17 @@ const LAUNCH_START = '/usr/bin/perl -e "$LAUNCHER" -- "$$" unshare --mount --pid
 const CONT_UNSHARE = '    kill -CONT "$ns" 2> /dev/null || true';
 const EMPTY_GATE = "if ! $empty; then";
 const EMPTY_RETIRE = 'if $empty && exec 9<> "$RUN_UIDS" && flock 9; then';
-const EMPTY_INIT = '  [ "${f[19]:-}" != "$init_start" ] || [ "${f[0]:-}" = Z ] || [ "${f[0]:-}" = X ]';
+const EMPTY_INIT = '  [ "${f[19]}" != "$init_start" ] || [ "${f[0]}" = Z ] || [ "${f[0]}" = X ]';
+/// The verification of 6612bd6e, its three lows: an init never seen, a reader of init's stat that
+/// fails, and a scan that has not found init while unshare runs each deny the give-back.
+/// lock-sudo.sh's plants take out these very texts.
+const SCAN_SEES = '      init_pid="$c"';
+const SCAN_LOST = 'if [ -z "$init_pid" ] && running; then';
+const NEVER_SEEN = '  [ -n "$init_pid" ] || return 1';
+const READER = '  s="$(/usr/bin/perl -e "$READ_STAT" "/proc/$init_pid/stat")"';
+const READ_GONE = '  [ "$rc" != 3 ] || return 0';
+const READ_FAILS = '  [ "$rc" = 0 ] || return 1';
+const READ_ENOENT = "READ_STAT='open(my $f, \"<\", $ARGV[0]) or exit($!{ENOENT} ? 3 : 1);";
 const WATCHER_OOM = 'my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\\n" }';
 const lineOf = (name) => (step) => step.split("\n").find((l) => l.startsWith(`${name}='`)) ?? "";
 const watcherOf = lineOf("WATCHER");
@@ -1886,6 +1896,17 @@ export const ROOT_HALF_RULES = [
     },
     plant: (t) => ({ ...t, step: t.step.replace(EMPTY_GATE, "if false; then") }),
   },
+  {
+    key: "an init never seen, a reader of its stat that fails, and a scan that has not found it while unshare runs each deny the give-back",
+    problems: ({ step }) => {
+      const body = functionBody(step, "ns_empty");
+      const lost = step.split("\n").findIndex((l) => l === SCAN_LOST);
+      const denies = body.includes(NEVER_SEEN) && body.includes(READER) && body.includes(READ_GONE) && body.includes(READ_FAILS) && body.indexOf(READ_GONE) < body.indexOf(READ_FAILS);
+      const stops = once(step, SCAN_SEES) && once(step, SCAN_LOST) && step.split("\n")[lost + 2] === "  stop";
+      return denies && stops && step.split("\n").some((l) => l.startsWith(READ_ENOENT)) ? [] : ["step-root.sh takes an init never seen, or a reader's failure, for init's end, or runs on once its scan has not found init"];
+    },
+    plant: (t) => ({ ...t, step: t.step.replace(NEVER_SEEN, '  [ -n "$init_pid" ] || return 0') }),
+  },
 ];
 export const rootHalfTextProblems = (texts, rules = ROOT_HALF_RULES) => rules.flatMap((r) => r.problems(texts));
 
@@ -1906,7 +1927,7 @@ check("each rule of a step's root half, its ledgers of run uids and its caller, 
   assert.ok(lock.includes(String.raw`s/^    key="\$(stat -L -c %i \/proc\/self\/ns\/pid)"$/    key=1/`), "lock-sudo.sh's plant of condition 2 does not replace the step's key");
   assert.ok(lock.includes(String.raw`s/sub signal { syscall(424, \$_\[0\], \$_\[1\], 0, 0) }/sub signal { 0 }/`), "lock-sudo.sh's control of B does not take out the signal ROOT_HALF_RULES reads");
   assert.ok(lock.includes(String.raw`s/signal(\$t, 18); //`), "lock-sudo.sh's control of W1's stop does not take out the SIGCONT ROOT_HALF_RULES reads");
-  for (const [name, text] of [["REAPER_GONE", REAPER_GONE], ["BOUND", WATCHER_KILL], ["BOUND_INIT", WATCHER_INIT], ["INIT_ROOT", INIT_ROOT], ["PRCTL", LAUNCH_PRCTL], ["CONT_UNSHARE", CONT_UNSHARE]]) {
+  for (const [name, text] of [["REAPER_GONE", REAPER_GONE], ["BOUND", WATCHER_KILL], ["BOUND_INIT", WATCHER_INIT], ["INIT_ROOT", INIT_ROOT], ["PRCTL", LAUNCH_PRCTL], ["CONT_UNSHARE", CONT_UNSHARE], ["SCAN_SEES", SCAN_SEES], ["SCAN_LOST", SCAN_LOST], ["NEVER_SEEN", NEVER_SEEN], ["READER", READER], ["READ_FAILS", READ_FAILS]]) {
     assert.ok(lock.split("\n").includes(`${name}='${text}'`), `lock-sudo.sh's plants do not take out ${name} as ROOT_HALF_RULES reads it`);
   }
   assert.ok(once(base.step, '    key="$(stat -L -c %i /proc/self/ns/pid)"'), "step-root.sh reads the step's key otherwise than lock-sudo.sh's plant replaces it");

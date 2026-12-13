@@ -280,20 +280,26 @@ stop() {
 # Whether the namespace has ended (D1 of the design review of PR 261): its init, named by its pid
 # and its start time, is gone, another process, or a zombie, and the kernel completes init's exit
 # only once every other process of the namespace has ended. Never by the namespace's inode, which
-# the kernel hands to the next namespace at once. init is read within milliseconds of its start,
-# and lives at least through its mounts; one never seen ended before that, and unshare, which
-# reaps it before it ends itself, has ended: only an unshare killed by root in that same window
-# leaves it to its own parent-death signal.
+# the kernel hands to the next namespace at once. Default-deny (the Fable verification of 6612bd6e,
+# its first two lows): an init never seen is never taken to have ended, whether unshare then ended
+# by itself or was killed, by root or by this root half's own stop in the same moment; and init
+# reads as gone only where its stat is found missing, ENOENT, never where the reader could not run
+# or read it whole.
+READ_STAT='open(my $f, "<", $ARGV[0]) or exit($!{ENOENT} ? 3 : 1); local $/; my $s = <$f>; defined $s && length $s or exit 1; print $s'
 init_pid=""
 init_start=""
 ns_empty() {
-  local s
+  local s rc
   local -a f=()
-  [ -n "$init_pid" ] || return 0
-  s="$(cat -- "/proc/$init_pid/stat" 2> /dev/null)" || return 0
+  [ -n "$init_pid" ] || return 1
+  s="$(/usr/bin/perl -e "$READ_STAT" "/proc/$init_pid/stat")"
+  rc=$?
+  [ "$rc" != 3 ] || return 0
+  [ "$rc" = 0 ] || return 1
   s="${s##*) }"
   read -r -a f <<< "$s"
-  [ "${f[19]:-}" != "$init_start" ] || [ "${f[0]:-}" = Z ] || [ "${f[0]:-}" = X ]
+  [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  [ "${f[19]}" != "$init_start" ] || [ "${f[0]}" = Z ] || [ "${f[0]}" = X ]
 }
 trap stop TERM INT HUP
 set +e
@@ -430,20 +436,32 @@ ns=$!
 # forked already, so the command does not inherit it (D5 of the design review of PR 261).
 trap '' PIPE
 if $stopped; then stop; fi
-# init, named by its pid and its start time while unshare, its parent, still runs (D1).
-for _ in $(seq 1000); do
-  running || break
-  for c in $(cat -- "/proc/$ns/task/$ns/children" 2> /dev/null); do
-    fields="$(stat_fields "$c")" || continue
-    read -r parent start <<< "$fields"
-    if [ "$parent" = "$ns" ]; then
+# init, named by its pid and its start time while unshare, its parent, still runs (D1), read for at
+# most 10 seconds by the shell's own reads, with no process started and no pause between them, so
+# that no init, which lives at least through two execs and its ledger, ends unseen between two.
+scan_end=$((SECONDS + 10))
+while [ -z "$init_pid" ] && [ "$SECONDS" -le "$scan_end" ]; do
+  scan_u=""
+  { read -r scan_u < "/proc/$ns/stat"; } 2> /dev/null
+  [ -n "$scan_u" ] && [[ "${scan_u##*) }" != Z* ]] || break
+  scan_kids=()
+  { read -r -a scan_kids < "/proc/$ns/task/$ns/children"; } 2> /dev/null
+  for c in "${scan_kids[@]}"; do
+    scan_s=""
+    { read -r scan_s < "/proc/$c/stat"; } 2> /dev/null
+    read -r -a scan_f <<< "${scan_s##*) }"
+    if [ "${scan_f[1]:-}" = "$ns" ] && [[ "${scan_f[19]:-}" =~ ^[0-9]+$ ]]; then
       init_pid="$c"
-      init_start="$start"
+      init_start="${scan_f[19]}"
     fi
   done
-  [ -z "$init_pid" ] || break
-  sleep 0.01
 done
+# An init not found while unshare still runs stops the step, and then, never seen, gives nothing
+# back (the Fable verification of 6612bd6e, its third low).
+if [ -z "$init_pid" ] && running; then
+  echo "mente-step: the step's init was not found, so the step stops" >&2
+  stop
+fi
 # A wait a trapped signal cuts short is waited again while the namespace runs.
 status=0
 while :; do
@@ -457,6 +475,7 @@ for _ in $(seq 100); do
     empty=true
     break
   fi
+  [ -n "$init_pid" ] || break
   sleep 0.1
 done
 # The watcher's pipe ended: the watcher is gone, and init has ended the namespace for it.
@@ -642,7 +661,11 @@ take_back() {
   fi
 } 3>&2 > /dev/null 2>&1
 if ! $empty; then
-  echo "mente-step: the step's namespace has not ended, so nothing is given back" >&2
+  if [ -z "$init_pid" ]; then
+    echo "mente-step: the step's init was never seen, so nothing is given back" >&2
+  else
+    echo "mente-step: the step's namespace has not ended, so nothing is given back" >&2
+  fi
   if [ "$status" = 0 ]; then status=2; fi
 elif ! take_back && [ "$status" = 0 ]; then
   status=2

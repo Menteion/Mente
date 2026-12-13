@@ -64,7 +64,8 @@ They are closed by kernel links, from one design page reviewed before its code:
 - **No give-back before init has ended.** The root half names init by its pid and its start time
   and gives nothing back until it is gone or a zombie, which the kernel makes it only once every
   other process of the namespace has ended; never by the namespace's inode, which the kernel hands
-  out again at once.
+  out again at once. An init never seen, or a stat of it that could not be read, counts as not
+  ended, and a root half that has not found init within 10 seconds stops its step.
 
 One premise stays trusted: a watcher held stopped, which only root can do, notices nothing until
 it is continued.
