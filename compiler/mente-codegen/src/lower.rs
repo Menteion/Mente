@@ -4418,6 +4418,28 @@ pub fn g(c: bool) -> i32 {
         assert_eq!(returns, 2, "{}", g);
     }
 
+    /// Lowering checks each value against the checker's verdict on whether control reaches its
+    /// end (`mente_sema::ends`): a checked program whose `return`s are made expressions by hand,
+    /// so that the `if` gives the value of its branch though the checker says both left, is
+    /// refused as a disagreement, never lowered on.
+    #[test]
+    fn test_a_value_where_control_never_comes_is_refused() {
+        let source = "module m\npub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = x + (if c { return 1 } else { return 2 })\n  y\n}\n";
+        let mut module = mente_sema::check_program(source).unwrap();
+        assert!(lower(&module).is_ok());
+        for f in module.functions.iter_mut().flatten() {
+            for s in f.syntax.tree.stmts.iter_mut() {
+                if let StmtKind::Return(Some(v)) = s.kind {
+                    s.kind = StmtKind::Expr(v);
+                }
+            }
+        }
+        match lower(&module) {
+            Ok(_) => panic!("a value where control never comes was lowered"),
+            Err(e) => assert!(e.contains("disagree"), "{}", e),
+        }
+    }
+
     /// An `if` or a `match` whose every branch leaves where it runs gives no value, though a
     /// branch that leaves only in an operand, as `not todo("b")` does, gives the type the others
     /// share: nothing reaches its end, nor what follows it, which the checker does not hold to

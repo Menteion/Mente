@@ -258,3 +258,53 @@ pub(crate) fn else_leaves(tree: &Tree, o: Else) -> bool {
         Else::If(i) => value_leaves(tree, i),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mente_syntax::tree::Body;
+
+    /// What a branch gives, by item 6: a block that ends gives a value, one that leaves in an
+    /// operand none though it has a type, and one that leaves itself none and no type; an arm
+    /// that is an expression gives what the expression does.
+    #[test]
+    fn test_each_branch_gives_what_item_6_says() {
+        let src = "module m\npub fn f(c: bool, x: u8) -> u8 = if c { x } else if x > 3 { x + todo(\"a\") } else { todo(\"b\") }\npub fn g(x: u8) -> u8 = match x {\n  0 => 1\n  1 => x + todo(\"a\")\n  _ => todo(\"b\")\n}\n";
+        let module = match crate::check_program(src) {
+            Ok(m) => m,
+            Err(d) => panic!("{:?}", d),
+        };
+        let gives = |name: &str| -> Vec<Gives> {
+            let f = module.functions[module.index(name).unwrap()]
+                .as_ref()
+                .unwrap();
+            let tree = &f.syntax.tree;
+            let Some(Body::Expr(e)) = f.syntax.body else {
+                panic!("{} has no expression body", name);
+            };
+            let mut out = Vec::new();
+            let mut at = e;
+            while let ExprKind::If {
+                then, otherwise, ..
+            } = &tree.expr(at).kind
+            {
+                out.push(arm_gives(tree, &f.typing, ArmBody::Block(*then)));
+                match otherwise {
+                    Some(Else::If(i)) => at = *i,
+                    Some(Else::Block(b)) => {
+                        out.push(arm_gives(tree, &f.typing, ArmBody::Block(*b)));
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            if let ExprKind::Match { arms, .. } = &tree.expr(at).kind {
+                out.extend(arms.iter().map(|a| arm_gives(tree, &f.typing, a.body)));
+            }
+            out
+        };
+        let want = [Gives::Value, Gives::InAnOperand, Gives::NoType];
+        assert_eq!(gives("f"), want);
+        assert_eq!(gives("g"), want);
+    }
+}
