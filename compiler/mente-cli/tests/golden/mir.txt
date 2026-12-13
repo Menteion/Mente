@@ -21317,6 +21317,7 @@ t1: unreachable @69:8 ["unreachable reached: control left the code the checker a
 }
 == conformance/core-calculus/function_as_value.mn == (exit 2)
 == conformance/core-calculus/guard_before_a_call_that_passes_mut.mn == (exit 2)
+== conformance/core-calculus/guard_before_a_place_indexed_after_a_mut_call.mn == (exit 2)
 == conformance/core-calculus/guard_condition_that_passes_mut_in_a_scrutinee.mn == (exit 2)
 == conformance/core-calculus/guard_that_falls_through.mn == (exit 2)
 == conformance/core-calculus/if_beyond_128_bits.mn == (exit 2)

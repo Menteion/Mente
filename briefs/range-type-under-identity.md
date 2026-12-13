@@ -1,7 +1,6 @@
 ---
 id: range-type-under-identity
-status: deferred
-trigger: once pull request 264, which names each check by its identity, has merged
+status: active
 type: chore
 affectedFiles: [compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/tier1/smt.rs, compiler/mente-codegen/src/lower.rs, compiler/mente-cli/src/identity.rs, compiler/mente-cli/src/smt_independent.rs, briefs/range-type-under-identity.md, briefs/archive/range-type-under-identity.md]
 protectedFiles: [spec/**, CLAUDE.md, .github/**]

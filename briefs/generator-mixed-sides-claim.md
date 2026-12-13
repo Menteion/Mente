@@ -1,7 +1,6 @@
 ---
 id: generator-mixed-sides-claim
-status: deferred
-trigger: once pull request 264, which adds the generator's rule of a compound with a right side of mixed types, has merged
+status: active
 type: chore
 affectedFiles: [compiler/mente-cli/src/mir_run/generate.rs, briefs/generator-mixed-sides-claim.md, briefs/archive/generator-mixed-sides-claim.md]
 protectedFiles: [spec/**, CLAUDE.md, .github/**]

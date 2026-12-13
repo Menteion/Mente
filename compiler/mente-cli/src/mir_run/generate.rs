@@ -1377,10 +1377,133 @@ const COST_BUDGET: u64 = 4_000;
 const NO_CANDIDATE_CHANCE: u64 = 25;
 
 /// What `Gen::mark` saves.
+/// The conditions to `guard` before the statement being generated, and what the calls and
+/// assignments generated so far in it change. Operands and arguments are evaluated left to
+/// right (`core-calculus.md`, item 10), and the generator writes a statement's expressions in
+/// that order, so an operand generated now reads what those calls left: a `guard` written
+/// before the statement states the value before them, and states nothing of what the operand
+/// reads. A condition is added only through [`Hoisted::state`] and [`Hoisted::state_at`],
+/// which refuse such a one, and [`Hoisted::own`], a `guard` statement's own condition; the
+/// fields are private to this module, so no route of the generator adds one otherwise.
+mod hoisted {
+    use super::{Binding, Gen, E};
+
+    /// A point of the statement being generated: the calls evaluated before it. Only
+    /// [`Hoisted::now`] makes one.
+    #[derive(Clone, Copy)]
+    pub(super) struct Pos(usize);
+
+    pub(super) struct Hoisted {
+        conds: Vec<E>,
+        /// The bindings the calls and assignments generated so far in the statement change,
+        /// in the order they are evaluated.
+        changed: Vec<usize>,
+    }
+
+    impl Hoisted {
+        pub(super) fn new() -> Hoisted {
+            Hoisted {
+                conds: Vec::new(),
+                changed: Vec::new(),
+            }
+        }
+
+        /// The point the generator is at: what it generates now is evaluated after every call
+        /// generated so far.
+        pub(super) fn now(&self) -> Pos {
+            Pos(self.changed.len())
+        }
+
+        /// Adds `c`, a condition of an operand generated now. Whether it was added: where it
+        /// was not, the caller writes what needs no `guard` instead.
+        #[must_use]
+        pub(super) fn state(&mut self, c: E, binds: &[Binding]) -> bool {
+            let names = self.names(self.changed.len(), binds);
+            if Gen::reads_any(&c, &names) {
+                return false;
+            }
+            self.conds.push(c);
+            true
+        }
+
+        /// Adds `c`, a condition over the operands `reads`, each generated at its point:
+        /// refused where one of them reads a binding a call evaluated before it changes.
+        #[must_use]
+        pub(super) fn state_at(&mut self, c: E, reads: &[(&E, Pos)], binds: &[Binding]) -> bool {
+            for &(e, Pos(n)) in reads {
+                if Gen::reads_any(e, &self.names(n, binds)) {
+                    return false;
+                }
+            }
+            self.conds.push(c);
+            true
+        }
+
+        /// Adds the condition of a `guard` statement, which is the statement itself, written
+        /// after every call it holds.
+        pub(super) fn own(&mut self, c: E) {
+            self.conds.push(c);
+        }
+
+        /// Records that what is evaluated from now on reads binding `id` changed.
+        pub(super) fn change(&mut self, id: usize) {
+            self.changed.push(id);
+        }
+
+        /// The bindings changed so far.
+        pub(super) fn changed(&self) -> &[usize] {
+            &self.changed
+        }
+
+        fn names(&self, n: usize, binds: &[Binding]) -> Vec<String> {
+            self.changed[..n]
+                .iter()
+                .map(|&id| binds[id].name.clone())
+                .collect()
+        }
+
+        pub(super) fn mark(&self) -> (usize, usize) {
+            (self.conds.len(), self.changed.len())
+        }
+
+        pub(super) fn restore(&mut self, (conds, changed): (usize, usize)) {
+            self.conds.truncate(conds);
+            self.changed.truncate(changed);
+        }
+
+        /// The statements of a block come after the calls of the statement it stands in: what
+        /// they changed, which the statement goes on with after the block.
+        pub(super) fn enter(&mut self) -> Vec<usize> {
+            std::mem::take(&mut self.changed)
+        }
+
+        pub(super) fn leave(&mut self, outer: Vec<usize>) {
+            self.changed = outer;
+        }
+
+        /// The conditions, written before the statement, and the names of the bindings the
+        /// statement changes; the next statement comes after all of it.
+        pub(super) fn flush(&mut self, binds: &[Binding]) -> (Vec<E>, Vec<String>) {
+            let names = self.names(self.changed.len(), binds);
+            self.changed.clear();
+            (std::mem::take(&mut self.conds), names)
+        }
+    }
+
+    impl std::ops::Deref for Hoisted {
+        type Target = [E];
+
+        fn deref(&self) -> &[E] {
+            &self.conds
+        }
+    }
+}
+
+use hoisted::{Hoisted, Pos};
+
 struct Mark {
     seen: Vec<(bool, bool)>,
-    pending: usize,
-    changed: usize,
+    pending: (usize, usize),
     cost: u64,
     recursed: bool,
     doomed: bool,
@@ -1423,15 +1546,9 @@ struct Gen {
     scopes: Vec<Vec<usize>>,
     /// Bindings no expression may read now: the roots of a call's `mut` arguments.
     exclude: Vec<usize>,
-    /// Conditions to `guard` before the statement being generated, each added by
-    /// [`Gen::state`] but the condition of a `guard` statement.
-    pending: Vec<E>,
-    /// The bindings a call already generated in the statement being generated passes `mut`.
-    /// Operands and arguments are evaluated left to right (`core-calculus.md`, item 10), so
-    /// what such a call changes, an operand after it reads changed: a `guard` written before
-    /// the statement states nothing of that value, and no pending condition reads one
-    /// ([`Gen::state`]).
-    changed: Vec<usize>,
+    /// Conditions to `guard` before the statement being generated, and what the statement
+    /// changes so far ([`Hoisted`]).
+    pending: Hoisted,
     /// Index expressions that stay below a bound: loop counters inside their loops, and
     /// parameters a `requires` bounds.
     safe: Vec<(E, u128)>,
@@ -1490,8 +1607,7 @@ impl Gen {
             binds: Vec::new(),
             scopes: Vec::new(),
             exclude: Vec::new(),
-            pending: Vec::new(),
-            changed: Vec::new(),
+            pending: Hoisted::new(),
             safe: Vec::new(),
             loops: 0,
             mult: 1,
@@ -2225,7 +2341,7 @@ impl Gen {
                 }
                 _ => (self.full(ty, depth + 1), None),
             };
-            if self.pending[m.pending..]
+            if self.pending[m.pending.0..]
                 .iter()
                 .any(|c| Gen::reads_any(c, &names))
             {
@@ -2669,8 +2785,7 @@ impl Gen {
     fn mark(&self) -> Mark {
         Mark {
             seen: self.binds.iter().map(|b| (b.read, b.assigned)).collect(),
-            pending: self.pending.len(),
-            changed: self.changed.len(),
+            pending: self.pending.mark(),
             cost: self.cost,
             recursed: self.recursed,
             doomed: self.doomed,
@@ -2682,8 +2797,7 @@ impl Gen {
             b.read = read;
             b.assigned = assigned;
         }
-        self.pending.truncate(m.pending);
-        self.changed.truncate(m.changed);
+        self.pending.restore(m.pending);
         self.cost = m.cost;
         self.recursed = m.recursed;
         self.doomed = m.doomed;
@@ -4187,15 +4301,18 @@ impl Gen {
     fn arguments(&mut self, sig: &Sig, is_self: bool, depth: u32) -> Option<E> {
         let saved = self.exclude.len();
         let m = self.mark();
-        let mut places: Vec<Option<E>> = vec![None; sig.params.len()];
+        // The roots of the `mut` places are chosen first, so that no other argument reads
+        // them; each place's path, an index call among its steps, is generated at its own
+        // position, so that the arguments are generated in the order they are evaluated.
+        let mut places: Vec<Option<(usize, Vec<PStep>)>> = vec![None; sig.params.len()];
         for (k, p) in sig.params.iter().enumerate() {
             if p.is_mut {
-                let Some((id, place)) = self.place(Some(&p.ty)) else {
+                let Some((id, steps)) = self.place_choice(Some(&p.ty)) else {
                     self.exclude.truncate(saved);
                     return None;
                 };
                 self.exclude.push(id);
-                places[k] = Some(place);
+                places[k] = Some((id, steps));
             }
         }
         for &id in &self.exclude[saved..] {
@@ -4242,13 +4359,17 @@ impl Gen {
         // What a guard compares each argument as: an operand of the parameter's type, of the
         // type of the name passed, or a literal of a value.
         let mut operands: Vec<(Cls, Option<Num>)> = Vec::new();
+        // For each argument, the calls of the statement evaluated before it.
+        let mut before: Vec<Pos> = Vec::new();
         for (k, p) in sig.params.iter().enumerate() {
+            before.push(self.pending.now());
             let typed = match &p.ty {
                 Ty::Int(t) => Cls::One(*t),
                 // No guard compares an argument of another type.
                 Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) => Cls::Mixed(None),
             };
-            if let Some(place) = places[k].take() {
+            if let Some((id, steps)) = places[k].take() {
+                let place = self.place_at(id, steps);
                 args.push((true, place));
                 operands.push((typed, None));
                 continue;
@@ -4293,7 +4414,7 @@ impl Gen {
                 // A guard states what the call needs of this argument, so it names no binding
                 // an earlier call of the statement changed ([`Gen::changed`]).
                 let hidden = self.exclude.len();
-                let changed = self.changed.clone();
+                let changed = self.pending.changed().to_vec();
                 self.exclude.extend(changed);
                 // Where two names may be related, a related argument is a name whenever one
                 // is in scope.
@@ -4338,8 +4459,10 @@ impl Gen {
         let roots: Vec<usize> = self.exclude[saved..].to_vec();
         self.exclude.truncate(saved);
         // What the callee's refinements and `requires` need, stated over the arguments: a
-        // condition over a place an earlier call of the statement changed is no `guard`, and
-        // the call is not written.
+        // condition over an argument that reads what a call evaluated before it changed is no
+        // `guard`, and the call is not written. A later argument's call changes nothing the
+        // earlier ones read, since each argument's value is taken where it is evaluated.
+
         let arg = |k: usize| {
             let (cls, value) = operands[k];
             (args[k].1.clone(), cls, value)
@@ -4365,12 +4488,26 @@ impl Gen {
                 arg(k),
                 bound(&r.hi),
             );
-            if !self.state(E::bin(Op::And, lo, hi)) {
+            let mut read = vec![k];
+            for b in [&r.lo, &r.hi] {
+                if let Bnd::Name(i) = b {
+                    read.push(*i);
+                }
+            }
+            let read: Vec<(&E, Pos)> = read.iter().map(|&k| (&args[k].1, before[k])).collect();
+            if !self
+                .pending
+                .state_at(E::bin(Op::And, lo, hi), &read, &self.binds)
+            {
                 self.restore(m);
                 return None;
             }
         }
         for r in &sig.requires {
+            let read = match *r {
+                Req::Bound(a, ..) | Req::Below(a, _) => vec![a],
+                Req::Order(a, _, b) | Req::Sum(a, b, _) => vec![a, b],
+            };
             let e = match *r {
                 Req::Bound(a, op, c) => self.stated(op, arg(a), lit(c)),
                 Req::Order(a, op, b) => self.stated(op, arg(a), arg(b)),
@@ -4385,13 +4522,16 @@ impl Gen {
                 }
                 Req::Below(a, b) => self.stated(Op::Lt, arg(a), len(b)),
             };
-            if !self.state(e) {
+            let read: Vec<(&E, Pos)> = read.iter().map(|&k| (&args[k].1, before[k])).collect();
+            if !self.pending.state_at(e, &read, &self.binds) {
                 self.restore(m);
                 return None;
             }
         }
         // The call changes what it passes `mut` once its arguments are evaluated.
-        self.changed.extend(roots);
+        for id in roots {
+            self.pending.change(id);
+        }
         Some(E::Call(sig.name.clone(), args))
     }
 
@@ -4443,6 +4583,13 @@ impl Gen {
     /// never a refined field, whose refinement the callee's value would have to be proven in on
     /// its way back. Returns its root binding.
     fn place(&mut self, ty: Option<&Ty>) -> Option<(usize, E)> {
+        let (id, steps) = self.place_choice(ty)?;
+        Some((id, self.place_at(id, steps)))
+    }
+
+    /// The root binding of a place of type `ty` ([`Gen::place`]), and the steps into it, the
+    /// indexes of which are generated by [`Gen::place_at`] where the place is evaluated.
+    fn place_choice(&mut self, ty: Option<&Ty>) -> Option<(usize, Vec<PStep>)> {
         let mut options: Vec<(usize, Vec<PStep>)> = Vec::new();
         for id in self.visible() {
             // A place a `match` arm reads, through what its pattern binds, stays as it is.
@@ -4481,7 +4628,11 @@ impl Gen {
         if options.is_empty() {
             return None;
         }
-        let (id, steps) = self.rng.pick(&options).clone();
+        Some(self.rng.pick(&options).clone())
+    }
+
+    /// The place of root `id` and `steps`, its indexes generated now.
+    fn place_at(&mut self, id: usize, steps: Vec<PStep>) -> E {
         let mut e = E::name(&self.binds[id].name);
         self.exclude.push(id);
         for step in steps {
@@ -4494,7 +4645,7 @@ impl Gen {
             };
         }
         self.exclude.pop();
-        Some((id, e))
+        e
     }
 
     fn place_ty(&self, id: usize, e: &E) -> Ty {
@@ -4544,34 +4695,23 @@ impl Gen {
 
     // ---------------------------------------------------------------- statements
 
-    /// Adds `c` to the conditions to `guard` before the statement being generated, unless it
-    /// reads a binding a call already generated in the statement passes `mut`
-    /// ([`Gen::changed`]): the `guard` would state the value before that call, and the operand
-    /// it is written for reads the value after. Whether it was added: where it was not, the
-    /// caller writes what needs no `guard` instead.
+    /// Adds `c`, a condition of an operand generated now, to the conditions to `guard` before
+    /// the statement being generated ([`Hoisted::state`]).
     #[must_use]
     fn state(&mut self, c: E) -> bool {
-        let changed: Vec<String> = self
-            .changed
-            .iter()
-            .map(|&id| self.binds[id].name.clone())
-            .collect();
-        if Gen::reads_any(&c, &changed) {
-            return false;
-        }
-        self.pending.push(c);
-        true
+        self.pending.state(c, &self.binds)
     }
 
     fn flush(&mut self) -> Vec<S> {
-        let conds = std::mem::take(&mut self.pending);
-        // The statement the conditions are written before comes after every call generated
-        // so far.
-        self.changed.clear();
+        // A condition holds past the statement only of the bindings the statement leaves as
+        // they were: of one a call of it passes `mut` or it assigns, it held before.
+        let (conds, changed) = self.pending.flush(&self.binds);
         conds
             .into_iter()
             .map(|c| {
-                self.learn(&c);
+                if !Gen::reads_any(&c, &changed) {
+                    self.learn(&c);
+                }
                 let leave = self.leave();
                 S::Guard(
                     c,
@@ -4611,7 +4751,7 @@ impl Gen {
         let before: Vec<Option<R>> = self.binds.iter().map(|b| b.known).collect();
         // The statements of the block come after the calls of the statement it stands in, and
         // that statement goes on after it with what its own calls change.
-        let changed = std::mem::take(&mut self.changed);
+        let changed = self.pending.enter();
         self.scopes.push(Vec::new());
         let mut stmts = first;
         let count = 1 + self.rng.below(if depth == 0 { 6 } else { 4 });
@@ -4662,7 +4802,7 @@ impl Gen {
             _ => None,
         };
         self.close(&mut stmts, ended);
-        self.changed = changed;
+        self.pending.leave(changed);
         // Past the block a binding holds what it held before or what the block left in it, and
         // what a `guard` in the block told of it no longer holds.
         for (id, was) in before.into_iter().enumerate() {
@@ -5321,6 +5461,8 @@ impl Gen {
             self.binds[id].known = then.and_then(|r| r.meet(t.range()));
         }
         self.binds[id].assigned = true;
+        // The place changes once the value is evaluated, after every condition of the value.
+        self.pending.change(id);
         let mut out = self.flush();
         out.push(S::Assign(place, op, value));
         out
@@ -5735,7 +5877,7 @@ impl Gen {
         };
         // The condition is the statement itself, written after every call it holds, so it
         // is not checked against them as a condition written before a statement is.
-        self.pending.push(cond);
+        self.pending.own(cond);
         self.flush()
     }
 
@@ -5772,8 +5914,7 @@ impl Gen {
         let routed = role != Role::Own;
         self.binds.clear();
         self.exclude.clear();
-        self.pending.clear();
-        self.changed.clear();
+        self.pending = Hoisted::new();
         self.scopes = vec![Vec::new()];
         self.names = 0;
         self.cost = 0;
@@ -8999,22 +9140,25 @@ mod tests {
     /// the checked set, its routed function `r5`, which proves a loop measure written as an `if`,
     /// held 148 variables at its first attempt, by its parameter of two structs and the places
     /// its body indexes, within the bound on its bindings (`RELATED`), and Tier 1 refused the
-    /// program (`E0507`). It is generated again within the limit, and the program checks.
+    /// program (`E0507`). It is generated again within the limit, and the program checks. Since
+    /// the generator writes a call's arguments in the order they run (pull request 268), that
+    /// seed writes another program, and seed 1099511693342, its function `r4` of 146 variables
+    /// at its first attempt, is the same case.
     #[test]
-    fn test_the_routed_function_of_seed_1099511643566_comes_within_the_relational_limit() {
-        let seed = 1_099_511_643_566;
+    fn test_a_routed_function_past_the_relational_limit_is_generated_within_it() {
+        let seed = 1_099_511_693_342;
         let first = program(seed);
-        let k = first.functions.iter().position(|(name, _, _)| name == "r5");
+        let k = first.functions.iter().position(|(name, _, _)| name == "r4");
         let Some(k) = k else {
-            panic!("seed {} has a routed function r5", seed);
+            panic!("seed {} has a routed function r4", seed);
         };
         assert!(first.relating.contains(&k));
         let variables = |p: &Program| {
             let reports = mente_sema::tier1_reports(&p.text);
-            let r5 = reports.into_iter().find(|(name, _)| name == "r5");
-            r5.map(|(_, r)| r.variables)
+            let r4 = reports.into_iter().find(|(name, _)| name == "r4");
+            r4.map(|(_, r)| r.variables)
         };
-        assert_eq!(variables(&first), Some(148));
+        assert_eq!(variables(&first), Some(146));
         let c = checked(seed);
         assert_eq!(c.problems, Vec::<String>::new());
         assert!(c.attempts[k] > 0 && c.regenerated.wide > 0);
@@ -9421,74 +9565,6 @@ mod tests {
                 assert_eq!(both > 200, small, "{} with two names", both);
             }
         }
-    }
-
-    /// A `guard` written before a statement states nothing of a binding a call earlier in the
-    /// statement passes `mut`, since the operands after that call read it changed
-    /// (`core-calculus.md`, item 10): after `changes(mut x)`, neither the arguments of a call
-    /// whose parameter is refined nor a value a refinement needs are guarded over `x`, while
-    /// before it they are now and then, and the call is still written, of `y` or a literal.
-    #[test]
-    fn test_no_guard_states_a_binding_an_earlier_call_of_the_statement_changes() {
-        let param = |is_mut: bool, refine: Option<Refine>| Param {
-            name: "a".into(),
-            is_mut,
-            ty: Ty::Int(INTS[2]),
-            refine,
-        };
-        let sig = |name: &str, p: Param| Sig {
-            name: name.into(),
-            params: vec![p],
-            ret: None,
-            ret_range: None,
-            requires: Vec::new(),
-            cost: 0,
-        };
-        let r = R {
-            lo: Num::small(2),
-            hi: Num::small(79),
-        };
-        let changes = sig("changes", param(true, None));
-        let refine = Refine {
-            lo: Bnd::Lit(r.lo),
-            hi: Bnd::Lit(r.hi),
-            inclusive: true,
-        };
-        let needs = sig("needs", param(false, Some(refine)));
-        let x = ["x".to_string()];
-        let (mut before, mut calls) = (0, 0);
-        for seed in 0..400 {
-            let mut g = Gen::new(seed, Mode::Refined);
-            g.scopes = vec![Vec::new()];
-            g.declare("x".into(), Ty::Int(INTS[2]), Kind::Var, None);
-            g.declare("y".into(), Ty::Int(INTS[2]), Kind::Val, None);
-            let m = g.mark();
-            g.arguments(&needs, false, 0).expect("a call");
-            g.refined_value(r);
-            before += usize::from(g.pending.iter().any(|c| Gen::reads_any(c, &x)));
-            g.restore(m);
-            g.arguments(&changes, false, 0).expect("a call");
-            let from = g.pending.len();
-            calls += usize::from(g.arguments(&needs, false, 0).is_some());
-            g.refined_value(r);
-            let stale: Vec<String> = g.pending[from..]
-                .iter()
-                .filter(|c| Gen::reads_any(c, &x))
-                .map(E::text)
-                .collect();
-            assert!(
-                stale.is_empty(),
-                "seed {}: guard {}",
-                seed,
-                stale.join(", ")
-            );
-        }
-        assert!(
-            before > 100,
-            "x guarded before the call in {} seeds",
-            before
-        );
-        assert!(calls > 300, "the call written in {} seeds", calls);
     }
 
     /// The class the generator gives an expression is the type the checker gives it, for
@@ -10819,5 +10895,308 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         let mut twice = summed;
         twice += summed;
         assert_eq!((twice.written(), twice.traps(), twice.total()), (98, 8, 18));
+    }
+
+    /// A parameter of `u32`, and a signature of such parameters, for the tests of the guards a
+    /// call's arguments need.
+    fn u32_param(name: &str, is_mut: bool, refine: Option<Refine>) -> Param {
+        Param {
+            name: name.into(),
+            is_mut,
+            ty: Ty::Int(INTS[2]),
+            refine,
+        }
+    }
+
+    fn u32_sig(name: &str, params: Vec<Param>, ret: Option<Ty>) -> Sig {
+        Sig {
+            name: name.into(),
+            params,
+            ret,
+            ret_range: None,
+            requires: Vec::new(),
+            cost: 0,
+        }
+    }
+
+    fn two_to_79() -> Refine {
+        Refine {
+            lo: Bnd::Lit(Num::small(2)),
+            hi: Bnd::Lit(Num::small(79)),
+            inclusive: true,
+        }
+    }
+
+    /// The arguments of a call are generated in the order they are evaluated, a `mut` place's
+    /// path at its own position (`core-calculus.md`, item 10), so a `guard` a call in that path
+    /// needs states nothing of what an argument before it changed. In `f(bump(mut j), mut
+    /// v[h(mut w, j) % 2])`, `h`'s refined `b` reads `j` after `bump` changed it, and Tier 1
+    /// refuses a `guard` of `j` before the statement (`E0502`): each call `f` the generator
+    /// writes here, with its guards, Tier 1 accepts.
+    #[test]
+    fn test_a_guard_a_place_needs_states_nothing_an_argument_before_it_changed() {
+        let ret = Some(Ty::Int(INTS[2]));
+        let bump = u32_sig("bump", vec![u32_param("a", true, None)], ret.clone());
+        let h = u32_sig(
+            "h",
+            vec![
+                u32_param("w", true, None),
+                u32_param("b", false, Some(two_to_79())),
+            ],
+            ret,
+        );
+        let f = u32_sig(
+            "f",
+            vec![u32_param("a", false, None), u32_param("b", true, None)],
+            None,
+        );
+        let mut indexed = 0;
+        for seed in 0..30_000 {
+            let mut g = Gen::new(seed, Mode::Refined);
+            g.sigs = vec![bump.clone(), h.clone(), f.clone()];
+            g.scopes = vec![Vec::new()];
+            for name in ["j", "w"] {
+                g.declare(name.into(), Ty::Int(INTS[2]), Kind::Var, None);
+            }
+            g.declare(
+                "v".into(),
+                Ty::Array(2, Box::new(Ty::Int(INTS[2]))),
+                Kind::Var,
+                None,
+            );
+            let Some(call) = g.arguments(&f, false, 0) else {
+                continue;
+            };
+            let call = call.text();
+            // Only a call of `h` needs a `guard` Tier 1 may refuse.
+            if !call.contains("h(") {
+                continue;
+            }
+            indexed += usize::from(call.contains("mut v[h("));
+            let guards: String = g
+                .pending
+                .iter()
+                .map(|c| format!("  guard {} else {{\n    return 0\n  }}\n", c.text()))
+                .collect();
+            let text = format!(
+                "module probe\n\
+                 fn bump(mut a: u32) -> u32 {{\n  a = 0\n  0\n}}\n\
+                 fn h(mut w: u32, b: u32[2..=79]) -> u32 {{\n  w = b\n  0\n}}\n\
+                 fn f(a: u32, mut b: u32) {{\n  b = a\n}}\n\
+                 pub fn g(j0: u32, w0: u32) -> u32 {{\n  var j: u32 = j0\n  var w: u32 = w0\n  \
+                 var v: [2]u32 = [j0, w0]\n{}  {}\n  w = j\n  j = w\n  v[0] = w\n  j ^ w ^ v[0] ^ v[1]\n}}\n",
+                guards, call
+            );
+            // Every diagnostic fails the test but `E0508`, an index this probe writes outside
+            // the array apart from any `guard` (`v[2]`, as on main), which is not the class
+            // this test holds.
+            let found: Vec<_> = mente_sema::check_program(&text)
+                .err()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|d| d.code != "E0508")
+                .collect();
+            assert!(
+                found.is_empty(),
+                "seed {}:\n{}\n{}",
+                seed,
+                text,
+                found
+                    .iter()
+                    .map(|d| format!("{}: {}", d.code, d.message))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+        assert!(
+            indexed > 300,
+            "a place indexed by a call in {} seeds",
+            indexed
+        );
+    }
+
+    /// A refined argument is read where it is evaluated, before a later argument's call passes
+    /// the same binding `mut` (`core-calculus.md`, items 10 and 12): the `guard` before the
+    /// statement states the value it reads, so the generator writes `outer(x, inner(mut x))`,
+    /// whose check Tier 1 erases, as often as `outer(x, inner(mut y))`.
+    #[test]
+    fn test_a_guard_holds_an_argument_read_before_a_later_call_changes_it() {
+        let outer = u32_sig(
+            "outer",
+            vec![
+                u32_param("a", false, Some(two_to_79())),
+                u32_param("b", false, None),
+            ],
+            None,
+        );
+        let inner = u32_sig(
+            "inner",
+            vec![u32_param("a", true, None)],
+            Some(Ty::Int(INTS[2])),
+        );
+        let (mut same, mut other) = (0, 0);
+        for seed in 0..5000 {
+            let mut g = Gen::new(seed, Mode::Refined);
+            g.sigs = vec![inner.clone()];
+            g.scopes = vec![Vec::new()];
+            for name in ["x", "y"] {
+                g.declare(name.into(), Ty::Int(INTS[2]), Kind::Var, None);
+            }
+            let Some(call) = g.arguments(&outer, false, 0) else {
+                continue;
+            };
+            let call = call.text();
+            same += usize::from(call == "outer(x, inner(mut x))");
+            other += usize::from(call == "outer(x, inner(mut y))");
+        }
+        assert!(
+            same > 50 && same * 3 > other * 2,
+            "outer(x, inner(mut x)) in {} seeds, outer(x, inner(mut y)) in {}",
+            same,
+            other
+        );
+    }
+
+    /// What a `guard` before a statement told of a binding holds past the statement only where
+    /// the statement leaves the binding as it was: after `needs(x)` and `changes(mut x)`, the
+    /// generator knows nothing of `x`.
+    #[test]
+    fn test_a_guard_teaches_nothing_of_a_binding_its_statement_changes() {
+        let needs = u32_sig(
+            "needs",
+            vec![u32_param("a", false, Some(two_to_79()))],
+            None,
+        );
+        let changes = u32_sig("changes", vec![u32_param("a", true, None)], None);
+        let mut guarded = 0;
+        for seed in 0..400 {
+            let mut g = Gen::new(seed, Mode::Refined);
+            g.scopes = vec![Vec::new()];
+            let x = g.declare("x".into(), Ty::Int(INTS[2]), Kind::Var, None);
+            g.arguments(&needs, false, 0).expect("a call");
+            guarded += usize::from(!g.pending.is_empty());
+            g.arguments(&changes, false, 0).expect("a call");
+            g.flush();
+            assert_eq!(g.binds[x].known, None, "seed {}", seed);
+        }
+        assert!(guarded > 100, "x guarded in {} seeds", guarded);
+    }
+
+    /// Every route that hoists a `guard` before a statement states nothing of a binding a call
+    /// evaluated earlier in it changes, and each one guards that binding where no call changed
+    /// it: a call's refined argument and its `requires`, a value a refinement needs, a bound
+    /// guarded into place, a divisor guarded positive, a narrowing and a refined initializer.
+    #[test]
+    fn test_no_route_hoists_a_guard_of_what_an_earlier_call_changed() {
+        let x = ["x".to_string()];
+        // A route by its name, and a call of it on a generator.
+        type Route = (&'static str, fn(&mut Gen));
+        let routes: [Route; 7] = [
+            ("refinement", |g| {
+                let needs = u32_sig(
+                    "needs",
+                    vec![u32_param("a", false, Some(two_to_79()))],
+                    None,
+                );
+                let _ = g.arguments(&needs, false, 0);
+            }),
+            ("requires", |g| {
+                let mut needs = u32_sig("needs", vec![u32_param("a", false, None)], None);
+                needs.requires = vec![Req::Bound(0, Op::Le, Num::small(50))];
+                let _ = g.arguments(&needs, false, 0);
+            }),
+            ("refined value", |g| {
+                g.refined_value(R {
+                    lo: Num::small(2),
+                    hi: Num::small(79),
+                });
+            }),
+            ("bound", |g| {
+                let _ = g.bound_guard(&E::name("x"), INTS[2].range(), 79);
+            }),
+            ("divisor", |g| {
+                let b = G {
+                    e: E::name("x"),
+                    cls: Cls::One(INTS[2]),
+                    r: INTS[2].range(),
+                    k: None,
+                    lit: None,
+                };
+                g.divisor(b, false);
+            }),
+            ("narrowing", |g| {
+                g.guarded_narrowing(INTS[2]);
+            }),
+            ("initializer", |g| {
+                g.refined_init(INTS[2]);
+            }),
+        ];
+        let changes = u32_sig("changes", vec![u32_param("a", true, None)], None);
+        for (route, call) in routes {
+            let mut before = 0;
+            for seed in 0..400 {
+                let mut g = Gen::new(seed, Mode::Refined);
+                g.scopes = vec![Vec::new()];
+                g.declare("x".into(), Ty::Int(INTS[2]), Kind::Var, None);
+                let m = g.mark();
+                call(&mut g);
+                before += usize::from(g.pending.iter().any(|c| Gen::reads_any(c, &x)));
+                g.restore(m);
+                g.arguments(&changes, false, 0).expect("a call");
+                call(&mut g);
+                let stale: Vec<String> = g
+                    .pending
+                    .iter()
+                    .filter(|c| Gen::reads_any(c, &x))
+                    .map(E::text)
+                    .collect();
+                assert!(
+                    stale.is_empty(),
+                    "{} at seed {}: guard {}",
+                    route,
+                    seed,
+                    stale.join(", ")
+                );
+            }
+            assert!(before > 50, "{}: x guarded in {} seeds", route, before);
+        }
+    }
+
+    /// `Hoisted` keeps a statement's conditions and what it changes in the order they are
+    /// generated: a mark restores both, a block's statements start with nothing changed and
+    /// hand the statement back what it had, a condition at a point is refused only over what
+    /// was changed before it, and a flush gives the conditions and the names changed and
+    /// starts the next statement empty.
+    #[test]
+    fn test_hoisted_keeps_a_statement_in_the_order_it_runs() {
+        let mut g = Gen::new(0, Mode::Refined);
+        g.scopes = vec![Vec::new()];
+        let x = g.declare("x".into(), Ty::Int(INTS[2]), Kind::Var, None);
+        let y = g.declare("y".into(), Ty::Int(INTS[2]), Kind::Var, None);
+        let (ex, ey) = (E::name("x"), E::name("y"));
+        let mut h = Hoisted::new();
+        let start = h.now();
+        h.own(ex.clone());
+        h.change(x);
+        assert_eq!(h.changed(), &[x]);
+        let m = h.mark();
+        assert!(!h.state(ex.clone(), &g.binds));
+        assert!(h.state_at(ex.clone(), &[(&ex, start)], &g.binds));
+        assert!(!h.state_at(ex.clone(), &[(&ey, start), (&ex, h.now())], &g.binds));
+        h.change(y);
+        assert!(!h.state(ey.clone(), &g.binds));
+        assert_eq!(h.len(), 2);
+        h.restore(m);
+        assert_eq!((h.len(), h.changed()), (1, &[x][..]));
+        let outer = h.enter();
+        assert!(h.changed().is_empty());
+        assert!(h.state(ex.clone(), &g.binds));
+        h.leave(outer);
+        assert_eq!(h.changed(), &[x]);
+        let (conds, names) = h.flush(&g.binds);
+        assert_eq!(conds.iter().map(E::text).collect::<Vec<_>>(), ["x", "x"]);
+        assert_eq!(names, ["x"]);
+        assert_eq!((h.len(), h.changed().len()), (0, 0));
+        assert_eq!(h.mark(), (0, 0));
     }
 }

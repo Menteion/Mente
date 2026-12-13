@@ -1,7 +1,7 @@
 ---
 id: array-literal-landing-one-definition
 status: deferred
-trigger: once pull request 264 has merged and Norman has answered the question below, which item 4 of core-calculus.md then states before any path changes
+trigger: once Norman has answered the question below, which item 4 of core-calculus.md then states before any path changes
 type: defect
 affectedFiles: [spec/core-calculus.md, compiler/mente-sema/src/types.rs, compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/wide.rs, compiler/mente-codegen/src/lower.rs, compiler/mente-interp/src/eval.rs, compiler/mente-cli/src/mir_run/generate.rs, compiler/mente-cli/src/mir_run/coverage.rs, compiler/mente-cli/tests/golden/diagnostics.txt, compiler/mente-cli/tests/golden/mir.txt, compiler/mente-cli/tests/golden/work.txt, conformance/core-calculus/**, briefs/array-literal-landing-one-definition.md, briefs/archive/array-literal-landing-one-definition.md]
 protectedFiles: [CLAUDE.md, .github/**]
@@ -32,7 +32,7 @@ The final pass on pull request 264 traced both cases to one root: three readings
 
 The same root shows a lost proof. In `val a: [2]u8[1..=9] = [x, y]`, of `x, y: u8[1..=5]`, the literal lands in place, element by element: Tier 1 records each element's refinement under the element's identity, while the lowering performs one refinement check under the whole literal's identity, which no obligation names, so Tier 1's proof never erases it. It is not unsound, since the check stays. Which node performs an element's check is part of how the literal lands, so the one definition answers it too, and the lowering's check is erased where Tier 1 proves it.
 
-A stale branch, `nested-array-rows` (worktree `eager-panini-82c0e9/.wt/nested-rows`, three weeks old, not read here), narrowed nested rows in MIR for an earlier wording of item 4. Read it before starting, and say in the pull request what it held.
+A stale branch, `nested-array-rows` (three weeks old, not read here), narrowed nested rows in MIR for an earlier wording of item 4. Read it before starting, and say in the pull request what it held.
 
 ## Negative Scope
 
