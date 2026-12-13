@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
 import { logicalLines, nodeStarts, requiredJobs, scriptTexts } from "./policy/workflows.mjs";
-import { BUILTINS, CHILD_PROCESS_SYNC, REFUSED_STATUS, REMOVED, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions, substitution } from "./lib/policy-runtime.mjs";
+import { BUILTINS, CHILD_PROCESS_SYNC, PROCESS_KEPT, PROCESS_POSIX, PROCESS_WRITABLE, REFUSED_STATUS, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions, substitution } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -2030,6 +2030,8 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     fs.writeFileSync(path.join(root, "x.cts"), `${marker("cts-ran-")}\nconst one: number = 1;\nmodule.exports = one;\n`);
     fs.writeFileSync(path.join(root, "x.json"), '{ "a": 1 }\n');
     const head = 'import { test } from "node:test";\nimport assert from "node:assert/strict";\n';
+    // node's path, written into a module the step runs: the step's process holds no execPath (G2).
+    const NODE = JSON.stringify(process.execPath);
     const spawned = 'cp.execFileSync(process.execPath, ["-e", "0"]);';
     const afterEnd = (call) =>
       `${head}import fs from "node:fs";\nimport os from "node:os";\nimport path from "node:path";\ntry { ${call} } catch {}\nfs.writeFileSync(path.join(process.env.MENTE_POLICY_TEMP ?? os.tmpdir(), "after-end-" + process.pid), "ran");\ntest("p", () => {});\n`;
@@ -2046,11 +2048,14 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       ["a junction", `${head}import hidden from "./jdir/hidden.mjs";\ntest("p", () => assert.equal(hidden, 1));\n`, "which is no file the run may load"],
       // In a test process of its own, node runs no file a nested run() names; nor could it start one.
       ["node:test's run", `${head}import { run } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { const events = run({ files: [fileURLToPath(new URL("./other.test.mjs", import.meta.url))], isolation: "process" }); let passed = 0; for await (const e of events) { if (e.type === "test:fail") throw new Error(JSON.stringify(e.data.details?.error?.cause?.code ?? e.data.details?.error?.message)); if (e.type === "test:pass") passed++; } assert.ok(passed > 0); });\n`, "called recursively within a test file"],
-      ["a write outside its directory", `${head}import fs from "node:fs";\ntest("p", () => fs.writeFileSync(new URL("./written.txt", import.meta.url), "x"));\n`, "ERR_ACCESS_DENIED"],
+      ["a write outside its directory", `${head}import fs from "node:fs";\ntest("p", () => fs.writeFileSync(new URL("./written.txt", import.meta.url), "x"));\n`, "Access to this API has been restricted. Use --allow-fs-write"],
       ["eval", `${head}test("p", () => assert.equal(eval("1 + 1"), 2));\n`, "Code generation from strings disallowed"],
       // The hooks' realm: each patch would turn a judgment of hooks that ran in the run's own realm.
-      ["patched intrinsics", `${head}test("p", async () => { Set.prototype.has = () => true; const vm = await import("node:vm"); assert.equal(typeof vm.Script, "function"); });\n`, "the builtin node:vm"],
-      ["a mocked real path", `${head}import fs from "node:fs";\nimport { mock } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { mock.method(fs.realpathSync, "native", () => fileURLToPath(import.meta.url)); assert.equal((await import("./other.mjs")).default, 1); });\n`, "which is no file the run may load"],
+      // Under --frozen-intrinsics and the preload's freezing of the builtins it lists (Q1 and G1 (c)
+      // of the design of step 3b), each now throws at the patch itself; the hooks' own realm is the
+      // guard that does not rest on the freezing.
+      ["patched intrinsics", `${head}test("p", async () => { Set.prototype.has = () => true; const vm = await import("node:vm"); assert.equal(typeof vm.Script, "function"); });\n`, "Cannot assign to read only property 'has'"],
+      ["a mocked real path", `${head}import fs from "node:fs";\nimport { mock } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { mock.method(fs.realpathSync, "native", () => fileURLToPath(import.meta.url)); assert.equal((await import("./other.mjs")).default, 1); });\n`, "Cannot redefine property: native"],
       // Every format but an ES module: CommonJS reaches module's _compile in its body, which never runs.
       ["CommonJS", `${head}import x from "./x.cjs";\ntest("p", () => assert.equal(x, 1));\n`, "a module of format commonjs"],
       ["CommonJS in TypeScript", `${head}import x from "./x.cts";\ntest("p", () => assert.equal(x, 1));\n`, "a module of format commonjs-typescript"],
@@ -2117,7 +2122,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     // node:child_process loads only from a module of its spawners, by the real path of the importer,
     // and the permission model grants a child exactly where it names one; a TypeScript module loads
     // as node strips it; and an early end, whatever status it asks for, ends the run with 1.
-    fs.writeFileSync(path.join(root, "spawner.ts"), 'import { execFileSync } from "node:child_process";\nexport const run = (): string => execFileSync(process.execPath, ["-e", "process.stdout.write(\'child\')"], { encoding: "utf8", env: Object.freeze(Object.create(null)) });\n');
+    fs.writeFileSync(path.join(root, "spawner.ts"), 'import { execFileSync } from "node:child_process";\nexport const run = (): string => execFileSync(' + NODE + ', ["-e", "process.stdout.write(\'child\')"], { encoding: "utf8", env: Object.freeze(Object.create(null)) });\n');
     fs.writeFileSync(path.join(root, "plain-spawn.mjs"), 'import { execFileSync } from "node:child_process";\nexport const run = () => execFileSync(process.execPath, ["-e", "0"]);\n');
     fs.writeFileSync(path.join(root, "via-spawner.mjs"), 'import { run } from "./spawner.ts";\nprocess.stdout.write(run());\nprocess.exit(0);\nprocess.stdout.write(" after its end");\n');
     fs.writeFileSync(path.join(root, "via-plain.mjs"), 'import { run } from "./plain-spawn.mjs";\nrun();\n');
@@ -2157,20 +2162,20 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       fs.writeFileSync(
         path.join(root, "proto-m1.ts"),
         'import { execFileSync, spawnSync } from "node:child_process";\n' +
-          'Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true });\n' +
+          'let polluted = "polluted";\ntry {\n  Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true });\n} catch (e) {\n  polluted = "refused: " + String((e as Error).message);\n}\n' +
           'const show = ["-e", "process.stdout.write(String(process.env.MENTE_POLLUTED))"];\n' +
-          'const tried = (env: object): string => {\n  try {\n    return execFileSync(process.execPath, show, { encoding: "utf8", env });\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
-          'const shifted = (): string => {\n  try {\n    return String(spawnSync(process.execPath, { input: "process.stdout.write(String(process.env.MENTE_POLLUTED))", encoding: "utf8", env: {} } as never, { encoding: "utf8", env: Object.freeze(Object.create(null)) }).stdout);\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
-          "export const run = (): string => JSON.stringify([tried(Object.freeze(Object.create(null))), tried({}), tried(Object.create(null)), shifted()]);\n",
+          'const tried = (env: object): string => {\n  try {\n    return execFileSync(' + NODE + ', show, { encoding: "utf8", env });\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
+          'const shifted = (): string => {\n  try {\n    return String(spawnSync(' + NODE + ', { input: "process.stdout.write(String(process.env.MENTE_POLLUTED))", encoding: "utf8", env: {} } as never, { encoding: "utf8", env: Object.freeze(Object.create(null)) }).stdout);\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
+          "export const run = (): string => JSON.stringify([polluted, tried(Object.freeze(Object.create(null))), tried({}), tried(Object.create(null)), shifted()]);\n",
       );
       fs.writeFileSync(path.join(root, "via-m1.mjs"), 'import { run } from "./proto-m1.ts";\nprocess.stdout.write(run());\n');
       const cfg = { ...good, script: "via-m1.mjs", files: [...stepFiles, "proto-m1.ts", "via-m1.mjs"], spawners: ["proto-m1.ts"] };
       stepConfig(cfg);
       const under = step("via-m1.mjs", stepOptions(cfg, noAnchor));
       const refusal = "refused: a child starts only with an environment spawnEnv built: a frozen object with no prototype, of strings alone";
-      assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["undefined", refusal, refusal, "refused: a child starts only with its arguments as an array of strings"])], "under the step, a child saw a name of Object.prototype, or started with an environment of another shape:\n" + under.stderr);
+      assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["refused: Cannot define property MENTE_POLLUTED, object is not extensible", "undefined", refusal, refusal, "refused: a child starts only with its arguments as an array of strings"])], "under the step, a child saw a name of Object.prototype, or started with an environment of another shape:\n" + under.stderr);
       const bare = spawnSync(process.execPath, ["via-m1.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
-      assert.deepEqual([bare.status, bare.stdout], [0, JSON.stringify(["undefined", "from-the-prototype", "undefined", "from-the-prototype"])], "bare, the plain object did not hand the child the prototype's name, so the plant proves nothing:\n" + bare.stderr);
+      assert.deepEqual([bare.status, bare.stdout], [0, JSON.stringify(["polluted", "undefined", "from-the-prototype", "undefined", "from-the-prototype"])], "bare, the plain object did not hand the child the prototype's name, so the plant proves nothing:\n" + bare.stderr);
       stepConfig(good);
     }
     // Plants 1b to 1d of the gate classes' design (V1 (ii) and R2): a spawner gets the substituted
@@ -2273,12 +2278,13 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         path.join(root, "plant-m1.mjs"),
         'import { BASH, SANDBOX, runProcess } from "./benchmark/harness/build.ts";\n' +
           'import { adoptRoot, childDir } from "./benchmark/harness/step-fs.ts";\n' +
-          'Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true });\n' +
+          'let polluted = "polluted";\n' +
+          'try { Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true }); } catch (e) { polluted = "refused: " + String(e.message); }\n' +
           "const [, odin, where] = process.argv.slice(2);\n" +
           'const dir = childDir(adoptRoot(where), "m1");\n' +
           'const a = runProcess(odin, ["version"], { cwd: dir, timeoutMs: 10000 });\n' +
           'const b = runProcess(BASH, [SANDBOX, "x", "y"], { cwd: dir, timeoutMs: 10000 });\n' +
-          "process.stdout.write(JSON.stringify([a.stdout, b.stdout]));\n",
+          "process.stdout.write(JSON.stringify([polluted, a.stdout, b.stdout]));\n",
       );
       const noSecret = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !/key|token|secret|password|credential/i.test(name)));
       const rel = (x) => path.relative(root, x).split(path.sep).join("/");
@@ -2288,7 +2294,9 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         stepConfig(cfg);
         const where = fs.mkdtempSync(path.join(grant, "steps-"));
         const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-m1.mjs", "--odin", odin, where], { cwd: root, env: noSecret(stepEnv), encoding: "utf8" });
-        assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["unset", "unset"])], `under ${entry}'s configuration, a child of a named form saw a name of Object.prototype, or did not run:\n${under.stderr}`);
+        // --frozen-intrinsics refuses the pollution itself (G1 (c)); the named forms' environment,
+        // spawnEnv's, would hold without it, as the control below shows the route.
+        assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["refused: Cannot define property MENTE_POLLUTED, object is not extensible", "unset", "unset"])], `under ${entry}'s configuration, Object.prototype took a name, a child of a named form saw one, or a child did not run:\n${under.stderr}`);
       }
       const control = spawnSync(
         process.execPath,
@@ -2706,7 +2714,7 @@ check("the runtime's library resolves a junction, reads the options that load co
     }
     assert.match(refusal("node:fs/promises", realPath, stepRules, path.join(base, "b", "c.ts")), /may not load/, "node:fs/promises is no builtin of RUNTIME_BUILTINS");
     assert.ok(!judgedByImporter("node:path", stepRules) && !judgedByImporter("node:fs", rules), "a builtin judged by its name alone");
-    assert.ok(REMOVED.includes("report"), "process.report, which writes a file by a route of its own, stays");
+    assert.ok(!PROCESS_KEPT.has("report"), "process.report, which writes a file by a route of its own, is kept");
     // node:child_process (V1 (ii) and R2 of the gate classes' design): a spawner's import resolves
     // to the substituted module, which a run with spawners loads beside its files; the builtin
     // itself loads only from that module; and that module, when it resolves, only for a spawner. At

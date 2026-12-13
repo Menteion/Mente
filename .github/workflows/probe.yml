@@ -87,7 +87,7 @@ jobs:
             MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
             MENTE_RUNTIME_ENTRY=probe "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
             --disallow-code-generation-from-strings --permission --allow-worker \
-            --disable-warning=PERM0006 --allow-fs-read="/proc/self/ns/pid" \
+            --disable-warning=PERM0006 --frozen-intrinsics --allow-fs-read="/proc/self/ns/pid" \
             --allow-fs-read="/proc/self/ns/mnt" --allow-fs-read="/proc/self/ns/net" \
             --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" \
             --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" \

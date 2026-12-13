@@ -32,11 +32,54 @@ export const RUNTIME_BUILTINS = new Map([
   ["util", "the policy's tests compare values"],
 ]);
 
-/// The members of `process` the preload removes before any module runs: the ways to reach a
-/// builtin past the hooks, to load an addon or replace the process, and `report`, whose
-/// `writeReport(file)` writes a file by a route outside every module a step's `fsFiles` names
-/// (Step 3b, T1, in the gate classes' design).
-export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve", "report"];
+/// The own members of `process` the preload keeps, by `String(key)`, each with its reason: what read
+/// it in a run of the policy's tests or of a secret step (G2 of the design of step 3b). Every other
+/// own member is deleted before any module runs, whatever node adds later: an allowlist, so
+/// `binding`, `_linkedBinding`, `getBuiltinModule`, `dlopen`, `execve`, `report`, `kill`, `_kill`,
+/// `_debugProcess`, `_getActiveHandles`, `chdir`, `loadEnvFile`, `stdin` and the rest are gone with
+/// no list of them. Each kept member is then locked (non-configurable, and a data member
+/// non-writable unless PROCESS_WRITABLE names it), and `process` made non-extensible. A member node
+/// defines non-configurable cannot be deleted, so it is listed here or the run refuses to start.
+/// Measured with node 24.22.1 (the preload's reads replaced by accessors that record their first
+/// reader), and held by the harness, which runs every secret step's line under the lock on every
+/// change; `getuid` the measurement cannot see on Windows, where node has none, and the step's code
+/// reads it.
+export const PROCESS_KEPT = new Map([
+  ["env", "the line's environment, the frozen snapshot (R3): every step's options and node's loader (node:internal/modules/esm/loader:529)"],
+  ["argv", "the line's arguments, a frozen copy (R3): every step's options"],
+  ["execArgv", "node's options, a frozen copy (R3): the start check"],
+  ["platform", "locked (R3): RUSTC's host table, build.ts"],
+  ["arch", "locked (R3): RUSTC's host table, build.ts"],
+  ["exit", "wrapped so that an early end fails (EXITS)"],
+  ["reallyExit", "wrapped so that an early end fails (EXITS); node's exit calls it"],
+  ["exitCode", "non-configurable in node; the run's status, which node:test sets on a failure"],
+  ["features", "non-configurable and read-only in node"],
+  ["argv0", "non-configurable and read-only in node"],
+  ["permission", "non-configurable and read-only in node; the start check's has()"],
+  ["Symbol(Symbol.toStringTag)", "non-configurable in node"],
+  ["stdout", "node's console (node:internal/console/constructor:222) and node:test's reporter (node:internal/test_runner/utils:130)"],
+  ["stderr", "node:test's reporter (node:internal/util/colors:27)"],
+  ["nextTick", "node's streams (node:internal/streams/readable:1285)"],
+  ["_exiting", "process.nextTick (node:internal/process/task_queues:116); node sets it as the process ends"],
+  ["hrtime", "node:test (node:internal/test_runner/test:96), in the policy's tests"],
+  ["cwd", "path.resolve (node:path:206): build.ts:280, and node:test's harness (node:internal/test_runner/harness:350)"],
+  ["_events", "the listeners of process.on (node:events:552)"],
+  ["_eventsCount", "the listeners of process.on (node:events:573), which writes it"],
+  ["_maxListeners", "process.on (node:events:411)"],
+  ["Symbol(kCapture)", "process.emit (node:events:357)"],
+  ["Symbol(shapeMode)", "process.removeListener (node:events:694)"],
+  ["domain", "a rejection unhandled (node:internal/process/promises:264)"],
+  ["_fatalException", "an entry that throws (node:internal/modules/run_main:107)"],
+  ["release", "the prefix of node's warnings (node:internal/process/warning:107)"],
+  ["pid", "the prefix of node's warnings (node:internal/process/warning:107)"],
+  ["emitWarning", "node's own warnings, which node:test's run() emits when a test file calls it (the plant of node:test's run, policy-run.test.mjs); without it a warning ends the run as a TypeError"],
+  ["getuid", "step-fs.ts:75, the owner check of every directory a step adopts, which a deleted getuid would skip (POSIX only)"],
+]);
+/// The kept data members node itself writes after the preload, measured as PROCESS_KEPT is: each
+/// stays writable, and the rest of the kept data members are not. Accessors keep their setters.
+export const PROCESS_WRITABLE = ["_eventsCount"];
+/// The kept members node holds only on some systems: absent elsewhere, so not missing there.
+export const PROCESS_POSIX = ["getuid"];
 
 /// The members of `process` the preload fixes before any module runs (R3 of the design of step 3b,
 /// the first part of G2): the lists it replaces with frozen copies, and the values it locks as they
@@ -107,7 +150,7 @@ const importsSelf = (value, self, cwd) => (value.startsWith("file:") ? value : p
 /// with workers for node's loader thread, which the hooks run on, its warning silenced by its code.
 /// The policy's test processes (runtimeExecArgv) and each secret step (stepOptions) take them from
 /// here.
-export const RUNTIME_FLAGS = ["--disallow-code-generation-from-strings", "--permission", "--allow-worker", "--disable-warning=PERM0006"];
+export const RUNTIME_FLAGS = ["--disallow-code-generation-from-strings", "--permission", "--allow-worker", "--disable-warning=PERM0006", "--frozen-intrinsics"];
 /// A child process, where a step's configuration names a spawner, and its warning, which says no
 /// more than that the grant is made, silenced by its code.
 const CHILD_FLAGS = ["--allow-child-process", "--disable-warning=PERM0002"];

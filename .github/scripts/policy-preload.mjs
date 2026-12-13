@@ -12,10 +12,11 @@
 // config file's import) can rewrite execArgv to what this one expects, or keep it from running. So
 // these checks hold only a start with no module before it, and what keeps such a module out is the
 // launcher's refusal of its own options and of NODE_OPTIONS, and each secret step's exact line under
-// env -i, which the policy holds equal to its derived line (nodeLineProblems). Then it
-// removes the members of `process` that reach past the hooks, wraps those that end the process so
-// that an early end always fails, and registers the hooks (policy-hooks.mjs) on node's loader
-// thread, where nothing the run patches reaches them. node:module and node:worker_threads are never
+// env -i, which the policy holds equal to its derived line (nodeLineProblems). Then it fixes the
+// line's environment, arguments and platform, wraps the members that end the process so that an
+// early end always fails, registers the hooks (policy-hooks.mjs) on node's loader thread, where
+// nothing the run patches reaches them, freezes the builtins it lists and locks globalThis, and
+// last keeps of `process` only the members PROCESS_KEPT names, locked. node:module and node:worker_threads are never
 // builtins a configuration may list (RUNTIME_BUILTINS), so no module after this one can register a
 // hook or start a thread.
 
@@ -23,8 +24,12 @@ import fs from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXITS, FROZEN_LISTS, LOCKED_VALUES, REFUSED_STATUS, REMOVED, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { EXITS, FROZEN_LISTS, LOCKED_VALUES, PROCESS_KEPT, PROCESS_WRITABLE, REFUSED_STATUS, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
+// The one way the preload reaches a builtin it does not import, taken before anything runs: the walk
+// at its end deletes it, and the preload's own import of a builtin a step judges by its importer
+// (node:net, through netFiles) would be refused by the hooks.
+const builtin = process.getBuiltinModule;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // Every refusal to start, of whatever kind, ends the run here with START_REFUSED_STATUS and its
 // reason, before the script or any hook: a configuration it cannot read, a state it refuses, or a
@@ -104,10 +109,6 @@ if (problems.length > 0) {
 
 const rules = runtimeRules(config, fs.realpathSync.native(ROOT));
 
-for (const name of REMOVED) {
-  Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });
-}
-
 // The line's own environment, arguments and platform, fixed before any module of the step runs:
 // the environment a frozen copy of its string entries with no prototype, the arguments frozen
 // copies, the platform and the architecture as they are, each non-writable and non-configurable,
@@ -145,3 +146,50 @@ process.on("exit", () => {
 });
 
 register("./policy-hooks.mjs", { parentURL: import.meta.url, data: { ...rules, flag: flag.buffer } });
+
+// Defense in depth, never the boundary (G1 (c) of the design of step 3b): with --frozen-intrinsics,
+// which every line carries, the default export of each builtin the configuration lists is frozen
+// deeply over its own data properties, but never into a function's `prototype`, which node's own
+// modules assign to after load (node:_http_server:674 assigns Server.prototype.close over net's);
+// and each own property of globalThis is read once and stands as that value, non-writable and
+// non-configurable, on a globalThis that takes no new one. What stays writable is pinned by the
+// inventory of the run tests (G5), not assumed.
+const frozen = new Set();
+const freeze = (value) => {
+  if ((typeof value !== "object" && typeof value !== "function") || value === null || frozen.has(value)) return;
+  frozen.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof value === "function" && key === "prototype") continue;
+    const d = Reflect.getOwnPropertyDescriptor(value, key);
+    if ("value" in d) freeze(d.value);
+  }
+  Object.freeze(value);
+};
+for (const name of config.builtins) freeze(builtin(`node:${name}`));
+for (const key of Reflect.ownKeys(globalThis)) {
+  const value = globalThis[key];
+  Object.defineProperty(globalThis, key, { value, writable: false, configurable: false });
+}
+Object.preventExtensions(globalThis);
+
+// `process` by an allowlist (G2 of the design of step 3b): every own member PROCESS_KEPT does not
+// name is deleted, whatever node adds later; each kept one is locked, non-configurable, and a data
+// member non-writable unless node itself writes it (PROCESS_WRITABLE); then `process` takes no new
+// member. A member node holds that cannot be deleted, and is not kept, refuses the start: a node
+// that differs from the one the list was measured on.
+const unkept = [];
+for (const key of Reflect.ownKeys(process)) {
+  const name = String(key);
+  const d = Reflect.getOwnPropertyDescriptor(process, key);
+  if (!PROCESS_KEPT.has(name)) {
+    if (!Reflect.deleteProperty(process, key)) unkept.push(name);
+    continue;
+  }
+  // A data member node made non-configurable but writable still takes non-writable.
+  if (!Reflect.defineProperty(process, key, "value" in d ? { writable: d.writable && PROCESS_WRITABLE.includes(name), configurable: false } : { configurable: false })) unkept.push(name);
+}
+Object.preventExtensions(process);
+if (unkept.length > 0) {
+  process.stderr.write(`the runtime may not start: process holds ${unkept.join(", ")}, which it can neither delete nor lock as PROCESS_KEPT says\n`);
+  call(originals.reallyExit, process, START_REFUSED_STATUS);
+}
