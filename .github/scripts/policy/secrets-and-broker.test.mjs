@@ -8,7 +8,7 @@ import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullR
 import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
-import { grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
+import { PROCESS_KEPT, grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
 import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, STEP_CALLER, HOST_NS, SHARD_LOOP, isSharded, unsharded, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { GIT_ISOLATION } from "../lib/git-isolation.mjs";
@@ -113,9 +113,9 @@ const SECRET_MODULE = /\.(mjs|js|ts)$/;
 /// This is a reading aid, and it does not hold `process`: a module reaches the object without
 /// naming it, as the receiver of a getter it defines on Object.prototype, which node's own
 /// internals also hand `process` (the first review of PR 254, its finding 1). The guard of that
-/// route is the runtime's, by design and not yet built: an allowlist over `process`'s members in
-/// the preload, and `--frozen-intrinsics` (step 3b, F2). Until it lands, the known-limit plant
-/// below shows the route admitted.
+/// route is the runtime's: `--frozen-intrinsics`, which refuses the getter's definition, and the
+/// preload's allowlist over `process`'s members (G2 of step 3b), which leaves none of them to
+/// reach; the lead plant of policy-run.test.mjs, in both spellings, holds it under each step.
 const PROCESS_MEMBERS = new Set(["argv", "env", "exit", "getuid", "platform", "arch"]);
 /// The names by which a module reaches the global object, and through it `process`.
 const GLOBAL_NAMES = new Set(["globalThis", "global"]);
@@ -2722,17 +2722,9 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     ["./a.mjs", "./b.mjs", "./c.mjs", "./f.mjs"],
   );
   assert.deepEqual(secretModuleProblems("benchmark/harness/api.ts", 'import { x } from "./tasks.ts";\nimport fs from "node:fs";\n// eval(code)\nconst s = "rpn-eval";\nclass A {\n  constructor(t) { this.t = t; }\n}\nconst v = own(xs, i) + own(m, "k") + process.env.HOME + process.argv.length;\nconst [a, b] = xs;\nlet [c] = ys;\nfor (const [k, w] of zs) if (k) [a, b] = [b, a];\nf(a, [b, c]);\nconst n = ![x].length;\nconst o = { a: [1, 2], b, process: 1 };\no.process = 2;\nx = 1;\n[a, b] = [b, a];\nif (process.platform === "linux") process.exit(1);'), []);
-  // A known limit, not a refusal: the first review of PR 254, its finding 1, in the spelling main's
-  // reading also admits. A module reaches Object.prototype through descriptors, defines a getter on
-  // it with no refused name, and reads `process` as that getter's receiver; then a member past
-  // PROCESS_MEMBERS on an alias. No reading of names closes this, since node's own internals hand
-  // `process` to such a getter. Its guard is the runtime's, by design and not yet built: the
-  // preload's allowlist over `process`'s members and --frozen-intrinsics (step 3b, F2), whose pull
-  // request flips this plant to one refused at run time.
-  const knownLimit =
-    'const op = Object.values(Object.getOwnPropertyDescriptors(Object)).find((d) => typeof d.value === "object" && d.value !== null && Object.hasOwn(d.value, "hasOwnProperty")).value;\n' +
-    'op.__defineGetter__("zz", function () { return this; });\nconst p = zz.process;\np.execPath = "/bin/sh";\np._debugProcess(1);\n';
-  assert.deepEqual(secretModuleProblems("benchmark/harness/report.ts", knownLimit), [], "the known limit of step 3b is refused by the reading: move its plant to the runtime's");
+  // A member a secret module may name is one the runtime keeps, so that no guard of it reads a
+  // member the lock replaced (F3 of the design review of step 3b-2).
+  assert.deepEqual([...PROCESS_MEMBERS].filter((m) => !PROCESS_KEPT.has(m)), [], "a member PROCESS_MEMBERS lets a secret module name is not one PROCESS_KEPT keeps");
   // The review of b2be87b: a `}}` inside a quoted string of the expression, and the named load of
   // check.mjs moved or joined by another.
   for (const held of ["${{ '}}' && secrets.ANTHROPIC_API_KEY }}", "${{ format('{0}}}', secrets.ANTHROPIC_API_KEY) }}", "${{ secrets.A != '' }} ${{ secrets.B }}"]) {

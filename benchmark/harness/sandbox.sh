@@ -33,7 +33,9 @@ if [ "$#" -lt 2 ]; then
   echo "usage: sandbox.sh <workdir> <command> [args...]" >&2
   exit 2
 fi
-workdir="$(realpath "$1")"
+# Each program this script starts outside the sandbox is named by its absolute path, as the harness
+# names bash: none is looked up on a PATH (F2 of the design review of step 3b-2).
+workdir="$(/usr/bin/realpath "$1")"
 shift
 
 # The only environment that crosses into the sandbox: never a secret. The harness exports the
@@ -45,4 +47,4 @@ for name in RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN; do
   fi
 done
 
-exec sudo -n "$ENTRY" "$workdir" "${clean[@]}" "$@"
+exec /usr/bin/sudo -n "$ENTRY" "$workdir" "${clean[@]}" "$@"

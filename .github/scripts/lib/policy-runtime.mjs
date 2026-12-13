@@ -32,11 +32,66 @@ export const RUNTIME_BUILTINS = new Map([
   ["util", "the policy's tests compare values"],
 ]);
 
-/// The members of `process` the preload removes before any module runs: the ways to reach a
-/// builtin past the hooks, to load an addon or replace the process, and `report`, whose
-/// `writeReport(file)` writes a file by a route outside every module a step's `fsFiles` names
-/// (Step 3b, T1, in the gate classes' design).
-export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve", "report"];
+/// The own members of `process` the preload keeps, by `String(key)`, each with its reason: what read
+/// it in a run of the policy's tests or of a secret step (G2 of the design of step 3b). Every other
+/// own member, whatever node adds later, becomes before any module runs a non-configurable accessor
+/// with no setter whose getter throws and names it: an allowlist, so `binding`, `_linkedBinding`,
+/// `getBuiltinModule`, `dlopen`, `execve`, `report`, `kill`, `_kill`, `_debugProcess`,
+/// `_getActiveHandles`, `chdir`, `loadEnvFile`, `stdin`, `execPath` and the rest throw at the read
+/// with no list of them. A deleted member would read as `undefined`, which a guard such as `typeof`
+/// takes for "this platform lacks it", and a value planted on the prototype chain would answer for
+/// it (F3 of the design review of step 3b-2). Each kept member is locked (non-configurable, and a
+/// data member non-writable unless PROCESS_WRITABLE names it), and its value frozen unless
+/// PROCESS_OPEN names it; a kept member that is absent, outside PROCESS_POSIX on Windows, refuses
+/// the start, so that no guard in a reader takes its absent branch in a run that started. Then
+/// `process` takes no new member and its own prototype object is frozen.
+/// Measured with node 24.22.1 (the preload's reads replaced by accessors that record their first
+/// reader), and held by the harness, which runs every secret step's line under the lock on every
+/// change; `getuid` the measurement cannot see on Windows, where node has none, and the step's code
+/// reads it.
+export const PROCESS_KEPT = new Map([
+  ["env", "the line's environment, the frozen snapshot (R3): every step's options and node's loader (node:internal/modules/esm/loader:529)"],
+  ["argv", "the line's arguments, a frozen copy (R3): every step's options"],
+  ["execArgv", "node's options, a frozen copy (R3): the start check"],
+  ["platform", "locked (R3): RUSTC's host table, build.ts"],
+  ["arch", "locked (R3): RUSTC's host table, build.ts"],
+  ["exit", "wrapped so that an early end fails (EXITS)"],
+  ["reallyExit", "wrapped so that an early end fails (EXITS); node's exit calls it"],
+  ["exitCode", "non-configurable in node; the run's status, which node:test sets on a failure"],
+  ["features", "non-configurable and read-only in node"],
+  ["argv0", "non-configurable and read-only in node"],
+  ["permission", "non-configurable and read-only in node; the start check's has(). Frozen: has() only answers, and drop() only narrows"],
+  ["Symbol(Symbol.toStringTag)", "non-configurable in node"],
+  ["stdout", "node's console (node:internal/console/constructor:222) and node:test's reporter (node:internal/test_runner/utils:130). It hands out a net.Socket over the pipe node opened, and its handle: a write reaches only that pipe, held by the step's namespaces (K1, row 8 of the inventory)"],
+  ["stderr", "node:test's reporter (node:internal/util/colors:27) and node's warnings; as stdout"],
+  ["nextTick", "node's streams (node:internal/streams/readable:1285)"],
+  ["_exiting", "process.nextTick (node:internal/process/task_queues:116); node sets it as the process ends"],
+  ["hrtime", "node:test (node:internal/test_runner/test:96), in the policy's tests"],
+  ["cwd", "path.resolve (node:path:206): build.ts:280, and node:test's harness (node:internal/test_runner/harness:350)"],
+  ["_events", "the listeners of process.on (node:events:552)"],
+  ["_eventsCount", "the listeners of process.on (node:events:573), which writes it"],
+  ["_maxListeners", "process.on (node:events:411)"],
+  ["Symbol(kCapture)", "process.emit (node:events:357)"],
+  ["Symbol(shapeMode)", "process.removeListener (node:events:694)"],
+  ["domain", "a rejection unhandled (node:internal/process/promises:264)"],
+  ["_fatalException", "an entry that throws (node:internal/modules/run_main:107)"],
+  ["release", "the prefix of node's warnings (node:internal/process/warning:107); frozen names and URLs"],
+  ["pid", "the prefix of node's warnings (node:internal/process/warning:107) and node's locks (node:internal/locks:223); a number"],
+  ["emitWarning", "node's own warnings, read at 91 places in 53 of its modules (setTimeout's overflow, node:internal/timers:227; an eleventh listener, node:events:606), so that a warning never throws in the middle of an unrelated operation of a paid run (F4 of the design review of step 3b-2); it writes to stderr alone"],
+  ["getuid", "step-fs.ts:75, the owner check of every directory a step adopts, which a deleted getuid would skip (POSIX only)"],
+]);
+/// The kept data members node itself writes after the preload, measured as PROCESS_KEPT is: each
+/// stays writable, and the rest of the kept data members are not. Accessors keep their setters.
+export const PROCESS_WRITABLE = ["_eventsCount"];
+/// The kept members node holds only on some systems: absent on Windows, so not missing there.
+export const PROCESS_POSIX = ["getuid"];
+/// The kept members whose values node itself changes after the preload, so the preload leaves them
+/// unfrozen: G5's inventory lists what each holds open.
+export const PROCESS_OPEN = new Map([
+  ["stdout", "a net.Socket or a tty stream, whose state node's streams write on every write (node:net:724)"],
+  ["stderr", "as stdout"],
+  ["_events", "the listeners of process.on, which node:events writes"],
+]);
 
 /// The members of `process` the preload fixes before any module runs (R3 of the design of step 3b,
 /// the first part of G2): the lists it replaces with frozen copies, and the values it locks as they
@@ -107,7 +162,7 @@ const importsSelf = (value, self, cwd) => (value.startsWith("file:") ? value : p
 /// with workers for node's loader thread, which the hooks run on, its warning silenced by its code.
 /// The policy's test processes (runtimeExecArgv) and each secret step (stepOptions) take them from
 /// here.
-export const RUNTIME_FLAGS = ["--disallow-code-generation-from-strings", "--permission", "--allow-worker", "--disable-warning=PERM0006"];
+export const RUNTIME_FLAGS = ["--disallow-code-generation-from-strings", "--permission", "--allow-worker", "--disable-warning=PERM0006", "--frozen-intrinsics"];
 /// A child process, where a step's configuration names a spawner, and its warning, which says no
 /// more than that the grant is made, silenced by its code.
 const CHILD_FLAGS = ["--allow-child-process", "--disable-warning=PERM0002"];

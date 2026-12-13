@@ -72,7 +72,9 @@ function checkDirectory(path: string, what: string): void {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (stat === undefined) throw new Error(`step-fs: ${what} ${path} does not exist`);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`step-fs: ${what} ${path} is a link or no directory`);
-  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error(`step-fs: ${what} ${path} is not the step's user's`);
+  // Decided by the locked platform, never by a guard on getuid, which would read a member the runtime
+  // does not keep as absent (F3 of the design review of step 3b-2): POSIX has getuid, PROCESS_KEPT keeps it.
+  if (process.platform !== "win32" && stat.uid !== process.getuid!()) throw new Error(`step-fs: ${what} ${path} is not the step's user's`);
   if (realpathSync(path) !== path) throw new Error(`step-fs: ${what} ${path} is not its real path: a directory above it is a link`);
 }
 

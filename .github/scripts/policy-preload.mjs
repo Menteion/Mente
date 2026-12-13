@@ -12,10 +12,11 @@
 // config file's import) can rewrite execArgv to what this one expects, or keep it from running. So
 // these checks hold only a start with no module before it, and what keeps such a module out is the
 // launcher's refusal of its own options and of NODE_OPTIONS, and each secret step's exact line under
-// env -i, which the policy holds equal to its derived line (nodeLineProblems). Then it
-// removes the members of `process` that reach past the hooks, wraps those that end the process so
-// that an early end always fails, and registers the hooks (policy-hooks.mjs) on node's loader
-// thread, where nothing the run patches reaches them. node:module and node:worker_threads are never
+// env -i, which the policy holds equal to its derived line (nodeLineProblems). Then it fixes the
+// line's environment, arguments and platform, wraps the members that end the process so that an
+// early end always fails, registers the hooks (policy-hooks.mjs) on node's loader thread, where
+// nothing the run patches reaches them, freezes the builtins it lists and locks globalThis, and
+// last keeps of `process` only the members PROCESS_KEPT names, locked. node:module and node:worker_threads are never
 // builtins a configuration may list (RUNTIME_BUILTINS), so no module after this one can register a
 // hook or start a thread.
 
@@ -23,8 +24,12 @@ import fs from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXITS, FROZEN_LISTS, LOCKED_VALUES, REFUSED_STATUS, REMOVED, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
+import { EXITS, FROZEN_LISTS, LOCKED_VALUES, PROCESS_KEPT, PROCESS_OPEN, PROCESS_POSIX, PROCESS_WRITABLE, REFUSED_STATUS, START_REFUSED_STATUS, namespaceProblems, parseGrant, runtimeConfig, runtimeRules, startProblems, stepOptions } from "./lib/policy-runtime.mjs";
 
+// The one way the preload reaches a builtin it does not import, taken before anything runs: the walk
+// at its end deletes it, and the preload's own import of a builtin a step judges by its importer
+// (node:net, through netFiles) would be refused by the hooks.
+const builtin = process.getBuiltinModule;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // Every refusal to start, of whatever kind, ends the run here with START_REFUSED_STATUS and its
 // reason, before the script or any hook: a configuration it cannot read, a state it refuses, or a
@@ -104,10 +109,6 @@ if (problems.length > 0) {
 
 const rules = runtimeRules(config, fs.realpathSync.native(ROOT));
 
-for (const name of REMOVED) {
-  Object.defineProperty(process, name, { value: undefined, writable: false, configurable: false, enumerable: false });
-}
-
 // The line's own environment, arguments and platform, fixed before any module of the step runs:
 // the environment a frozen copy of its string entries with no prototype, the arguments frozen
 // copies, the platform and the architecture as they are, each non-writable and non-configurable,
@@ -145,3 +146,129 @@ process.on("exit", () => {
 });
 
 register("./policy-hooks.mjs", { parentURL: import.meta.url, data: { ...rules, flag: flag.buffer } });
+
+// Defense in depth, never the boundary (G1 (c) of the design of step 3b, as F1 and F5 of the design
+// review of step 3b-2 changed it): with --frozen-intrinsics, which every line carries, everything
+// reachable from the default export of each builtin the configuration lists is frozen, functions'
+// prototypes included, since an unfrozen URL.prototype would move every path fileURLToPath gives
+// (F1). A builtin the preload cannot take refuses the start. Each accessor of a root is read once,
+// node's deprecation warnings silenced for the read, and stands as that value, so that no setter
+// takes a class in place of node's (`fs.ReadStream = Planted`) and the freeze meets what a getter
+// answers (fs.promises, crypto.subtle). A data property of a frozen prototype becomes an accessor
+// whose setter writes an own property of a derived object and throws on the prototype itself, as
+// node's own lib/internal/freeze_intrinsics.js does for the intrinsics: node's modules assign to
+// their instances what the prototype holds (node:net:724 assigns `this._writev = null`).
+// The accessor functions are frozen too. globalThis's own properties are each read once and stand
+// as that value, non-writable and non-configurable, on a globalThis that takes no new one and whose
+// prototype chain is frozen. What stays open is pinned by the inventory of the run tests (G5).
+const freezeProblems = [];
+const quietly = (read) => {
+  // Not yet locked: process takes a member here, and gives it back after the read.
+  process.noDeprecation = true;
+  try {
+    return read();
+  } finally {
+    delete process.noDeprecation;
+  }
+};
+const reached = new Set();
+const prototypes = new Set();
+const reach = (value, isPrototype) => {
+  if ((typeof value !== "object" && typeof value !== "function") || value === null || reached.has(value)) return;
+  reached.add(value);
+  if (isPrototype) prototypes.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    const d = Reflect.getOwnPropertyDescriptor(value, key);
+    if ("value" in d) reach(d.value, typeof value === "function" && key === "prototype");
+    else {
+      reach(d.get, false);
+      reach(d.set, false);
+    }
+  }
+};
+for (const name of config.builtins) {
+  const root = builtin(`node:${name}`);
+  if ((typeof root !== "object" && typeof root !== "function") || root === null) {
+    freezeProblems.push(`node:${name}, which the preload cannot take`);
+    continue;
+  }
+  for (const key of Reflect.ownKeys(root)) {
+    const d = Reflect.getOwnPropertyDescriptor(root, key);
+    if ("value" in d) continue;
+    const value = quietly(() => root[key]);
+    // An accessor node made non-configurable (crypto's fips, webcrypto and subtle, fs's F_OK) stays
+    // as node defined it, and the freeze still meets what it answers.
+    if (!d.configurable) reach(value, false);
+    else if (!Reflect.defineProperty(root, key, { value, writable: false, enumerable: d.enumerable, configurable: false })) freezeProblems.push(`node:${name}'s ${String(key)}, an accessor the preload cannot fix as data`);
+  }
+  reach(root, false);
+}
+const derivedOverride = (object, key, value, enumerable) => {
+  const get = Object.freeze(function () {
+    return value;
+  });
+  const set = Object.freeze(function (v) {
+    if (this === object) throw new TypeError(`Cannot assign to read only property '${String(key)}' of a frozen prototype`);
+    if (Object.hasOwn(this, key)) this[key] = v;
+    else Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true });
+  });
+  return { get, set, enumerable, configurable: false };
+};
+for (const value of reached) {
+  if (prototypes.has(value)) {
+    for (const key of Reflect.ownKeys(value)) {
+      const d = Reflect.getOwnPropertyDescriptor(value, key);
+      if (!("value" in d) || !d.configurable) continue;
+      Object.defineProperty(value, key, derivedOverride(value, key, d.value, d.enumerable));
+    }
+  }
+  Object.freeze(value);
+}
+// Reading a lazy global loads its module, which may add members to globalThis (undici, read for
+// fetch, adds its dispatcher's symbols): the pass is repeated until none is left unlocked.
+for (let open = true; open; ) {
+  open = false;
+  for (const key of Reflect.ownKeys(globalThis)) {
+    const d = Reflect.getOwnPropertyDescriptor(globalThis, key);
+    if (!d.configurable && !d.writable) continue;
+    const value = globalThis[key];
+    Object.defineProperty(globalThis, key, { value, writable: false, configurable: false });
+    open = true;
+  }
+}
+Object.preventExtensions(globalThis);
+// A name defined on globalThis's prototype would resolve as a global: the chain is frozen too.
+for (let o = Object.getPrototypeOf(globalThis); o !== null; o = Object.getPrototypeOf(o)) Object.freeze(o);
+
+// `process` by an allowlist (G2 of the design of step 3b, as F3 of its review changed it): every own
+// member PROCESS_KEPT does not name, whatever node adds later, becomes a non-configurable accessor
+// with no setter whose getter throws and names it, so that neither a guard (`typeof`) nor a value
+// planted on the prototype chain reads it as absent; each kept one is locked, non-configurable, and
+// a data member non-writable unless node itself writes it (PROCESS_WRITABLE), and its value frozen
+// unless node changes it (PROCESS_OPEN). A kept member that is absent, outside PROCESS_POSIX on
+// Windows, or a member the preload can neither replace nor lock, refuses the start: a node that
+// differs from the one the list was measured on. Then `process` takes no new member, and its own
+// prototype object is frozen.
+const own = new Set(Reflect.ownKeys(process).map(String));
+const processProblems = [...PROCESS_KEPT.keys()].filter((name) => !own.has(name) && !(process.platform === "win32" && PROCESS_POSIX.includes(name))).map((name) => `no ${name}, which PROCESS_KEPT keeps`);
+const notKept = (name) =>
+  Object.freeze(function () {
+    throw new TypeError(`process.${name} is not kept by the runtime (PROCESS_KEPT, .github/scripts/lib/policy-runtime.mjs)`);
+  });
+for (const key of Reflect.ownKeys(process)) {
+  const name = String(key);
+  const d = Reflect.getOwnPropertyDescriptor(process, key);
+  if (!PROCESS_KEPT.has(name)) {
+    if (!Reflect.defineProperty(process, key, { get: notKept(name), set: undefined, enumerable: false, configurable: false })) processProblems.push(`${name}, which the preload can neither replace nor lock`);
+    continue;
+  }
+  // A data member node made non-configurable but writable still takes non-writable.
+  if (!Reflect.defineProperty(process, key, "value" in d ? { writable: d.writable && PROCESS_WRITABLE.includes(name), configurable: false } : { configurable: false })) processProblems.push(`${name}, which the preload cannot lock`);
+  if ("value" in d && !PROCESS_OPEN.has(name) && ((typeof d.value === "object" && d.value !== null) || typeof d.value === "function")) Object.freeze(d.value);
+}
+Object.preventExtensions(process);
+Object.freeze(Object.getPrototypeOf(process));
+if (freezeProblems.length > 0 || processProblems.length > 0) {
+  process.stderr.write(`the runtime may not start: ${[...freezeProblems, ...processProblems].join("; ")}\n`);
+  call(originals.reallyExit, process, START_REFUSED_STATUS);
+}

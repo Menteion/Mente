@@ -763,6 +763,15 @@ test("no process that runs beside the key starts mn but through the sandbox", as
   ]) {
     assert.equal(namedCommand(c, a), "sandbox", `${c} ${a.join(" ")} is not taken for the sandbox's form`);
   }
+  // N1 of the final review of 32c4dcea: the sandbox's form takes SANDBOX itself as its script, and
+  // no other spelling that names it once resolved, since bash reads a relative word from the
+  // child's directory. Each spelling names SANDBOX resolved here, which is what the form once judged.
+  const n1Dir = childDir(wrapRoot, "n1");
+  for (const word of [relative(process.cwd(), SANDBOX), `${dirname(SANDBOX)}/./sandbox.sh`, `${dirname(SANDBOX)}/../harness/sandbox.sh`, `../${basename(REPOSITORY)}/benchmark/harness/sandbox.sh`]) {
+    if (resolve(word) !== resolve(SANDBOX)) continue;
+    assert.equal(namedCommand(BASH, [word, n1Dir, "rustc"]), "", `${word}, which names SANDBOX only once resolved, is taken for the sandbox's form`);
+  }
+  assert.ok([relative(process.cwd(), SANDBOX), `${dirname(SANDBOX)}/./sandbox.sh`].every((w) => resolve(w) === resolve(SANDBOX)), "the spellings do not name SANDBOX once resolved, so the plant proves nothing");
   // Plant 2b: each form, by values fixed as a line fixes them, is its form, and with any one word
   // changed, or one more, it is none; a form whose fixed value the run lacks is none.
   const canaryDir = join(REPOSITORY, "target", "canary");
