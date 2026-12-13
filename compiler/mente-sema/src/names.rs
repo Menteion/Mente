@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
     ArmBody, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax, Pattern,
-    PatternKind, Payload, StmtKind, Tree, TypeId, TypeKind,
+    PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind,
 };
 use mente_syntax::Span;
 
@@ -64,6 +64,10 @@ pub struct Resolution {
     pub patterns: HashMap<(ExprId, usize, usize), BindingId>,
     /// The names of the module's functions and types, which no binding takes (`E0220`).
     pub module_names: Vec<String>,
+    /// For each statement of the tree, the loop a `break` or a `continue` targets, none
+    /// for every other statement: the tree's one definition, [`Tree::loop_targets`], which
+    /// `E0208`, `E0237`, the reference interpreter and the lowering read.
+    pub targets: Vec<Option<StmtId>>,
 }
 
 impl Resolution {
@@ -125,6 +129,7 @@ pub fn resolve(
                 .chain(structs.enums.iter().map(|e| e.name.clone()))
                 .chain(structs.later.keys().cloned())
                 .collect(),
+            targets: f.tree.loop_targets(),
         },
         scopes: vec![Vec::new()],
         declared: HashMap::new(),
@@ -132,7 +137,6 @@ pub fn resolve(
         clashing: HashSet::new(),
         reads: Vec::new(),
         writes: Vec::new(),
-        loops: 0,
         clause: false,
         errors: Vec::new(),
     };
@@ -171,9 +175,6 @@ struct Resolver<'a> {
     /// For each binding, how often it is read and how often it is written.
     reads: Vec<u32>,
     writes: Vec<u32>,
-    /// How many loops enclose the statement being read, counted from the contract clause it
-    /// stands in, if any.
-    loops: u32,
     /// Whether the statement being read stands in a contract clause, where a `break` or a
     /// `continue` of no loop inside the clause leaves it, which `conditions` refuses as `E0237`
     /// (`ghost-contracts-and-totality.md`, item 2, `clauses-leave-nothing`), and not `E0208`.
@@ -373,9 +374,7 @@ impl Resolver<'_> {
                     for &e in invariants.iter().chain(decreases) {
                         self.clause(tree, e);
                     }
-                    self.loops += 1;
                     self.block(tree, *body);
-                    self.loops -= 1;
                 }
                 StmtKind::Guard { cond, otherwise } => {
                     self.expr(tree, *cond);
@@ -387,7 +386,7 @@ impl Resolver<'_> {
                     }
                 }
                 StmtKind::Break | StmtKind::Continue => {
-                    if self.loops == 0 && !self.clause {
+                    if self.resolution.targets[s.0 as usize].is_none() && !self.clause {
                         let word = if stmt.kind == StmtKind::Break {
                             "break"
                         } else {
@@ -406,13 +405,13 @@ impl Resolver<'_> {
         self.scopes.pop();
     }
 
-    /// The contract clause `e`: its loops are counted from the clause, so that a `break` or a
-    /// `continue` there of a loop outside it is left to `E0237`.
+    /// The contract clause `e`, where a `break` or a `continue` of no loop is left to
+    /// `E0237`, since it leaves the clause.
     fn clause(&mut self, tree: &Tree, e: ExprId) {
-        let outside = (self.loops, self.clause);
-        (self.loops, self.clause) = (0, true);
+        let outside = self.clause;
+        self.clause = true;
         self.expr(tree, e);
-        (self.loops, self.clause) = outside;
+        self.clause = outside;
     }
 
     fn expr(&mut self, tree: &Tree, e: ExprId) {

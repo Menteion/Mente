@@ -20,15 +20,18 @@
 //! states what holds without changing it.
 //!
 //! A contract clause also leaves only by a trap (`ghost-contracts-and-totality.md`, item 2,
-//! `clauses-leave-nothing`): a `return` in it, or a `break` or a `continue` of a loop outside
-//! it ([`Tree::leaves`]), is `E0237`, once for each clause, at its first leave, with no fix.
+//! `clauses-leave-nothing`): every node of it whose kind leaves, a `return` or a `break` or a
+//! `continue` of a loop outside it today ([`Tree::leaves`]), is `E0237`, once for each clause,
+//! at its first leave, with no fix. A leave of a clause inside another clause that leaves the
+//! outer one too is reported for the outer one alone.
 
 use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
     Arg, ArmBody, BinaryOp, BlockId, Body, ContractKind, Else, ExprId, ExprKind, FnSyntax, Leave,
-    Payload, StmtId, StmtKind, Tree,
+    Payload, Site, StmtId, StmtKind, Tree,
 };
 use mente_syntax::Span;
+use std::collections::HashSet;
 
 use crate::check::Typing;
 use crate::names::Resolution;
@@ -52,9 +55,11 @@ pub(crate) fn effects_in_conditions(
     let mut w = Walk {
         tree: &f.tree,
         typing,
+        targets: &resolution.targets,
         open: None,
         found: Vec::new(),
         leaving: Vec::new(),
+        claimed: HashSet::new(),
     };
     for c in &f.contracts {
         let kw = match c.kind {
@@ -78,19 +83,27 @@ pub(crate) fn effects_in_conditions(
         .collect()
 }
 
-/// `E0237` for the clause `root`, of keyword `kw`, that the statement `leave` leaves.
-fn leaving(tree: &Tree, kw: &str, root: ExprId, (at, leave): (StmtId, Leave)) -> Diagnostic {
-    let what = match leave {
-        Leave::Return => "`return` leaves this function from inside",
-        Leave::Break => "`break` leaves a loop outside",
-        Leave::Continue => "`continue` leaves a loop outside",
+/// `E0237` for the clause `root`, of keyword `kw`, that the node `at` leaves.
+fn leaving(tree: &Tree, kw: &str, root: ExprId, (at, leave): (Site, Leave)) -> Diagnostic {
+    let what = match (at, leave) {
+        (Site::Stmt(_), Leave::Return) => "`return` leaves this function from inside",
+        (Site::Stmt(_), Leave::Break) => "`break` leaves a loop outside",
+        (Site::Stmt(_), Leave::Continue) => "`continue` leaves a loop outside",
+        (Site::Expr(_), Leave::Return) => "this expression leaves its function from inside",
+        (Site::Expr(_), Leave::Break | Leave::Continue) => "this expression leaves a loop outside",
+    };
+    // A `decreases` is an integer measure; every other clause is a `bool`.
+    let intent = if kw == "decreases" {
+        "State the measure as an integer over the values as they are, such as `if b { n } else { 0 }`"
+    } else {
+        "State the intent as a `bool` over the values as they are, such as `if b { cond } else { true }`"
     };
     Diagnostic::error(
         "E0237",
-        tree.stmt(at).span,
+        tree.site_span(at),
         format!(
-            "{} this `{}` clause, and a clause leaves only by a trap: it is the same fact whether a proof erases it or `@checked` runs it, and a leave would make the program do one thing where it runs and another where it is erased. State the intent as a `bool` over the values as they are, such as `if b {{ cond }} else {{ true }}`, or trap with `unreachable(\"why\")` where the case cannot happen",
-            what, kw
+            "{} this `{}` clause, and a clause leaves only by a trap: it is the same fact whether a proof erases it or `@checked` runs it, and a leave would make the program do one thing where it runs and another where it is erased. {}, or trap with `unreachable(\"why\")` where the case cannot happen",
+            what, kw, intent
         ),
     )
     .with_related(tree.expr(root).span, format!("the `{}` clause", kw))
@@ -177,12 +190,16 @@ struct Open {
 struct Walk<'a> {
     tree: &'a Tree,
     typing: &'a Typing,
+    /// The loop each jump targets (`Resolution::targets`).
+    targets: &'a [Option<StmtId>],
     /// The outermost condition being walked.
     open: Option<Open>,
     /// Each condition with an effect.
     found: Vec<Open>,
     /// `E0237` for each clause that leaves.
     leaving: Vec<Diagnostic>,
+    /// Every leave of a clause walked so far, which no clause inside it reports again.
+    claimed: HashSet<Site>,
 }
 
 impl Walk<'_> {
@@ -384,10 +401,16 @@ impl Walk<'_> {
     /// The contract clause `root` of keyword `kw`: a condition, which also leaves only by a
     /// trap.
     fn clause(&mut self, kw: &'static str, root: ExprId) {
-        self.within(Place::Clause(kw), root, None);
-        if let Some(&leave) = self.tree.leaves(root).first() {
+        let leaves = self.tree.leaves(root, self.targets);
+        let first = leaves
+            .iter()
+            .find(|(at, _)| !self.claimed.contains(at))
+            .copied();
+        self.claimed.extend(leaves.iter().map(|&(at, _)| at));
+        if let Some(leave) = first {
             self.leaving.push(leaving(self.tree, kw, root, leave));
         }
+        self.within(Place::Clause(kw), root, None);
     }
 
     fn effect(&mut self, effect: Effect) {
@@ -724,11 +747,13 @@ mod tests {
                     "{}",
                     d[0].message
                 );
-                assert!(
-                    d[0].message.contains("if b { cond } else { true }"),
-                    "{}",
-                    d[0].message
-                );
+                // A `decreases` is an integer measure, and its advice says so.
+                let intent = if kw == "decreases" {
+                    "State the measure as an integer over the values as they are, such as `if b { n } else { 0 }`"
+                } else {
+                    "State the intent as a `bool` over the values as they are, such as `if b { cond } else { true }`"
+                };
+                assert!(d[0].message.contains(intent), "{}", d[0].message);
                 assert!(d[0].fixes.is_empty(), "{}", body);
             }
         }
@@ -776,6 +801,30 @@ mod tests {
         let d = check_source(&src).err().unwrap_or_default();
         assert_eq!(d.iter().filter(|d| d.code == "E0237").count(), 1, "{:?}", d);
         assert_eq!(&src[d[0].primary.start..d[0].primary.end], "return 1");
+        // A leave of a clause inside another clause that leaves the outer one too: one
+        // diagnostic, for the outer clause.
+        for leave in ["return 1", "break"] {
+            let nested = format!("@checked\npub fn f(b: bool, n: u8) -> u8\n  requires (if b {{\n    while b invariant (if b {{\n      {}\n      true\n    }} else {{\n      true\n    }}) {{\n    }}\n    true\n  }} else {{\n    true\n  }})\n{{\n  n\n}}", leave);
+            let (d, at) = refused_as(&nested, "E0237");
+            assert_eq!(at, leave);
+            assert!(
+                d.message.contains("this `requires` clause"),
+                "{}",
+                d.message
+            );
+        }
+        // One that leaves only the inner clause, to a loop of the outer one: reported for the
+        // inner clause.
+        let (d, at) = refused_as(
+            "@checked\npub fn f(b: bool, n: u8) -> u8\n  requires (if b {\n    while b {\n      while b invariant (if b {\n        break\n      } else {\n        true\n      }) {\n      }\n    }\n    true\n  } else {\n    true\n  })\n{\n  n\n}",
+            "E0237",
+        );
+        assert_eq!(at, "break");
+        assert!(
+            d.message.contains("this `invariant` clause"),
+            "{}",
+            d.message
+        );
         // A trap leaves no clause, nor does a leave of a loop inside it.
         for body in [
             in_fn("ensures", "unreachable(\"no\")"),

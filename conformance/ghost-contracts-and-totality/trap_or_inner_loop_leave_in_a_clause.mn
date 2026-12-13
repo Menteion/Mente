@@ -2,7 +2,9 @@
 module conformance
 // A contract clause leaves only by a trap (ghost-contracts-and-totality.md, item 2,
 // clauses-leave-nothing): `unreachable` and `todo` trap, which a clause may, and a `break` or a
-// `continue` of a loop inside the clause leaves only that loop.
+// `continue` of a loop inside the clause leaves only that loop, also from the condition of a loop
+// it holds. A `continue` stands here only on a path not taken: one taken inside a clause never
+// ends, since a clause changes no state (E0236).
 
 @checked
 pub fn f(b: bool, n: u8) -> u8
@@ -25,6 +27,9 @@ pub fn g(b: bool) -> u8 {
   var i: u8 = 0
   while i < 3 invariant (if b {
     while b {
+      if i > 3 {
+        continue
+      }
       if i > 1 {
         break
       }
@@ -37,4 +42,24 @@ pub fn g(b: bool) -> u8 {
     i += 1
   }
   i
+}
+
+@checked
+pub fn h(b: bool, c: bool) -> u8
+  requires (if b {
+    while b {
+      while (if c {
+        break
+      } else {
+        false
+      }) {
+      }
+      break
+    }
+    true
+  } else {
+    true
+  })
+{
+  1
 }

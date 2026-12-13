@@ -955,10 +955,10 @@ pub const CATALOGUE: &[CodeEntry] = &[
          loop's `invariant` and a `decreases` hold no `return`, and no `break` or `continue` of \
          a loop outside the clause. A clause is the same fact whether a proof erases it or \
          `@checked` runs it, and a leave would make the program do one thing where the clause \
-         runs and another where it is erased. State the intent as a `bool` over the values as \
-         they are, such as `if b { cond } else { true }`, or trap with `unreachable(\"why\")` \
-         where the case cannot happen. A `break` or a `continue` of a loop inside the clause \
-         stays.",
+         runs and another where it is erased. State the intent over the values as they are: as \
+         a `bool`, such as `if b { cond } else { true }`, or, in a `decreases`, as an integer \
+         measure, such as `if b { n } else { 0 }`; or trap with `unreachable(\"why\")` where \
+         the case cannot happen. A `break` or a `continue` of a loop inside the clause stays.",
         "module m\n@checked\npub fn f(b: bool, n: u8) -> u8\n  ensures (if b {\n    return 10\n  } else {\n    true\n  })\n= n\n",
         "module m\n@checked\npub fn f(b: bool, n: u8) -> u8\n  ensures (if b {\n    result == n\n  } else {\n    true\n  })\n= n\n",
     ),
