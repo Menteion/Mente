@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mente_interp::{Event, Stop, Trap, TrapKind};
-use mente_sema::check;
+use mente_sema::ends::{self, Gives};
 use mente_sema::literals::From;
 use mente_sema::octagon::{INF, RELATIONAL_LIMIT};
 use mente_sema::tier1::Routing;
@@ -227,6 +227,13 @@ const PLACES: &[&str] = &[
     "array of no type, as an element",
     "repeat of no copies of a value of no type",
     "branch that leaves by an operand",
+    "value whose every branch leaves in an operand, as a binding's initializer",
+    "value whose every branch leaves in an operand, as an element",
+    "value whose every branch leaves in an operand, as an operand",
+    "value whose every branch leaves in an operand, as an expression body",
+    "join one branch reaches beside one that leaves in an operand",
+    "array literal with an element that leaves in an operand",
+    "repeat of a value that leaves in an operand",
 ];
 
 constructs!(contract_kind, CONTRACTS: Contract {
@@ -565,6 +572,14 @@ const LEAVING_POSITIONS: &[&str] = &[
     "an expression body",
 ];
 
+/// The positions the rows of a value whose every branch leaves in an operand count.
+const IN_AN_OPERAND_POSITIONS: &[&str] = &[
+    "a binding's initializer",
+    "an element",
+    "an operand",
+    "an expression body",
+];
+
 /// The positions the rows of an array of no type count.
 const AGGREGATE_POSITIONS: &[&str] = &[
     "a returned value",
@@ -574,16 +589,76 @@ const AGGREGATE_POSITIONS: &[&str] = &[
     "an element",
 ];
 
-/// Whether `e` gives no value, by its syntax: `todo`, `unreachable`, an `if` or a `match` whose
-/// every branch leaves, or an array of at least one element of which each gives none
-/// (`core-calculus.md`, item 6).
-fn gives_nothing(tree: &Tree, e: ExprId) -> bool {
-    match &tree.expr(e).kind {
-        ExprKind::Array(items) => {
-            !items.is_empty() && items.iter().all(|&i| gives_nothing(tree, i))
+/// The values of `f` that give none, by what they give (`core-calculus.md`, item 6): an `if` or a
+/// `match` whose every branch leaves, of no type, or leaves in an operand, keeping its type; a
+/// join one branch reaches beside one that leaves in an operand; an array of no type, and one
+/// with an element that leaves in an operand; and a repeat of a value that gives none. What a
+/// value gives is read from the checker (`mente_sema::ends`), never decided here.
+fn reached_values(f: &CheckedFn, seen: &mut BTreeSet<String>) {
+    let tree = &f.syntax.tree;
+    let typing = &f.typing;
+    let mut mark = |name: &str| {
+        seen.insert(name.to_string());
+    };
+    let at = positions(tree, &f.syntax.body);
+    for (k, e) in tree.exprs.iter().enumerate() {
+        let id = ExprId(k as u32);
+        let branches: Vec<ArmBody> = match &e.kind {
+            ExprKind::If {
+                then,
+                otherwise: Some(Else::Block(b)),
+                ..
+            } => vec![ArmBody::Block(*then), ArmBody::Block(*b)],
+            ExprKind::If {
+                then,
+                otherwise: Some(Else::If(i)),
+                ..
+            } => vec![ArmBody::Block(*then), ArmBody::Expr(*i)],
+            ExprKind::Match { arms, .. } => arms.iter().map(|a| a.body).collect(),
+            _ => Vec::new(),
+        };
+        let gives: Vec<Gives> = branches
+            .iter()
+            .map(|&b| ends::arm_gives(tree, typing, b))
+            .collect();
+        if !gives.is_empty() && gives.iter().all(|&g| g == Gives::NoType) {
+            if let Some(p) = at[k].filter(|p| LEAVING_POSITIONS.contains(p)) {
+                mark(&format!("value whose every branch leaves, as {}", p));
+            }
         }
-        ExprKind::Repeat { value, count } => *count > 0 && gives_nothing(tree, *value),
-        _ => check::value_leaves(tree, e),
+        if gives.contains(&Gives::InAnOperand) {
+            mark("branch that leaves by an operand");
+            if gives.iter().all(|&g| g != Gives::Value) {
+                if let Some(p) = at[k].filter(|p| IN_AN_OPERAND_POSITIONS.contains(p)) {
+                    mark(&format!(
+                        "value whose every branch leaves in an operand, as {}",
+                        p
+                    ));
+                }
+            } else {
+                mark("join one branch reaches beside one that leaves in an operand");
+            }
+        }
+        if e.kind.is_array_literal() {
+            match typing.gives(id) {
+                Gives::NoType => {
+                    if let Some(p) = at[k].filter(|p| AGGREGATE_POSITIONS.contains(p)) {
+                        mark(&format!("array of no type, as {}", p));
+                    }
+                }
+                Gives::InAnOperand if matches!(e.kind, ExprKind::Array(_)) => {
+                    mark("array literal with an element that leaves in an operand");
+                }
+                Gives::InAnOperand | Gives::Value => {}
+            }
+        }
+        if let ExprKind::Repeat { value, count } = &e.kind {
+            match (typing.gives(*value), count) {
+                (Gives::NoType, 0) => mark("repeat of no copies of a value of no type"),
+                (Gives::InAnOperand, _) => mark("repeat of a value that leaves in an operand"),
+                (Gives::NoType | Gives::Value, _) => {}
+            }
+        }
     }
 }
 
@@ -680,46 +755,6 @@ fn reached(f: &FnSyntax, seen: &mut BTreeSet<String>) {
     }
     params.iter().for_each(|p| mark(param_kind(p)));
     contracts.iter().for_each(|c| mark(contract_kind(c)));
-    // An `if` or a `match` whose every branch leaves gives no value; a branch that leaves only
-    // through an operand keeps its type (`core-calculus.md`, item 6).
-    let at = positions(tree, body);
-    for (k, e) in exprs.iter().enumerate() {
-        let branches: Vec<ArmBody> = match &e.kind {
-            ExprKind::If {
-                then,
-                otherwise: Some(Else::Block(b)),
-                ..
-            } => vec![ArmBody::Block(*then), ArmBody::Block(*b)],
-            ExprKind::If {
-                then,
-                otherwise: Some(Else::If(i)),
-                ..
-            } => vec![ArmBody::Block(*then), ArmBody::Expr(*i)],
-            ExprKind::Match { arms, .. } => arms.iter().map(|a| a.body).collect(),
-            _ => Vec::new(),
-        };
-        if !branches.is_empty() && check::value_leaves(tree, ExprId(k as u32)) {
-            if let Some(p) = at[k].filter(|p| LEAVING_POSITIONS.contains(p)) {
-                mark(&format!("value whose every branch leaves, as {}", p));
-            }
-        }
-        if branches
-            .iter()
-            .any(|&b| !check::arm_ends(tree, b) && !check::arm_leaves(tree, b))
-        {
-            mark("branch that leaves by an operand");
-        }
-        if e.kind.is_array_literal() && gives_nothing(tree, ExprId(k as u32)) {
-            if let Some(p) = at[k].filter(|p| AGGREGATE_POSITIONS.contains(p)) {
-                mark(&format!("array of no type, as {}", p));
-            }
-        }
-        if let ExprKind::Repeat { value, count: 0 } = &e.kind {
-            if gives_nothing(tree, *value) {
-                mark("repeat of no copies of a value of no type");
-            }
-        }
-    }
     for e in exprs {
         mark(expr_kind(&e.kind));
         match &e.kind {
@@ -1900,7 +1935,10 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         }
         let mut given = Vec::new();
         values(tree, ExprId(k as u32), &mut given);
-        let none = given.iter().filter(|v| ty(**v).has_no_value()).count();
+        let none = given
+            .iter()
+            .filter(|v| f.typing.gives(**v) == Gives::NoType)
+            .count();
         if none > 0 && given.len() - none >= 2 {
             seen.insert("branch of no type beside two that give values".to_string());
         }
@@ -2395,6 +2433,7 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
                 reached_literals(f, &mut seen);
                 reached_comparisons(f, &mut seen);
                 reached_expressions(f, &mut seen);
+                reached_values(f, &mut seen);
                 reached_shifts(f, &mut seen);
                 for wrong in reached_relations(module, f, &mut seen) {
                     problems.push(format!("seed {}: {}", seed, wrong));

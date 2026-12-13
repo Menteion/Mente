@@ -1090,6 +1090,9 @@ pub enum Written {
     /// The function whose arrays meet in one shape (`meeting_arrays`), from a source of its own:
     /// never generated again, and not counted.
     Meeting,
+    /// The function of values that leave in an operand (`leaving_values`), from a source of its
+    /// own: never generated again, and not counted.
+    Leaving,
     /// A function of the recursion the stack budget ends (`deep_recursion`), from a source of its
     /// own: never generated again, and not counted.
     Deep,
@@ -1392,7 +1395,7 @@ const NO_CANDIDATE_CHANCE: u64 = 25;
 /// ([`Gen::arguments`]) and an assignment ([`Gen::assign`]) are. The generator's other
 /// writes are statements of their own, written where nothing is pending: a loop's step, the
 /// first statements of a block a loop with no candidate holds, the compound of a binding
-/// declared for it, and an array of literals assigned to a place.
+/// declared for it, and an array of no type assigned to a place, whose value leaves.
 mod hoisted {
     use super::{names, Binding, Gen, E};
 
@@ -1732,6 +1735,17 @@ impl Gen {
             let start = out.len();
             out.push_str(&text);
             functions.push((format!("pin{}", k), start..out.len(), Written::Helper));
+        }
+        // Now and then values that leave in an operand, from a random source of its own too,
+        // written last, so that every function before it stays as it is, and named past the
+        // meeting arrays (`leaving_values`).
+        let mut rng = stream(self.seed, count, 2);
+        if rng.chance(LEAVING_CHANCE) {
+            let (name, text) = leaving_values(&mut rng, count + 3);
+            out.push('\n');
+            let start = out.len();
+            out.push_str(&text);
+            functions.push((name, start..out.len(), Written::Leaving));
         }
         (out, functions, bits)
     }
@@ -7077,6 +7091,95 @@ fn meeting_arrays(rng: &mut Rng, k: usize) -> (String, String) {
     (name, text)
 }
 
+/// How often, in a hundred, a program also holds a function of values that leave in an operand
+/// ([`leaving_values`]).
+const LEAVING_CHANCE: u64 = 20;
+
+/// A public function `f{k}` holding a value that gives none though it keeps its operation's type,
+/// from a random source of its own, so that the functions before it stay as they are: an operation
+/// with an operand that leaves, by `todo` or by an `if` that returns both ways, over a typed value
+/// or literals alone (`x + todo("a")`, `0 + todo("a")`), as each branch of an `if` or each arm of a
+/// `match`, standing as a binding's initializer, an element, an operand or the expression body; a
+/// join one branch reaches beside one that leaves so, of integers or of arrays; an array literal
+/// with an element that leaves so; and a repeat of such a value (`core-calculus.md`, item 6). The
+/// lowering once decided by the type alone whether such a value is given, and refused each with
+/// no static range for its integers (the review of PR 272, after the escapes
+/// `every-branch-leaves-unlowered` and `join-reached-by-no-branch`).
+fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
+    let name = format!("f{}", k);
+    // An operand that leaves: a `todo`, which traps, or an `if` that returns both ways, which
+    // ends the call with a value.
+    let leave = |rng: &mut Rng| -> String {
+        match rng.below(2) {
+            0 => "todo(\"not handled\")".to_string(),
+            _ => format!(
+                "(if d {{ return {} }} else {{ return {} }})",
+                rng.below(256),
+                rng.below(256)
+            ),
+        }
+    };
+    // An operation of type `u8`, or of literals alone, with an operand that leaves, first or last.
+    let operation = |rng: &mut Rng| -> String {
+        let l = leave(rng);
+        match rng.below(4) {
+            0 => format!("x + {}", l),
+            1 => format!("{} - x", l),
+            2 => format!("0 + {}", l),
+            _ => format!("1 - {}", l),
+        }
+    };
+    let both = |rng: &mut Rng| -> String {
+        match rng.below(3) {
+            0 => format!(
+                "match c {{\n    true => {}\n    false => {}\n  }}",
+                operation(rng),
+                operation(rng)
+            ),
+            _ => format!(
+                "if c {{ {} }} else {{ {} }}",
+                operation(rng),
+                operation(rng)
+            ),
+        }
+    };
+    let signature = format!("pub fn {}(x: u8, c: bool, d: bool) -> u8", name);
+    let text = match rng.below(8) {
+        // Every branch or arm leaves in an operand, in each position.
+        0 => format!("{} {{\n  val y: u8 = {}\n  y\n}}\n", signature, both(rng)),
+        1 => format!(
+            "{} {{\n  val a: [2]u8 = [x, {}]\n  a[0]\n}}\n",
+            signature,
+            both(rng)
+        ),
+        2 => format!("{} = x + ({})\n", signature, both(rng)),
+        3 => format!("{} = {}\n", signature, both(rng)),
+        // A join one branch reaches, of integers or of arrays.
+        4 => format!(
+            "{} {{\n  val y: u8 = if c {{ x }} else {{ {} }}\n  y\n}}\n",
+            signature,
+            operation(rng)
+        ),
+        5 => format!(
+            "{} {{\n  val a: [1]u8 = if c {{ [x] }} else {{ [{}] }}\n  a[0]\n}}\n",
+            signature,
+            operation(rng)
+        ),
+        // An array literal with an element that leaves so, and a repeat of one.
+        6 => format!(
+            "{} {{\n  val a: [2]u8 = [x, {}]\n  a[0]\n}}\n",
+            signature,
+            operation(rng)
+        ),
+        _ => format!(
+            "{} {{\n  val a: [2]u8 = [{}; 2]\n  a[0]\n}}\n",
+            signature,
+            operation(rng)
+        ),
+    };
+    (name, text)
+}
+
 fn field_text(f: &GField) -> String {
     let range = |r: R| match (f.exclusive, r.hi.add(Num::small(1))) {
         (true, Some(end)) => format!("[{}..{}]", r.lo, end),
@@ -8907,7 +9010,8 @@ mod tests {
     /// values ([`Gen::relates`]): each that recurses, each small one and each routed one, and no
     /// other. Seed 17's `f0` recurses, `f1` is small, `f2` and `f3` are neither, and `r4` and
     /// `r5` are routed; seed 101's `f1` recurses, and `r3` and `r4` are routed, `r3` not small;
-    /// a program of another mode holds none.
+    /// the function of values that leave in an operand both end with, `f7` and `f6`, relates
+    /// nothing; a program of another mode holds none.
     #[test]
     fn test_relating_holds_each_kind_of_function_that_relates() {
         let names = |seed: u64| -> Vec<String> {
@@ -8917,9 +9021,9 @@ mod tests {
                 .map(|(name, _, _)| name)
                 .collect()
         };
-        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5"]);
+        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5", "f7"]);
         assert_eq!(program(17).relating, [0, 1, 4, 5]);
-        assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4"]);
+        assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4", "f6"]);
         assert_eq!(program(101).relating, [1, 3, 4]);
         for (seed, mode) in [(0, Mode::Plain), (1, Mode::Guarded)] {
             let p = program(seed);
@@ -8980,7 +9084,7 @@ mod tests {
     /// and two routed, four written; seed 38 four of its own, two routed and a helper, six written.
     #[test]
     fn test_each_function_is_listed_with_what_it_is() {
-        use Written::{Deep, Helper, Meeting, Own, Routed};
+        use Written::{Deep, Helper, Leaving, Meeting, Own, Routed};
         let listed = |seed: u64| -> (Vec<(String, Written)>, usize) {
             let p = program(seed);
             let written = Regenerated::default().of(&p).written();
@@ -8998,7 +9102,8 @@ mod tests {
                     ("f1", Own),
                     ("f4", Meeting),
                     ("f2", Deep),
-                    ("f3", Deep)
+                    ("f3", Deep),
+                    ("f5", Leaving)
                 ]),
                 2
             )
@@ -9040,7 +9145,7 @@ mod tests {
             for (k, (name, _, kind)) in p.functions.iter().enumerate() {
                 let holds = match kind {
                     Own => k < own && *name == format!("f{}", k),
-                    Meeting | Deep => k >= own && name.starts_with('f'),
+                    Meeting | Leaving | Deep => k >= own && name.starts_with('f'),
                     Routed => *name == routed_name(k),
                     Helper => name.starts_with("pin"),
                 };
@@ -10286,6 +10391,57 @@ pub fn f(xs: [4]u8, c: bool) -> i16
     /// `u8` beside one (the final review of PR 189). The
     /// first functions are pinned, so that a change to a choice shows. In a program the function
     /// lies before the recursion, which ends a program, named past the recursion's two.
+    /// `leaving_values` writes each of its forms, every one of which checks and lowers: an `if`
+    /// and a `match` whose every branch leaves in an operand, as a binding's initializer, an
+    /// element, an operand and the expression body; a join one branch reaches, of integers and of
+    /// arrays; an array literal with an element that leaves so, and a repeat of one; each operand
+    /// leaving by `todo` and by an `if` that returns, over `x` and over literals alone. The
+    /// lowering refused these where it decided by the type alone (the review of PR 272).
+    #[test]
+    fn test_values_that_leave_in_an_operand_are_generated() {
+        let texts: Vec<String> = (0..200)
+            .map(|s| {
+                let (name, text) = leaving_values(&mut Rng::new(s), 3);
+                assert_eq!(name, "f3");
+                text
+            })
+            .collect();
+        for (s, text) in texts.iter().enumerate() {
+            let source = format!("module m\n{}", text);
+            let module = match mente_sema::check_program(&source) {
+                Ok(m) => m,
+                Err(d) => panic!("{}: {:?}\n{}", s, d, text),
+            };
+            if let Err(why) = mente_codegen::lower::lower(&module) {
+                panic!("{}: {}\n{}", s, why, text);
+            }
+        }
+        for form in [
+            "  val y: u8 = if c {",
+            "  val y: u8 = match c {",
+            "  val a: [2]u8 = [x, if c {",
+            "  val a: [2]u8 = [x, match c {",
+            ") -> u8 = x + (if c {",
+            ") -> u8 = if c {",
+            ") -> u8 = match c {",
+            "  val y: u8 = if c { x } else {",
+            "  val a: [1]u8 = if c { [x] } else {",
+            "  val a: [2]u8 = [x, x + ",
+            "; 2]\n",
+            "todo(\"not handled\")",
+            "(if d { return ",
+            " - x",
+            "0 + ",
+            "1 - ",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(form)),
+                "no generated text holds {:?}",
+                form
+            );
+        }
+    }
+
     #[test]
     fn test_arrays_that_meet_in_one_shape_are_generated() {
         let texts: Vec<String> = (0..200)
@@ -10341,8 +10497,8 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             &texts[..PINNED.len()]
         );
         // In a program, before the recursion, named past it, and followed only by the recursion, the
-        // routed function a refined program ends with, and the functions the loops' conjuncts call,
-        // which end a program.
+        // routed function a refined program ends with, the functions the loops' conjuncts call, and
+        // the function of values that leave in an operand, which end a program.
         let mut seen = 0;
         for seed in 0..300 {
             let p = program(seed);
@@ -10363,9 +10519,10 @@ pub fn f(xs: [4]u8, c: bool) -> i16
                         .all(|(name, at, _)| name.starts_with("pin")
                             || p.text[at.clone()].contains("4294967295")
                             || p.text[at.clone()].contains("(n: u32")
+                            || p.text[at.clone()].contains("(x: u8, c: bool, d: bool)")
                             || p.text[at.clone()].starts_with("@checked")
                             || p.text[at.clone()].starts_with("@prove")),
-                    "seed {}: only the recursion, the routed function and the loops' functions follow",
+                    "seed {}: only the recursion, the routed function, the loops' functions and the values that leave follow",
                     seed
                 );
             }

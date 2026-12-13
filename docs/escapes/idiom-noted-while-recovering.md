@@ -10,11 +10,13 @@ The nightly `mn fuzz` of 2026-12-10 (run 48500365485) found a panic in the parse
 noted while recovering", on `fn l(){while{await x}}`. The parser reports another language's
 idiom, such as `await`, `let` or `&mut`, with `Parser::note`. That function asserted that no idiom
 is met while the parser recovers from an error, since an error stops its statement's parse. But a
-`while` or an `if` whose head fails still reads its block, and the idiom in that block was met
-during recovery. A type read only to find where it ends, after `as`, is also read in recovery. A
+`while` whose head fails still reads its block, and the idiom in that block was met during
+recovery; an `if` whose head fails skips its block. A type read only to find where it ends, after `as`, is also read in recovery. A
 build without debug assertions reported the idiom after the first error.
 
 `Parser::note` now says nothing while the parser recovers, as `Parser::error` already did. So no
-route that meets an idiom during recovery can panic or report a second error. The test checks
-each idiom after the heads of a `while` and an `if` that fail. The conformance program
+route that meets an idiom during recovery can panic or report a second error. The parser holds
+the first idiom it drops, and gives it up where the parse reports nothing else, so a route that
+sets the parser recovering without an error of its own cannot let the idiom pass unreported. The
+test checks each idiom after the heads of a `while` that fail. The conformance program
 `idiom_in_a_block_after_a_failed_head.mn` holds the case the fuzzer found.
