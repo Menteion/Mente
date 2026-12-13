@@ -166,11 +166,21 @@ const freeze = (value) => {
   Object.freeze(value);
 };
 for (const name of config.builtins) freeze(builtin(`node:${name}`));
-for (const key of Reflect.ownKeys(globalThis)) {
-  const value = globalThis[key];
-  Object.defineProperty(globalThis, key, { value, writable: false, configurable: false });
+// Reading a lazy global loads its module, which may add members to globalThis (undici, read for
+// fetch, adds its dispatcher's symbols): the pass is repeated until none is left unlocked.
+for (let open = true; open; ) {
+  open = false;
+  for (const key of Reflect.ownKeys(globalThis)) {
+    const d = Reflect.getOwnPropertyDescriptor(globalThis, key);
+    if (!d.configurable && !d.writable) continue;
+    const value = globalThis[key];
+    Object.defineProperty(globalThis, key, { value, writable: false, configurable: false });
+    open = true;
+  }
 }
 Object.preventExtensions(globalThis);
+// A name defined on globalThis's prototype would resolve as a global: the chain is frozen too.
+for (let o = Object.getPrototypeOf(globalThis); o !== null; o = Object.getPrototypeOf(o)) Object.freeze(o);
 
 // `process` by an allowlist (G2 of the design of step 3b): every own member PROCESS_KEPT does not
 // name is deleted, whatever node adds later; each kept one is locked, non-configurable, and a data

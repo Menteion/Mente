@@ -23,6 +23,72 @@ import { BUILTINS, CHILD_PROCESS_SYNC, PROCESS_KEPT, PROCESS_POSIX, PROCESS_WRIT
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
+
+// G5 of the gate classes' design: the objects a secret step can still change, which its pinned file
+// lists, one section for each root (`[globalThis]`, `[node:<builtin>]`), every entry under a `#`
+// line that gives the reason of the entries after it.
+const UNFROZEN = ".github/unfrozen.txt";
+// The walk, as source a plant writes: each root breadth first with its own visited set, over own
+// properties in key order (an accessor's get and set, never called) and then [[Prototype]]; an
+// object is listed, by the first path that reaches it, when it is extensible or has an own property
+// that is writable or configurable.
+const UNFROZEN_WALK = `(roots) => {
+  const name = (k) => typeof k === "symbol" ? "[" + String(k) + "]" : "." + k;
+  const found = {};
+  for (const [root, start] of roots) {
+    const seen = new Set([start]);
+    const queue = [[start, root]];
+    const listed = [];
+    for (let i = 0; i < queue.length; i++) {
+      const [o, at] = queue[i];
+      const next = [];
+      let open = Object.isExtensible(o);
+      for (const k of Reflect.ownKeys(o)) {
+        const d = Reflect.getOwnPropertyDescriptor(o, k);
+        if (d.configurable || d.writable) open = true;
+        if ("value" in d) next.push([d.value, at + name(k)]);
+        else next.push([d.get, at + name(k) + "<get>"], [d.set, at + name(k) + "<set>"]);
+      }
+      next.push([Reflect.getPrototypeOf(o), at + "<proto>"]);
+      if (open) listed.push(at);
+      for (const [v, p] of next) {
+        if ((typeof v === "object" && v !== null) || typeof v === "function") {
+          if (!seen.has(v)) { seen.add(v); queue.push([v, p]); }
+        }
+      }
+    }
+    found[root] = listed;
+  }
+  return found;
+}`;
+/** The pinned file's sections, each a list of entries, and what in it is not of its form. */
+function unfrozenFile(text) {
+  const sections = new Map();
+  const problems = [];
+  let section = null;
+  let reason = false;
+  const all = new Set();
+  for (const [i, line] of text.split("\n").entries()) {
+    const at = `line ${i + 1}`;
+    if (line === "") { reason = false; continue; }
+    const head = /^\[(globalThis|node:[a-z_/]+)\]$/.exec(line);
+    if (head) {
+      if (sections.has(head[1])) problems.push(`${at}: the section ${head[1]} again`);
+      section = head[1];
+      sections.set(section, []);
+      reason = false;
+      continue;
+    }
+    if (line.startsWith("# ")) { reason = true; continue; }
+    if (section === null) { problems.push(`${at}: an entry before any section`); continue; }
+    if (!reason) problems.push(`${at}: ${line} stands under no reason`);
+    const key = `${section} ${line}`;
+    if (all.has(key)) problems.push(`${at}: ${line} again in ${section}`);
+    all.add(key);
+    sections.get(section).push(line);
+  }
+  return { sections, problems };
+}
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 const WORKFLOWS = ".github/workflows";
 /// The text of every workflow.
@@ -2543,6 +2609,43 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       } finally {
         fs.writeFileSync(preloadFile, original);
       }
+      stepConfig(good);
+    }
+    // G5 of the gate classes' design, the inventory: under each secret step's configuration, its
+    // entry of permission.json with a plant as its script (named in fsFiles and netFiles, so that
+    // it may import the builtins the step lists), a walk from globalThis and from the default
+    // export of each builtin the step lists, each root with a visited set of its own, over own
+    // properties (an accessor's get and set functions, never called) and [[Prototype]], lists each
+    // object it reaches that is extensible or has a writable or configurable own data property, by
+    // the first path found, breadth first, in key order. The list equals the pinned file's sections
+    // of those roots, and every entry of the file stands under a reason; a node bump that adds a
+    // global or an intrinsic fails here until the file, and the capability inventory with it, is
+    // reviewed. Held where the steps run, on Linux.
+    if (process.platform === "linux") {
+      const permission = JSON.parse(fs.readFileSync(path.join(ROOT, "benchmark", "harness", "permission.json"), "utf8"));
+      const pinned = unfrozenFile(fs.readFileSync(path.join(ROOT, UNFROZEN), "utf8"));
+      assert.deepEqual(pinned.problems, [], `${UNFROZEN} is not of its form`);
+      const rel = (x) => path.relative(root, x).split(path.sep).join("/");
+      const used = new Set();
+      for (const [entry, s] of Object.entries(permission.steps)) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const imports = s.builtins.map((b, i) => `import b${i} from "node:${b}";\n`).join("");
+        const roots = `[["globalThis", globalThis], ${s.builtins.map((b, i) => `["node:${b}", b${i}]`).join(", ")}]`;
+        fs.writeFileSync(path.join(root, "plant-g5.mjs"), `${imports}const out = process.stdout;\nconst write = out.write.bind(out);\nconst walk = ${UNFROZEN_WALK};\nwrite(JSON.stringify(walk(${roots})));\n`);
+        const cfg = { ...rest, script: "plant-g5.mjs", files: [...copy.own.map(rel), ...s.files, "plant-g5.mjs"], fsFiles: [...s.fsFiles, "plant-g5.mjs"], netFiles: s.builtins.includes("net") ? [...s.netFiles, "plant-g5.mjs"] : s.netFiles, reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-g5.mjs"], { cwd: root, env: stepEnv, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+        assert.equal(under.status, 0, `the inventory did not run under ${entry}'s configuration:\n${under.stderr}`);
+        const found = JSON.parse(under.stdout);
+        for (const [name, paths] of Object.entries(found)) {
+          const want = pinned.sections.get(name) ?? [];
+          const extra = paths.filter((p) => !want.includes(p));
+          const gone = want.filter((p) => !paths.includes(p));
+          assert.deepEqual([extra, gone], [[], []], `under ${entry}'s configuration, the objects left writable from ${name} are not ${UNFROZEN}'s: [reached and not listed, listed and not reached]`);
+          used.add(name);
+        }
+      }
+      assert.deepEqual([...pinned.sections.keys()].filter((name) => !used.has(name)), [], `a section of ${UNFROZEN} is the root of no step`);
       stepConfig(good);
     }
     // Plants 13a to 13c of the gate classes' design (R1), under sandbox-check's narrowed line: its
