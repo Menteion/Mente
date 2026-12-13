@@ -14,7 +14,7 @@
 #
 #   /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -p benchmark/held-out-commit.sh <dir>
 set -euo pipefail
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_GRAFT_FILE=/dev/null GIT_NO_LAZY_FETCH=1
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_GRAFT_FILE=/dev/null GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
 dir="${1:?usage: held-out-commit.sh <dir>}"
 isolated_git() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat -c core.sshCommand= -c core.askPass= -c credential.helper= -c diff.external= -c log.showSignature=false -c gpg.program= -c protocol.allow=never -c advice.graftFileDeprecated=false -C "$dir" "$@"; }
 changes="$(isolated_git status --porcelain --untracked-files=all)" || { echo "$dir: the set's tree could not be read" >&2; exit 1; }

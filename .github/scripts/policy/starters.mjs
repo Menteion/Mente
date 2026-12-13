@@ -7,13 +7,20 @@
 // SHELL_FILES with its kind. Round 1 of this rule read the text `child_process` in .mjs files and
 // trusted its exemptions by name, which seven planted starters passed (the verification of 274, N1).
 //
-// What no reading closes, stated: a computed member key on an object the module holds
-// (`process.stdout[k]`), which reaches what its value reaches; held by each file's pin and the code
-// owner's review. A program named git planted on PATH through node:fs, closed by the gate shell's
-// exact environment, env -i with PATH=/usr/bin:/bin, which the gate classes add job by job. Test modules
-// (*.test.mjs) start processes in their fixtures, held by their pins, and no other module imports
-// one. Gate modules outside .github/scripts (benchmark/check.mjs, benchmark/harness/*.ts) are held by
-// the rules for a secret job's modules (readSecretModule), not by these.
+// What no reading closes, stated. Reflection over any value a module holds reaches Function, and
+// Function reaches every global and so any program: a computed key (`process.stdout[k]`),
+// `Object.getOwnPropertyDescriptors`, `Object.getPrototypeOf`, `Reflect`, a stack trace's hook,
+// none of which spells a name this rule refuses (the verification of 274's build, N2, which ran a
+// program from a module this rule passed). A denylist of them would be one more enumeration. Held
+// by each file's pin and the code owner's review until every gate node runs with
+// --disallow-code-generation-from-strings, which makes a reached Function throw: the gate shell
+// adds it beside env -i and PATH=/usr/bin:/bin, job by job (B0 of the gate classes onward), and the
+// policy plants the route as passing this rule, so that this statement is held by a test. A program
+// named git planted on PATH through node:fs is closed by that PATH. Test modules (*.test.mjs) start
+// processes in their fixtures, held by their pins, and no other module imports one. Gate modules
+// outside .github/scripts (benchmark/check.mjs, benchmark/harness/*.ts) are held by the rules for a
+// secret job's modules (readSecretModule), not by these; perf/run.mjs and site/build.mjs, which
+// workflows also run, are the change's own code, not gate code.
 
 import path from "node:path";
 import { readModule } from "./js.mjs";
@@ -51,6 +58,8 @@ export const STARTERS = new Map([
   [`${DIR}policy-preload.mjs`, { imports: { "node:module": ["register"] }, programs: [], unimported: true, names: ["Function", "globalThis", "process", "this"], why: "the policy's runtime, loaded by node's --import alone, which hardens process and the globals" }],
 ]);
 
+/// The options a spawner's call may give, as an object literal: never `shell`, `argv0` or `detached`.
+const SPAWN_OPTIONS = new Set(["cwd", "input", "encoding", "maxBuffer", "env", "stdio", "timeout"]);
 /// Names no gate module refers to: other names for the global object, code from strings, and
 /// CommonJS's loaders.
 const REFUSED = new Set(["globalThis", "global", "eval", "Function", "require", "module", "exports"]);
@@ -169,8 +178,12 @@ export function moduleProblems(file, text, { targets, tests }) {
     if (spawners.has(node.name) && p.type !== "ImportSpecifier") {
       if (!(p.type === "CallExpression" && key === "callee")) problems.push(`${at}: ${node.name} other than called, which hands on a spawner`);
       else if (entry.programs !== null) {
-        const program = p.arguments[0];
+        const [program, , options] = p.arguments;
         if (!(program?.type === "Literal" && entry.programs.includes(program.value))) problems.push(`${at}: ${node.name} starts a program other than ${entry.programs.join(" or ")}, named by a literal`);
+        // Its options an object literal of SPAWN_OPTIONS alone: no `shell`, which runs the arguments
+        // as a command line, no spread and no computed key (the verification of 274's build, T3).
+        const plain = (o) => o.type === "Property" && !o.computed && o.key.type === "Identifier" && SPAWN_OPTIONS.has(o.key.name);
+        if (!(options?.type === "ObjectExpression" && options.properties.every(plain)) || p.arguments.length !== 3) problems.push(`${at}: ${node.name} with options other than an object literal of ${[...SPAWN_OPTIONS].join(", ")}`);
       }
     }
     if (node.name !== "process" || allowedNames.has("process")) continue;
@@ -264,16 +277,17 @@ export const SHELL_FILES = new Map([
   ].map((f) => [f, "no git"]),
 ]);
 
-/// The shell files among `tracked`: a .sh or .ps1 file, or one with no extension that starts with
-/// `#!`, under .github/scripts or benchmark.
+/// The shell files among `tracked`, under .github/scripts or benchmark: a .sh, .bash or .ps1 file,
+/// and any other that starts with `#!`, whatever its extension, but a module node loads (the
+/// verification of 274's build, T5: a .bash file passed unclassified).
 export const shellFiles = (tracked, read) =>
-  tracked.filter((f) => (f.startsWith(DIR) || f.startsWith("benchmark/")) && (/\.(sh|ps1)$/.test(f) || (!path.posix.basename(f).includes(".") && read(f).startsWith("#!"))));
+  tracked.filter((f) => (f.startsWith(DIR) || f.startsWith("benchmark/")) && (/\.(sh|bash|ps1)$/.test(f) || (!LOADABLE.test(f) && read(f).startsWith("#!"))));
 
-/// git where a command stands: at a line's start, after an operator, `$(` or a backquote, after a
-/// keyword that runs a command, or after a program that runs its arguments, by any directory. A
+/// git where a command stands: at a line's start, after an operator, `$(`, a backquote, `!`, `{` or a
+/// case pattern's `)`, after a reserved word that a command follows, or after a program that runs its arguments, by any directory. A
 /// cross-check of the kind `no git`, which is a declaration held by review: a shell file can start
 /// git by a name no reading sees (`"$G"`, `g""it`), as the design states.
-const GIT_COMMAND = /(^|[;&|(`]|\b(?:then|do|else|exec|command|env|xargs|sudo|time|nohup)\s)\s*(?:\S*\/)?git(?=\s|$)/m;
+const GIT_COMMAND = /(^|[;&|(`)!{]|\b(?:if|then|elif|else|while|until|do|exec|command|builtin|env|xargs|sudo|time|nohup|eval)\s)\s*(?:\S*\/)?git(?=\s|$)/m;
 
 /// The problems of the shell files: the set equal to SHELL_FILES, and no `no git` file starting
 /// git, its comments aside.

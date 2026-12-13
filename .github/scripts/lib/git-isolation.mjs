@@ -28,14 +28,16 @@ export const GIT_ISOLATION = Object.freeze([
 /// (GIT_GRAFT_FILE); with no system or global configuration, /dev/null naming none on Linux and to
 /// Git for Windows alike, which refuses node's os.devNull; with no graft from the repository's
 /// .git/info/grafts, so that git reads the parents the objects store (the first review of pull
-/// request 274, its finding 2); and with no lazy fetch of a missing object, set here because every
-/// variable of git's in `env` is dropped.
+/// request 274, its finding 2); with no replacement object from refs/replace, for every read and
+/// not only the commits' (the verification of 274's build, T6); and with no lazy fetch of a missing
+/// object, set here because every variable of git's in `env` is dropped.
 export const gitEnv = (env) => ({
   ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.toUpperCase().startsWith("GIT_"))),
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_GRAFT_FILE: "/dev/null",
   GIT_NO_LAZY_FETCH: "1",
+  GIT_NO_REPLACE_OBJECTS: "1",
 });
 
 const ID = /^[0-9a-f]{40}$/;

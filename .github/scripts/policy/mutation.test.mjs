@@ -807,7 +807,7 @@ check("every module node can load under .github/scripts starts only the programs
   // .git/config (the gate-classes design, its finding 18). One definition, lib/git-isolation.mjs,
   // and one place git starts, lib/git.mjs (the first review of 37871d9, B1).
   assert.deepEqual([...GIT_ISOLATION], ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "core.sshCommand=", "-c", "core.askPass=", "-c", "credential.helper=", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gpg.program=", "-c", "protocol.allow=never", "-c", "advice.graftFileDeprecated=false"]);
-  assert.deepEqual(gitEnv({ GIT_DIR: "x", git_no_lazy_fetch: "0", GIT_NO_LAZY_FETCH: "0", GIT_GRAFT_FILE: "g", PATH: "p" }), { PATH: "p", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_GRAFT_FILE: "/dev/null", GIT_NO_LAZY_FETCH: "1" });
+  assert.deepEqual(gitEnv({ GIT_DIR: "x", git_no_lazy_fetch: "0", GIT_NO_LAZY_FETCH: "0", GIT_GRAFT_FILE: "g", PATH: "p" }), { PATH: "p", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_GRAFT_FILE: "/dev/null", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" });
   // Each read git's arguments fixed, its data checked, and no free argument list: a later `-c`
   // overrides GIT_ISOLATION's, and `-c alias.x=!cmd` starts any program (the review of the design
   // for 274's N1, its C1).
@@ -898,7 +898,22 @@ check("every module node can load under .github/scripts starts only the programs
     ["an unclassified shell file", planted({ "benchmark/plant.sh": "true\n" }), /benchmark\/plant\.sh: a shell file SHELL_FILES does not classify/],
     ["a shebang file", planted({ [`${S}plant`]: "#!/bin/sh\ntrue\n" }), /plant: a shell file SHELL_FILES does not classify/],
     ["git in a file of no git", planted({}, { [`${S}tools.sh`]: ["\n", "\ncd x && git status\n"] }), /tools\.sh: starts git, which SHELL_FILES says it does not/],
+    // The verification of 274's build, its lows: a raw entry's spawner with a shell (T3), git after
+    // a reserved word, `!` or a case pattern (T4), and a shebang file of another extension (T5).
+    ["an entry's spawner with a shell", planted({}, { [`${S}watch.mjs`]: ['{ cwd, encoding: "utf8", maxBuffer', '{ shell: true, cwd, encoding: "utf8", maxBuffer'] }), /watch\.mjs:\d+: execFileSync with options other than an object literal of cwd/],
+    ["an entry's spawner with spread options", planted({}, { [`${S}watch.mjs`]: ['{ cwd, encoding: "utf8", maxBuffer', '{ ...o, cwd, encoding: "utf8", maxBuffer'] }), /watch\.mjs:\d+: execFileSync with options other than an object literal/],
+    ["git after if", planted({}, { [`${S}tools.sh`]: ["\n", "\nif git status; then :; fi\n"] }), /tools\.sh: starts git/],
+    ["git after !", planted({}, { [`${S}tools.sh`]: ["\n", "\n! git status\n"] }), /tools\.sh: starts git/],
+    ["git in a case pattern", planted({}, { [`${S}tools.sh`]: ["\n", "\ncase x in x) git status;; esac\n"] }), /tools\.sh: starts git/],
+    ["a .bash file", planted({ [`${S}plant.bash`]: "#!/bin/bash\ngit status\n" }), /plant\.bash: a shell file SHELL_FILES does not classify/],
+    ["a shebang file of another extension", planted({ "benchmark/plant.py": "#!/usr/bin/env python3\n" }), /benchmark\/plant\.py: a shell file SHELL_FILES does not classify/],
   ]) assert.match(found, why, what);
+  // The known residual, held by this test and not only by prose: reflection over a value the module
+  // holds reaches Function with no name the rule refuses, so a module this rule passes can start any
+  // program (the verification of 274's build, N2). No static reading closes it; every gate node run
+  // with --disallow-code-generation-from-strings does, which the gate shell adds job by job (B0 of
+  // the gate classes onward). Should the rule come to refuse this, move it to the plants above.
+  assert.equal(module('const F = Object.values(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(() => 0))).find((d) => d.value?.name === "Function").value;\nF("return process")().getBuiltinModule("node:child_process").execFileSync("node", ["-e", "0"]);\n'), "", "the residual route through reflection is no longer what the rule passes: restate the residual");
 });
 
 check("the Mutants floor refuses code that reads its own source as it compiles, by its token, file and line", () => {
