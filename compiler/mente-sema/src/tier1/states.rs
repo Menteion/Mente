@@ -333,11 +333,17 @@ mod tests {
     fn test_no_state_is_claimed_where_control_never_comes() {
         // The points and values where control never comes that the walk recorded.
         let mut never = 0;
-        for src in [
-            SRC,
-            include_str!("../../../../conformance/core-calculus/values_that_leave_in_an_operand.mn"),
-            include_str!("../../../../conformance/core-calculus/branches_that_all_leave_in_their_operands.mn"),
-        ] {
+        // Values that leave in an operand, as the conformance programs
+        // `values_that_leave_in_an_operand.mn` and `branches_that_all_leave_in_their_operands.mn`
+        // hold them.
+        const LEAVING: &str = "module m\n\
+            pub fn ops(c: bool, x: u8) -> u8 {\n  val y: u8 = if c { x + todo(\"a\") } else { x - todo(\"b\") }\n  y\n}\n\
+            pub fn arms(c: bool) -> u8 {\n  val y: u8 = match c {\n    true => 0 + todo(\"a\")\n    false => 1 - todo(\"b\")\n  }\n  y\n}\n\
+            pub fn join(c: bool, x: u8) -> u8 {\n  val a: [1]u8 = if c { [x] } else { [0 + todo(\"a\")] }\n  a[0]\n}\n\
+            pub fn elem(x: u8) -> u8 {\n  val a: [2]u8 = [x, x + todo(\"a\")]\n  a[0]\n}\n\
+            pub fn returns(c: bool, d: bool, x: u8) -> u8 = x + (if c { x + (if d { return 1 } else { return 2 }) } else { x - todo(\"b\") })\n\
+            pub fn no_type(c: bool) -> u8 {\n  val y = if c { todo(\"a\") } else { not todo(\"b\") }\n  y\n}\n";
+        for src in [SRC, LEAVING] {
             let module = match crate::check_program(src) {
                 Ok(m) => m,
                 Err(d) => panic!("{:?}", d),

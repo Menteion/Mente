@@ -1201,12 +1201,13 @@ mod tests {
             let Some(m) = &c.module else {
                 continue;
             };
-            let Some((name, at, _)) = c.program.functions.last() else {
+            // The recursion's entry, which a program may hold before the functions that end it.
+            let Some((name, _, _)) = c.program.functions.iter().find(|(_, at, kind)| {
+                *kind == generate::Written::Deep
+                    && c.program.text[at.clone()].contains("(4294967295)")
+            }) else {
                 continue;
             };
-            if !c.program.text[at.clone()].contains("(4294967295)") {
-                continue;
-            }
             let reference = reference_within(m, name, Vec::new(), STEPS);
             let mir = match lower::lower(m) {
                 Ok(l) => run_lowered(&l, name, Vec::new()),
@@ -1221,7 +1222,7 @@ mod tests {
             assert_eq!(reference, mir, "seed {}", seed);
             deep += 1;
         }
-        assert!(deep > 0, "no program of seeds 0 to 8 ends in a recursion");
+        assert!(deep > 0, "no program of seeds 0 to 8 holds a recursion");
     }
 
     /// Every conformance program that must pass of part `k`, with generated arguments for its

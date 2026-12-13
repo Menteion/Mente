@@ -15,7 +15,7 @@ core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 20 885 0
 core-calculus/array_literal_of_array_literals.mn 2686 9 220 0
 core-calculus/array_literal_of_array_literals_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_of_mixed_integers.mn 764 1 21 0
-core-calculus/array_of_no_type_in_every_position.mn 12894 32 415 36
+core-calculus/array_of_no_type_in_every_position.mn 12894 32 411 36
 core-calculus/array_of_the_most_elements.mn 1199 2 41 0
 core-calculus/array_of_too_many_elements_in_a_body.mn 0 0 - -
 core-calculus/array_of_too_many_elements_in_a_field.mn 0 0 - -
@@ -39,11 +39,11 @@ core-calculus/bool_scrutinee_that_passes_mut.mn 3406 4 - -
 core-calculus/bound_past_the_domain_may_fit.mn 22366 11 101 4
 core-calculus/bound_past_the_domain_of_tier1.mn 49293 24 158 13
 core-calculus/branch_with_a_return_in_an_operand_keeps_its_type.mn 2939 3 - -
-core-calculus/branch_with_an_operand_that_leaves.mn 4222 4 43 10
+core-calculus/branch_with_an_operand_that_leaves.mn 4222 4 39 10
 core-calculus/branch_with_an_operand_that_leaves_keeps_its_type.mn 0 0 - -
-core-calculus/branches_of_no_value_leave_the_hull.mn 37467 27 605 22
+core-calculus/branches_of_no_value_leave_the_hull.mn 37467 27 604 22
 core-calculus/branches_of_two_aggregates_that_leave.mn 0 0 - -
-core-calculus/branches_that_all_leave_in_their_operands.mn 900 0 29 6
+core-calculus/branches_that_all_leave_in_their_operands.mn 900 0 27 6
 core-calculus/break_outside_a_loop.mn 0 0 - -
 core-calculus/call_in_a_routed_ensures_proven.mn 13984 12 90 8
 core-calculus/call_in_a_routed_ensures_unproven.mn 16371 10 - -
@@ -91,7 +91,7 @@ core-calculus/field_the_struct_lacks.mn 0 0 - -
 core-calculus/frames_of_branches.mn 27842 33 451 23
 core-calculus/frames_of_calls_and_parameters.mn 26159 25 246 3
 core-calculus/frames_of_clauses.mn 102867 21 184 2000011  # interp: two countdowns from their argument's extreme run to the interpreter's step limit
-core-calculus/frames_of_statements.mn 62773 50 692 1000057  # interp: a loop as long as its argument runs to the interpreter's step limit on the type's extreme
+core-calculus/frames_of_statements.mn 62773 50 688 1000057  # interp: a loop as long as its argument runs to the interpreter's step limit on the type's extreme
 core-calculus/frames_of_values_kept.mn 28994 50 398 26
 core-calculus/function_as_value.mn 995 1 - -
 core-calculus/guard_before_a_call_that_passes_mut.mn 58426 7 - -
@@ -252,7 +252,8 @@ core-calculus/two_declarations_of_one_name.mn 546 1 - -
 core-calculus/two_functions_of_one_name.mn 0 0 - -
 core-calculus/unknown_name.mn 0 0 - -
 core-calculus/unused_value.mn 995 1 - -
-core-calculus/value_whose_every_branch_leaves.mn 5136 3 70 12
+core-calculus/value_whose_every_branch_leaves.mn 5136 3 69 12
+core-calculus/values_that_leave_in_an_operand.mn 10167 14 138 31
 core-calculus/var_never_assigned.mn 0 0 - -
 core-calculus/variant_built_by_position.mn 0 0 - -
 core-calculus/variant_built_out_of_order.mn 0 0 - -

@@ -809,7 +809,7 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-codegen/src/lower.rs",
-        "expr",
+        "expr_here",
         "wildcard arm",
         "match (l, r) { _ }",
         "operands of different kinds in a comparison are a lowering bug, reported as an error",

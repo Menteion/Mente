@@ -3836,7 +3836,7 @@ _ == b"
         let mut held = Reported::default();
         held.hold(a.clone());
         held.hold(b.clone());
-        assert_eq!(held.into_vec(), [a.clone()]);
+        assert_eq!(held.into_vec(), std::slice::from_ref(&a));
         let mut both = Reported::default();
         both.hold(a);
         both.push(b.clone());
