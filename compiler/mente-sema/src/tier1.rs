@@ -1174,10 +1174,16 @@ fn int_range(t: IntTy) -> (i128, i128) {
     (-(t.min_magnitude() as i128), t.max() as i128)
 }
 
-/// Whether the ends of type `t` lie past the domain's bound, as those of the 128-bit types do.
+/// Whether the ends of type `t` lie past the domain's bound, as those of the 128-bit types do:
+/// the domain keeps every value a 64-bit type holds, and a type neither holds reaches past it.
 fn reaches_past_the_domain(t: IntTy) -> bool {
-    t.max() > INF.unsigned_abs()
+    !(I64.holds(t) || USIZE.holds(t))
 }
+
+const _: () = assert!(
+    INF > u64::MAX as i128,
+    "the domain keeps every value of a 64-bit type"
+);
 
 /// The integer type an operation takes a value of static type `t` as ([`Int::operand_type`]),
 /// as the lowering to MIR does: an operand of mixed types that `u128` holds is a `u128` one,
