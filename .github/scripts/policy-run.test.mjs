@@ -24,14 +24,16 @@ import { BUILTINS, CHILD_PROCESS_SYNC, PROCESS_KEPT, PROCESS_POSIX, PROCESS_WRIT
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
 
-// G5 of the gate classes' design: the objects a secret step can still change, which its pinned file
-// lists, one section for each root (`[globalThis]`, `[node:<builtin>]`), every entry under a `#`
-// line that gives the reason of the entries after it.
+// G5 of the gate classes' design, as F6 of the design review of step 3b-2 changed it: the objects a
+// secret step can still change. The run tests hold two mechanical classes by a rule
+// (MECHANICAL), and the pinned file lists every other open object, by the first path that reaches
+// it, with what is open in it, under a `#` line that gives the reason of the entries after it; one
+// section for each root (`[globalThis]`, `[node:<builtin>]`).
 const UNFROZEN = ".github/unfrozen.txt";
 // The walk, as source a plant writes: each root breadth first with its own visited set, over own
-// properties in key order (an accessor's get and set, never called) and then [[Prototype]]; an
-// object is listed, by the first path that reaches it, when it is extensible or has an own property
-// that is writable or configurable.
+// properties in key order (an accessor's get and set; on a root, also what its getter answers,
+// which the preload froze) and then [[Prototype]]; an object is listed when it is extensible or
+// has an own property that is writable or configurable, with its type, its own keys and its open ones.
 const UNFROZEN_WALK = `(roots) => {
   const name = (k) => typeof k === "symbol" ? "[" + String(k) + "]" : "." + k;
   const found = {};
@@ -42,15 +44,18 @@ const UNFROZEN_WALK = `(roots) => {
     for (let i = 0; i < queue.length; i++) {
       const [o, at] = queue[i];
       const next = [];
-      let open = Object.isExtensible(o);
+      const open = [];
       for (const k of Reflect.ownKeys(o)) {
         const d = Reflect.getOwnPropertyDescriptor(o, k);
-        if (d.configurable || d.writable) open = true;
+        if (d.configurable || d.writable) open.push(String(k));
         if ("value" in d) next.push([d.value, at + name(k)]);
-        else next.push([d.get, at + name(k) + "<get>"], [d.set, at + name(k) + "<set>"]);
+        else {
+          next.push([d.get, at + name(k) + "<get>"], [d.set, at + name(k) + "<set>"]);
+          if (i === 0 && root !== "globalThis" && d.get !== undefined) next.push([Reflect.apply(d.get, o, []), at + name(k)]);
+        }
       }
       next.push([Reflect.getPrototypeOf(o), at + "<proto>"]);
-      if (open) listed.push(at);
+      if (Object.isExtensible(o) || open.length > 0) listed.push({ at, type: typeof o, own: Reflect.ownKeys(o).map(String), open, extensible: Object.isExtensible(o) });
       for (const [v, p] of next) {
         if ((typeof v === "object" && v !== null) || typeof v === "function") {
           if (!seen.has(v)) { seen.add(v); queue.push([v, p]); }
@@ -61,6 +66,17 @@ const UNFROZEN_WALK = `(roots) => {
   }
   return found;
 }`;
+/// The two mechanical classes of open objects (F6 of the design review of step 3b-2), held by this
+/// rule and listed nowhere: a function with no member of its own beyond its length, name and
+/// prototype, and an object holding only its constructor. Patching either changes no behaviour a
+/// step relies on: what a function does is its code, and a prototype's constructor is read by no
+/// step. Every other open object must be in the pinned file.
+const MECHANICAL = [
+  ["a function with no member of its own", (e) => e.type === "function" && e.own.every((k) => ["length", "name", "prototype"].includes(k))],
+  ["an object holding only its constructor", (e) => e.type === "object" && e.own.length === 1 && e.own[0] === "constructor"],
+];
+/** The line of the pinned file an open object stands as: its path, and what is open in it. */
+const unfrozenLine = (e) => `${e.at} open: ${[...(e.extensible ? ["(extensible)"] : []), ...e.open].join(" ")}`;
 /** The pinned file's sections, each a list of entries, and what in it is not of its form. */
 function unfrozenFile(text) {
   const sections = new Map();
@@ -70,7 +86,10 @@ function unfrozenFile(text) {
   const all = new Set();
   for (const [i, line] of text.split("\n").entries()) {
     const at = `line ${i + 1}`;
-    if (line === "") { reason = false; continue; }
+    if (line === "") {
+      reason = false;
+      continue;
+    }
     const head = /^\[(globalThis|node:[a-z_/]+)\]$/.exec(line);
     if (head) {
       if (sections.has(head[1])) problems.push(`${at}: the section ${head[1]} again`);
@@ -79,9 +98,16 @@ function unfrozenFile(text) {
       reason = false;
       continue;
     }
-    if (line.startsWith("# ")) { reason = true; continue; }
-    if (section === null) { problems.push(`${at}: an entry before any section`); continue; }
+    if (line.startsWith("# ")) {
+      reason = section !== null;
+      continue;
+    }
+    if (section === null) {
+      problems.push(`${at}: an entry before any section`);
+      continue;
+    }
     if (!reason) problems.push(`${at}: ${line} stands under no reason`);
+    if (!/ open: \S/.test(line)) problems.push(`${at}: ${line} says nothing of what is open`);
     const key = `${section} ${line}`;
     if (all.has(key)) problems.push(`${at}: ${line} again in ${section}`);
     all.add(key);
@@ -2538,7 +2564,9 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         "const members = Reflect.ownKeys(process).filter((k) => !notKept(k)).map(String).sort();",
         'const writable = Reflect.ownKeys(process).filter((k) => { const d = Reflect.getOwnPropertyDescriptor(process, k); return d.configurable || ("value" in d && d.writable); }).map(String).sort();',
         "const types = Object.fromEntries(" + JSON.stringify(absent) + ".map((m) => { try { return [m, typeof process[m] === \"function\" ? \"a function\" : typeof process[m]]; } catch (e) { return [m, String(e.message)]; } }));",
-        "write(JSON.stringify({ held, reached, members, writable, types, extensible: Object.isExtensible(process) }));",
+        "// F4 of the design review of step 3b-2: a warning node raises after the lock (a timer past 32 bits) does not throw.",
+        'let warned = "no throw";\ntry { clearTimeout(setTimeout(() => {}, 2 ** 32)); } catch (e) { warned = String(e.message); }',
+        "write(JSON.stringify({ held, reached, members, writable, types, extensible: Object.isExtensible(process), warned }));",
       ].join("\n");
       fs.writeFileSync(path.join(root, "plant-g2.mjs"), body + "\n");
       const rel = (x) => path.relative(root, x).split(path.sep).join("/");
@@ -2563,6 +2591,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         assert.deepEqual(seen.writable, [...PROCESS_WRITABLE].sort(), `under ${entry}'s configuration, the members still writable are not PROCESS_WRITABLE`);
         assert.deepEqual(seen.types, throwing, `under ${entry}'s configuration, a member outside PROCESS_KEPT does not throw at the read, or one this platform lacks is answered by the prototype chain`);
         assert.equal(seen.extensible, false, `under ${entry}'s configuration, process takes a new member`);
+        assert.equal(seen.warned, "no throw", `under ${entry}'s configuration, a warning of node threw in the middle of the operation that raised it`);
       }
       // F1 of the design review of step 3b-2: a module that evaluates before build.ts plants a getter
       // for `pathname` on URL.prototype, spelling none of the static reading's refused names, so that
@@ -2699,14 +2728,11 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     }
     // G5 of the gate classes' design, the inventory: under each secret step's configuration, its
     // entry of permission.json with a plant as its script (named in fsFiles and netFiles, so that
-    // it may import the builtins the step lists), a walk from globalThis and from the default
-    // export of each builtin the step lists, each root with a visited set of its own, over own
-    // properties (an accessor's get and set functions, never called) and [[Prototype]], lists each
-    // object it reaches that is extensible or has a writable or configurable own data property, by
-    // the first path found, breadth first, in key order. The list equals the pinned file's sections
-    // of those roots, and every entry of the file stands under a reason; a node bump that adds a
-    // global or an intrinsic fails here until the file, and the capability inventory with it, is
-    // reviewed. Held where the steps run, on Linux.
+    // it may import the builtins the step lists), UNFROZEN_WALK from globalThis and from the default
+    // export of each builtin the step lists lists every open object it reaches; those no class of
+    // MECHANICAL holds equal the pinned file's sections of those roots, each line with what is open
+    // in it, under a reason. A node release that opens an object fails here until the file, and the
+    // capability inventory with it, is reviewed. Held where the steps run, on Linux.
     if (process.platform === "linux") {
       const permission = JSON.parse(fs.readFileSync(path.join(ROOT, "benchmark", "harness", "permission.json"), "utf8"));
       const pinned = unfrozenFile(fs.readFileSync(path.join(ROOT, UNFROZEN), "utf8"));
@@ -2723,15 +2749,20 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-g5.mjs"], { cwd: root, env: stepEnv, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
         assert.equal(under.status, 0, `the inventory did not run under ${entry}'s configuration:\n${under.stderr}`);
         const found = JSON.parse(under.stdout);
-        for (const [name, paths] of Object.entries(found)) {
+        for (const [name, entries] of Object.entries(found)) {
+          const lines = entries.filter((e) => !MECHANICAL.some(([, fits]) => fits(e))).map(unfrozenLine);
+          // What a step reaches depends on the builtins it lists, which the preload freezes (a step
+          // that lists crypto freezes globalThis.crypto too): each step reaches only listed lines,
+          // and every listed line is reached by some step.
           const want = pinned.sections.get(name) ?? [];
-          const extra = paths.filter((p) => !want.includes(p));
-          const gone = want.filter((p) => !paths.includes(p));
-          assert.deepEqual([extra, gone], [[], []], `under ${entry}'s configuration, the objects left writable from ${name} are not ${UNFROZEN}'s: [reached and not listed, listed and not reached]`);
+          const extra = lines.filter((p) => !want.includes(p));
+          assert.deepEqual(extra, [], `under ${entry}'s configuration, open objects from ${name} that no mechanical class holds are not in ${UNFROZEN}; the section as reached:\n[${name}]\n${lines.join("\n")}`);
+          for (const line of lines) used.add(`${name} ${line}`);
           used.add(name);
         }
       }
       assert.deepEqual([...pinned.sections.keys()].filter((name) => !used.has(name)), [], `a section of ${UNFROZEN} is the root of no step`);
+      assert.deepEqual([...pinned.sections].flatMap(([name, lines]) => lines.filter((line) => !used.has(`${name} ${line}`)).map((line) => `[${name}] ${line}`)), [], `an entry of ${UNFROZEN} is reached by no step`);
       stepConfig(good);
     }
     // Plants 13a to 13c of the gate classes' design (R1), under sandbox-check's narrowed line: its
