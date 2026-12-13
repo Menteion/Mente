@@ -61,8 +61,8 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "d38570cb1199ddae2a0d21b5d1e7097486fe62413bba9449d6032e5bc97f0d2f"],
-  [".github/scripts/limits.sh", "2d671d950475365d03bcb2f45f1509030aa86d8c3837e871cc4195d9c87a526c"],
+  [".github/scripts/policy/modules.json", "25eb7213ce0374598f60515c68e380c724503fe27021591cf6c8d1f209cd73df"],
+  [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
   [".github/scripts/lib/job-object.cs", "aa78b142be7db5de8cf53593b6a5eaf9c62f378a85d4584ec341476345bec908"],
@@ -97,7 +97,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
   [".github/scripts/lib/gate-files.mjs", "d6b51379941d373b9f96183e62e6e721f97ba5626784794d341c3235ed0f9a55"],
   [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
-  [".github/scripts/policy-run.test.mjs", "5c049c0cf4e8cf2a958de97139e6822cdc48c795752697ac3ca4f71d57284521"],
+  [".github/scripts/policy-run.test.mjs", "9a713491bd6a4e85f7ebe10fc17580d03f34acd0da2049aac137c93de3f419b2"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -110,15 +110,15 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
   [".github/scripts/mutants-floor.mjs", "d5d77a5c925392289dc769e1b3c47a0aba73c090a860480c67e44174afd06b77"],
   [".github/scripts/lib/mutants-floor.mjs", "687e9bab4553969a7ba9ada603ec7c738345497ed0075a1bf8a5cb70a8b32693"],
-  [".github/scripts/lib/git-isolation.mjs", "bccb2d57edf60ef62ae62b678d33a9527960b6a48a4811c1dcf7b089b05943fb"],
+  [".github/scripts/lib/git-isolation.mjs", "1413c86609844a8e4081989ab284f8a5494b17971e36646523ee4206673f3dc2"],
   [".github/scripts/watch.mjs", "55168acde1c9d16a823db62389483640e24e745dfd39ad6e984cf88c3200a7d3"],
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
   [".github/scripts/action-pins.mjs", "bd00d9668bd34d435875f03a526af5329e156df0c5669167f72e2be4f4a9518d"],
   [".github/scripts/lib/action-pins.mjs", "f08a9cec14bea0adb5a077a2dc33a52b668868bcd6cc15de2691c57ad8e837dc"],
   [".github/scripts/yaml.test.mjs", "9b8611fccba64bb929958f5baa47452de2fd8a4cd59f739a2ce23f721db5c44d"],
   [".github/scripts/lib/yaml.mjs", "41f3af88165de49806ae89831f16882da82044be4c4ee1566a9d3ef317bf1368"],
-  [".github/scripts/lib/commits.mjs", "6c9b1f0cbcf4398a2aa0708149bc307c3a5216818a9f3e23fed72df24e70509a"],
-  [".github/scripts/commits.mjs", "05ba424f62051ea809d5c64cf9cd4e77ac01022c6788e2dcafbe59015599ef69"],
+  [".github/scripts/lib/commits.mjs", "b412df98cc67a62675000878256d9d40ceb41b97d38bdddc9b75dbd10152bb99"],
+  [".github/scripts/commits.mjs", "84f1d0f5a2b2653bb40902276efd8769bfe165fa6c235471ab96f4f063012041"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
   // The guard over spec-guard's report and every comment of a Markdown file, which verify:docs
@@ -151,7 +151,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/fetch-held-out.sh", "134b589593c17d649e88f61cea3fbbaa6e237191ba24f3d0d6c5dd665604d559"],
   // The one reader of the held-out set beside the checker, which fetch-held-out.sh and the check
   // step run for its commit (G1 (a) of the gate classes design).
-  ["benchmark/held-out-commit.sh", "ccbc5b1b1cb6976f7883a969f93432e4d4a77742175151359b5b392518117ac9"],
+  ["benchmark/held-out-commit.sh", "13aa94414b885240a6425751ec11f99e7137daa74a4d506a0e5e831e04728de4"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
   ["benchmark/harness/broker.ts", "c1a52354f9dbf7228e2b6e3a2f7cf194938f381cd914b432779c8239083f510e"],
   // Every file a secret job runs before its secret steps, with every module those import: none of
