@@ -643,7 +643,7 @@ const GUARDS: { name: string; find: string; replace: string; skip?: string; plan
   },
   {
     name: "a root is the step's user's",
-    find: "if (typeof process.getuid === \"function\" && stat.uid !== process.getuid()) throw",
+    find: "if (process.platform !== \"win32\" && stat.uid !== process.getuid!()) throw",
     replace: "if (false) throw",
     skip: typeof process.getuid === "function" && process.getuid() !== 0 ? undefined : "no directory of another user to plant: the platform has no uids, or the test runs as root",
     plant: (m) => {

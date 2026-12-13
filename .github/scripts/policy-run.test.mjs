@@ -2595,6 +2595,55 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       assert.equal(bareF1.status, 0, bareF1.stderr);
       const [patchedBare, sandboxBare] = JSON.parse(bareF1.stdout);
       assert.ok(patchedBare === "taken" && sandboxBare !== ownSandbox && path.resolve(sandboxBare).startsWith(path.resolve(path.join(temp, "planted"))), `bare, the getter was refused or SANDBOX did not move, so the plant proves nothing: ${bareF1.stdout}`);
+      // F2 of the design review of step 3b-2, the planted PATH: a module of the step hands the
+      // sandbox form a PATH of its own, on which sandbox.sh found realpath and sudo and ran them
+      // outside the sandbox. Under each step that loads build.ts the spawner refuses any caller's
+      // environment before it starts anything; bare, with no runtime, the same call passes that check.
+      fs.writeFileSync(
+        path.join(root, "plant-f2.mjs"),
+        'import { BASH, SANDBOX, runProcess } from "./benchmark/harness/build.ts";\nlet seen = "started";\ntry {\n  runProcess(BASH, [SANDBOX, ' +
+          JSON.stringify(path.join(temp, "f2-work")) +
+          ', "/usr/bin/true"], { cwd: ' +
+          JSON.stringify(path.join(temp, "f2-work")) +
+          ', env: { PATH: ' +
+          JSON.stringify(path.join(temp, "planted-path")) +
+          " }, timeoutMs: 10000 });\n} catch (e) {\n  seen = String(e.message);\n}\nprocess.stdout.write(JSON.stringify(seen));\n",
+      );
+      const givenRefused = "was given an environment: under the runtime the spawner builds each form's own, and takes none from its caller";
+      for (const [entry, s] of loading) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const cfg = { ...rest, script: "plant-f2.mjs", files: [...copy.own.map(rel), ...s.files, "plant-f2.mjs"], reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-f2.mjs"], { cwd: root, env: stepEnv, encoding: "utf8" });
+        assert.ok(under.status === 0 && JSON.parse(under.stdout).endsWith(givenRefused), `under ${entry}'s configuration, the sandbox form took its caller's environment:\n${under.stdout}${under.stderr}`);
+      }
+      const bareF2 = spawnSync(process.execPath, ["plant-f2.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.ok(bareF2.status === 0 && !JSON.parse(bareF2.stdout).endsWith(givenRefused), `bare, the call was refused for its environment, so the plant proves nothing:\n${bareF2.stdout}${bareF2.stderr}`);
+      // And sandbox.sh itself, on Linux, where it runs: started with a planted PATH, as the form was,
+      // it runs neither the planted realpath nor the planted sudo, since it names both by their
+      // absolute paths. The control is the same script with the bare names back, which runs both.
+      if (process.platform === "linux") {
+        const planted = path.join(temp, "planted-path");
+        const marker = path.join(temp, "planted-ran");
+        fs.mkdirSync(planted, { recursive: true });
+        fs.mkdirSync(path.join(temp, "f2-work"), { recursive: true });
+        for (const name of ["realpath", "sudo"]) {
+          fs.writeFileSync(path.join(planted, name), `#!/bin/sh\necho ${name} >> ${JSON.stringify(marker)}\necho /tmp\n`);
+          fs.chmodSync(path.join(planted, name), 0o755);
+        }
+        const script = fs.readFileSync(path.join(ROOT, "benchmark", "harness", "sandbox.sh"), "utf8");
+        const bareNames = script.replace('"$(/usr/bin/realpath "$1")"', '"$(realpath "$1")"').replace("exec /usr/bin/sudo -n ", "exec sudo -n ");
+        assert.notEqual(bareNames, script, "the control could not put the bare names back into sandbox.sh");
+        const ran = (text) => {
+          fs.rmSync(marker, { force: true });
+          const file = path.join(temp, "sandbox-under-test.sh");
+          fs.writeFileSync(file, text);
+          spawnSync("/usr/bin/bash", [file, path.join(temp, "f2-work"), "/usr/bin/true"], { env: { PATH: planted }, encoding: "utf8" });
+          return fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").split("\n").filter(Boolean) : [];
+        };
+        assert.deepEqual(ran(script), [], "sandbox.sh ran a program it found on its caller's PATH");
+        assert.deepEqual(ran(bareNames), ["realpath", "sudo"], "the control did not run the planted programs, so the plant proves nothing");
+      }
       stepConfig(good);
     }
     // Plant 9 of the gate classes' design, on Linux, where SIGUSR1 is: in a step `process.kill` is

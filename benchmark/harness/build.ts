@@ -437,7 +437,8 @@ function rustcOf(tools: Tools): string {
 }
 
 /** The environment of a rustc: RUSTUP_TOOLCHAIN only for one that is not the toolchain's own. */
-const rustEnv = (tools: Tools, rustc: string) => childEnv(rustc !== RUSTC && tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
+/** The environment a rustc outside its toolchain's own path needs, its toolchain's choice; none for RUSTC, the one a run under the runtime starts, which takes no environment from its caller. */
+const rustEnv = (tools: Tools, rustc: string) => (rustc !== RUSTC && tools.rustToolchain ? childEnv({ RUSTUP_TOOLCHAIN: tools.rustToolchain }) : undefined);
 
 /** The version the build's rustc prints, run in `cwd`, a child directory of the step. */
 export function rustVersion(tools: Tools, cwd: string): string {
@@ -463,7 +464,7 @@ export function buildCanary(cwd: string, confined: { sandbox: string; workdir: s
   }
   const exe = join(confined.workdir, "leak");
   const [c, a] = sandboxed(confined.sandbox, confined.workdir, RUSTC, [...RUST_FLAGS, "-o", exe, join(confined.workdir, "leak.rs")]);
-  return { built: runProcess(c, a, { cwd, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS }), exe };
+  return { built: runProcess(c, a, { cwd, timeoutMs: BUILD_TIMEOUT_MS }), exe };
 }
 
 /**
@@ -528,13 +529,20 @@ export function runProcess(command: string, args: readonly string[], opts: { cwd
   if (UNDER_RUNTIME && form === "") {
     throw new Error(`${cmd} is no named form of a run under the runtime: only the benchmark's sandbox, the toolchains' probes and the sandbox check's fixed canaries are`);
   }
+  // Under the runtime the spawner builds every form's environment itself, and no caller chooses a
+  // value of it: a caller's PATH given to the sandbox form chose the realpath and sudo sandbox.sh
+  // ran outside the sandbox (F2 of the design review of step 3b-2). Only the canary run takes its
+  // two variables from its caller.
+  if (UNDER_RUNTIME && givenEnv !== undefined && form !== "canary run") {
+    throw new Error(`${cmd} was given an environment: under the runtime the spawner builds each form's own, and takes none from its caller`);
+  }
   // Every child starts in a child directory the step made, sealed first, so that the step writes
   // nothing more into a directory the child may have planted a link in (S1, T2). A call with no
   // cwd, or one not made by benchmark/harness/step-fs.ts, is refused; nothing skips the seal.
   if (typeof cwd !== "string" || !isAbsolute(cwd)) throw new Error(`${cmd} was given no whole directory to start in: every child starts in a child directory of benchmark/harness/step-fs.ts`);
   seal(cwd);
   const kept = form === "canary run" ? given.filter(([name]) => CANARY_VARIABLES.includes(name)) : [];
-  const entries: (readonly [string, string])[] = UNDER_RUNTIME && form !== "sandbox" ? [...kept, ["PATH", SYSTEM_PATH]] : given;
+  const entries: (readonly [string, string])[] = UNDER_RUNTIME ? [...kept, ["PATH", SYSTEM_PATH]] : given;
   const r = spawnSync(cmd, copied, { cwd, env: spawnEnv(entries), stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: SPAWN_BUFFER, encoding: "utf8" });
   const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
   const timedOut = code === "ETIMEDOUT";
@@ -674,7 +682,7 @@ export function buildProgram(
     const file = join(dir, "solution.mn");
     createFile(file, `module bench\n\n${program}`);
     const [c, a] = sandboxed(tools.sandbox, dir, tools.mn, ["check", "--json", file]);
-    const p = runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
+    const p = runProcess(c, a, { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS });
     const diagnostics = mnReport(p, tools.mn, file);
     return {
       lang,
@@ -704,7 +712,7 @@ export function buildProgram(
   createFile(join(dir, "harness.odin"), odinProgram(sig, cases));
   const exeName = process.platform === "win32" ? "main.exe" : "main";
   const [c, a] = sandboxed(tools.sandbox, dir, tools.odin, ["build", ".", `-out:${exeName}`]);
-  const p = runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: BUILD_TIMEOUT_MS });
+  const p = runProcess(c, a, { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS });
   const ok = p.status === 0 && !p.timedOut;
   return { lang, ok, diagnostics: ok ? [] : cleanOutput(`${p.stderr}${p.stdout}`, dir), codes: [], file, dir, exe };
 }
@@ -717,10 +725,10 @@ export function runCases(build: Build, sig: Signature, cases: Case[], tools: Too
     if (build.lang === "mente") {
       const args = ["run", build.file, "--call", c.call, ...(tools.native ? ["--native"] : [])];
       const [cmd, a] = sandboxed(tools.sandbox, build.dir, tools.mn, args);
-      results.push(menteCaseResult(c, runProcess(cmd, a, { cwd: build.dir, env: childEnv(), timeoutMs: RUN_TIMEOUT_MS * 6 })));
+      results.push(menteCaseResult(c, runProcess(cmd, a, { cwd: build.dir, timeoutMs: RUN_TIMEOUT_MS * 6 })));
     } else {
       const [cmd, a] = sandboxed(tools.sandbox, build.dir, build.exe, [String(i)]);
-      const p = runProcess(cmd, a, { cwd: build.dir, env: childEnv(), timeoutMs: RUN_TIMEOUT_MS });
+      const p = runProcess(cmd, a, { cwd: build.dir, timeoutMs: RUN_TIMEOUT_MS });
       results.push(caseResult(build.lang, c, p, mutCount, build.dir));
     }
   }
@@ -754,7 +762,7 @@ export function failureClass(tools: Tools, code: string): string {
   if (known !== undefined) return known;
   const dir = childDir(tools.work, `explain-${code}`);
   const [c, a] = sandboxed(tools.sandbox, dir, tools.mn, ["explain", code]);
-  const found = own(/Failure class: ([^.]+)\./.exec(runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: 30_000 }).stdout), 1) ?? "unknown";
+  const found = own(/Failure class: ([^.]+)\./.exec(runProcess(c, a, { cwd: dir, timeoutMs: 30_000 }).stdout), 1) ?? "unknown";
   classes.set(code, found);
   return found;
 }
