@@ -15,9 +15,20 @@
 // by each file's pin and the code owner's review until every gate node runs with
 // --disallow-code-generation-from-strings, which makes a reached Function throw: the gate shell
 // adds it beside env -i and PATH=/usr/bin:/bin, job by job (B0 of the gate classes onward), and the
-// policy plants the route as passing this rule, so that this statement is held by a test. A program
-// named git planted on PATH through node:fs is closed by that PATH. Test modules (*.test.mjs) start
-// processes in their fixtures, held by their pins, and no other module imports one. Gate modules
+// policy plants the route as passing this rule, so that this statement is held by a test.
+//
+// Where a bare program name is found. By PATH: the gate shell's PATH=/usr/bin:/bin, and no spawner
+// call naming an environment of its own, whose PATH would choose the program: env is absent or
+// exactly gitEnv({ ...process.env }), which keeps the process's PATH (the verification of cdeee7d5,
+// N3). In the working directory, which libuv searches first on Windows, trying .com and .exe: the
+// bare name cannot be found there, since each gate's working directory is in the checkout today and
+// the policy refuses a tracked file named as a program any entry starts (programFile). cwd's value
+// is not judged, so that each working directory is in the checkout is held by review. A program
+// written into the checkout at run time by an earlier step of the job is the change's own code, on
+// a runner that runs it anyway; on Linux execvp does not search the working directory.
+//
+// Test modules (*.test.mjs) start processes in their fixtures, held by their pins, and no other
+// module imports one. Gate modules
 // outside .github/scripts (benchmark/check.mjs, benchmark/harness/*.ts) are held by the rules for a
 // secret job's modules (readSecretModule), not by these; perf/run.mjs and site/build.mjs, which
 // workflows also run, are the change's own code, not gate code.
@@ -60,6 +71,23 @@ export const STARTERS = new Map([
 
 /// The options a spawner's call may give, as an object literal: never `shell`, `argv0` or `detached`.
 const SPAWN_OPTIONS = new Set(["cwd", "input", "encoding", "maxBuffer", "env", "stdio", "timeout"]);
+/// The options whose value must be a constant: a literal, an array of them, or arithmetic of them.
+const CONSTANT_OPTIONS = new Set(["encoding", "maxBuffer", "stdio", "timeout"]);
+const constant = (v) =>
+  (v.type === "Literal" && typeof v.value !== "object") || (v.type === "BinaryExpression" && constant(v.left) && constant(v.right)) || (v.type === "ArrayExpression" && v.elements.every((e) => e !== null && constant(e)));
+/// Whether `v` is exactly `gitEnv({ ...process.env })`, gitEnv the local name lib/git-isolation.mjs's
+/// gitEnv is imported by.
+function isGitEnv(v, name) {
+  if (name === null || v.type !== "CallExpression" || v.callee.type !== "Identifier" || v.callee.name !== name || v.arguments.length !== 1) return false;
+  const [arg] = v.arguments;
+  if (arg.type !== "ObjectExpression" || arg.properties.length !== 1 || arg.properties[0].type !== "SpreadElement") return false;
+  const m = arg.properties[0].argument;
+  return m.type === "MemberExpression" && !m.computed && !m.optional && m.object.type === "Identifier" && m.object.name === "process" && m.property.name === "env";
+}
+/// The files named as a program an entry starts, by any case, bare or with a Windows extension: on
+/// Windows libuv looks a bare name up in the child's working directory before PATH, and every
+/// gate's working directory is in the checkout (the verification of cdeee7d5, N3).
+const programFile = (programs) => new RegExp(`^(?:${programs.join("|")})(?:\\.(?:exe|com|cmd|bat))?$`, "i");
 /// Names no gate module refers to: other names for the global object, code from strings, and
 /// CommonJS's loaders.
 const REFUSED = new Set(["globalThis", "global", "eval", "Function", "require", "module", "exports"]);
@@ -135,6 +163,7 @@ export function moduleProblems(file, text, { targets, tests }) {
   const entry = STARTERS.get(file) ?? { imports: {}, programs: [] };
   const allowedNames = new Set(entry.names ?? []);
   const spawners = new Set();
+  let gitEnvName = null;
   const all = [...walk(ast)];
   for (const { node } of all) {
     const at = `${file}:${node.loc.start.line}`;
@@ -148,6 +177,7 @@ export function moduleProblems(file, text, { targets, tests }) {
         continue;
       }
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+      if (target === `${DIR}lib/git-isolation.mjs`) for (const s of node.specifiers) if (s.type === "ImportSpecifier" && s.imported.name === "gitEnv") gitEnvName = s.local.name;
       if (tests.has(target)) problems.push(`${at}: ${spec}, a test module, which no gate module imports`);
       else if (!targets.has(target)) problems.push(`${at}: ${spec}, no tracked module of .github/scripts`);
       else imports.push(target);
@@ -183,6 +213,14 @@ export function moduleProblems(file, text, { targets, tests }) {
         // Its options an object literal of SPAWN_OPTIONS alone: no `shell`, which runs the arguments
         // as a command line, no spread and no computed key (the verification of 274's build, T3).
         const plain = (o) => o.type === "Property" && !o.computed && o.key.type === "Identifier" && SPAWN_OPTIONS.has(o.key.name);
+        // And each value judged (the verification of cdeee7d5, N3: an env of its own chose the
+        // program by its PATH): env absent or exactly gitEnv({ ...process.env }), which keeps the
+        // process's PATH; encoding, maxBuffer, stdio and timeout constants; cwd and input any value,
+        // since the program a bare name finds is held by programFile and data reaches no program.
+        for (const o of options?.type === "ObjectExpression" ? options.properties.filter(plain) : []) {
+          if (o.key.name === "env" && !isGitEnv(o.value, gitEnvName)) problems.push(`${at}: ${node.name} with an env other than gitEnv({ ...process.env }), whose PATH would choose the program`);
+          if (CONSTANT_OPTIONS.has(o.key.name) && !constant(o.value)) problems.push(`${at}: ${node.name} with a ${o.key.name} other than a constant`);
+        }
         if (!(options?.type === "ObjectExpression" && options.properties.every(plain)) || p.arguments.length !== 3) problems.push(`${at}: ${node.name} with options other than an object literal of ${[...SPAWN_OPTIONS].join(", ")}`);
       }
     }
@@ -230,6 +268,9 @@ export function startersProblems(tracked, read) {
     problems.push(...r.problems);
     for (const t of r.imports) importedBy.set(t, [...(importedBy.get(t) ?? []), f]);
   }
+  // No file of the checkout named as a program any entry starts, by any case or Windows extension.
+  const programs = programFile([...new Set([...STARTERS.values()].flatMap((e) => e.programs ?? []))]);
+  for (const f of tracked) if (programs.test(path.posix.basename(f))) problems.push(`${f}: a tracked file named as a program a gate starts, which Windows would run from the working directory`);
   for (const [f, entry] of STARTERS) {
     if (!modules.includes(f)) problems.push(`STARTERS names ${f}, no module of .github/scripts`);
     if (entry.unimported && importedBy.has(f)) problems.push(`${f} is imported by ${importedBy.get(f).join(", ")}, which its entry says no module does`);

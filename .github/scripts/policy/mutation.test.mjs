@@ -907,6 +907,14 @@ check("every module node can load under .github/scripts starts only the programs
     ["git in a case pattern", planted({}, { [`${S}tools.sh`]: ["\n", "\ncase x in x) git status;; esac\n"] }), /tools\.sh: starts git/],
     ["a .bash file", planted({ [`${S}plant.bash`]: "#!/bin/bash\ngit status\n" }), /plant\.bash: a shell file SHELL_FILES does not classify/],
     ["a shebang file of another extension", planted({ "benchmark/plant.py": "#!/usr/bin/env python3\n" }), /benchmark\/plant\.py: a shell file SHELL_FILES does not classify/],
+    // The verification of cdeee7d5, N3: a spawner's own environment chose the program by its PATH,
+    // and on Windows a bare name is found in the working directory before PATH.
+    ["an entry's spawner with an env of its own", planted({}, { [`${S}watch.mjs`]: ['{ cwd, encoding: "utf8", maxBuffer', '{ cwd, env: { PATH: "/tmp/planted" }, encoding: "utf8", maxBuffer'] }), /watch\.mjs:\d+: execFileSync with an env other than gitEnv/],
+    ["git's environment with a PATH of its own", planted({}, { [`${S}lib/git.mjs`]: ["env: gitEnv({ ...process.env })", 'env: gitEnv({ ...process.env, PATH: "/tmp/planted" })'] }), /lib\/git\.mjs:\d+: execFileSync with an env other than gitEnv/],
+    ["git's environment the process's own", planted({}, { [`${S}lib/git.mjs`]: ["env: gitEnv({ ...process.env })", "env: { ...process.env }"] }), /lib\/git\.mjs:\d+: execFileSync with an env other than gitEnv/],
+    ["an option from a variable", planted({}, { [`${S}watch.mjs`]: ["maxBuffer: 64 * 1024 * 1024 }", "maxBuffer: size }"] }), /watch\.mjs:\d+: execFileSync with a maxBuffer other than a constant/],
+    ["a git.exe in the checkout", planted({ "git.exe": "" }), /^git\.exe: a tracked file named as a program a gate starts/m],
+    ["a cargo of another case and extension", planted({ "tools/Cargo.CMD": "" }), /^tools\/Cargo\.CMD: a tracked file named as a program a gate starts/m],
   ]) assert.match(found, why, what);
   // The known residual, held by this test and not only by prose: reflection over a value the module
   // holds reaches Function with no name the rule refuses, so a module this rule passes can start any
