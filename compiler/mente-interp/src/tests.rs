@@ -2096,3 +2096,29 @@ fn test_a_tracer_sees_each_point_and_value_of_the_walk() {
     );
     assert!(seen.contains(&"0 `i + 1` = 1".to_string()), "{:?}", seen);
 }
+
+/// An expression that gives a value where the checker says control never reaches its end is
+/// reported as a broken run, never run on: here each `return` of the checked program is made an
+/// expression by hand, so that the `if` gives the value of its branch, though both left.
+#[test]
+fn test_a_value_where_control_never_comes_is_a_broken_run() {
+    let src = "pub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = x + (if c { return 1 } else { return 2 })\n  y\n}";
+    assert_eq!(run(src, "f(true, 3)"), "1");
+    let mut m = module(src);
+    for f in m.functions.iter_mut().flatten() {
+        for s in f.syntax.tree.stmts.iter_mut() {
+            if let mente_syntax::tree::StmtKind::Return(Some(v)) = s.kind {
+                s.kind = mente_syntax::tree::StmtKind::Expr(v);
+            }
+        }
+    }
+    let Some((name, args)) = parse_call("f(true, 3)") else {
+        panic!("not a call");
+    };
+    let got = call(&m, &name, args, Limits::default());
+    assert!(
+        matches!(&got, Err(Stop::Broken(why)) if why.contains("control never reaches")),
+        "{:?}",
+        got
+    );
+}

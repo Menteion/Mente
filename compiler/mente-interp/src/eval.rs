@@ -1143,7 +1143,17 @@ impl<'m> Machine<'m> {
         ctx: Kind,
         member: bool,
     ) -> Flow<Value> {
-        self.checked(|m| m.eval_here(frame, e, ctx, member))
+        let v = self.checked(|m| m.eval_here(frame, e, ctx, member))?;
+        // The checker's verdict on whether control reaches the end of `e` (`mente_sema::ends`),
+        // which the lowering reads too: a value where it says control never comes is a state
+        // the checks rule out, the interpreter's fault or the checker's, never run on. Every
+        // expression is evaluated through here, so no construct decides the fact unseen.
+        if !frame.f.typing.ends(e) {
+            return broken(
+                "a value where the checker says control never reaches the end of its expression",
+            );
+        }
+        Ok(v)
     }
 
     /// [`Machine::eval_as`], on this segment.

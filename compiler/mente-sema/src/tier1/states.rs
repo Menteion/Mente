@@ -324,4 +324,42 @@ mod tests {
         assert_eq!(bound(1 - INF), exact(1 - INF));
         assert_eq!(bound(0), exact(0));
     }
+
+    /// Tier 1 claims no state where the checker says control never comes (`crate::ends`): at
+    /// the end of no block that does not end, and for no value of an expression that does not.
+    /// The other direction, that a point a run reaches has a state, is the containment oracle's
+    /// (`mente-cli`, `mir_run/containment.rs`).
+    #[test]
+    fn test_no_state_is_claimed_where_control_never_comes() {
+        // The points and values where control never comes that the walk recorded.
+        let mut never = 0;
+        for src in [
+            SRC,
+            include_str!("../../../../conformance/core-calculus/values_that_leave_in_an_operand.mn"),
+            include_str!("../../../../conformance/core-calculus/branches_that_all_leave_in_their_operands.mn"),
+        ] {
+            let module = match crate::check_program(src) {
+                Ok(m) => m,
+                Err(d) => panic!("{:?}", d),
+            };
+            for (name, st) in crate::tier1_states(src) {
+                let i = module.index(&name).unwrap();
+                let typing = &module.functions[i].as_ref().unwrap().typing;
+                for (p, facts) in &st.points {
+                    if let Point::End(b) = p {
+                        assert!(facts.empty || typing.block_ends(*b), "{}: {:?}", name, p);
+                        never += usize::from(!typing.block_ends(*b));
+                    }
+                }
+                for v in &st.values {
+                    assert!(v.empty || typing.ends(v.expr), "{}: {:?}", name, v);
+                    never += usize::from(!typing.ends(v.expr));
+                }
+            }
+        }
+        assert!(
+            never > 0,
+            "no point or value where control never comes was recorded"
+        );
+    }
 }

@@ -1,0 +1,55 @@
+// expect: pass
+module conformance
+// A value whose control never reaches its end gives no value, though it keeps its operation's
+// type: an operation with an operand that leaves, `0 + todo("a")`, an `if` or a `match` whose
+// every branch leaves so, an array literal with an element that leaves so, and a join one
+// branch reaches beside one that leaves so (core-calculus.md, item 6). Whether a value is given
+// is one fact, `mente_sema::ends`, which the lowering reads; it once decided by the type alone,
+// and refused each of these with no static range for its integers (the review of PR 272).
+
+pub fn lit_idx(c: bool, xs: [2]u8) -> u8 = xs[if c { 0 + todo("a") } else { 1 - todo("b") }]
+
+pub fn lit_typed(c: bool) -> u8 {
+  val y: u8 = if c { 0 + todo("a") } else { 1 - todo("b") }
+  y
+}
+
+pub fn typed_operands(c: bool, x: u8) -> u8 {
+  val y: u8 = if c { x + todo("a") } else { x - todo("b") }
+  y
+}
+
+pub fn lit_match(c: bool) -> u8 {
+  val y: u8 = match c {
+    true => 0 + todo("a")
+    false => 1 - todo("b")
+  }
+  y
+}
+
+pub fn lit_arr(c: bool) -> u8 {
+  val a: [1]u8 = if c { [0 + todo("a")] } else { [1 - todo("b")] }
+  a[0]
+}
+
+pub fn lit_half(c: bool) -> u8 {
+  val y: u8 = if c { 0 + todo("a") } else { todo("b") }
+  y
+}
+
+pub fn lit_elem(c: bool) -> u8 {
+  val a: [1]u8 = [0 + todo("a")]
+  a[0]
+}
+
+pub fn lit_repeat(c: bool) -> u8 {
+  val a: [2]u8 = [0 + todo("a"); 2]
+  a[0]
+}
+
+pub fn half_arr(c: bool, x: u8) -> u8 {
+  val a: [1]u8 = if c { [x] } else { [0 + todo("a")] }
+  a[0]
+}
+
+pub fn half_int(c: bool, x: u8) -> u8 = if c { x } else { x + todo("a") }

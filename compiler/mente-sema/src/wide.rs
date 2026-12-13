@@ -624,7 +624,7 @@ impl Wide<'_> {
     /// one that leaves through an operand, `x + todo("a")`, which keeps its operation's type but
     /// never ends. Such a branch once had no range, and dropped its join's whole hull.
     fn gives_no_value(&self, e: ExprId) -> bool {
-        self.typing.exprs[e.0 as usize].has_no_value() || !crate::check::expr_ends(self.tree, e)
+        self.typing.gives_no_value(e)
     }
 
     /// Collects into `ranges` the range of each integer the array literal elements `items`

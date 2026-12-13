@@ -28,6 +28,7 @@ use mente_mir::cfg::{
     Op, Term, Ty,
 };
 use mente_mir::NodeId;
+use mente_sema::ends::Gives;
 use mente_sema::names::BindingKind;
 use mente_sema::structs::Structs;
 use mente_sema::tier1::{Obligation, ObligationKind};
@@ -294,11 +295,12 @@ impl Shape {
             SemaTy::Bool => Shape::Bool,
             SemaTy::Array(n, e) => Shape::Array(
                 u32::try_from(*n).map_err(|_| format!("an array of {} elements", n))?,
-                // An empty literal's elements have no type, and need none: it holds none.
-                Box::new(if *n == 0 && no_value(e) {
-                    Shape::Unit
-                } else {
-                    Shape::of(e, shapes)?
+                // An array of no element holds none, so its elements need no shape: an empty
+                // literal's have no type, nor have those of a repeat of no copies of a value
+                // that gives none.
+                Box::new(match *n {
+                    0 => Shape::of(e, shapes).unwrap_or(Shape::Unit),
+                    _ => Shape::of(e, shapes)?,
                 }),
             ),
             SemaTy::Struct(n) => Shape::Struct(
@@ -651,14 +653,6 @@ fn reaches_never(steps: &[Step]) -> bool {
     steps
         .last()
         .is_some_and(|s| matches!(s, Step::Index(V::Never, _, _)))
-}
-
-/// Whether no value of type `t` exists (`Ty::has_no_value`). An expression of an array type
-/// of no element, which has the value `[]`, may still leave, as a repeat of no copies of a
-/// value that leaves does when it evaluates that value, which `V::Never` tells where it
-/// happens.
-fn no_value(t: &SemaTy) -> bool {
-    t.has_no_value()
 }
 
 /// One function's lowering.
@@ -1131,8 +1125,19 @@ impl<'a> Lower<'a> {
 
     // -- statements ------------------------------------------------------------------------
 
-    /// The value of a block: its last statement's, when that is an expression.
+    /// The value of a block: its last statement's, when that is an expression. Checked against
+    /// the checker's verdict on whether control reaches its end, as an expression's is.
     fn body(&mut self, b: AstBlock) -> Result<V, String> {
+        let v = self.body_here(b)?;
+        self.agrees(
+            v.never(),
+            self.s.f.typing.block_ends(b),
+            self.tree().block(b).span,
+        )?;
+        Ok(v)
+    }
+
+    fn body_here(&mut self, b: AstBlock) -> Result<V, String> {
         let tree = self.tree();
         let stmts = &tree.block(b).stmts;
         let mut last = V::Unit;
@@ -2140,20 +2145,29 @@ impl<'a> Lower<'a> {
     ///   machine type of its branches' range: `if c { [x; 4] } else { [300; 4] }` with `x: u8`
     ///   is a `[4]u8` to the checker, and holds 300 until it lands.
     ///
-    /// An expression of no type, such as a `todo` or an `if` whose branches all leave, gives no
-    /// value, `V::Never`, and so does an array of such: its shape is never used, and is given as
-    /// `Unit`.
+    /// An expression that gives no value (`Typing::gives_no_value`) lowers to `V::Never`: one
+    /// of no type, such as a `todo` or an `if` whose branches all leave, an array of such, and
+    /// one whose control never reaches its end, as `0 + todo("a")` and `[0 + todo("a")]`. Its
+    /// shape holds no value, and is given as `Unit`, but for a struct or a variant that leaves
+    /// in a field: its fields are stored, each checked against its type, in its type's shape
+    /// until one leaves.
     fn shape(&self, e: ExprId) -> Result<Shape, String> {
         let t = &self.s.f.typing.exprs[e.0 as usize];
-        let none = match t {
-            SemaTy::Any => true,
-            SemaTy::Array(..) => no_value(t),
-            SemaTy::Int(_) | SemaTy::Bool | SemaTy::Struct(_) | SemaTy::Enum(_) | SemaTy::Unit => {
-                false
+        match (self.s.f.typing.gives(e), t) {
+            (Gives::Value, _) => {}
+            (Gives::InAnOperand, SemaTy::Struct(_) | SemaTy::Enum(_)) => {
+                return Shape::of(t, self.shapes)
             }
-        };
-        if none {
-            return Ok(Shape::Unit);
+            (
+                Gives::NoType | Gives::InAnOperand,
+                SemaTy::Int(_)
+                | SemaTy::Bool
+                | SemaTy::Array(..)
+                | SemaTy::Struct(_)
+                | SemaTy::Enum(_)
+                | SemaTy::Unit
+                | SemaTy::Any,
+            ) => return Ok(Shape::Unit),
         }
         let tree = self.tree();
         match &tree.expr(e).kind {
@@ -2207,7 +2221,6 @@ impl<'a> Lower<'a> {
                 for v in self.branch_values(e) {
                     shapes.push(self.shape(v)?);
                 }
-                shapes.retain(|s| *s != Shape::Unit);
                 match shapes.split_first() {
                     None => Ok(Shape::Unit),
                     Some((first, rest)) if rest.iter().all(|s| s == first) => Ok(first.clone()),
@@ -2253,7 +2266,8 @@ impl<'a> Lower<'a> {
 
     /// The expressions whose values the branches of the `if` or the arms of the `match` `e`
     /// give: each one's last expression, a nested `if` of an `else if` itself. A branch that
-    /// leaves gives none, and one of no type gives no value.
+    /// leaves gives none, nor does one whose value gives none (`Typing::gives_no_value`): of no
+    /// type, or leaving in an operand.
     fn branch_values(&self, e: ExprId) -> Vec<ExprId> {
         let tree = self.tree();
         let tail = |b: AstBlock| self.tail(b);
@@ -2294,7 +2308,7 @@ impl<'a> Lower<'a> {
         values
             .into_iter()
             .flatten()
-            .filter(|v| !no_value(&self.s.f.typing.exprs[v.0 as usize]))
+            .filter(|&v| !self.s.f.typing.gives_no_value(v))
             .collect()
     }
 
@@ -2480,7 +2494,28 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// The value of `e`, checked against the checker's verdict on whether control reaches its
+    /// end (`mente_sema::ends`): lowering gives `V::Never` exactly where it does not, and a
+    /// disagreement is the compiler's fault, reported rather than lowered on. Every construct
+    /// is lowered through here, so no reader of `V::Never` decides the fact by itself unseen.
     fn expr(&mut self, e: ExprId) -> Result<V, String> {
+        let v = self.expr_here(e)?;
+        self.agrees(v.never(), self.s.f.typing.ends(e), self.tree().expr(e).span)?;
+        Ok(v)
+    }
+
+    /// Whether lowering's `never`, that control left, agrees with the checker's `ends`.
+    fn agrees(&self, never: bool, ends: bool, span: Span) -> Result<(), String> {
+        match never == !ends {
+            true => Ok(()),
+            false => Err(format!(
+                "lowering and the checker disagree on whether control reaches the end of bytes {}..{}",
+                span.start, span.end
+            )),
+        }
+    }
+
+    fn expr_here(&mut self, e: ExprId) -> Result<V, String> {
         let tree = self.tree();
         let span = tree.expr(e).span;
         self.at(span);
@@ -2602,7 +2637,7 @@ impl<'a> Lower<'a> {
                 let at = self.element(a, len, elem, i, (span, self.id_of(*index, Role::Index)))?;
                 self.load(at, elem)
             }
-            ExprKind::Field { base, .. } if no_value(&self.s.f.typing.exprs[base.0 as usize]) => {
+            ExprKind::Field { base, .. } if self.s.f.typing.gives_no_value(*base) => {
                 return self.leaves_first(&[*base]);
             }
             ExprKind::Field { base, name } => match self.shape(*base)? {
@@ -2734,7 +2769,7 @@ impl<'a> Lower<'a> {
                 self.call(index, values, (span, self.here(e)), sret, recursive)?
             }
             ExprKind::Array(items) => {
-                if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
+                if self.s.f.typing.gives_no_value(e) {
                     return self.leaves_first(items);
                 }
                 let shape = self.shape(e)?;
@@ -2742,7 +2777,7 @@ impl<'a> Lower<'a> {
                 self.array_literal(items, &shape, exact, span)?
             }
             ExprKind::Repeat { value, .. } => {
-                if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
+                if self.s.f.typing.gives_no_value(e) {
                     return self.leaves_first(&[*value]);
                 }
                 let shape = self.shape(e)?;
@@ -2758,14 +2793,15 @@ impl<'a> Lower<'a> {
         })
     }
 
-    /// Evaluates `items`, each of no value, in order, until one leaves, as each of them does.
+    /// Evaluates `items`, the operands of a value that gives none, in order, until one leaves,
+    /// as one of them does.
     fn leaves_first(&mut self, items: &[ExprId]) -> Result<V, String> {
         for &x in items {
             if self.expr(x)?.never() {
                 return Ok(V::Never);
             }
         }
-        Err("a value of no type that gave one".into())
+        Err("a value that gives none gave one".into())
     }
 
     /// The value `v` of `e`, kept as it is now while `after` is evaluated: an array or struct
