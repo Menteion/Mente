@@ -505,7 +505,7 @@ impl StmtKind {
             StmtKind::Return(_) => Control::Leaves(Leave::Return),
             StmtKind::Break => Control::Leaves(Leave::Break),
             StmtKind::Continue => Control::Leaves(Leave::Continue),
-            StmtKind::While { body, .. } => Control::Loops(*body),
+            StmtKind::While { .. } => Control::Loops,
             StmtKind::Binding { .. }
             | StmtKind::Assign { .. }
             | StmtKind::Guard { .. }
@@ -537,9 +537,9 @@ pub enum Control {
     Traps,
     /// Control leaves what holds the node.
     Leaves(Leave),
-    /// A loop: a `break` or a `continue` in this body targets it, and one in its condition or
-    /// a clause of it targets the loop around it.
-    Loops(BlockId),
+    /// A loop: a `break` or a `continue` in its body targets it, and one in its condition or
+    /// a clause of it targets the loop around it ([`Tree::loop_targets`]).
+    Loops,
 }
 
 /// A node that leaves ([`Tree::leaves`]): a statement, or an expression.
@@ -851,19 +851,35 @@ impl Tree {
             .map(|n| (n, None))
             .collect();
         while let Some((n, target)) = stack.pop() {
-            let mut body = None;
             if let Node::S(i) = n {
-                match self.stmts[i as usize].kind.control() {
+                let kind = &self.stmts[i as usize].kind;
+                match kind.control() {
                     Control::Leaves(Leave::Break | Leave::Continue) => out[i as usize] = target,
-                    Control::Loops(b) => body = Some((b, StmtId(i))),
+                    // Every part of the loop named, so that a part added to a loop says which
+                    // loop its jumps target.
+                    Control::Loops => {
+                        if let StmtKind::While {
+                            cond,
+                            invariants,
+                            decreases,
+                            body,
+                        } = kind
+                        {
+                            stack.extend(
+                                std::iter::once(cond)
+                                    .chain(invariants)
+                                    .chain(decreases)
+                                    .map(|e| (Node::E(e.0), target)),
+                            );
+                            stack.push((Node::B(body.0), Some(StmtId(i))));
+                        }
+                        continue;
+                    }
                     Control::Leaves(Leave::Return) | Control::Goes | Control::Traps => {}
                 }
             }
             self.children(n, &mut kids);
-            stack.extend(kids.iter().map(|&k| match (k, body) {
-                (Node::B(b), Some((at, s))) if b == at.0 => (k, Some(s)),
-                _ => (k, target),
-            }));
+            stack.extend(kids.iter().map(|&k| (k, target)));
         }
         out
     }
@@ -883,7 +899,7 @@ impl Tree {
             .iter()
             .filter_map(|&e| match self.expr(e).kind.control() {
                 Control::Leaves(l) => Some((Site::Expr(e), l)),
-                Control::Goes | Control::Traps | Control::Loops(_) => None,
+                Control::Goes | Control::Traps | Control::Loops => None,
             })
             .collect();
         for &s in &inside.stmts {
@@ -894,7 +910,7 @@ impl Tree {
                         out.push((Site::Stmt(s), l));
                     }
                 }
-                Control::Goes | Control::Traps | Control::Loops(_) => {}
+                Control::Goes | Control::Traps | Control::Loops => {}
             }
         }
         out.sort_by_key(|&(at, _)| self.site_span(at).start);

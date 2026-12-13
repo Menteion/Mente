@@ -5461,11 +5461,8 @@ impl<'a> Fx<'a> {
             StmtKind::Break | StmtKind::Continue => {
                 let snapshot = st.copy(self.steps);
                 let target = self.resolution.targets[s.0 as usize];
-                let frame = self
-                    .loops
-                    .iter_mut()
-                    .rev()
-                    .find(|f| f.at.is_some() && f.at == target);
+                // Every frame is of a loop, so a jump that targets none finds none.
+                let frame = self.loops.iter_mut().rev().find(|f| f.at == target);
                 if let Some(f) = frame {
                     if tree.stmt(s).kind == StmtKind::Break {
                         f.breaks.push(snapshot);
