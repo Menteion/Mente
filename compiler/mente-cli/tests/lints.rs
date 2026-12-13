@@ -1928,3 +1928,447 @@ mod tests {
         found
     );
 }
+
+/// The checker's methods that hand out an integer type's width, or a quantity made of it.
+const WIDTH_METHODS: [&str; 5] = [
+    "machine_bits",
+    "shift_amounts",
+    "mask",
+    "sign_bit",
+    "byte_size",
+];
+
+/// The integer types whose `BITS` constant is a width.
+const WITH_BITS: [&str; 12] = [
+    "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "u128", "i128", "usize", "isize",
+];
+
+/// Each place `code`, a file's text, reads an integer type's width outside its tests: the
+/// function it is in, with what it reads. A width is read as the field `.bits` (of the
+/// checker's type, private to `types.rs`, or of MIR's), as a call of one of
+/// [`WIDTH_METHODS`], or as an integer type's `BITS`.
+fn width_reads(code: &str) -> Vec<(String, String)> {
+    let b = without_tests(&code_only(code));
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !word_char(b[i]) || (i > 0 && word_char(b[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let mut end = (i..b.len()).find(|&k| !word_char(b[k])).unwrap_or(b.len());
+        let mut word: String = b[i..end].iter().collect();
+        // A raw identifier, `r#bits`, is the identifier after its `r#`.
+        if word == "r" && b.get(end) == Some(&'#') && b.get(end + 1).is_some_and(|&c| word_char(c))
+        {
+            let at = end + 1;
+            end = (at..b.len()).find(|&k| !word_char(b[k])).unwrap_or(b.len());
+            word = b[at..end].iter().collect();
+        }
+        let before = b[..i].iter().rev().find(|c| !c.is_whitespace()).copied();
+        let after = b[end..].iter().find(|c| !c.is_whitespace()).copied();
+        let read = match word.as_str() {
+            // A field read, or a field written or matched in a struct's braces.
+            "bits" => {
+                (before == Some('.') && after != Some('('))
+                    || (matches!(before, Some('{' | ','))
+                        && matches!(after, Some(',' | '}' | ':'))
+                        && b.get(end + 1) != Some(&':'))
+            }
+            "BITS" => {
+                let path: String = b[i.saturating_sub(8)..i].iter().collect();
+                WITH_BITS
+                    .iter()
+                    .any(|t| path.ends_with(&format!("{}::", t)))
+            }
+            // A call, or the method named by its path, as `map_or(0, IntTy::shift_amounts)`.
+            w => {
+                WIDTH_METHODS.contains(&w)
+                    && ((before == Some('.') && after == Some('(')) || before == Some(':'))
+            }
+        };
+        if read {
+            out.push((function_at(&b, i), word));
+        }
+        i = end;
+    }
+    out
+}
+
+/// Whether an operation is checked at its operator against a 128-bit type (`core-calculus.md`,
+/// item 4) is one fact, defined once by `Int::checked_at_operator` in `mente-sema/src/types.rs`,
+/// and read by Tier 1, the static ranges of `wide.rs` and the lowering. A copy of it, or of any
+/// other fact of a type's width, is a reading of the width; so the width is closed twice:
+///
+/// - by type: the width of the checker's `IntTy` is private to `types.rs`, and that of MIR's
+///   `IntTy` to `mente-mir`'s `cfg` module, so outside them a reader asks the method named for
+///   its question, and a copy written from the width does not compile, in the checker, MIR,
+///   the lowering, native code, the interpreter and the instruments alike;
+/// - by this test, default-deny: every function of `mente-sema`, `mente-mir` and
+///   `mente-codegen` outside their tests that reads a width, as the field `.bits` (a raw
+///   `r#bits` included), a call of one of [`WIDTH_METHODS`] or an integer type's `BITS`, is
+///   listed here with how many times and why. A new reading, in a new function or an old one,
+///   fails until it is reviewed and listed, and so does a new method or helper of either type,
+///   at its definition.
+///
+/// The reference interpreter derives a type's width from its range by itself, by the
+/// independence rule, and the program generator and the coverage table, instruments, read it
+/// through the methods; neither is in the checked paths this list holds. Held by review only:
+/// a copy that reads no width at all, such as one comparing a type's largest value, its name
+/// (`to_string`, `name`) or the type itself with a constant; and a near-copy through another
+/// question, such as operands searched by `Int::is_one_128_bit_type`, which differs from
+/// `Int::checked_at_operator` exactly on operands of mixed types.
+#[test]
+fn test_every_reading_of_a_width_is_listed_with_its_question() {
+    const LISTED: &[(&str, &str, &str, usize, &str)] = &[
+        (
+            "mente-codegen/src/lower.rs",
+            "binary",
+            "shift_amounts",
+            3,
+            "a shift's amounts, checked below its left operand's width",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "mir",
+            "machine_bits",
+            1,
+            "the MIR type of an integer type",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "size",
+            "byte_size",
+            1,
+            "the bytes a shape fills in memory",
+        ),
+        (
+            "mente-sema/src/always_traps.rs",
+            "text",
+            "shift_amounts",
+            1,
+            "the amounts of a shift that always traps, as its message writes them",
+        ),
+        (
+            "mente-sema/src/frames.rs",
+            "bytes",
+            "byte_size",
+            1,
+            "the bytes an integer fills in a frame",
+        ),
+        (
+            "mente-sema/src/layout.rs",
+            "verify_bitstruct_layout",
+            "bits",
+            5,
+            "the widths of a bit struct's fields, which are no integer type's",
+        ),
+        (
+            "mente-sema/src/literals.rs",
+            "apply",
+            "shift_amounts",
+            1,
+            "a shift of literals, below the width of the type they take",
+        ),
+        (
+            "mente-sema/src/literals.rs",
+            "bits",
+            "mask",
+            1,
+            "the bits of a literal's value in its type",
+        ),
+        (
+            "mente-sema/src/literals.rs",
+            "of_bits",
+            "mask",
+            2,
+            "the value of a type whose bits are given",
+        ),
+        (
+            "mente-sema/src/literals.rs",
+            "of_bits",
+            "sign_bit",
+            1,
+            "the value of a type whose bits are given",
+        ),
+        (
+            "mente-sema/src/literals.rs",
+            "trap",
+            "shift_amounts",
+            1,
+            "a shift of literals past its type's width",
+        ),
+        (
+            "mente-sema/src/structs.rs",
+            "layout_of",
+            "byte_size",
+            1,
+            "the bytes an integer field fills",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "binary",
+            "shift_amounts",
+            3,
+            "a shift's amounts, proven below its left operand's width",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "",
+            "bits",
+            1,
+            "the field's declaration",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "byte_size",
+            "bits",
+            1,
+            "the bytes a value fills",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "checked_at_operator",
+            "bits",
+            1,
+            "the one definition of the check at an operator",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "holds",
+            "bits",
+            4,
+            "whether one type holds every value of another",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "int",
+            "bits",
+            2,
+            "the constructor of the standard types",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "is_one_128_bit_type",
+            "bits",
+            1,
+            "whether a value of one type of its own lies within it",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "machine_bits",
+            "bits",
+            1,
+            "the width of the machine integer the lowering keeps a value in",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "mask",
+            "bits",
+            1,
+            "the bits a value is kept in",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "max",
+            "bits",
+            1,
+            "the largest value of a type",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "min_magnitude",
+            "bits",
+            1,
+            "the smallest value of a type",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "shift_amounts",
+            "bits",
+            1,
+            "the amounts a shift takes",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "sign_bit",
+            "bits",
+            1,
+            "the bit that holds a value's sign",
+        ),
+        (
+            "mente-codegen/src/native.rs",
+            "inst",
+            "shift_amounts",
+            1,
+            "a shift's last amount, in machine code",
+        ),
+        (
+            "mente-codegen/src/native.rs",
+            "int_type",
+            "byte_size",
+            1,
+            "the Cranelift type of a MIR integer type",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "",
+            "bits",
+            1,
+            "the field's declaration",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "byte_size",
+            "bits",
+            1,
+            "the bytes a value fills",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "common",
+            "bits",
+            5,
+            "the integer type in which two machine integers compare",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "fmt",
+            "bits",
+            1,
+            "the name of a MIR integer type, as MIR is printed",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "from_bits",
+            "bits",
+            3,
+            "a value of a type, from its two's-complement bits",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "load",
+            "byte_size",
+            2,
+            "the bytes a load reads",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "max",
+            "bits",
+            1,
+            "the largest value of a type",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "min",
+            "bits",
+            1,
+            "the smallest value of a type",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "new",
+            "bits",
+            1,
+            "the constructor of a MIR integer type",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "shift_amounts",
+            "bits",
+            1,
+            "the amounts a shift takes",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "size",
+            "byte_size",
+            1,
+            "the bytes a memory shape fills",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "store",
+            "byte_size",
+            2,
+            "the bytes a store writes",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "to_bits",
+            "bits",
+            2,
+            "a value's two's-complement bits in a type",
+        ),
+    ];
+    let mut found: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    for krate in ["mente-sema", "mente-mir", "mente-codegen"] {
+        for (file, text) in sources(&compiler().join(krate).join("src")) {
+            for (function, word) in width_reads(&text) {
+                *found.entry((file.clone(), function, word)).or_default() += 1;
+            }
+        }
+    }
+    let listed: BTreeMap<(String, String, String), usize> = LISTED
+        .iter()
+        .map(|(f, func, w, n, _)| ((f.to_string(), func.to_string(), w.to_string()), *n))
+        .collect();
+    let mut problems = Vec::new();
+    for (key, n) in &found {
+        match listed.get(key) {
+            Some(m) if m == n => {}
+            Some(m) => problems.push(format!("{:?}: read {} times, listed {}", key, n, m)),
+            None => problems.push(format!("{:?}: read {} times, not listed", key, n)),
+        }
+    }
+    for key in listed.keys().filter(|k| !found.contains_key(*k)) {
+        problems.push(format!("{:?}: listed, not read", key));
+    }
+    assert!(
+        problems.is_empty(),
+        "a reading of a width outside the list: ask the method named for the question instead \
+         (`Int::checked_at_operator` for the check at an operator), or list it with its reason:\n{}",
+        problems.join("\n")
+    );
+}
+
+/// The scan finds a width read under each of its names, in any order of a comparison, as a
+/// pattern or in a closure, and nothing in a comment, a string or a test.
+#[test]
+fn test_the_scan_finds_each_reading_of_a_width() {
+    let src = "fn a(t: IntTy) -> bool { 128 == t.bits }\n\
+               fn b(t: Ty) -> bool { t.machine_bits() > 64 }\n\
+               fn c(t: IntTy) -> bool { matches!(t, IntTy { bits: 128, .. }) }\n\
+               fn d(t: Option<IntTy>) -> bool { t.is_some_and(|&t| t.shift_amounts() == 128) }\n\
+               fn e() -> u32 { u128::BITS }\n\
+               fn f(t: IntTy) -> bool { t.mask() == u128::MAX || t.byte_size() == 16 || t.sign_bit() > 0 }\n\
+               // fn g(t: IntTy) -> bool { t.bits == 128 }\n\
+               fn g(t: Option<IntTy>) -> u32 { t.map_or(0, IntTy::shift_amounts) }\n\
+               fn i(t: IntTy) -> bool { t.r#bits == 128 && r#t.r#shift_amounts() > 0 }\n\
+               fn h() -> &'static str { \"t.bits == 128\" }\n\
+               fn orbits(habits: u32) -> u32 { habits }\n\
+               #[cfg(test)]\nmod tests {\n    fn t(t: IntTy) -> u32 { t.bits }\n}\n";
+    let found = width_reads(src);
+    let pairs: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(f, w)| (f.as_str(), w.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("a", "bits"),
+            ("b", "machine_bits"),
+            ("c", "bits"),
+            ("d", "shift_amounts"),
+            ("e", "BITS"),
+            ("f", "mask"),
+            ("f", "byte_size"),
+            ("f", "sign_bit"),
+            ("g", "shift_amounts"),
+            ("i", "bits"),
+            ("i", "shift_amounts"),
+        ]
+    );
+}

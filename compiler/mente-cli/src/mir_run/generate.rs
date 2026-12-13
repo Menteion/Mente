@@ -6946,7 +6946,9 @@ pub fn literals_as_written(program: &Program, module: &CheckedModule) -> Vec<Str
             .iter()
             .find_map(|(span, taken)| Some((*span, (*taken)?)));
         let said = match (taken, spanned.first()) {
-            (Some((_, taken)), _) if taken.ty.bits == t.bits && taken.ty.signed == t.signed => {
+            (Some((_, taken)), _)
+                if u32::from(taken.ty.machine_bits()) == t.bits && taken.ty.signed == t.signed =>
+            {
                 continue;
             }
             (Some((span, taken)), _) => format!(
@@ -7733,7 +7735,7 @@ impl Claim {
         };
         let needs = match rule {
             Rule::Narrowing(t) => Needs::Type(t),
-            Rule::Shift(t) => Needs::Within(0, i128::from(t.bits) - 1),
+            Rule::Shift(t) => Needs::Within(0, i128::from(t.shift_amounts()) - 1),
             // No index lies within an array of 0: every value is outside the bounds it needs.
             Rule::Index(len) => Needs::Within(0, i128::try_from(len).ok()? - 1),
             Rule::Division | Rule::Remainder => Needs::NonZero,
@@ -9396,10 +9398,11 @@ mod tests {
                     a,
                     b
                 );
-                // An operand the checker types in 128 bits is one this reads as wide.
-                let bits = checked(joined).operand_type().map_or(0, |t| t.bits);
-                assert_eq!(joined.wide().is_some(), bits == 128, "{:?} with {:?}", a, b);
-                wide += usize::from(bits == 128 && matches!(joined, Cls::Mixed(_)));
+                // An operand whose operations the checker checks at the operator is one this
+                // reads as wide.
+                let at_operator = Checked::checked_at_operator([checked(joined)]).is_some();
+                assert_eq!(joined.wide().is_some(), at_operator, "{:?} with {:?}", a, b);
+                wide += usize::from(at_operator && matches!(joined, Cls::Mixed(_)));
             }
         }
         assert!(wide > 0, "no mix of types is held in 128 bits");

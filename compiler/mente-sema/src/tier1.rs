@@ -1168,20 +1168,28 @@ fn rem_interval(st: &Octagon, l: &Val, r: &Val) -> (i128, i128) {
 /// so their upper end is unbounded, and so is `i128`'s lower end; `u128` keeps its lower end,
 /// 0, without which a negative value would be proven to fit it.
 fn int_range(t: IntTy) -> (i128, i128) {
-    if t.bits == 128 {
+    if reaches_past_the_domain(t) {
         return (if t.signed { -INF } else { 0 }, INF);
     }
     (-(t.min_magnitude() as i128), t.max() as i128)
 }
 
+/// Whether the ends of type `t` lie past the domain's bound, as those of the 128-bit types do:
+/// the domain keeps every value a 64-bit type holds, and a type neither holds reaches past it.
+fn reaches_past_the_domain(t: IntTy) -> bool {
+    !(I64.holds(t) || USIZE.holds(t))
+}
+
+const _: () = assert!(
+    INF > u64::MAX as i128,
+    "the domain keeps every value of a 64-bit type"
+);
+
 /// The integer type an operation takes a value of static type `t` as ([`Int::operand_type`]),
 /// as the lowering to MIR does: an operand of mixed types that `u128` holds is a `u128` one,
 /// whose operation is checked against `u128`, so Tier 1 records that check too.
 fn int_of(t: &Ty) -> Option<IntTy> {
-    match t {
-        Ty::Int(i) => i.operand_type(),
-        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
-    }
+    t.operand_type()
 }
 
 /// `v` narrowed into `t`: its bounds within the type's, or the whole type where no value of
@@ -1880,10 +1888,7 @@ type Guarded = (String, u8, IntTy);
 /// The type a literal compared with an operand of type `t` takes: the operand's, or `i64`
 /// beside one of literals alone or of types no one type holds (`core-calculus.md`, item 5).
 fn compared_type(t: &Ty) -> IntTy {
-    match t {
-        Ty::Int(i) => i.operand_type().unwrap_or(I64),
-        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => I64,
-    }
+    t.operand_type().unwrap_or(I64)
 }
 
 /// Whether the exact value `c` lies in the integer type `t`.
@@ -2192,16 +2197,6 @@ fn field_chain(tree: &Tree, resolution: &Resolution, e: ExprId) -> Option<(usize
         | ExprKind::Repeat { .. }
         | ExprKind::If { .. }
         | ExprKind::Error => None,
-    }
-}
-
-/// The name a chain of fields `e` starts from, and its fields: `s.a.b` is `s` and `["a", "b"]`,
-/// and `s` alone is `s` and none.
-/// The integer type `t` is, when it is one.
-fn int_type(t: &Ty) -> Option<Int> {
-    match t {
-        Ty::Int(i) => Some(*i),
-        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
     }
 }
 
@@ -3730,9 +3725,9 @@ impl<'a> Fx<'a> {
                     Ty::Int(_) | Ty::Bool | Ty::Enum(_) | Ty::Unit | Ty::Any => return None,
                 };
             }
-            return int_type(&t);
+            return t.as_int();
         }
-        int_type(&self.typing.exprs[at.0 as usize])
+        self.typing.exprs[at.0 as usize].as_int()
     }
 
     /// The text, in this function, of field path `names` of `at`, an expression of it, and
@@ -4564,7 +4559,7 @@ impl<'a> Fx<'a> {
                 constrain_offset(st, var, &[], (0, lo, hi), self.steps);
                 // The ends of a 128-bit type lie beyond the octagon's reach, and are kept
                 // beside it.
-                if t.bits == 128 {
+                if reaches_past_the_domain(*t) {
                     let lower = t.signed.then(|| Exact::new(true, t.min_magnitude()));
                     st.add_exact(var, lower, Some(Exact::new(false, t.max())), self.steps);
                 }
@@ -5178,7 +5173,7 @@ impl<'a> Fx<'a> {
                     self.reading_type(v, &names)
                 }
                 (Some(_), None) => None,
-                (None, _) => int_type(&self.typing.exprs[id.0 as usize]),
+                (None, _) => self.typing.exprs[id.0 as usize].as_int(),
             };
             // An expression of literals alone returned comes in as `result`, in its type.
             let literal = |id: ExprId| {
@@ -5594,8 +5589,8 @@ impl<'a> Fx<'a> {
                 );
                 // `x op e` has the type the operation gives its operands' types.
                 let ty = match (
-                    int_type(&self.typing.exprs[place.0 as usize]),
-                    int_type(&self.typing.exprs[value.0 as usize]),
+                    self.typing.exprs[place.0 as usize].as_int(),
+                    self.typing.exprs[value.0 as usize].as_int(),
                 ) {
                     (Some(a), Some(b)) => Ty::Int(a.join(b)),
                     (Some(a), None) => Ty::Int(a),
@@ -6051,15 +6046,15 @@ impl<'a> Fx<'a> {
                 // The type the shift works in: its left operand's, or the one its literals take.
                 let lt = self.bits_of(le);
                 let (lo, hi) = interval(st, r);
-                let width = lt.map_or(0, |t| i128::from(t.bits));
+                let width = lt.map_or(0, |t| i128::from(t.shift_amounts()));
                 let o = Obligation {
                     kind: ObligationKind::Shift,
                     span: rspan,
                     proven: st.is_empty() || (lo >= 0 && hi < width),
-                    detail: lt.map_or(String::new(), |t| format!("below {}", t.bits)),
+                    detail: lt.map_or(String::new(), |t| format!("below {}", t.shift_amounts())),
                     id: self.id(by, Role::Shift),
                 };
-                let bits = lt.map_or(0, |t| t.bits);
+                let bits = lt.map_or(0, IntTy::shift_amounts);
                 self.record_check(o, |fx| {
                     vec![(st.copy(fx.steps), Goal::Shift(r.clone(), bits))]
                 });
@@ -6155,9 +6150,10 @@ impl<'a> Fx<'a> {
             | BinaryOp::Gt
             | BinaryOp::Ge => TOP,
         };
-        // An operation on 128-bit operands is narrowed into their type (`core-calculus.md`,
-        // item 4).
-        match [lt, rt].into_iter().flatten().find(|t| t.bits == 128) {
+        // An operation checked at its operator against a 128-bit type is narrowed into it
+        // (`core-calculus.md`, item 4).
+        let operands = [le, re].map(|e| self.typing.exprs[e.0 as usize].as_int());
+        match Int::checked_at_operator(operands.into_iter().flatten()) {
             Some(t) => {
                 // Left to run time, as a shift's result is.
                 let _ = self.fits(st, &v, Some(t), (span, self.id(by, Role::Result)));
@@ -6347,10 +6343,7 @@ impl<'a> Fx<'a> {
         // An operation checked at its operator against a 128-bit type (`core-calculus.md`,
         // item 4) gives a value that already lies within it, as any value of one 128-bit type
         // does; an operation of no such operand is computed exactly and narrowed here.
-        let int = |e: ExprId| match &self.typing.exprs[e.0 as usize] {
-            Ty::Int(i) => Some(*i),
-            Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
-        };
+        let int = |e: ExprId| self.typing.exprs[e.0 as usize].as_int();
         let checked = match &self.tree.expr(scrutinee).kind {
             ExprKind::Binary {
                 op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem,
@@ -6377,9 +6370,7 @@ impl<'a> Fx<'a> {
             | ExprKind::If { .. }
             | ExprKind::Array(_)
             | ExprKind::Repeat { .. }
-            | ExprKind::Error => int(scrutinee)
-                .and_then(Int::type_of_its_own)
-                .is_some_and(|t| t.bits == 128),
+            | ExprKind::Error => int(scrutinee).is_some_and(Int::is_one_128_bit_type),
         };
         let settled = st.is_empty() || stored || checked;
         let what = self.guarded(scrutinee);

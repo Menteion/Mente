@@ -116,11 +116,7 @@ fn of_literals(t: &Ty) -> bool {
 /// What an operation on operands of types `a` and `b` gives its literals, as [`around`] says:
 /// the type of them all where both are integers, else `a`'s.
 fn joined(a: &Ty, b: &Ty) -> Around {
-    let int = |t: &Ty| match t {
-        Ty::Int(i) => Some(*i),
-        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
-    };
-    let t = match int(a).zip(int(b)) {
+    let t = match a.as_int().zip(b.as_int()) {
         Some((x, y)) => around(&Ty::Int(x.join(y))),
         None => around(a),
     };
@@ -183,15 +179,15 @@ impl Exact {
         } else {
             self.magnitude
         };
-        raw & mask(t)
+        raw & t.mask()
     }
 
     /// The value of type `t` whose bits are `bits`.
     fn of_bits(bits: u128, t: IntTy) -> Exact {
-        let bits = bits & mask(t);
-        let sign = 1u128 << (t.bits - 1);
+        let bits = bits & t.mask();
+        let sign = t.sign_bit();
         if t.signed && bits & sign != 0 {
-            Exact::new(true, (bits ^ mask(t)) + 1)
+            Exact::new(true, (bits ^ t.mask()) + 1)
         } else {
             Exact::new(false, bits)
         }
@@ -245,11 +241,6 @@ fn joins(tree: &Tree, exprs: &[Ty], e: ExprId) -> bool {
         | ExprKind::If { .. }
         | ExprKind::Error => false,
     }
-}
-
-/// The bits of type `t`.
-fn mask(t: IntTy) -> u128 {
-    u128::MAX >> (128 - t.bits)
 }
 
 /// The exact value of `e`, an expression of literals alone of function `f`: arithmetic exact,
@@ -328,7 +319,7 @@ pub fn trap(tree: &Tree, literals: &[Option<Taken>], e: ExprId, t: IntTy) -> Opt
                     outside(a).or_else(|| outside(b))
                 }
                 BinaryOp::Shl | BinaryOp::Shr => {
-                    let width = Exact::new(false, u128::from(t.bits));
+                    let width = Exact::new(false, u128::from(t.shift_amounts()));
                     let amount = b.negative || b.magnitude >= width.magnitude;
                     if amount {
                         return Some(Trap::ShiftAmount(b));
@@ -563,7 +554,7 @@ pub(crate) fn apply(op: BinaryOp, a: Exact, b: Exact, t: Option<IntTy>) -> Optio
             let t = t?;
             let k = u32::try_from(b.magnitude)
                 .ok()
-                .filter(|k| !b.negative && *k < t.bits)?;
+                .filter(|k| !b.negative && *k < t.shift_amounts())?;
             let x = a.filter_fits(t)?;
             if op == BinaryOp::Shl {
                 x.times(Exact::new(false, 1u128 << k)).filter(|v| v.fits(t))

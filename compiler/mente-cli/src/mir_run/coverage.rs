@@ -1408,10 +1408,7 @@ fn reached_literals(f: &CheckedFn, seen: &mut BTreeSet<String>) {
 /// that takes the type of the place and the value together where that is wider than the
 /// value's own.
 fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
-    let typed = |e: ExprId| match &f.typing.exprs[e.0 as usize] {
-        Ty::Int(i) => i.operand_type(),
-        _ => None,
-    };
+    let typed = |e: ExprId| f.typing.exprs[e.0 as usize].operand_type();
     for (k, e) in f.syntax.tree.exprs.iter().enumerate() {
         let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
             continue;
@@ -1450,18 +1447,19 @@ fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         ) {
             continue;
         }
-        let int = |e: &ExprId| match &f.typing.exprs[e.0 as usize] {
-            Ty::Int(i) => Some(*i),
-            _ => None,
-        };
+        let int = |e: &ExprId| f.typing.exprs[e.0 as usize].as_int();
         let (Some(at), Some(own)) = (int(place), int(value)) else {
             continue;
         };
         // A right side of mixed types that a 128-bit type holds, beside a narrower place: its
         // operation is checked against that type at the right side's span, beside the right
         // side's own check (`docs/escapes/compound-check-hidden-by-its-right-side.md`).
-        if let (true, Some(w), Some(p)) = (own.is_mixed(), own.holder(), at.operand_type()) {
-            if w.bits == 128 && p.bits < 128 {
+        if let (true, Some(_), Some(_)) = (
+            own.is_mixed(),
+            Int::checked_at_operator([own]),
+            at.operand_type(),
+        ) {
+            if Int::checked_at_operator([at]).is_none() {
                 seen.insert(
                     "compound assignment by a right side that mixes a 128-bit type with a narrower one"
                         .to_string(),
@@ -1498,10 +1496,7 @@ fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
 /// The rows of [`COMPARISONS`] a checked function reaches.
 fn reached_comparisons(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     let taken = |e: ExprId| f.typing.literals.get(e.0 as usize).copied().flatten();
-    let typed = |e: ExprId| match &f.typing.exprs[e.0 as usize] {
-        Ty::Int(i) => i.operand_type(),
-        _ => None,
-    };
+    let typed = |e: ExprId| f.typing.exprs[e.0 as usize].operand_type();
     for e in &f.syntax.tree.exprs {
         let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
             continue;
@@ -1565,10 +1560,9 @@ fn reached_traps(f: &CheckedFn, seen: &mut BTreeSet<String>) {
                 lhs,
                 rhs,
             } => {
-                let width = match &f.typing.exprs[lhs.0 as usize] {
-                    Ty::Int(i) => i.operand_type().map(|t| u128::from(t.bits)),
-                    _ => None,
-                };
+                let width = f.typing.exprs[lhs.0 as usize]
+                    .operand_type()
+                    .map(|t| u128::from(t.shift_amounts()));
                 if width.zip(value(*rhs)).is_some_and(|(w, k)| k >= w) {
                     seen.insert("shift by its type's width or more".to_string());
                 }
@@ -1912,12 +1906,11 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         }
     }
     // The integer type an array of integers holds, at its innermost depth.
-    fn leaf(t: &Ty) -> Option<&Int> {
-        match t {
-            Ty::Array(_, e) => leaf(e),
-            Ty::Int(i) => Some(i),
-            _ => None,
+    fn leaf(t: &Ty) -> Option<Int> {
+        if let Ty::Array(_, e) = t {
+            return leaf(e);
         }
+        t.as_int()
     }
     for (k, e) in tree.exprs.iter().enumerate() {
         let ExprKind::Array(items) = &e.kind else {
