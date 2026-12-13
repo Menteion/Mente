@@ -28,7 +28,7 @@ use mente_mir::cfg::{
     Op, Term, Ty,
 };
 use mente_mir::NodeId;
-use mente_sema::ends::Gives;
+use mente_sema::ends::{self, Gives};
 use mente_sema::names::BindingKind;
 use mente_sema::structs::Structs;
 use mente_sema::tier1::{Obligation, ObligationKind};
@@ -1132,7 +1132,7 @@ impl<'a> Lower<'a> {
         self.agrees(
             v.never(),
             self.s.f.typing.block_ends(b),
-            self.tree().block(b).span,
+            ("block", self.tree().block(b).span),
         )?;
         Ok(v)
     }
@@ -1366,6 +1366,11 @@ impl<'a> Lower<'a> {
     /// Whether `a` is smaller than `b` in lexicographic order, both of one length.
     fn lex_less(&mut self, a: &[V], b: &[V]) -> Result<NodeId, String> {
         let mut result = self.bool(false);
+        // A part that gave no value left where it was evaluated, by a trap (`core-calculus.md`,
+        // item 9), so the comparison stands in a block nothing reaches.
+        if a.iter().chain(b).any(V::never) {
+            return Ok(result);
+        }
         // From the last part back: a < b when a0 < b0, or a0 == b0 and the rest is smaller.
         for (x, y) in a.iter().zip(b).rev() {
             let measure = |v: &V| {
@@ -2265,50 +2270,11 @@ impl<'a> Lower<'a> {
     }
 
     /// The expressions whose values the branches of the `if` or the arms of the `match` `e`
-    /// give: each one's last expression, a nested `if` of an `else if` itself. A branch that
-    /// leaves gives none, nor does one whose value gives none (`Typing::gives_no_value`): of no
-    /// type, or leaving in an operand.
+    /// give, as the one definition says (`ends::branches`): none of a branch that gives none.
     fn branch_values(&self, e: ExprId) -> Vec<ExprId> {
-        let tree = self.tree();
-        let tail = |b: AstBlock| self.tail(b);
-        let values: Vec<Option<ExprId>> = match &tree.expr(e).kind {
-            ExprKind::If {
-                then, otherwise, ..
-            } => vec![
-                tail(*then),
-                match otherwise {
-                    Some(Else::Block(b)) => tail(*b),
-                    Some(Else::If(i)) => Some(*i),
-                    None => None,
-                },
-            ],
-            ExprKind::Match { arms, .. } => arms
-                .iter()
-                .map(|arm| match arm.body {
-                    ArmBody::Expr(x) => Some(x),
-                    ArmBody::Block(b) => tail(b),
-                })
-                .collect(),
-            ExprKind::Int { .. }
-            | ExprKind::Bool(_)
-            | ExprKind::Name(_)
-            | ExprKind::Todo(_)
-            | ExprKind::Unreachable(_)
-            | ExprKind::Unary { .. }
-            | ExprKind::Binary { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Call { .. }
-            | ExprKind::Construct { .. }
-            | ExprKind::Variant { .. }
-            | ExprKind::Array(_)
-            | ExprKind::Repeat { .. }
-            | ExprKind::Error => Vec::new(),
-        };
-        values
+        ends::branches(self.tree(), &self.s.f.typing, e)
             .into_iter()
-            .flatten()
-            .filter(|&v| !self.s.f.typing.gives_no_value(v))
+            .filter_map(|b| b.value)
             .collect()
     }
 
@@ -2500,17 +2466,19 @@ impl<'a> Lower<'a> {
     /// is lowered through here, so no reader of `V::Never` decides the fact by itself unseen.
     fn expr(&mut self, e: ExprId) -> Result<V, String> {
         let v = self.expr_here(e)?;
-        self.agrees(v.never(), self.s.f.typing.ends(e), self.tree().expr(e).span)?;
+        let span = self.tree().expr(e).span;
+        self.agrees(v.never(), self.s.f.typing.ends(e), ("expression", span))?;
         Ok(v)
     }
 
-    /// Whether lowering's `never`, that control left, agrees with the checker's `ends`.
-    fn agrees(&self, never: bool, ends: bool, span: Span) -> Result<(), String> {
+    /// Whether lowering's `never`, that control left, agrees with the checker's `ends`, of the
+    /// `what`, a block or an expression, at `span`.
+    fn agrees(&self, never: bool, ends: bool, (what, span): (&str, Span)) -> Result<(), String> {
         match never == !ends {
             true => Ok(()),
             false => Err(format!(
-                "lowering and the checker disagree on whether control reaches the end of bytes {}..{}",
-                span.start, span.end
+                "lowering and the checker disagree on whether control reaches the end of the {} at bytes {}..{}",
+                what, span.start, span.end
             )),
         }
     }
@@ -2830,44 +2798,19 @@ impl<'a> Lower<'a> {
                 out.extend(self.s.f.resolution.names[e.0 as usize].map(|b| b.0 as usize))
             }
             ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => self.aliases(*base, out),
-            ExprKind::If {
-                then, otherwise, ..
-            } => {
-                let tail =
-                    |b: AstBlock| match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) {
-                        Some(StmtKind::Expr(x)) => Some(*x),
-                        _ => None,
-                    };
-                if let Some(x) = tail(*then) {
+            // An `if` gives a branch's value, which may be a place: of each branch that gives
+            // one (`ends::branches`).
+            ExprKind::If { .. } => {
+                for x in self.branch_values(e) {
                     self.aliases(x, out);
-                }
-                match otherwise {
-                    Some(Else::Block(b)) => {
-                        if let Some(x) = tail(*b) {
-                            self.aliases(x, out);
-                        }
-                    }
-                    Some(Else::If(i)) => self.aliases(*i, out),
-                    None => {}
                 }
             }
             // A `match` gives an arm's value, which may be a place; a pattern's binding is a
             // place of its scrutinee, which every arm that binds keeps as it is.
-            ExprKind::Match { scrutinee, arms } => {
+            ExprKind::Match { scrutinee, .. } => {
                 self.aliases(*scrutinee, out);
-                for arm in arms {
-                    let x = match arm.body {
-                        ArmBody::Expr(x) => Some(x),
-                        ArmBody::Block(b) => {
-                            match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) {
-                                Some(StmtKind::Expr(x)) => Some(*x),
-                                _ => None,
-                            }
-                        }
-                    };
-                    if let Some(x) = x {
-                        self.aliases(x, out);
-                    }
+                for x in self.branch_values(e) {
+                    self.aliases(x, out);
                 }
             }
             // Every other value is a new one, in memory of its own or none.
@@ -3073,6 +3016,11 @@ impl<'a> Lower<'a> {
         // The branches meet in the `if`'s shape: an integer in the machine type of its static
         // range, an array in the shape that holds every branch's (`shape`).
         let shape = self.shape(e)?;
+        let values: Vec<Option<ExprId>> = ends::branches(self.tree(), &self.s.f.typing, e)
+            .iter()
+            .map(|b| b.value)
+            .collect();
+        let value = |k: usize| values.get(k).copied().flatten();
         let join_ty = self.join_ty(&shape);
         let yes = self.block(&[]);
         let no = self.block(&[]);
@@ -3084,15 +3032,15 @@ impl<'a> Lower<'a> {
         });
         self.switch(yes);
         let v = self.body(then)?;
-        let v = self.joining(v, self.tail(then), &shape)?;
+        let v = self.joining(v, value(0), &shape)?;
         let mut reached = self.meet(v, join, join_ty);
         self.switch(no);
-        let (v, tail) = match otherwise {
-            Some(Else::Block(b)) => (self.body(b)?, self.tail(b)),
-            Some(Else::If(i)) => (self.expr(i)?, Some(i)),
-            None => (V::Unit, None),
+        let v = match otherwise {
+            Some(Else::Block(b)) => self.body(b)?,
+            Some(Else::If(i)) => self.expr(i)?,
+            None => V::Unit,
         };
-        let v = self.joining(v, tail, &shape)?;
+        let v = self.joining(v, value(1), &shape)?;
         reached |= self.meet(v, join, join_ty);
         self.switch(join);
         // Nothing reaches the end of an `if` whose every branch leaves where it runs: one of
@@ -3154,6 +3102,10 @@ impl<'a> Lower<'a> {
             (v, _) => v,
         };
         let shape = self.shape(e)?;
+        let values: Vec<Option<ExprId>> = ends::branches(self.tree(), &self.s.f.typing, e)
+            .iter()
+            .map(|b| b.value)
+            .collect();
         let join_ty = self.join_ty(&shape);
         let join = self.block(join_ty.as_slice());
         let mut reached = false;
@@ -3218,11 +3170,11 @@ impl<'a> Lower<'a> {
                     self.s.locals[id.0 as usize] = Some(Local::Place(at, f.shape.clone()));
                 }
             }
-            let (v, tail) = match arm.body {
-                ArmBody::Expr(x) => (self.expr(x)?, Some(x)),
-                ArmBody::Block(b) => (self.body(b)?, self.tail(b)),
+            let v = match arm.body {
+                ArmBody::Expr(x) => self.expr(x)?,
+                ArmBody::Block(b) => self.body(b)?,
             };
-            let v = self.joining(v, tail, &shape)?;
+            let v = self.joining(v, values.get(k).copied().flatten(), &shape)?;
             reached |= self.meet(v, join, join_ty);
             match next {
                 Some(next) => self.switch(next),
@@ -3289,23 +3241,6 @@ impl<'a> Lower<'a> {
             Shape::Int(_) | Shape::Bool | Shape::Array(..) | Shape::Struct(_) | Shape::Enum(_) => {
                 Some(self.ty(shape))
             }
-        }
-    }
-
-    /// The last expression of block `b`, whose value is the block's.
-    fn tail(&self, b: AstBlock) -> Option<ExprId> {
-        let tree = self.tree();
-        let last = tree.block(b).stmts.last()?;
-        match &tree.stmt(*last).kind {
-            StmtKind::Expr(x) => Some(*x),
-            StmtKind::Binding { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::While { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Discard(_) => None,
         }
     }
 
@@ -4438,6 +4373,81 @@ pub fn g(c: bool) -> i32 {
             Ok(_) => panic!("a value where control never comes was lowered"),
             Err(e) => assert!(e.contains("disagree"), "{}", e),
         }
+    }
+
+    /// A loop's measure, or a part of one, that reaches a trap gives no value: it traps where it
+    /// is evaluated, and its comparison with the measure before it stands in a block nothing
+    /// reaches, as an `invariant` that does (`core-calculus.md`, item 9).
+    #[test]
+    fn test_a_measure_of_no_value_traps_where_it_is_evaluated() {
+        let source = "module m
+pub fn first(n: u8) -> u8 {
+  var i: u8 = 0
+  while i < n decreases todo(\"m\") {
+    i += 1
+  }
+  i
+}
+pub fn second(n: u8) -> u8 {
+  var i: u8 = 0
+  while i < n decreases n - i decreases n - i + unreachable(\"m\") {
+    i += 1
+  }
+  i
+}
+";
+        let module = mente_sema::check_program(source).unwrap();
+        if let Err(e) = lower(&module) {
+            panic!("a measure of no value was refused: {}", e);
+        }
+    }
+
+    /// Each of the two exits of the lowering checks the fact on its own: a block's, which
+    /// `Lower::body` checks, where a block the checker says leaves ends in a statement that does
+    /// not; and an expression's, which `Lower::expr` checks, where an expression of no block the
+    /// checker says leaves gives a value.
+    #[test]
+    fn test_each_exit_refuses_a_value_where_control_never_comes() {
+        let refused = |source: &str, change: &dyn Fn(&mut mente_syntax::tree::Tree)| {
+            let mut module = mente_sema::check_program(source).unwrap();
+            assert!(lower(&module).is_ok());
+            for f in module.functions.iter_mut().flatten() {
+                change(&mut f.syntax.tree);
+            }
+            match lower(&module) {
+                Ok(_) => panic!("a value where control never comes was lowered"),
+                Err(e) => e,
+            }
+        };
+        let block = refused(
+            "module m\npub fn f(c: bool, x: u8) -> u8 {\n  if c {\n    return 1\n  }\n  x\n}\n",
+            &|tree| {
+                for s in tree.stmts.iter_mut() {
+                    if let StmtKind::Return(Some(v)) = s.kind {
+                        s.kind = StmtKind::Discard(v);
+                    }
+                }
+            },
+        );
+        assert!(block.contains("disagree") && block.contains("of the block"), "{}", block);
+        let expression = refused(
+            "module m\npub fn f(x: u8) -> u8 = x + todo(\"a\")\n",
+            &|tree| {
+                for e in tree.exprs.iter_mut() {
+                    if let ExprKind::Todo(_) = e.kind {
+                        e.kind = ExprKind::Int {
+                            value: 1,
+                            suffix: None,
+                        };
+                    }
+                }
+            },
+        );
+        assert!(
+            expression.contains("disagree") && expression.contains("of the expression"),
+            "{}",
+            expression
+        );
     }
 
     /// An `if` or a `match` whose every branch leaves where it runs gives no value, though a

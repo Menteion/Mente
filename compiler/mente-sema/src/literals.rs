@@ -24,6 +24,7 @@ use mente_syntax::tree::{
 };
 
 use crate::check::Typing;
+use crate::ends;
 use crate::types::{Int, IntTy, Ty, I64};
 
 /// Where the literals of an expression of literals alone take their type from.
@@ -440,39 +441,14 @@ pub fn alternatives(tree: &Tree, e: ExprId) -> Vec<ExprId> {
 }
 
 fn collect_alternatives(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
-    let tail = |b: BlockId, out: &mut Vec<ExprId>| {
-        let Some(&s) = tree.block(b).stmts.last() else {
-            return;
-        };
-        match &tree.stmt(s).kind {
-            StmtKind::Expr(x) => collect_alternatives(tree, *x, out),
-            StmtKind::Binding { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::While { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Discard(_) => {}
-        }
-    };
     match &tree.expr(e).kind {
-        ExprKind::If {
-            then, otherwise, ..
-        } => {
-            tail(*then, out);
-            match otherwise {
-                Some(Else::Block(b)) => tail(*b, out),
-                Some(Else::If(i)) => collect_alternatives(tree, *i, out),
-                None => {}
-            }
-        }
-        ExprKind::Match { arms, .. } => {
-            for arm in arms {
-                match arm.body {
-                    ArmBody::Expr(x) => collect_alternatives(tree, x, out),
-                    ArmBody::Block(b) => tail(b, out),
-                }
+        // Each branch and arm that gives a value (`ends::branches_by_control`).
+        ExprKind::If { .. } | ExprKind::Match { .. } => {
+            for v in ends::branches_by_control(tree, e)
+                .into_iter()
+                .filter_map(|b| b.value)
+            {
+                collect_alternatives(tree, v, out);
             }
         }
         // The arrays the base may be, through its own indexing, branches and arms, give their
@@ -1332,10 +1308,15 @@ mod tests {
                 Some(vec![(false, 2), (false, 252), (false, 300)]),
             ),
             ("if c { a } else { 1 }", None),
-            // A branch that traps gives no value known, whether it is the value or the array
-            // it is indexed from.
-            ("if c { 1 } else { todo(\"x\") }", None),
-            ("(if c { [1] } else { todo(\"x\") })[0]", None),
+            // A branch that leaves gives no value, whether it is the value or the array it is
+            // indexed from, nor one whose statement leaves before its last expression
+            // (`core-calculus.md`, item 6): the values are the other branches'.
+            ("if c { 1 } else { todo(\"x\") }", Some(vec![(false, 1)])),
+            ("(if c { [1] } else { todo(\"x\") })[0]", Some(vec![(false, 1)])),
+            (
+                "if c { 1 } else {\n    _ = todo(\"x\")\n    300\n  }",
+                Some(vec![(false, 1)]),
+            ),
             // At most `MOST_VALUES` combinations are tried: eight by eight are, eight by nine
             // are not, however few their sums.
             (

@@ -1896,36 +1896,18 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
             seen.insert("branches of arrays meeting in a 128-bit machine type".to_string());
         }
     }
-    // The values the branches of the join `e` give, through the joins among them.
-    fn values(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
-        let tail = |b| match &tree.stmt(*tree.block(b).stmts.last()?).kind {
-            StmtKind::Expr(x) => Some(*x),
-            _ => None,
-        };
-        let tails: Vec<Option<ExprId>> = match &tree.expr(e).kind {
-            ExprKind::If {
-                then, otherwise, ..
-            } => vec![
-                tail(*then),
-                match otherwise {
-                    Some(Else::Block(b)) => tail(*b),
-                    Some(Else::If(i)) => Some(*i),
-                    None => None,
-                },
-            ],
-            ExprKind::Match { arms, .. } => arms
-                .iter()
-                .map(|a| match a.body {
-                    ArmBody::Expr(x) => Some(x),
-                    ArmBody::Block(b) => tail(b),
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        for t in tails.into_iter().flatten() {
-            match tree.expr(t).kind {
-                ExprKind::If { .. } | ExprKind::Match { .. } => values(tree, t, out),
-                _ => out.push(t),
+    // How many branches of the join `e`, through the joins among them, are of no type, and how
+    // many give a value (`ends::branches`).
+    fn count(f: &CheckedFn, e: ExprId, none: &mut usize, giving: &mut usize) {
+        let tree = &f.syntax.tree;
+        for b in ends::branches(tree, &f.typing, e) {
+            match (ends::arm_gives(tree, &f.typing, b.body), b.value) {
+                (Gives::NoType, _) => *none += 1,
+                (_, Some(t)) if matches!(tree.expr(t).kind, ExprKind::If { .. } | ExprKind::Match { .. }) => {
+                    count(f, t, none, giving)
+                }
+                (_, Some(_)) => *giving += 1,
+                (Gives::Value | Gives::InAnOperand, None) => {}
             }
         }
     }
@@ -1933,13 +1915,9 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         if !matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. }) {
             continue;
         }
-        let mut given = Vec::new();
-        values(tree, ExprId(k as u32), &mut given);
-        let none = given
-            .iter()
-            .filter(|v| f.typing.gives(**v) == Gives::NoType)
-            .count();
-        if none > 0 && given.len() - none >= 2 {
+        let (mut none, mut giving) = (0, 0);
+        count(f, ExprId(k as u32), &mut none, &mut giving);
+        if none > 0 && giving >= 2 {
             seen.insert("branch of no type beside two that give values".to_string());
         }
     }

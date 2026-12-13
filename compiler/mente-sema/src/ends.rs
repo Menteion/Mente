@@ -9,9 +9,13 @@
 //! Both halves, and `Ty::has_no_value`, are this crate's own. Every other crate asks the tables
 //! the checker fills once for each function (`Typing::ends`, `Typing::block_ends`,
 //! `Typing::gives_no_value`, `Typing::gives`, `arm_gives`), so no crate outside this one
-//! builds a copy of the fact from its pieces: one written so does not compile. Four bugs came of
-//! readers that took a type for the fact (the escapes `every-branch-leaves-unlowered` and
-//! `join-reached-by-no-branch`, and the reviews of pull requests 189 and 272).
+//! builds a copy of the fact from its pieces: one written so does not compile. Which branches of
+//! an `if` or a `match` give a value, and which expression gives it, is [`branches`] alone: the
+//! last expression of a block is read here and nowhere else, so that no reader takes a block's
+//! last expression for its value where control never reaches it. Five bugs came of readers
+//! that took a type or a block's last expression for the fact (the escapes
+//! `every-branch-leaves-unlowered` and `join-reached-by-no-branch`, and the reviews of pull
+//! requests 189 and 272, twice).
 //!
 //! What holds the fact where it is computed by running is a check of agreement at the one entry
 //! of each path: the lowering's `Lower::expr` and `Lower::body` in `mente-codegen`, and the
@@ -20,11 +24,12 @@
 //! does. A lint over this module's words (`compiler/mente-cli/tests/lints.rs`) is a tripwire
 //! beside them, not the guard.
 //!
-//! One gap is deliberate: no contract clause is read. A loop's `invariant` or `decreases`, or an
-//! `ensures`, that leaves through `todo` or `unreachable` leaves its statement ending here,
-//! though control never passes it; the checker then checks the code after it, which never runs,
-//! and the lowering lowers it into a block nothing reaches. A clause that leaves by `return`,
-//! `break` or `continue` is refused (`E0237`).
+//! One gap is deliberate: no contract clause is read. A `requires`, an `ensures`, or a loop's
+//! `invariant` or `decreases`, that reaches `todo` or `unreachable` traps where it is evaluated,
+//! on every path (`core-calculus.md`, item 9), but leaves its statement ending here, though
+//! control never passes it then: the checker checks the code after it, which never runs, and
+//! the lowering lowers what would have checked the clause, a measure's comparison among it, into
+//! a block nothing reaches. The gap errs on the safe side, since it checks more and never less.
 
 use mente_syntax::tree::{
     ArmBody, BinaryOp, BlockId, Else, ExprId, ExprKind, Payload, StmtKind, Tree,
@@ -80,6 +85,89 @@ pub fn arm_gives(tree: &Tree, typing: &Typing, body: ArmBody) -> Gives {
         ArmBody::Block(b) if block_leaves(tree, b) => Gives::NoType,
         ArmBody::Block(b) if !typing.block_ends(b) => Gives::InAnOperand,
         ArmBody::Block(_) => Gives::Value,
+    }
+}
+
+/// One branch of an `if` or one arm of a `match`: its body, and the expression whose value it
+/// gives, none where it gives none or ends in a statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub body: ArmBody,
+    pub value: Option<ExprId>,
+}
+
+/// The branches of the `if` or the arms of the `match` `e`, in order, and none of any other
+/// expression: an `if`'s block, then its `else` block or the `if` of its `else if`, as
+/// `ArmBody::Expr`. A branch's value is the expression whose value it gives, its last
+/// expression or the arm or `else if` itself, only where the branch gives a value
+/// ([`arm_gives`] is [`Gives::Value`]): never where control leaves it, by a statement before
+/// its last expression or in an operand, nor where its type has no value.
+pub fn branches(tree: &Tree, typing: &Typing, e: ExprId) -> Vec<Branch> {
+    branches_where(tree, e, |body| arm_gives(tree, typing, body) == Gives::Value)
+}
+
+/// The branches of `e` as [`branches`] gives them, a branch's value decided by control alone,
+/// for the checker's own readers, which run before its types are known: a branch gives its
+/// value where control reaches its end.
+pub(crate) fn branches_by_control(tree: &Tree, e: ExprId) -> Vec<Branch> {
+    branches_where(tree, e, |body| match body {
+        ArmBody::Expr(x) => expr_ends(tree, x),
+        ArmBody::Block(b) => block_ends(tree, b),
+    })
+}
+
+/// The branches of `e`, a branch's value given where `gives` says it gives one. The one place a
+/// block's last expression is read for its value.
+fn branches_where(tree: &Tree, e: ExprId, gives: impl Fn(ArmBody) -> bool) -> Vec<Branch> {
+    let branch = |body: ArmBody| Branch {
+        body,
+        value: match (gives(body), body) {
+            (true, ArmBody::Expr(x)) => Some(x),
+            (true, ArmBody::Block(b)) => last_expression(tree, b),
+            (false, _) => None,
+        },
+    };
+    match &tree.expr(e).kind {
+        ExprKind::If {
+            then, otherwise, ..
+        } => std::iter::once(ArmBody::Block(*then))
+            .chain(otherwise.map(|o| match o {
+                Else::Block(b) => ArmBody::Block(b),
+                Else::If(i) => ArmBody::Expr(i),
+            }))
+            .map(branch)
+            .collect(),
+        ExprKind::Match { arms, .. } => arms.iter().map(|a| branch(a.body)).collect(),
+        ExprKind::Int { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Name(_)
+        | ExprKind::Todo(_)
+        | ExprKind::Unreachable(_)
+        | ExprKind::Unary { .. }
+        | ExprKind::Binary { .. }
+        | ExprKind::Index { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::Call { .. }
+        | ExprKind::Construct { .. }
+        | ExprKind::Variant { .. }
+        | ExprKind::Array(_)
+        | ExprKind::Repeat { .. }
+        | ExprKind::Error => Vec::new(),
+    }
+}
+
+/// The expression of the last statement of `b`, where that statement is an expression.
+fn last_expression(tree: &Tree, b: BlockId) -> Option<ExprId> {
+    match &tree.stmt(*tree.block(b).stmts.last()?).kind {
+        StmtKind::Expr(e) => Some(*e),
+        StmtKind::Binding { .. }
+        | StmtKind::Assign { .. }
+        | StmtKind::While { .. }
+        | StmtKind::Guard { .. }
+        | StmtKind::Return(_)
+        | StmtKind::Break
+        | StmtKind::Continue
+        | StmtKind::Discard(_) => None,
     }
 }
 

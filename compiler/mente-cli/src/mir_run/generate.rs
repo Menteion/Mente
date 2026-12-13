@@ -7093,7 +7093,7 @@ fn meeting_arrays(rng: &mut Rng, k: usize) -> (String, String) {
 
 /// How often, in a hundred, a program also holds a function of values that leave in an operand
 /// ([`leaving_values`]).
-const LEAVING_CHANCE: u64 = 20;
+const LEAVING_CHANCE: u64 = 30;
 
 /// A public function `f{k}` holding a value that gives none though it keeps its operation's type,
 /// from a random source of its own, so that the functions before it stay as they are: an operation
@@ -7104,7 +7104,12 @@ const LEAVING_CHANCE: u64 = 20;
 /// with an element that leaves so; and a repeat of such a value (`core-calculus.md`, item 6). The
 /// lowering once decided by the type alone whether such a value is given, and refused each with
 /// no static range for its integers (the review of PR 272, after the escapes
-/// `every-branch-leaves-unlowered` and `join-reached-by-no-branch`).
+/// `every-branch-leaves-unlowered` and `join-reached-by-no-branch`). Also a branch or an arm
+/// whose statement leaves, by `return`, a discarded `todo` or a discarded operation with an
+/// operand that leaves, before a last expression its type cannot hold, beside one that gives a
+/// value, as a binding's initializer or a literal operand of a comparison: the checker's hull,
+/// its literal comparison and the lowering's join each once took that last expression for the
+/// branch's value and refused such a program (the second review of PR 272).
 fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     let name = format!("f{}", k);
     // An operand that leaves: a `todo`, which traps, or an `if` that returns both ways, which
@@ -7143,8 +7148,21 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
             ),
         }
     };
+    // A statement that leaves, then a last expression no run reaches, which `u8` cannot hold.
+    let dead = |rng: &mut Rng| -> String {
+        let stmt = match rng.below(3) {
+            0 => format!("return {}", rng.below(256)),
+            1 => "_ = todo(\"not handled\")".to_string(),
+            _ => "_ = 0 + todo(\"not handled\")".to_string(),
+        };
+        let last = match rng.below(2) {
+            0 => "-1",
+            _ => "300",
+        };
+        format!("{{\n    {}\n    {}\n  }}", stmt, last)
+    };
     let signature = format!("pub fn {}(x: u8, c: bool, d: bool) -> u8", name);
-    let text = match rng.below(8) {
+    let text = match rng.below(11) {
         // Every branch or arm leaves in an operand, in each position.
         0 => format!("{} {{\n  val y: u8 = {}\n  y\n}}\n", signature, both(rng)),
         1 => format!(
@@ -7171,10 +7189,27 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
             signature,
             operation(rng)
         ),
-        _ => format!(
+        7 => format!(
             "{} {{\n  val a: [2]u8 = [{}; 2]\n  a[0]\n}}\n",
             signature,
             operation(rng)
+        ),
+        // A branch or an arm whose statement leaves before its last expression, beside one of
+        // `u128`, which with `-1` no type holds.
+        8 => format!(
+            "{} {{\n  val w: u128 = x\n  val y: u128 = if c {{ w }} else {}\n  if y == 0 {{ 1 }} else {{ 0 }}\n}}\n",
+            signature,
+            dead(rng)
+        ),
+        9 => format!(
+            "{} {{\n  val w: u128 = x\n  val y: u128 = match c {{\n    true => w\n    false => {}\n  }}\n  if y == 0 {{ 1 }} else {{ 0 }}\n}}\n",
+            signature,
+            dead(rng)
+        ),
+        _ => format!(
+            "{} {{\n  val b: bool = (if c {{ 1 }} else {}) == x\n  if b {{ 1 }} else {{ 0 }}\n}}\n",
+            signature,
+            dead(rng)
         ),
     };
     (name, text)
@@ -10433,6 +10468,11 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             " - x",
             "0 + ",
             "1 - ",
+            "  val y: u128 = if c { w } else {\n    return ",
+            "  val y: u128 = match c {\n    true => w\n    false => {\n    _ = todo(",
+            "  val b: bool = (if c { 1 } else {\n    _ = 0 + todo(",
+            "\n    -1\n  }",
+            "\n    300\n  }",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(form)),

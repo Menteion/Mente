@@ -760,20 +760,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-codegen/src/lower.rs",
-        "aliases",
-        "wildcard arm",
-        "match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) { _ }",
-        "a block whose last statement is no expression gives no value, so it aliases nothing",
-    ),
-    (
-        "mente-codegen/src/lower.rs",
-        "aliases",
-        "wildcard arm",
-        "match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) { _ }",
-        "a block whose last statement is no expression gives no value, so it aliases nothing",
-    ),
-    (
-        "mente-codegen/src/lower.rs",
         "binary",
         "matches!",
         "matches!(arith, ArithOp::Div | ArithOp::Rem)",
@@ -2409,15 +2395,35 @@ fn fact_reads(code: &str) -> Vec<(String, String)> {
         let after = b[end..].iter().find(|c| !c.is_whitespace()).copied();
         let read = match word.as_str() {
             "Any" => i >= 4 && b[i - 4..i] == ['T', 'y', ':', ':'],
+            "last" => after == Some('(') && before == Some('.') && after_stmts(&b, i),
             "has_no_value" => after == Some('('),
             w => ENDS_WORDS.contains(&w) && after == Some('(') && before != Some('.'),
         };
         if read {
+            let word = if word == "last" {
+                "stmts.last".to_string()
+            } else {
+                word
+            };
             out.push((function_at(&b, i), word));
         }
         i = end;
     }
     out
+}
+
+/// Whether the `.` before `code[at]` follows the word `stmts`, across white space: a read of a
+/// block's last statement.
+fn after_stmts(code: &[char], at: usize) -> bool {
+    let mut before: Vec<char> = code[..at]
+        .iter()
+        .rev()
+        .filter(|c| !c.is_whitespace())
+        .take(6)
+        .copied()
+        .collect();
+    before.reverse();
+    before == ['s', 't', 'm', 't', 's', '.']
 }
 
 /// Whether a value is given (`core-calculus.md`, item 6) is one fact, defined once by
@@ -2431,7 +2437,12 @@ fn fact_reads(code: &str) -> Vec<(String, String)> {
 /// vocabulary: every read of a word of [`ENDS_WORDS`] in `mente-sema` outside `ends.rs`, and,
 /// in `mente-codegen`, `mente-interp` and `mente-cli`, every read of those words and every
 /// match or comparison on a type of no value (`Any`), is listed here by its file, its function
-/// and how many times, with why. A new one fails until it is reviewed and listed.
+/// and how many times, with why. So is every read of a block's last statement, `stmts.last()`:
+/// which branches of an `if` or a `match` give a value, and which expression gives it, is
+/// `ends::branches` alone, and a reader that took a branch's last expression for its value
+/// where control never reaches it refused valid programs, five readers of it in the checker, the
+/// lowering and the interpreter (the review of PR 272). A new one fails until it is reviewed and
+/// listed.
 ///
 /// Held by review only: a copy that reads none of these, such as one matching on `todo`,
 /// `unreachable` and `return` to decide whether a value is given, of which the compiler's walks
@@ -2440,6 +2451,55 @@ fn fact_reads(code: &str) -> Vec<(String, String)> {
 #[test]
 fn test_every_reading_of_whether_a_value_is_given_is_listed() {
     const LISTED: &[(&str, &str, &str, usize, &str)] = &[
+        (
+            "mente-cli/src/mir_run/coverage.rs",
+            "routed_clauses",
+            "stmts.last",
+            1,
+            "the branches a generated contract clause is routed through, read from its syntax to name the routes coverage counts; no value is decided",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "function",
+            "stmts.last",
+            2,
+            "a function body's span and its result's shape at its end, which the agreement check of `Lower::body` holds where control never reaches it",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "end_of",
+            "stmts.last",
+            1,
+            "where a function body ends, a span for a report",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "body",
+            "stmts.last",
+            1,
+            "a function body's result, read only where `block_ends` says control reaches the body's end",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "transition",
+            "stmts.last",
+            2,
+            "where a fix's edit goes, and whether an arm's last statement assigns the place the fix rewrites",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "body",
+            "stmts.last",
+            1,
+            "where a function body's `ensures` is checked, its last statement's span",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "guard_edit",
+            "stmts.last",
+            1,
+            "where a suggested `guard` goes, a span",
+        ),
         (
             "mente-cli/src/smt_independent.rs",
             "one_typed",
@@ -2672,8 +2732,9 @@ fn test_every_reading_of_whether_a_value_is_given_is_listed() {
 }
 
 /// The scan finds a copy of the fact under another name that reads its words, as coverage's
-/// `gives_nothing` did, and a match on a type of no value, as the lowering's `shape` did, and
-/// nothing in a method of the checker's tables, a comment, a string or a test.
+/// `gives_nothing` did, a match on a type of no value, as the lowering's `shape` did, and a read
+/// of a block's last statement across lines, as wide's `tail` did, and nothing in another
+/// `last`, a method of the checker's tables, a comment, a string or a test.
 #[test]
 fn test_the_scan_finds_each_reading_of_whether_a_value_is_given() {
     let src = "fn gives_nothing(tree: &Tree, e: ExprId) -> bool {\n    check::value_leaves(tree, e)\n}\n\
@@ -2683,6 +2744,7 @@ fn test_the_scan_finds_each_reading_of_whether_a_value_is_given() {
                fn table(t: &Typing, b: BlockId) -> bool { t.block_ends(b) && t.gives_no_value(e) }\n\
                fn other(w: Want, p: &dyn std::any::Any) -> bool { w == Want::Any }\n\
                // fn hidden() -> bool { value_leaves(tree, e) }\n\
+               fn tail(b: BlockId) -> Option<ExprId> { tree.block(b)\n    .stmts\n    .last()?; xs.last(); stmts.len() }\n\
                fn text() -> &'static str { \"expr_ends(tree, e)\" }\n\
                #[cfg(test)]\nmod tests {\n    fn t() -> bool { expr_ends(tree, e) }\n}\n";
     let found = fact_reads(src);
@@ -2699,6 +2761,7 @@ fn test_the_scan_finds_each_reading_of_whether_a_value_is_given() {
             ("none", "Any"),
             ("ends", "expr_ends"),
             ("ends", "arm_leaves"),
+            ("tail", "stmts.last"),
         ]
     );
 }

@@ -22,7 +22,7 @@ use mente_syntax::tree::{
 };
 use mente_syntax::Span;
 
-use crate::ends::{arm_leaves, block_ends, block_leaves, else_leaves};
+use crate::ends::{arm_leaves, block_ends, block_leaves, branches_by_control, else_leaves};
 use crate::literals::{self, Taken};
 use crate::names::{closest, BindingId, BindingKind, Resolution};
 use crate::octagon::Exact;
@@ -3643,20 +3643,6 @@ fn works_in_a_type(tree: &Tree, e: ExprId) -> bool {
 /// [`works_in_a_type`] names, a shift's amount aside, and through the values of the branches,
 /// arms and indexed elements among them, holds such an operation.
 fn below_works_in_a_type(tree: &Tree, e: ExprId) -> bool {
-    let tail = |b: BlockId| {
-        let s = *tree.block(b).stmts.last()?;
-        match &tree.stmt(s).kind {
-            StmtKind::Expr(x) => Some(*x),
-            StmtKind::Binding { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::While { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Discard(_) => None,
-        }
-    };
     let operands: Vec<ExprId> = match &tree.expr(e).kind {
         ExprKind::Unary { op, operand } => match op {
             UnaryOp::BitNot | UnaryOp::Neg => vec![*operand],
@@ -3681,23 +3667,10 @@ fn below_works_in_a_type(tree: &Tree, e: ExprId) -> bool {
             | BinaryOp::Gt
             | BinaryOp::Ge => vec![],
         },
-        ExprKind::If {
-            then, otherwise, ..
-        } => {
-            let mut values: Vec<ExprId> = tail(*then).into_iter().collect();
-            match otherwise {
-                Some(Else::Block(b)) => values.extend(tail(*b)),
-                Some(Else::If(i)) => values.push(*i),
-                None => {}
-            }
-            values
-        }
-        ExprKind::Match { arms, .. } => arms
-            .iter()
-            .filter_map(|arm| match arm.body {
-                ArmBody::Expr(x) => Some(x),
-                ArmBody::Block(b) => tail(b),
-            })
+        // Each branch and arm that gives a value (`ends::branches_by_control`).
+        ExprKind::If { .. } | ExprKind::Match { .. } => branches_by_control(tree, e)
+            .into_iter()
+            .filter_map(|b| b.value)
             .collect(),
         ExprKind::Index { base, .. } => vec![*base],
         ExprKind::Array(items) => items.clone(),
