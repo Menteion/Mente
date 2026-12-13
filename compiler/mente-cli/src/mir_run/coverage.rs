@@ -1903,7 +1903,12 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         for b in ends::branches(tree, &f.typing, e) {
             match (ends::arm_gives(tree, &f.typing, b.body), b.value) {
                 (Gives::NoType, _) => *none += 1,
-                (_, Some(t)) if matches!(tree.expr(t).kind, ExprKind::If { .. } | ExprKind::Match { .. }) => {
+                (_, Some(t))
+                    if matches!(
+                        tree.expr(t).kind,
+                        ExprKind::If { .. } | ExprKind::Match { .. }
+                    ) =>
+                {
                     count(f, t, none, giving)
                 }
                 (_, Some(_)) => *giving += 1,

@@ -18,8 +18,8 @@ use std::cmp::Ordering;
 
 use mente_syntax::diagnostics::{line_col, Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
-    ArmBody, AssignOp, BinaryOp, Body, Bound, ExprId, ExprKind, FnSyntax, StmtKind,
-    Tree, TypeKind, UnaryOp,
+    ArmBody, AssignOp, BinaryOp, Body, Bound, ExprId, ExprKind, FnSyntax, StmtKind, Tree, TypeKind,
+    UnaryOp,
 };
 use mente_syntax::Span;
 

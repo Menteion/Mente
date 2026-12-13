@@ -103,7 +103,9 @@ pub struct Branch {
 /// ([`arm_gives`] is [`Gives::Value`]): never where control leaves it, by a statement before
 /// its last expression or in an operand, nor where its type has no value.
 pub fn branches(tree: &Tree, typing: &Typing, e: ExprId) -> Vec<Branch> {
-    branches_where(tree, e, |body| arm_gives(tree, typing, body) == Gives::Value)
+    branches_where(tree, e, |body| {
+        arm_gives(tree, typing, body) == Gives::Value
+    })
 }
 
 /// The branches of `e` as [`branches`] gives them, a branch's value decided by control alone,

@@ -4429,7 +4429,11 @@ pub fn second(n: u8) -> u8 {
                 }
             },
         );
-        assert!(block.contains("disagree") && block.contains("of the block"), "{}", block);
+        assert!(
+            block.contains("disagree") && block.contains("of the block"),
+            "{}",
+            block
+        );
         let expression = refused(
             "module m\npub fn f(x: u8) -> u8 = x + todo(\"a\")\n",
             &|tree| {

@@ -1312,7 +1312,10 @@ mod tests {
             // indexed from, nor one whose statement leaves before its last expression
             // (`core-calculus.md`, item 6): the values are the other branches'.
             ("if c { 1 } else { todo(\"x\") }", Some(vec![(false, 1)])),
-            ("(if c { [1] } else { todo(\"x\") })[0]", Some(vec![(false, 1)])),
+            (
+                "(if c { [1] } else { todo(\"x\") })[0]",
+                Some(vec![(false, 1)]),
+            ),
             (
                 "if c { 1 } else {\n    _ = todo(\"x\")\n    300\n  }",
                 Some(vec![(false, 1)]),

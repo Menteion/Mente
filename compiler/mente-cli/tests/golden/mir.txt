@@ -7127,6 +7127,360 @@ block0(v0: effect):
 t0: stack-overflow @28:8 ["the call stack ran out"]
 t1: unreachable @28:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/core-calculus/branch_that_leaves_before_its_last_expression.mn ==
+mente-dump 3 mir
+f0: fn ret_after(bool, u128, effect) -> u128 frame 145 {
+block0(v0: bool, v1: u128, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  jump block3(v1, v3)
+block2(v4: effect):
+  v7: i64 = int 0 @13:12
+  v8: i64 = assume within 0..=340282366920938463463374607431768211455 v7, v4 @13:12
+  v9: u128 = cast v8 @13:12
+  return v9 after v8
+block3(v5: u128, v6: effect):
+  return v5 after v6
+block4(v10: effect):
+  trap t0 after v10
+block5(v11: effect):
+  trap t0 after v11
+t0: unreachable @16:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn todo_after(bool, u128, effect) -> u128 frame 145 {
+block0(v0: bool, v1: u128, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  jump block3(v1, v3)
+block2(v4: effect):
+  trap t0 after v4
+block3(v5: u128, v6: effect):
+  return v5 after v6
+block4(v7: effect):
+  trap t1 after v7
+block5(v8: effect):
+  trap t1 after v8
+t0: todo @21:9 ["todo reached: a"]
+t1: unreachable @24:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn match_after(bool, u128, effect) -> u128 frame 146 {
+block0(v0: bool, v1: u128, v2: effect):
+  branch v0, block2(v2), block3(v2)
+block1(v3: u128, v4: effect):
+  return v3 after v4
+block2(v5: effect):
+  jump block1(v1, v5)
+block3(v6: effect):
+  v7: i64 = int 0 @31:11
+  trap t0 after v6
+block4(v8: effect):
+  trap t1 after v8
+block5(v9: effect):
+  trap t1 after v9
+t0: todo @31:15 ["todo reached: a"]
+t1: unreachable @35:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn else_if_after(bool, bool, u128, effect) -> u128 frame 162 {
+block0(v0: bool, v1: bool, v2: u128, v3: effect):
+  branch v0, block1(v3), block2(v3)
+block1(v4: effect):
+  jump block3(v2, v4)
+block2(v5: effect):
+  branch v1, block4(v5), block5(v5)
+block3(v6: u128, v7: effect):
+  return v6 after v7
+block4(v8: effect):
+  v12: i64 = int 1 @40:12
+  v13: i64 = assume within 0..=340282366920938463463374607431768211455 v12, v8 @40:12
+  v14: u128 = cast v13 @40:12
+  return v14 after v13
+block5(v9: effect):
+  v16: i64 = int 1 @43:9
+  v17: u128 = add t0 v2, v16, v9 @43:5
+  jump block6(v17, v17)
+block6(v10: u128, v11: effect):
+  jump block3(v10, v11)
+block7(v15: effect):
+  trap t1 after v15
+block8(v18: effect):
+  trap t1 after v18
+t0: narrowing @43:5 ["", " does not fit in `u128`"]
+t1: unreachable @45:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn lit_typed(bool, u8, effect) -> u8 frame 76 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  v7: i64 = cast v1 @50:22
+  jump block3(v7, v3)
+block2(v4: effect):
+  v8: i64 = int 0 @51:12
+  v9: i64 = assume within 0..=255 v8, v4 @51:12
+  v10: u8 = cast v9 @51:12
+  return v10 after v9
+block3(v5: i64, v6: effect):
+  v12: i64 = assume within 0..=255 v5, v6 @51:12
+  v13: u8 = cast v12 @51:12
+  return v13 after v12
+block4(v11: effect):
+  trap t0 after v11
+block5(v14: effect):
+  trap t0 after v14
+t0: unreachable @54:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn lit_free(bool, u8, effect) -> u8 frame 76 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  v7: i64 = cast v1 @58:18
+  jump block3(v7, v3)
+block2(v4: effect):
+  v8: i64 = int 0 @59:12
+  v9: i64 = assume within 0..=255 v8, v4 @59:12
+  v10: u8 = cast v9 @59:12
+  return v10 after v9
+block3(v5: i64, v6: effect):
+  v12: i64 = assume within 0..=255 v5, v6 @59:12
+  v13: u8 = cast v12 @59:12
+  return v13 after v12
+block4(v11: effect):
+  trap t0 after v11
+block5(v14: effect):
+  trap t0 after v14
+t0: unreachable @62:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f6: fn arr(bool, addr, effect) -> u8 frame 85 {
+block0(v0: bool, v1: addr, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  jump block3(v1, v3)
+block2(v4: effect):
+  v7: i64 = int 0 @67:12
+  v8: i64 = assume within 0..=255 v7, v4 @67:12
+  v9: u8 = cast v8 @67:12
+  return v9 after v8
+block3(v5: addr, v6: effect):
+  v11: addr = slot 2 @67:12
+  v12: unit = copy 2 v11, v5, v6 @67:12
+  v13: i64 = int 0 @70:5
+  v14: i64 = assume within 0..=1 v13, v12 @70:3
+  v15: u64 = cast v14 @70:3
+  v16: addr = elem 1 v11, v15 @70:3
+  v17: u8 = load v16, v14 @70:3
+  return v17 after v17
+block4(v10: effect):
+  trap t0 after v10
+block5(v18: effect):
+  trap t0 after v18
+t0: unreachable @70:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f7: fn op(bool, u8, effect) -> u8 frame 77 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  v7: i64 = int 1 @74:23
+  jump block3(v7, v3)
+block2(v4: effect):
+  v8: i64 = int 0 @75:12
+  v9: i64 = assume within 0..=255 v8, v4 @75:12
+  v10: u8 = cast v9 @75:12
+  return v10 after v9
+block3(v5: i64, v6: effect):
+  v12: i64 = cast v1 @74:11
+  v13: i64 = add v12, v5, v6 @74:11
+  v14: i64 = int 0 @74:11
+  v15: bool = ge v13, v14 @74:11
+  v16: i64 = int 255 @74:11
+  v17: bool = le v13, v16 @74:11
+  v18: bool = and v15, v17 @74:11
+  v19: i64 = guard t0 within 0..=255 v18, v13, v13, v6 @74:11
+  v20: u8 = cast v19 @74:11
+  return v20 after v19
+block4(v11: effect):
+  trap t1 after v11
+block5(v21: effect):
+  trap t1 after v21
+t0: narrowing @74:11 ["", " does not fit in `u8`"]
+t1: unreachable @78:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f8: fn cmp(bool, u8, effect) -> bool frame 71 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  v7: i64 = int 1 @84:19
+  jump block3(v7, v3)
+block2(v4: effect):
+  v8: bool = bool false @85:12
+  return v8 after v4
+block3(v5: i64, v6: effect):
+  v10: i64 = cast v1 @87:9
+  v11: bool = eq v5, v10 @87:9
+  return v11 after v6
+block4(v9: effect):
+  trap t0 after v9
+block5(v12: effect):
+  trap t0 after v12
+t0: unreachable @88:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f9: fn lits(bool, effect) -> u8 frame 83 {
+block0(v0: bool, v1: effect):
+  branch v0, block1(v1), block2(v1)
+block1(v2: effect):
+  v6: i64 = int 1 @92:22
+  jump block3(v6, v2)
+block2(v3: effect):
+  v7: i64 = int 0 @93:12
+  v8: i64 = assume within 0..=255 v7, v3 @93:12
+  v9: u8 = cast v8 @93:12
+  return v9 after v8
+block3(v4: i64, v5: effect):
+  v11: i64 = assume within 0..=255 v4, v5 @93:12
+  v12: u8 = cast v11 @93:12
+  return v12 after v11
+block4(v10: effect):
+  trap t0 after v10
+block5(v13: effect):
+  trap t0 after v13
+t0: unreachable @96:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f10: fn bits(bool, u8, effect) -> u8 frame 77 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  v7: i64 = int 1 @100:27
+  jump block3(v7, v3)
+block2(v4: effect):
+  v8: i64 = int 0 @101:12
+  v9: i64 = assume within 0..=255 v8, v4 @101:12
+  v10: u8 = cast v9 @101:12
+  return v10 after v9
+block3(v5: i64, v6: effect):
+  v12: i64 = cast v1 @100:15
+  v13: i64 = add v12, v5, v6 @100:15
+  v14: i64 = int 0 @100:15
+  v15: bool = ge v13, v14 @100:15
+  v16: i64 = int 255 @100:15
+  v17: bool = le v13, v16 @100:15
+  v18: bool = and v15, v17 @100:15
+  v19: i64 = guard t0 within 0..=255 v18, v13, v13, v6 @100:15
+  v20: u8 = cast v19 @100:15
+  return v20 after v19
+block4(v11: effect):
+  trap t1 after v11
+block5(v21: effect):
+  trap t1 after v21
+t0: narrowing @100:15 ["", " does not fit in `u8`"]
+t1: unreachable @104:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f11: fn enter ret_after(bool, u128, effect) -> u128 {
+block0(v0: bool, v1: u128, v2: effect):
+  v3: unit = enter f0 t0 v0, v1, v2 @11:8
+  v4: u128 = call f0 v0, v1, v3 @11:8
+  return v4 after v4
+t0: stack-overflow @11:8 ["the call stack ran out"]
+t1: unreachable @11:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f12: fn enter todo_after(bool, u128, effect) -> u128 {
+block0(v0: bool, v1: u128, v2: effect):
+  v3: unit = enter f1 t0 v0, v1, v2 @19:8
+  v4: u128 = call f1 v0, v1, v3 @19:8
+  return v4 after v4
+t0: stack-overflow @19:8 ["the call stack ran out"]
+t1: unreachable @19:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f13: fn enter match_after(bool, u128, effect) -> u128 {
+block0(v0: bool, v1: u128, v2: effect):
+  v3: unit = enter f2 t0 v0, v1, v2 @27:8
+  v4: u128 = call f2 v0, v1, v3 @27:8
+  return v4 after v4
+t0: stack-overflow @27:8 ["the call stack ran out"]
+t1: unreachable @27:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f14: fn enter else_if_after(bool, bool, u128, effect) -> u128 {
+block0(v0: bool, v1: bool, v2: u128, v3: effect):
+  v4: unit = enter f3 t0 v0, v1, v2, v3 @38:8
+  v5: u128 = call f3 v0, v1, v2, v4 @38:8
+  return v5 after v5
+t0: stack-overflow @38:8 ["the call stack ran out"]
+t1: unreachable @38:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f15: fn enter lit_typed(bool, u8, effect) -> u8 {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f4 t0 v0, v1, v2 @49:8
+  v4: u8 = call f4 v0, v1, v3 @49:8
+  return v4 after v4
+t0: stack-overflow @49:8 ["the call stack ran out"]
+t1: unreachable @49:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f16: fn enter lit_free(bool, u8, effect) -> u8 {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f5 t0 v0, v1, v2 @57:8
+  v4: u8 = call f5 v0, v1, v3 @57:8
+  return v4 after v4
+t0: stack-overflow @57:8 ["the call stack ran out"]
+t1: unreachable @57:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f17: fn enter arr(bool, addr, effect) -> u8 {
+block0(v0: bool, v1: addr, v2: effect):
+  v3: unit = enter f6 t0 v0, v1, v2 @65:8
+  v4: u8 = call f6 v0, v1, v3 @65:8
+  return v4 after v4
+t0: stack-overflow @65:8 ["the call stack ran out"]
+t1: unreachable @65:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f18: fn enter op(bool, u8, effect) -> u8 {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f7 t0 v0, v1, v2 @73:8
+  v4: u8 = call f7 v0, v1, v3 @73:8
+  return v4 after v4
+t0: stack-overflow @73:8 ["the call stack ran out"]
+t1: unreachable @73:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f19: fn enter cmp(bool, u8, effect) -> bool {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f8 t0 v0, v1, v2 @83:8
+  v4: bool = call f8 v0, v1, v3 @83:8
+  return v4 after v4
+t0: stack-overflow @83:8 ["the call stack ran out"]
+t1: unreachable @83:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f20: fn enter lits(bool, effect) -> u8 {
+block0(v0: bool, v1: effect):
+  v2: unit = enter f9 t0 v0, v1 @91:8
+  v3: u8 = call f9 v0, v2 @91:8
+  return v3 after v3
+t0: stack-overflow @91:8 ["the call stack ran out"]
+t1: unreachable @91:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f21: fn enter bits(bool, u8, effect) -> u8 {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f10 t0 v0, v1, v2 @99:8
+  v4: u8 = call f10 v0, v1, v3 @99:8
+  return v4 after v4
+t0: stack-overflow @99:8 ["the call stack ran out"]
+t1: unreachable @99:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/branch_with_a_return_in_an_operand_keeps_its_type.mn == (exit 2)
 == conformance/core-calculus/branch_with_an_operand_that_leaves.mn ==
 mente-dump 3 mir
@@ -8267,6 +8621,267 @@ t0: stack-overflow @9:8 ["the call stack ran out"]
 t1: unreachable @9:8 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/core-calculus/clauses_that_change_state.mn == (exit 2)
+== conformance/core-calculus/clauses_that_reach_a_trap.mn ==
+mente-dump 3 mir
+f0: fn loop_measure(u8, effect) -> u8 frame 86 {
+block0(v0: u8, v1: effect):
+  v2: i64 = int 0 @12:15
+  v3: i64 = assume within 0..=255 v2, v1 @12:15
+  v4: u8 = cast v3 @12:15
+  v5: addr = slot 1 @12:15
+  v6: unit = store v5, v4, v3 @12:15
+  v7: addr = slot 1 @13:3
+  v8: bool = bool false @13:3
+  v9: unit = store v7, v8, v6 @13:3
+  v10: addr = slot 16 @13:3
+  jump block1(v9)
+block1(v11: effect):
+  v14: u8 = load v5, v11 @13:9
+  v15: bool = lt v14, v0 @13:13
+  branch v15, block2(v14), block3(v14)
+block2(v12: effect):
+  trap t0 after v12
+block3(v13: effect):
+  v36: u8 = load v5, v13 @16:3
+  return v36 after v36
+block4(v16: effect):
+  v17: u128 = load v10, v16 @13:25
+  v18: bool = bool false @13:25
+  v19: bool = load v7, v17 @13:25
+  v20: bool = not v19 @13:25
+  v21: bool = or v20, v18 @13:25
+  v22: bool = bool true @13:25
+  v23: unit = store v7, v22, v19 @13:25
+  v24: u8 = load v5, v23 @14:5
+  v25: i64 = int 1 @14:10
+  v26: i64 = cast v24 @14:10
+  v27: i64 = add v26, v25, v24 @14:10
+  v28: i64 = int 0 @14:10
+  v29: bool = ge v27, v28 @14:10
+  v30: i64 = int 255 @14:10
+  v31: bool = le v27, v30 @14:10
+  v32: bool = and v29, v31 @14:10
+  v33: i64 = guard t1 within 0..=255 v32, v27, v27, v24 @14:10
+  v34: u8 = cast v33 @14:10
+  v35: unit = store v5, v34, v33 @14:10
+  jump block1(v35)
+block5(v37: effect):
+  trap t2 after v37
+t0: todo @13:25 ["todo reached: measure"]
+t1: narrowing @14:10 ["", " does not fit in `u8`"]
+t2: unreachable @16:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn loop_second_measure(u8, effect) -> u8 frame 103 {
+block0(v0: u8, v1: effect):
+  v2: i64 = int 0 @20:15
+  v3: i64 = assume within 0..=255 v2, v1 @20:15
+  v4: u8 = cast v3 @20:15
+  v5: addr = slot 1 @20:15
+  v6: unit = store v5, v4, v3 @20:15
+  v7: addr = slot 1 @21:3
+  v8: bool = bool false @21:3
+  v9: unit = store v7, v8, v6 @21:3
+  v10: addr = slot 16 @21:3
+  v11: addr = slot 16 @21:3
+  jump block1(v9)
+block1(v12: effect):
+  v15: u8 = load v5, v12 @21:9
+  v16: bool = lt v15, v0 @21:13
+  branch v16, block2(v15), block3(v15)
+block2(v13: effect):
+  v17: u8 = load v5, v13 @21:29
+  v18: i64 = cast v0 @21:25
+  v19: i64 = cast v17 @21:25
+  v20: i64 = sub v18, v19, v17 @21:25
+  v21: u8 = load v5, v17 @21:45
+  v22: i64 = cast v0 @21:41
+  v23: i64 = cast v21 @21:41
+  v24: i64 = sub v22, v23, v21 @21:41
+  trap t0 after v21
+block3(v14: effect):
+  v49: u8 = load v5, v14 @24:3
+  return v49 after v49
+block4(v25: effect):
+  v26: u128 = load v10, v25 @21:49
+  v27: u128 = load v11, v26 @21:49
+  v28: bool = bool false @21:49
+  v29: bool = load v7, v27 @21:49
+  v30: bool = not v29 @21:49
+  v31: bool = or v30, v28 @21:49
+  v32: bool = bool true @21:49
+  v33: unit = store v7, v32, v29 @21:49
+  v34: i64 = assume within 0..=340282366920938463463374607431768211455 v20, v33 @21:49
+  v35: u128 = cast v34 @21:49
+  v36: unit = store v10, v35, v34 @21:49
+  v37: u8 = load v5, v36 @22:5
+  v38: i64 = int 1 @22:10
+  v39: i64 = cast v37 @22:10
+  v40: i64 = add v39, v38, v37 @22:10
+  v41: i64 = int 0 @22:10
+  v42: bool = ge v40, v41 @22:10
+  v43: i64 = int 255 @22:10
+  v44: bool = le v40, v43 @22:10
+  v45: bool = and v42, v44 @22:10
+  v46: i64 = guard t1 within 0..=255 v45, v40, v40, v37 @22:10
+  v47: u8 = cast v46 @22:10
+  v48: unit = store v5, v47, v46 @22:10
+  jump block1(v48)
+block5(v50: effect):
+  trap t2 after v50
+t0: unreachable @21:49 ["unreachable reached: measure"]
+t1: narrowing @22:10 ["", " does not fit in `u8`"]
+t2: unreachable @24:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn loop_invariant(u8, effect) -> u8 frame 75 {
+block0(v0: u8, v1: effect):
+  v2: i64 = int 0 @29:15
+  v3: i64 = assume within 0..=255 v2, v1 @29:15
+  v4: u8 = cast v3 @29:15
+  v5: addr = slot 1 @29:15
+  v6: unit = store v5, v4, v3 @29:15
+  jump block1(v6)
+block1(v7: effect):
+  v10: u8 = load v5, v7 @30:25
+  trap t0 after v10
+block2(v8: effect):
+  v14: u8 = load v5, v8 @31:5
+  v15: i64 = int 1 @31:10
+  v16: i64 = cast v14 @31:10
+  v17: i64 = add v16, v15, v14 @31:10
+  v18: i64 = int 0 @31:10
+  v19: bool = ge v17, v18 @31:10
+  v20: i64 = int 255 @31:10
+  v21: bool = le v17, v20 @31:10
+  v22: bool = and v19, v21 @31:10
+  v23: i64 = guard t1 within 0..=255 v22, v17, v17, v14 @31:10
+  v24: u8 = cast v23 @31:10
+  v25: unit = store v5, v24, v23 @31:10
+  jump block1(v25)
+block3(v9: effect):
+  v26: u8 = load v5, v9 @33:3
+  return v26 after v26
+block4(v11: effect):
+  v12: u8 = load v5, v11 @30:9
+  v13: bool = lt v12, v0 @30:13
+  branch v13, block2(v12), block3(v12)
+block5(v27: effect):
+  trap t2 after v27
+t0: todo @30:34 ["todo reached: invariant"]
+t1: narrowing @31:10 ["", " does not fit in `u8`"]
+t2: unreachable @33:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn required(u8, effect) -> u8 frame 67 {
+block0(v0: u8, v1: effect):
+  return v0 after v1
+block1(v2: effect):
+  trap t0 after v2
+t0: unreachable @39:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn call_required(u8, effect) -> u8 frame 67 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f3 t0 v0, v1 @41:37
+  trap t1 after v2
+block1(v3: effect):
+  v4: u8 = call f3 v0, v3 @41:37
+  return v4 after v4
+block2(v5: effect):
+  trap t2 after v5
+t0: stack-overflow @41:37 ["the call stack ran out"]
+t1: todo @38:16 ["todo reached: requires"]
+t2: unreachable @41:37 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn ensured(u8, effect) -> u8 frame 70 {
+block0(v0: u8, v1: effect):
+  trap t0 after v1
+block1(v2: effect):
+  return v0 after v2
+block2(v3: effect):
+  trap t1 after v3
+t0: unreachable @45:25 ["unreachable reached: ensures"]
+t1: unreachable @45:25 ["unreachable reached: control left the code the checker allows"]
+}
+
+f6: fn call_ensured(u8, effect) -> u8 frame 67 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f5 t0 v0, v1 @48:36
+  v3: u8 = call f5 v0, v2 @48:36
+  return v3 after v3
+block1(v4: effect):
+  trap t1 after v4
+t0: stack-overflow @48:36 ["the call stack ran out"]
+t1: unreachable @48:36 ["unreachable reached: control left the code the checker allows"]
+}
+
+f7: fn enter loop_measure(u8, effect) -> u8 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f0 t0 v0, v1 @11:8
+  v3: u8 = call f0 v0, v2 @11:8
+  return v3 after v3
+t0: stack-overflow @11:8 ["the call stack ran out"]
+t1: unreachable @11:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f8: fn enter loop_second_measure(u8, effect) -> u8 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f1 t0 v0, v1 @19:8
+  v3: u8 = call f1 v0, v2 @19:8
+  return v3 after v3
+t0: stack-overflow @19:8 ["the call stack ran out"]
+t1: unreachable @19:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f9: fn enter loop_invariant(u8, effect) -> u8 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f2 t0 v0, v1 @28:8
+  v3: u8 = call f2 v0, v2 @28:8
+  return v3 after v3
+t0: stack-overflow @28:8 ["the call stack ran out"]
+t1: unreachable @28:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f10: fn enter required(u8, effect) -> u8 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f3 t0 v0, v1 @37:4
+  trap t1 after v2
+block1(v3: effect):
+  v4: u8 = call f3 v0, v3 @37:4
+  return v4 after v4
+t0: stack-overflow @37:4 ["the call stack ran out"]
+t1: todo @38:16 ["todo reached: requires"]
+t2: unreachable @37:4 ["unreachable reached: control left the code the checker allows"]
+}
+
+f11: fn enter call_required(u8, effect) -> u8 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f4 t0 v0, v1 @41:8
+  v3: u8 = call f4 v0, v2 @41:8
+  return v3 after v3
+t0: stack-overflow @41:8 ["the call stack ran out"]
+t1: unreachable @41:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f12: fn enter ensured(u8, effect) -> u8 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f5 t0 v0, v1 @44:4
+  v3: u8 = call f5 v0, v2 @44:4
+  return v3 after v3
+t0: stack-overflow @44:4 ["the call stack ran out"]
+t1: unreachable @44:4 ["unreachable reached: control left the code the checker allows"]
+}
+
+f13: fn enter call_ensured(u8, effect) -> u8 {
+block0(v0: u8, v1: effect):
+  v2: unit = enter f6 t0 v0, v1 @48:8
+  v3: u8 = call f6 v0, v2 @48:8
+  return v3 after v3
+t0: stack-overflow @48:8 ["the call stack ran out"]
+t1: unreachable @48:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/comparison_literal_outside_the_type_it_takes.mn == (exit 2)
 == conformance/core-calculus/comparison_literal_takes_the_other_operands_type.mn ==
 mente-dump 3 mir
