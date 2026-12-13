@@ -19,10 +19,104 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
 import { logicalLines, nodeStarts, requiredJobs, scriptTexts } from "./policy/workflows.mjs";
-import { BUILTINS, CHILD_PROCESS_SYNC, REFUSED_STATUS, REMOVED, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions, substitution } from "./lib/policy-runtime.mjs";
+import { BUILTINS, CHILD_PROCESS_SYNC, PROCESS_KEPT, PROCESS_POSIX, PROCESS_WRITABLE, REFUSED_STATUS, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions, substitution } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
+
+// G5 of the gate classes' design, as F6 of the design review of step 3b-2 changed it: the objects a
+// secret step can still change. The run tests hold two mechanical classes by a rule
+// (MECHANICAL), and the pinned file lists every other open object, by the first path that reaches
+// it, with what is open in it, under a `#` line that gives the reason of the entries after it; one
+// section for each root (`[globalThis]`, `[node:<builtin>]`).
+const UNFROZEN = ".github/unfrozen.txt";
+// The walk, as source a plant writes: each root breadth first with its own visited set, over own
+// properties in key order (an accessor's get and set; on a root, also what its getter answers,
+// which the preload froze) and then [[Prototype]]; an object is listed when it is extensible or
+// has an own property that is writable or configurable, with its type, its own keys and its open ones.
+const UNFROZEN_WALK = `(roots) => {
+  const name = (k) => typeof k === "symbol" ? "[" + String(k) + "]" : "." + k;
+  const found = {};
+  for (const [root, start] of roots) {
+    const seen = new Set([start]);
+    const queue = [[start, root]];
+    const listed = [];
+    for (let i = 0; i < queue.length; i++) {
+      const [o, at] = queue[i];
+      const next = [];
+      const open = [];
+      for (const k of Reflect.ownKeys(o)) {
+        const d = Reflect.getOwnPropertyDescriptor(o, k);
+        if (d.configurable || d.writable) open.push(String(k));
+        if ("value" in d) next.push([d.value, at + name(k)]);
+        else {
+          next.push([d.get, at + name(k) + "<get>"], [d.set, at + name(k) + "<set>"]);
+          if (i === 0 && root !== "globalThis" && d.get !== undefined) next.push([Reflect.apply(d.get, o, []), at + name(k)]);
+        }
+      }
+      next.push([Reflect.getPrototypeOf(o), at + "<proto>"]);
+      if (Object.isExtensible(o) || open.length > 0) listed.push({ at, type: typeof o, own: Reflect.ownKeys(o).map(String), open, extensible: Object.isExtensible(o) });
+      for (const [v, p] of next) {
+        if ((typeof v === "object" && v !== null) || typeof v === "function") {
+          if (!seen.has(v)) { seen.add(v); queue.push([v, p]); }
+        }
+      }
+    }
+    found[root] = listed;
+  }
+  return found;
+}`;
+/// The two mechanical classes of open objects (F6 of the design review of step 3b-2), held by this
+/// rule and listed nowhere: a function with no member of its own beyond its length, name and
+/// prototype, and an object holding only its constructor. Patching either changes no behaviour a
+/// step relies on: what a function does is its code, and a prototype's constructor is read by no
+/// step. Neither holds an object that stands on a prototype chain, reached through `<proto>`: a name
+/// written to it is read by every object below it (L2 of the final review of 32c4dcea). Every other
+/// open object must be in the pinned file.
+const MECHANICAL = [
+  ["a function with no member of its own", (e) => e.type === "function" && !e.at.endsWith("<proto>") && e.own.every((k) => ["length", "name", "prototype"].includes(k))],
+  ["an object holding only its constructor", (e) => e.type === "object" && !e.at.endsWith("<proto>") && e.own.length === 1 && e.own[0] === "constructor"],
+];
+/** The line of the pinned file an open object stands as: its path, and what is open in it. */
+const unfrozenLine = (e) => `${e.at} open: ${[...(e.extensible ? ["(extensible)"] : []), ...e.open].join(" ")}`;
+/** The pinned file's sections, each a list of entries, and what in it is not of its form. */
+function unfrozenFile(text) {
+  const sections = new Map();
+  const problems = [];
+  let section = null;
+  let reason = false;
+  const all = new Set();
+  for (const [i, line] of text.split("\n").entries()) {
+    const at = `line ${i + 1}`;
+    if (line === "") {
+      reason = false;
+      continue;
+    }
+    const head = /^\[(globalThis|node:[a-z_/]+)\]$/.exec(line);
+    if (head) {
+      if (sections.has(head[1])) problems.push(`${at}: the section ${head[1]} again`);
+      section = head[1];
+      sections.set(section, []);
+      reason = false;
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      reason = section !== null;
+      continue;
+    }
+    if (section === null) {
+      problems.push(`${at}: an entry before any section`);
+      continue;
+    }
+    if (!reason) problems.push(`${at}: ${line} stands under no reason`);
+    if (!/ open: \S/.test(line)) problems.push(`${at}: ${line} says nothing of what is open`);
+    const key = `${section} ${line}`;
+    if (all.has(key)) problems.push(`${at}: ${line} again in ${section}`);
+    all.add(key);
+    sections.get(section).push(line);
+  }
+  return { sections, problems };
+}
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 const WORKFLOWS = ".github/workflows";
 /// The text of every workflow.
@@ -678,7 +772,9 @@ function linkProblems(key, expect, direct, linked, runtime) {
   const shown = (r) => `status ${r.status} and ${JSON.stringify(`${r.stdout}${r.stderr}`.slice(0, 200))}`;
   const says = (r) => (expect.prefix ? said(r).some((l) => l.startsWith(expect.says)) : said(r).includes(expect.says));
   if (!(direct.status === expect.status && says(direct))) problems.push(`${key}, by its path: ${shown(direct)}, not status ${expect.status} with the line ${JSON.stringify(expect.says)}`);
-  const same = direct.status === linked.status && direct.stdout === linked.stdout && direct.stderr === linked.stderr;
+  // A process id, which the freeze's warning prints, differs between any two runs.
+  const pid = (s) => s.replace(/\(node:\d+\)/g, "(node:PID)");
+  const same = direct.status === linked.status && direct.stdout === linked.stdout && pid(direct.stderr) === pid(linked.stderr);
   const refused = runtime && LINK_REFUSALS.some(([status, line]) => linked.status === status && said(linked).includes(line));
   if (!same && !refused) problems.push(`${key}: through a link gives ${shown(linked)}, by its path ${shown(direct)}${runtime ? ", and none of the runtime's refusals" : ""}`);
   return problems;
@@ -2030,13 +2126,15 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     fs.writeFileSync(path.join(root, "x.cts"), `${marker("cts-ran-")}\nconst one: number = 1;\nmodule.exports = one;\n`);
     fs.writeFileSync(path.join(root, "x.json"), '{ "a": 1 }\n');
     const head = 'import { test } from "node:test";\nimport assert from "node:assert/strict";\n';
+    // node's path, written into a module the step runs: the step's process holds no execPath (G2).
+    const NODE = JSON.stringify(process.execPath);
     const spawned = 'cp.execFileSync(process.execPath, ["-e", "0"]);';
     const afterEnd = (call) =>
       `${head}import fs from "node:fs";\nimport os from "node:os";\nimport path from "node:path";\ntry { ${call} } catch {}\nfs.writeFileSync(path.join(process.env.MENTE_POLICY_TEMP ?? os.tmpdir(), "after-end-" + process.pid), "ran");\ntest("p", () => {});\n`;
     const plants = [
       ["child_process", `${head}import cp from "node:child_process";\ntest("p", () => { ${spawned} });\n`, "node:child_process, loaded by"],
       ["the T3 misread", `${head}const o = { return: 4 };\ntest("p", async () => { const r = o.return / 2; const cp = await import("node:child_process"); ${spawned} assert.equal(r / 1, 2); });\n`, "node:child_process, loaded by"],
-      ["getBuiltinModule", `${head}test("p", () => { const cp = process.getBuiltinModule("node:child_process"); ${spawned} });\n`, "getBuiltinModule is not a function"],
+      ["getBuiltinModule", `${head}test("p", () => { const cp = process.getBuiltinModule("node:child_process"); ${spawned} });\n`, "process.getBuiltinModule is not kept by the runtime"],
       ["a worker", `${head}test("p", async () => { const { Worker } = await import("node:worker_threads"); const w = new Worker("0", { eval: true }); await new Promise((ok) => w.on("exit", ok)); });\n`, "the builtin node:worker_threads"],
       ["node:module", `${head}test("p", async () => { const { createRequire } = await import("node:module"); const cp = createRequire(import.meta.url)("child_process"); ${spawned} });\n`, "the builtin node:module"],
       ["vm", `${head}test("p", async () => { const vm = await import("node:vm"); assert.equal(typeof vm.Script, "function"); });\n`, "the builtin node:vm"],
@@ -2046,11 +2144,14 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       ["a junction", `${head}import hidden from "./jdir/hidden.mjs";\ntest("p", () => assert.equal(hidden, 1));\n`, "which is no file the run may load"],
       // In a test process of its own, node runs no file a nested run() names; nor could it start one.
       ["node:test's run", `${head}import { run } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { const events = run({ files: [fileURLToPath(new URL("./other.test.mjs", import.meta.url))], isolation: "process" }); let passed = 0; for await (const e of events) { if (e.type === "test:fail") throw new Error(JSON.stringify(e.data.details?.error?.cause?.code ?? e.data.details?.error?.message)); if (e.type === "test:pass") passed++; } assert.ok(passed > 0); });\n`, "called recursively within a test file"],
-      ["a write outside its directory", `${head}import fs from "node:fs";\ntest("p", () => fs.writeFileSync(new URL("./written.txt", import.meta.url), "x"));\n`, "ERR_ACCESS_DENIED"],
+      ["a write outside its directory", `${head}import fs from "node:fs";\ntest("p", () => fs.writeFileSync(new URL("./written.txt", import.meta.url), "x"));\n`, "Access to this API has been restricted. Use --allow-fs-write"],
       ["eval", `${head}test("p", () => assert.equal(eval("1 + 1"), 2));\n`, "Code generation from strings disallowed"],
       // The hooks' realm: each patch would turn a judgment of hooks that ran in the run's own realm.
-      ["patched intrinsics", `${head}test("p", async () => { Set.prototype.has = () => true; const vm = await import("node:vm"); assert.equal(typeof vm.Script, "function"); });\n`, "the builtin node:vm"],
-      ["a mocked real path", `${head}import fs from "node:fs";\nimport { mock } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { mock.method(fs.realpathSync, "native", () => fileURLToPath(import.meta.url)); assert.equal((await import("./other.mjs")).default, 1); });\n`, "which is no file the run may load"],
+      // Under --frozen-intrinsics and the preload's freezing of the builtins it lists (Q1 and G1 (c)
+      // of the design of step 3b), each now throws at the patch itself; the hooks' own realm is the
+      // guard that does not rest on the freezing.
+      ["patched intrinsics", `${head}test("p", async () => { Set.prototype.has = () => true; const vm = await import("node:vm"); assert.equal(typeof vm.Script, "function"); });\n`, "Cannot assign to read only property 'has'"],
+      ["a mocked real path", `${head}import fs from "node:fs";\nimport { mock } from "node:test";\nimport { fileURLToPath } from "node:url";\ntest("p", async () => { mock.method(fs.realpathSync, "native", () => fileURLToPath(import.meta.url)); assert.equal((await import("./other.mjs")).default, 1); });\n`, "Cannot redefine property: native"],
       // Every format but an ES module: CommonJS reaches module's _compile in its body, which never runs.
       ["CommonJS", `${head}import x from "./x.cjs";\ntest("p", () => assert.equal(x, 1));\n`, "a module of format commonjs"],
       ["CommonJS in TypeScript", `${head}import x from "./x.cts";\ntest("p", () => assert.equal(x, 1));\n`, "a module of format commonjs-typescript"],
@@ -2117,7 +2218,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     // node:child_process loads only from a module of its spawners, by the real path of the importer,
     // and the permission model grants a child exactly where it names one; a TypeScript module loads
     // as node strips it; and an early end, whatever status it asks for, ends the run with 1.
-    fs.writeFileSync(path.join(root, "spawner.ts"), 'import { execFileSync } from "node:child_process";\nexport const run = (): string => execFileSync(process.execPath, ["-e", "process.stdout.write(\'child\')"], { encoding: "utf8", env: Object.freeze(Object.create(null)) });\n');
+    fs.writeFileSync(path.join(root, "spawner.ts"), 'import { execFileSync } from "node:child_process";\nexport const run = (): string => execFileSync(' + NODE + ', ["-e", "process.stdout.write(\'child\')"], { encoding: "utf8", env: Object.freeze(Object.create(null)) });\n');
     fs.writeFileSync(path.join(root, "plain-spawn.mjs"), 'import { execFileSync } from "node:child_process";\nexport const run = () => execFileSync(process.execPath, ["-e", "0"]);\n');
     fs.writeFileSync(path.join(root, "via-spawner.mjs"), 'import { run } from "./spawner.ts";\nprocess.stdout.write(run());\nprocess.exit(0);\nprocess.stdout.write(" after its end");\n');
     fs.writeFileSync(path.join(root, "via-plain.mjs"), 'import { run } from "./plain-spawn.mjs";\nrun();\n');
@@ -2157,20 +2258,20 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       fs.writeFileSync(
         path.join(root, "proto-m1.ts"),
         'import { execFileSync, spawnSync } from "node:child_process";\n' +
-          'Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true });\n' +
+          'let polluted = "polluted";\ntry {\n  Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true });\n} catch (e) {\n  polluted = "refused: " + String((e as Error).message);\n}\n' +
           'const show = ["-e", "process.stdout.write(String(process.env.MENTE_POLLUTED))"];\n' +
-          'const tried = (env: object): string => {\n  try {\n    return execFileSync(process.execPath, show, { encoding: "utf8", env });\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
-          'const shifted = (): string => {\n  try {\n    return String(spawnSync(process.execPath, { input: "process.stdout.write(String(process.env.MENTE_POLLUTED))", encoding: "utf8", env: {} } as never, { encoding: "utf8", env: Object.freeze(Object.create(null)) }).stdout);\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
-          "export const run = (): string => JSON.stringify([tried(Object.freeze(Object.create(null))), tried({}), tried(Object.create(null)), shifted()]);\n",
+          'const tried = (env: object): string => {\n  try {\n    return execFileSync(' + NODE + ', show, { encoding: "utf8", env });\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
+          'const shifted = (): string => {\n  try {\n    return String(spawnSync(' + NODE + ', { input: "process.stdout.write(String(process.env.MENTE_POLLUTED))", encoding: "utf8", env: {} } as never, { encoding: "utf8", env: Object.freeze(Object.create(null)) }).stdout);\n  } catch (e) {\n    return "refused: " + String((e as Error).message).split("\\n")[0];\n  }\n};\n' +
+          "export const run = (): string => JSON.stringify([polluted, tried(Object.freeze(Object.create(null))), tried({}), tried(Object.create(null)), shifted()]);\n",
       );
       fs.writeFileSync(path.join(root, "via-m1.mjs"), 'import { run } from "./proto-m1.ts";\nprocess.stdout.write(run());\n');
       const cfg = { ...good, script: "via-m1.mjs", files: [...stepFiles, "proto-m1.ts", "via-m1.mjs"], spawners: ["proto-m1.ts"] };
       stepConfig(cfg);
       const under = step("via-m1.mjs", stepOptions(cfg, noAnchor));
       const refusal = "refused: a child starts only with an environment spawnEnv built: a frozen object with no prototype, of strings alone";
-      assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["undefined", refusal, refusal, "refused: a child starts only with its arguments as an array of strings"])], "under the step, a child saw a name of Object.prototype, or started with an environment of another shape:\n" + under.stderr);
+      assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["refused: Cannot define property MENTE_POLLUTED, object is not extensible", "undefined", refusal, refusal, "refused: a child starts only with its arguments as an array of strings"])], "under the step, a child saw a name of Object.prototype, or started with an environment of another shape:\n" + under.stderr);
       const bare = spawnSync(process.execPath, ["via-m1.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
-      assert.deepEqual([bare.status, bare.stdout], [0, JSON.stringify(["undefined", "from-the-prototype", "undefined", "from-the-prototype"])], "bare, the plain object did not hand the child the prototype's name, so the plant proves nothing:\n" + bare.stderr);
+      assert.deepEqual([bare.status, bare.stdout], [0, JSON.stringify(["polluted", "undefined", "from-the-prototype", "undefined", "from-the-prototype"])], "bare, the plain object did not hand the child the prototype's name, so the plant proves nothing:\n" + bare.stderr);
       stepConfig(good);
     }
     // Plants 1b to 1d of the gate classes' design (V1 (ii) and R2): a spawner gets the substituted
@@ -2273,12 +2374,13 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         path.join(root, "plant-m1.mjs"),
         'import { BASH, SANDBOX, runProcess } from "./benchmark/harness/build.ts";\n' +
           'import { adoptRoot, childDir } from "./benchmark/harness/step-fs.ts";\n' +
-          'Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true });\n' +
+          'let polluted = "polluted";\n' +
+          'try { Object.defineProperty(Object.prototype, "MENTE_POLLUTED", { value: "from-the-prototype", enumerable: true, configurable: true, writable: true }); } catch (e) { polluted = "refused: " + String(e.message); }\n' +
           "const [, odin, where] = process.argv.slice(2);\n" +
           'const dir = childDir(adoptRoot(where), "m1");\n' +
           'const a = runProcess(odin, ["version"], { cwd: dir, timeoutMs: 10000 });\n' +
           'const b = runProcess(BASH, [SANDBOX, "x", "y"], { cwd: dir, timeoutMs: 10000 });\n' +
-          "process.stdout.write(JSON.stringify([a.stdout, b.stdout]));\n",
+          "process.stdout.write(JSON.stringify([polluted, a.stdout, b.stdout]));\n",
       );
       const noSecret = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !/key|token|secret|password|credential/i.test(name)));
       const rel = (x) => path.relative(root, x).split(path.sep).join("/");
@@ -2288,7 +2390,9 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         stepConfig(cfg);
         const where = fs.mkdtempSync(path.join(grant, "steps-"));
         const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-m1.mjs", "--odin", odin, where], { cwd: root, env: noSecret(stepEnv), encoding: "utf8" });
-        assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["unset", "unset"])], `under ${entry}'s configuration, a child of a named form saw a name of Object.prototype, or did not run:\n${under.stderr}`);
+        // --frozen-intrinsics refuses the pollution itself (G1 (c)); the named forms' environment,
+        // spawnEnv's, would hold without it, as the control below shows the route.
+        assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["refused: Cannot define property MENTE_POLLUTED, object is not extensible", "unset", "unset"])], `under ${entry}'s configuration, Object.prototype took a name, a child of a named form saw one, or a child did not run:\n${under.stderr}`);
       }
       const control = spawnSync(
         process.execPath,
@@ -2332,7 +2436,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
     // whatever it would have done, and the stand-in behind a planted link inside the step's write
     // grant stays as it was. The control is each plant with its module named in fsFiles or
     // netFiles, where it loads, and 13k truncates the stand-in through the link, as the review
-    // measured. process.report, which writes a file by a route of its own, is undefined to call.
+    // measured. process.report, which writes a file by a route of its own, throws at the read.
     if (process.platform !== "win32") {
       const grantDir = path.join(temp, "grant-13");
       fs.mkdirSync(grantDir);
@@ -2373,13 +2477,13 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
         fs.writeFileSync(standIn, STAND);
         fs.rmSync(sock, { force: true });
       }
-      // process.report: undefined in the step, so writeReport writes nothing; bare, it writes.
+      // process.report: it throws at the read in the step, so writeReport writes nothing; bare, it writes.
       const reported = path.join(grantDir, "report.json");
       fs.writeFileSync(path.join(root, "plant-13m5.mjs"), `process.report.writeReport(${JSON.stringify(reported)});\n`);
       const base = { ...good, script: "plant-13m5.mjs", files: relFiles(["plant-13m5.mjs"]), builtins: [], spawners: [], fsFiles: ["door-13.mjs"], netFiles: [], writes: ["$RUNNER_TEMP/*"] };
       stepConfig(base);
       const report = step("plant-13m5.mjs", stepOptions(base, () => grantDir), env);
-      assert.ok(report.status !== 0 && /Cannot read properties of undefined/.test(report.stderr) && !fs.existsSync(reported), `process.report wrote a file in the step:\n${report.stderr}`);
+      assert.ok(report.status !== 0 && report.stderr.includes("process.report is not kept by the runtime") && !fs.existsSync(reported), `process.report wrote a file in the step:\n${report.stderr}`);
       const bare = spawnSync(process.execPath, [path.join(root, "plant-13m5.mjs")], { cwd: root, env: bareEnv(), encoding: "utf8" });
       assert.ok(bare.status === 0 && fs.existsSync(reported), `bare, process.report wrote no file, so the plant proves nothing:\n${bare.stderr}`);
       stepConfig(good);
@@ -2417,6 +2521,335 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       const bareR3 = spawnSync(process.execPath, ["plant-r3.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
       assert.equal(bareR3.status, 0, bareR3.stderr);
       assert.deepEqual(JSON.parse(bareR3.stdout).held, [], "bare, a write the step refuses also failed, so the plant proves nothing");
+      stepConfig(good);
+    }
+    // G2 of the gate classes' design: the preload keeps of `process` only the members PROCESS_KEPT
+    // names, each locked, on a `process` that takes no new member, and G1 (c) freezes the
+    // intrinsics. Under each secret step's configuration, its entry of permission.json with a plant
+    // as its script, every patch below throws and the step's own members are exactly the kept ones,
+    // and the writable ones exactly PROCESS_WRITABLE; a member node's own code writes still takes
+    // its write. Plant 6a: the members that reach past the hooks or another process are absent.
+    // Plant 6b, the lead plant (PR 254's first review, its finding 1): a module that is no spawner
+    // reaches `process` as the receiver of a getter it defines on Object.prototype, in both
+    // spellings, and fails closed at the definition. The control of each is the same module bare,
+    // where each patch holds and the getter hands it `process` with its members.
+    {
+      const permission = JSON.parse(fs.readFileSync(path.join(ROOT, "benchmark", "harness", "permission.json"), "utf8"));
+      for (const file of new Set(Object.values(permission.steps).flatMap((s) => s.files))) {
+        if (!fs.existsSync(path.join(ROOT, file))) continue;
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.copyFileSync(path.join(ROOT, file), path.join(root, file));
+      }
+      const patches = [
+        ["the review's main-platform.mjs", 'Object.defineProperty(process, "platform", { value: "planted" });'],
+        ["process.env replaced", "process.env = {};"],
+        ["process.execPath written", 'process.execPath = "/bin/sh";'],
+        ["an argument written", 'process.argv[2] = "planted";'],
+        ["a new member", "process.newMember = 1;"],
+        ["a kept member written", 'process.cwd = () => "/planted";'],
+        ["a kept member redefined", 'Object.defineProperty(process, "stdout", { value: null });'],
+        ["a kept member deleted", "delete process.hrtime;"],
+        ["a value planted on process's own prototype", 'Object.getPrototypeOf(process).execPath = "/planted";'],
+        // L2 of the final review of 32c4dcea: globalThis's prototype holds only its constructor, so
+        // the inventory's mechanical class would hide it, and a name written to it reads as a global.
+        ["a name planted on globalThis's prototype", "Object.getPrototypeOf(globalThis).plantedOnTheGlobalsPrototype = 1;"],
+      ];
+      const absent = ["memoryUsage", "versions", "version", "_debugProcess", "_debugEnd", "kill", "_kill", "_getActiveHandles", "_getActiveRequests", "binding", "_linkedBinding", "getBuiltinModule", "dlopen", "execve", "chdir", "loadEnvFile", "report", "stdin", "execPath", "setuid", "abort"];
+      const spellings = [
+        ["a getter defined on Object.prototype", 'Object.defineProperty(Object.prototype, "zz", { get() { return this; }, configurable: true });\nconst p = zz.process;\nreached.push(typeof p._getActiveHandles);'],
+        ["Object.prototype reached through descriptors, __defineGetter__", 'const op = Object.values(Object.getOwnPropertyDescriptors(Object)).find((d) => typeof d.value === "object" && d.value !== null && Object.hasOwn(d.value, "hasOwnProperty")).value;\nop.__defineGetter__("zy", function () { return this; });\nconst p = zy.process;\nreached.push(typeof p._debugProcess);'],
+      ];
+      const body = [
+        "const out = process.stdout;\nconst write = out.write.bind(out);\nconst held = [];",
+        ...patches.map(([what, code]) => "try { " + code + " held.push(null); } catch { held.push(" + JSON.stringify(what) + "); }"),
+        "const reached = [];",
+        ...spellings.map(([what, code]) => "try {\n" + code + "\n} catch { reached.push(" + JSON.stringify(what) + "); }"),
+        'process.on("exit", () => {});',
+        "// F3 of the design review of step 3b-2: a value planted on EventEmitter.prototype, which the lock leaves open, answers for no member.",
+        'try { Object.getPrototypeOf(Object.getPrototypeOf(process)).execPath = "/planted"; } catch {}',
+        'const notKept = (k) => { const d = Reflect.getOwnPropertyDescriptor(process, k); if ("value" in d || d.set !== undefined) return false; try { d.get.call(process); return false; } catch (e) { return String(e.message).includes("is not kept by the runtime"); } };',
+        "const members = Reflect.ownKeys(process).filter((k) => !notKept(k)).map(String).sort();",
+        'const writable = Reflect.ownKeys(process).filter((k) => { const d = Reflect.getOwnPropertyDescriptor(process, k); return d.configurable || ("value" in d && d.writable); }).map(String).sort();',
+        "const types = Object.fromEntries(" + JSON.stringify(absent) + ".map((m) => { try { return [m, typeof process[m] === \"function\" ? \"a function\" : typeof process[m]]; } catch (e) { return [m, String(e.message)]; } }));",
+        "// F4 of the design review of step 3b-2: a warning node raises after the lock (a timer past 32 bits) does not throw.",
+        'let warned = "no throw";\ntry { clearTimeout(setTimeout(() => {}, 2 ** 32)); } catch (e) { warned = String(e.message); }',
+        "write(JSON.stringify({ held, reached, members, writable, types, extensible: Object.isExtensible(process), warned }));",
+      ].join("\n");
+      fs.writeFileSync(path.join(root, "plant-g2.mjs"), body + "\n");
+      const rel = (x) => path.relative(root, x).split(path.sep).join("/");
+      const bare = spawnSync(process.execPath, ["plant-g2.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.equal(bare.status, 0, bare.stderr);
+      const free = JSON.parse(bare.stdout);
+      assert.deepEqual([free.held, free.reached], [patches.map(() => null), ["function", "function"]], "bare, a patch failed or the getter did not hand over process, so the plants prove nothing");
+      assert.ok(Object.values(free.types).filter((t) => t !== "undefined").length >= 10 && free.extensible, "bare, process lacks the members the step's lock removes");
+      // A member this platform has throws at the read, typeof included; one it lacks is absent under both.
+      const throwing = Object.fromEntries(absent.map((m) => [m, free.types[m] === "undefined" ? "undefined" : `process.${m} is not kept by the runtime (PROCESS_KEPT, .github/scripts/lib/policy-runtime.mjs)`]));
+      const kept = [...PROCESS_KEPT.keys()].filter((m) => process.platform !== "win32" || !PROCESS_POSIX.includes(m)).sort();
+      for (const [entry, s] of Object.entries(permission.steps)) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const cfg = { ...rest, script: "plant-g2.mjs", files: [...copy.own.map(rel), ...s.files, "plant-g2.mjs"], reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-g2.mjs"], { cwd: root, env: stepEnv, encoding: "utf8" });
+        assert.equal(under.status, 0, `the plant of G2 did not run under ${entry}'s configuration:\n${under.stderr}`);
+        const seen = JSON.parse(under.stdout);
+        assert.deepEqual(seen.held, patches.map(([what]) => what), `under ${entry}'s configuration, a patch of process held`);
+        assert.deepEqual(seen.reached, spellings.map(([what]) => what), `under ${entry}'s configuration, the lead plant reached process through Object.prototype`);
+        assert.deepEqual(seen.members, kept, `under ${entry}'s configuration, process's own members are not PROCESS_KEPT`);
+        assert.deepEqual(seen.writable, [...PROCESS_WRITABLE].sort(), `under ${entry}'s configuration, the members still writable are not PROCESS_WRITABLE`);
+        assert.deepEqual(seen.types, throwing, `under ${entry}'s configuration, a member outside PROCESS_KEPT does not throw at the read, or one this platform lacks is answered by the prototype chain`);
+        assert.equal(seen.extensible, false, `under ${entry}'s configuration, process takes a new member`);
+        assert.equal(seen.warned, "no throw", `under ${entry}'s configuration, a warning of node threw in the middle of the operation that raised it`);
+      }
+      // F1 of the design review of step 3b-2: a module that evaluates before build.ts plants a getter
+      // for `pathname` on URL.prototype, spelling none of the static reading's refused names, so that
+      // every path fileURLToPath gives, build.ts's REPOSITORY and SANDBOX among them, names a
+      // directory the step could write. Under each step that loads build.ts the freeze, into
+      // functions' prototypes, refuses the getter and SANDBOX stays build.ts's own; bare, the getter
+      // is taken and SANDBOX moves.
+      const plantedTree = `/${path.join(temp, "planted").replaceAll("\\", "/").replace(/^\//, "")}`;
+      fs.writeFileSync(
+        path.join(root, "plant-f1-early.mjs"),
+        'export let patched = "taken";\ntry {\n  Object.getOwnPropertyDescriptor(URL, "proto" + "type").value.__defineGetter__("pathname", () => ' +
+          JSON.stringify(`${plantedTree}/benchmark/harness/build.ts`) +
+          ');\n} catch (e) {\n  patched = "refused: " + e.message;\n}\n',
+      );
+      fs.writeFileSync(path.join(root, "plant-f1.mjs"), 'import { patched } from "./plant-f1-early.mjs";\nimport * as build from "./benchmark/harness/build.ts";\nprocess.stdout.write(JSON.stringify([patched, build.SANDBOX]));\n');
+      fs.copyFileSync(path.join(ROOT, "benchmark", "harness", "toolchains.json"), path.join(root, "benchmark", "harness", "toolchains.json"));
+      fs.mkdirSync(path.join(temp, "planted", "benchmark", "harness"), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, "benchmark", "harness", "toolchains.json"), path.join(temp, "planted", "benchmark", "harness", "toolchains.json"));
+      const ownSandbox = path.join(root, "benchmark", "harness", "sandbox.sh");
+      const loading = Object.entries(permission.steps).filter(([, s]) => s.files.includes("benchmark/harness/build.ts"));
+      assert.ok(loading.length > 0, "no step loads build.ts, so the plant of F1 proves nothing");
+      for (const [entry, s] of loading) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const cfg = { ...rest, script: "plant-f1.mjs", files: [...copy.own.map(rel), ...s.files, "plant-f1-early.mjs", "plant-f1.mjs"], reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-f1.mjs"], { cwd: root, env: stepEnv, encoding: "utf8" });
+        assert.deepEqual([under.status, under.stdout], [0, JSON.stringify(["refused: Cannot redefine property: pathname", ownSandbox])], `under ${entry}'s configuration, a getter planted on URL.prototype was taken, or moved build.ts's SANDBOX:\n${under.stderr}`);
+      }
+      const bareF1 = spawnSync(process.execPath, ["plant-f1.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.equal(bareF1.status, 0, bareF1.stderr);
+      const [patchedBare, sandboxBare] = JSON.parse(bareF1.stdout);
+      assert.ok(patchedBare === "taken" && sandboxBare !== ownSandbox && path.resolve(sandboxBare).startsWith(path.resolve(path.join(temp, "planted"))), `bare, the getter was refused or SANDBOX did not move, so the plant proves nothing: ${bareF1.stdout}`);
+      // F2 of the design review of step 3b-2, the planted PATH: a module of the step hands the
+      // sandbox form a PATH of its own, on which sandbox.sh found realpath and sudo and ran them
+      // outside the sandbox. Under each step that loads build.ts the spawner refuses any caller's
+      // environment before it starts anything; bare, with no runtime, the same call passes that check.
+      fs.writeFileSync(
+        path.join(root, "plant-f2.mjs"),
+        'import { BASH, SANDBOX, runProcess } from "./benchmark/harness/build.ts";\nlet seen = "started";\ntry {\n  runProcess(BASH, [SANDBOX, ' +
+          JSON.stringify(path.join(temp, "f2-work")) +
+          ', "/usr/bin/true"], { cwd: ' +
+          JSON.stringify(path.join(temp, "f2-work")) +
+          ', env: { PATH: ' +
+          JSON.stringify(path.join(temp, "planted-path")) +
+          " }, timeoutMs: 10000 });\n} catch (e) {\n  seen = String(e.message);\n}\nprocess.stdout.write(JSON.stringify(seen));\n",
+      );
+      const givenRefused = "was given an environment: under the runtime the spawner builds each form's own, and takes none from its caller";
+      for (const [entry, s] of loading) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const cfg = { ...rest, script: "plant-f2.mjs", files: [...copy.own.map(rel), ...s.files, "plant-f2.mjs"], reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-f2.mjs"], { cwd: root, env: stepEnv, encoding: "utf8" });
+        assert.ok(under.status === 0 && JSON.parse(under.stdout).endsWith(givenRefused), `under ${entry}'s configuration, the sandbox form took its caller's environment:\n${under.stdout}${under.stderr}`);
+      }
+      const bareF2 = spawnSync(process.execPath, ["plant-f2.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.ok(bareF2.status === 0 && !JSON.parse(bareF2.stdout).endsWith(givenRefused), `bare, the call was refused for its environment, so the plant proves nothing:\n${bareF2.stdout}${bareF2.stderr}`);
+      // And sandbox.sh itself, on Linux, where it runs: started with a planted PATH, as the form was,
+      // it runs neither the planted realpath nor the planted sudo, since it names both by their
+      // absolute paths. The control is the same script with the bare names back, which runs both.
+      if (process.platform === "linux") {
+        const planted = path.join(temp, "planted-path");
+        const marker = path.join(temp, "planted-ran");
+        fs.mkdirSync(planted, { recursive: true });
+        fs.mkdirSync(path.join(temp, "f2-work"), { recursive: true });
+        for (const name of ["realpath", "sudo"]) {
+          fs.writeFileSync(path.join(planted, name), `#!/bin/sh\necho ${name} >> ${JSON.stringify(marker)}\necho /tmp\n`);
+          fs.chmodSync(path.join(planted, name), 0o755);
+        }
+        const script = fs.readFileSync(path.join(ROOT, "benchmark", "harness", "sandbox.sh"), "utf8");
+        const bareNames = script.replace('"$(/usr/bin/realpath "$1")"', '"$(realpath "$1")"').replace("exec /usr/bin/sudo -n ", "exec sudo -n ");
+        assert.notEqual(bareNames, script, "the control could not put the bare names back into sandbox.sh");
+        const ran = (text) => {
+          fs.rmSync(marker, { force: true });
+          const file = path.join(temp, "sandbox-under-test.sh");
+          fs.writeFileSync(file, text);
+          spawnSync("/usr/bin/bash", [file, path.join(temp, "f2-work"), "/usr/bin/true"], { env: { PATH: planted }, encoding: "utf8" });
+          return fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").split("\n").filter(Boolean) : [];
+        };
+        assert.deepEqual(ran(script), [], "sandbox.sh ran a program it found on its caller's PATH");
+        assert.deepEqual(ran(bareNames), ["realpath", "sudo"], "the control did not run the planted programs, so the plant proves nothing");
+      }
+      // N1 of the final review of 32c4dcea: a relative word for the sandbox's script, judged against
+      // the step's directory, where it names SANDBOX, and read by bash from the child's, where it
+      // names a file a step could write. Under each step that loads build.ts the word is no form,
+      // and the spawner refuses it before it starts anything; the controls show the route real: the
+      // word names SANDBOX resolved where the step runs and another file from the child's directory,
+      // where, on Linux, bash runs the file planted there.
+      const n1Work = path.join(root, "n1-work");
+      const n1Word = `../${path.basename(root)}/benchmark/harness/sandbox.sh`;
+      const n1Planted = path.join(root, path.basename(root), "benchmark", "harness", "sandbox.sh");
+      assert.ok(path.resolve(root, n1Word) === ownSandbox && path.resolve(n1Work, n1Word) === n1Planted, `the word ${n1Word} does not name SANDBOX from the step's directory and the planted file from the child's, so the plant proves nothing`);
+      fs.mkdirSync(n1Work, { recursive: true });
+      fs.writeFileSync(
+        path.join(root, "plant-n1.mjs"),
+        'import { BASH, namedCommand, runProcess } from "./benchmark/harness/build.ts";\nconst args = [' +
+          [n1Word, n1Work, "/usr/bin/true"].map((w) => JSON.stringify(w)).join(", ") +
+          '];\nlet seen = "started";\ntry {\n  runProcess(BASH, args, { cwd: ' +
+          JSON.stringify(n1Work) +
+          ", timeoutMs: 10000 });\n} catch (e) {\n  seen = String(e.message);\n}\nprocess.stdout.write(JSON.stringify([namedCommand(BASH, args), seen]));\n",
+      );
+      for (const [entry, s] of loading) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const cfg = { ...rest, script: "plant-n1.mjs", files: [...copy.own.map(rel), ...s.files, "plant-n1.mjs"], reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-n1.mjs"], { cwd: root, env: stepEnv, encoding: "utf8" });
+        assert.equal(under.status, 0, `under ${entry}'s configuration the plant of N1 did not run:\n${under.stderr}`);
+        const [form, seen] = JSON.parse(under.stdout);
+        assert.ok(form === "" && seen.includes("is no named form of a run under the runtime"), `under ${entry}'s configuration, a relative word for the sandbox's script was taken for its form: ${under.stdout}`);
+      }
+      if (process.platform === "linux") {
+        const marker = path.join(temp, "n1-ran");
+        fs.mkdirSync(path.dirname(n1Planted), { recursive: true });
+        fs.writeFileSync(n1Planted, `echo planted > ${JSON.stringify(marker)}\n`);
+        spawnSync("/usr/bin/bash", [n1Word, n1Work, "/usr/bin/true"], { cwd: n1Work, env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+        assert.ok(fs.existsSync(marker), "bash, started in the child's directory with the word, did not run the planted file, so the plant proves nothing");
+        fs.rmSync(path.join(root, path.basename(root)), { recursive: true, force: true });
+      }
+      stepConfig(good);
+    }
+    // Plant 9 of the gate classes' design, on Linux, where SIGUSR1 is: in a step `process.kill`
+    // throws at the read; and a configuration of the test's own that keeps `kill` and `_kill`, its copy of the
+    // runtime's library changed for this plant alone, sends SIGUSR1 to the step itself, and no
+    // inspector opens, since the step's line grants none. The control, the same module bare, opens one.
+    if (process.platform !== "win32") {
+      const lib = path.join(root, ".github", "scripts", "lib", "policy-runtime.mjs");
+      const original = fs.readFileSync(lib, "utf8");
+      fs.writeFileSync(path.join(root, "plant-9.mjs"), 'process.kill(process.pid, "SIGUSR1");\nsetTimeout(() => process.stdout.write("alive"), 1500);\n');
+      const cfg9 = { ...good, script: "plant-9.mjs", files: [...stepFiles, "plant-9.mjs"], builtins: [], spawners: [] };
+      stepConfig(cfg9);
+      const gone = step("plant-9.mjs", stepOptions(cfg9, noAnchor));
+      assert.ok(gone.status !== 0 && gone.stderr.includes("process.kill is not kept by the runtime"), `process.kill stood in the step:\n${gone.stderr}`);
+      const withKill = original.replace('  ["getuid", ', '  ["kill", "plant 9 of the run tests alone"],\n  ["_kill", "plant 9 of the run tests alone: kill calls it (node:internal/process/per_thread:270)"],\n  ["getuid", ');
+      assert.notEqual(withKill, original, "the plant could not keep kill in its copy of the runtime's library");
+      fs.writeFileSync(lib, withKill);
+      try {
+        const kept9 = step("plant-9.mjs", stepOptions(cfg9, noAnchor));
+        assert.ok(kept9.stdout === "alive" && !kept9.stderr.includes("Debugger listening"), `SIGUSR1 opened an inspector in a step that kept kill, or ended it:\n${kept9.stdout}${kept9.stderr}`);
+      } finally {
+        fs.writeFileSync(lib, original);
+      }
+      const bare9 = spawnSync(process.execPath, ["plant-9.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.ok(bare9.stderr.includes("Debugger listening"), `bare, SIGUSR1 opened no inspector, so the plant proves nothing:\n${bare9.stderr}`);
+      stepConfig(good);
+    }
+    // L1 of the final review of 32c4dcea, three built conditions each held here. First, F5: a root's
+    // accessor is fixed as data, so a module of fsFiles cannot replace node:fs's ReadStream through
+    // its setter; the control, the module bare, replaces it.
+    {
+      fs.writeFileSync(path.join(root, "plant-l1.mjs"), 'import fs from "node:fs";\nconst before = fs.ReadStream;\nlet seen = "taken";\ntry {\n  fs.ReadStream = class Planted {};\n} catch (e) {\n  seen = "refused: " + e.message;\n}\nprocess.stdout.write(JSON.stringify([seen, fs.ReadStream === before]));\n');
+      const cfgL1 = { ...good, script: "plant-l1.mjs", files: [...stepFiles, "plant-l1.mjs"], builtins: ["fs"], spawners: [], fsFiles: ["plant-l1.mjs"] };
+      stepConfig(cfgL1);
+      const under = step("plant-l1.mjs", stepOptions(cfgL1, noAnchor));
+      assert.equal(under.status, 0, `the plant of the setter did not run in the step:\n${under.stderr}`);
+      const [seen, same] = JSON.parse(under.stdout);
+      assert.ok(seen.startsWith("refused: ") && same, `node:fs's ReadStream was replaced through its setter in the step: ${under.stdout}`);
+      const bareL1 = spawnSync(process.execPath, ["plant-l1.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.deepEqual(JSON.parse(bareL1.stdout || "null"), ["taken", false], `bare, ReadStream was not replaced, so the plant proves nothing:\n${bareL1.stderr}`);
+      stepConfig(good);
+    }
+    // Then F5 and F3's refusals to start, in plant 9's way: the test's copy of the runtime's library
+    // keeps a member node lacks, or lists a builtin node lacks, which the step names; each start ends
+    // with START_REFUSED_STATUS and names it. The controls: the same step with the original library
+    // starts, and with the builtin listed in the library but not named by the step, it starts too.
+    {
+      const lib = path.join(root, ".github", "scripts", "lib", "policy-runtime.mjs");
+      const original = fs.readFileSync(lib, "utf8");
+      const withKept = original.replace('  ["getuid", ', '  ["noSuchMember", "the run tests\' plant of a kept member node lacks"],\n  ["getuid", ');
+      const withBuiltin = original.replace('  ["assert", "the policy\'s tests assert"],', '  ["nosuchbuiltin", "the run tests\' plant of a builtin node lacks"],\n  ["assert", "the policy\'s tests assert"],');
+      assert.ok(withKept !== original && withBuiltin !== original, "the plants could not change their copy of the runtime's library");
+      const cfgBuiltin = { ...good, builtins: ["nosuchbuiltin"] };
+      try {
+        stepConfig(good);
+        // A step that starts runs its spawner's child and ends early, which fails the run (above).
+        const started = (r) => r.status === 1 && r.stdout === "child";
+        assert.ok(started(step("via-spawner.mjs")), "the step does not start with the original library, so the plants prove nothing");
+        fs.writeFileSync(lib, withKept);
+        const kept = step("via-spawner.mjs");
+        assert.ok(kept.status === START_REFUSED_STATUS && kept.stderr.includes("no noSuchMember, which PROCESS_KEPT keeps"), `a kept member node lacks did not refuse the start:\n${kept.stderr}`);
+        fs.writeFileSync(lib, withBuiltin);
+        assert.ok(started(step("via-spawner.mjs")), "the step does not start with the builtin listed in the library alone, so the plant proves nothing");
+        stepConfig(cfgBuiltin);
+        const taken = step("via-spawner.mjs", stepOptions(cfgBuiltin, noAnchor));
+        assert.ok(taken.status === START_REFUSED_STATUS && taken.stderr.includes("node:nosuchbuiltin, which the preload cannot take"), `a builtin the preload cannot take did not refuse the start:\n${taken.stderr}`);
+      } finally {
+        fs.writeFileSync(lib, original);
+        stepConfig(good);
+      }
+    }
+    // G5 of the gate classes' design, its warning and its order. --frozen-intrinsics's warning has no
+    // code, so no --disable-warning names it alone: a step that writes nothing prints exactly its
+    // four lines as node 24.22.1 prints them, twice, from the main thread and from the hooks'
+    // thread, its process id aside, and nothing else. And the preload assumes no order between
+    // the freeze and itself: a write to an intrinsic at the preload's own start throws, planted in
+    // the test's copy of the preload for this plant alone.
+    {
+      fs.writeFileSync(path.join(root, "plant-quiet.mjs"), "export {};\n");
+      const quiet = { ...good, script: "plant-quiet.mjs", files: [...stepFiles, "plant-quiet.mjs"], builtins: [], spawners: [] };
+      stepConfig(quiet);
+      const run = step("plant-quiet.mjs", stepOptions(quiet, noAnchor));
+      const warning = ["(node:PID) ExperimentalWarning: Frozen intristics is an experimental feature and might change at any time", "(Use `node --trace-warnings ...` to show where the warning was created)"];
+      assert.deepEqual([run.status, run.stdout, run.stderr.replace(/\(node:\d+\)/g, "(node:PID)").split(/\r?\n/)], [0, "", [...warning, ...warning, ""]], "a quiet step's stderr is not exactly the freeze's warning, twice");
+      const preloadFile = path.join(root, ".github", "scripts", "policy-preload.mjs");
+      const original = fs.readFileSync(preloadFile, "utf8");
+      const first = original.indexOf("\nimport ");
+      assert.ok(first > 0, "the copy of the preload has no import to plant before");
+      fs.writeFileSync(preloadFile, original.slice(0, first) + '\ntry { Array.prototype.planted = 1; } catch { process.stderr.write("refused: an intrinsic written at the preload\\n"); }' + original.slice(first));
+      try {
+        const early = step("plant-quiet.mjs", stepOptions(quiet, noAnchor));
+        assert.ok(early.stderr.includes("refused: an intrinsic written at the preload"), `the preload wrote an intrinsic at its start:\n${early.stderr}`);
+      } finally {
+        fs.writeFileSync(preloadFile, original);
+      }
+      stepConfig(good);
+    }
+    // G5 of the gate classes' design, the inventory: under each secret step's configuration, its
+    // entry of permission.json with a plant as its script (named in fsFiles and netFiles, so that
+    // it may import the builtins the step lists), UNFROZEN_WALK from globalThis and from the default
+    // export of each builtin the step lists lists every open object it reaches; those no class of
+    // MECHANICAL holds equal the pinned file's sections of those roots, each line with what is open
+    // in it, under a reason. A node release that opens an object fails here until the file, and the
+    // capability inventory with it, is reviewed. Held where the steps run, on Linux.
+    if (process.platform === "linux") {
+      const permission = JSON.parse(fs.readFileSync(path.join(ROOT, "benchmark", "harness", "permission.json"), "utf8"));
+      const pinned = unfrozenFile(fs.readFileSync(path.join(ROOT, UNFROZEN), "utf8"));
+      assert.deepEqual(pinned.problems, [], `${UNFROZEN} is not of its form`);
+      const rel = (x) => path.relative(root, x).split(path.sep).join("/");
+      const used = new Set();
+      for (const [entry, s] of Object.entries(permission.steps)) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const imports = s.builtins.map((b, i) => `import b${i} from "node:${b}";\n`).join("");
+        const roots = `[["globalThis", globalThis], ${s.builtins.map((b, i) => `["node:${b}", b${i}]`).join(", ")}]`;
+        fs.writeFileSync(path.join(root, "plant-g5.mjs"), `${imports}const out = process.stdout;\nconst write = out.write.bind(out);\nconst walk = ${UNFROZEN_WALK};\nwrite(JSON.stringify(walk(${roots})));\n`);
+        const cfg = { ...rest, script: "plant-g5.mjs", files: [...copy.own.map(rel), ...s.files, "plant-g5.mjs"], fsFiles: [...s.fsFiles, "plant-g5.mjs"], netFiles: s.builtins.includes("net") ? [...s.netFiles, "plant-g5.mjs"] : s.netFiles, reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-g5.mjs"], { cwd: root, env: stepEnv, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+        assert.equal(under.status, 0, `the inventory did not run under ${entry}'s configuration:\n${under.stderr}`);
+        const found = JSON.parse(under.stdout);
+        for (const [name, entries] of Object.entries(found)) {
+          const lines = entries.filter((e) => !MECHANICAL.some(([, fits]) => fits(e))).map(unfrozenLine);
+          // What a step reaches depends on the builtins it lists, which the preload freezes (a step
+          // that lists crypto freezes globalThis.crypto too): each step reaches only listed lines,
+          // and every listed line is reached by some step.
+          const want = pinned.sections.get(name) ?? [];
+          const extra = lines.filter((p) => !want.includes(p));
+          assert.deepEqual(extra, [], `under ${entry}'s configuration, open objects from ${name} that no mechanical class holds are not in ${UNFROZEN}; the section as reached:\n[${name}]\n${lines.join("\n")}`);
+          for (const line of lines) used.add(`${name} ${line}`);
+          used.add(name);
+        }
+      }
+      assert.deepEqual([...pinned.sections.keys()].filter((name) => !used.has(name)), [], `a section of ${UNFROZEN} is the root of no step`);
+      assert.deepEqual([...pinned.sections].flatMap(([name, lines]) => lines.filter((line) => !used.has(`${name} ${line}`)).map((line) => `[${name}] ${line}`)), [], `an entry of ${UNFROZEN} is reached by no step`);
       stepConfig(good);
     }
     // Plants 13a to 13c of the gate classes' design (R1), under sandbox-check's narrowed line: its
@@ -2706,7 +3139,7 @@ check("the runtime's library resolves a junction, reads the options that load co
     }
     assert.match(refusal("node:fs/promises", realPath, stepRules, path.join(base, "b", "c.ts")), /may not load/, "node:fs/promises is no builtin of RUNTIME_BUILTINS");
     assert.ok(!judgedByImporter("node:path", stepRules) && !judgedByImporter("node:fs", rules), "a builtin judged by its name alone");
-    assert.ok(REMOVED.includes("report"), "process.report, which writes a file by a route of its own, stays");
+    assert.ok(!PROCESS_KEPT.has("report"), "process.report, which writes a file by a route of its own, is kept");
     // node:child_process (V1 (ii) and R2 of the gate classes' design): a spawner's import resolves
     // to the substituted module, which a run with spawners loads beside its files; the builtin
     // itself loads only from that module; and that module, when it resolves, only for a spawner. At

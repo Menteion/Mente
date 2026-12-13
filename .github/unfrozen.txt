@@ -1,0 +1,178 @@
+# The open objects of a secret step that no mechanical class of the run tests holds (MECHANICAL in
+# policy-run.test.mjs): under each step's configuration the run tests walk globalThis and the
+# default export of each builtin the step lists, and every open object they reach is either of a
+# mechanical class or listed here, with what is open in it, under the reason of its group (G5 of
+# the gate classes' design, as F6 of the design review of step 3b-2 changed it). A node release
+# that opens another object fails the run tests until this file, and the capability inventory with
+# it, is reviewed. Generated from the runner's run: each line as the failure prints it.
+
+[globalThis]
+# process takes no new member, and of its kept members node writes _eventsCount (PROCESS_WRITABLE) and the listeners of _events (PROCESS_OPEN); a listener added changes no member a step reads.
+globalThis.process open: _eventsCount
+globalThis.process._events open: (extensible) newListener removeListener warning exit
+globalThis.process._events.newListener open: (extensible) 0 1 length Symbol(events.emitting)
+globalThis.process._events.removeListener open: (extensible) 0 1 length Symbol(events.emitting)
+globalThis.process<proto>.constructor open: (extensible) length name prototype
+globalThis.process<proto><proto> open: (extensible) constructor _events _eventsCount _maxListeners setMaxListeners getMaxListeners emit addListener on prependListener once prependOnceListener removeListener off removeAllListeners listeners rawListeners listenerCount eventNames Symbol(kCapture)
+globalThis.process<proto><proto>.constructor open: (extensible) length name prototype addAbortListener once on getEventListeners getMaxListeners listenerCount EventEmitter usingDomains captureRejectionSymbol EventEmitterAsyncResource errorMonitor setMaxListeners init
+
+# undici's global dispatcher, which reading the lazy global fetch made: node writes its state on each fetch. No step fetches: the broker and the probes use node:net.
+globalThis[Symbol(undici.globalDispatcher.2)] open: (extensible) _events _eventsCount _maxListeners Symbol(shapeMode) Symbol(kCapture) Symbol(nodejs.stream.destroyed) Symbol(onDestroyed) Symbol(closed) Symbol(onClosed) Symbol(webSocketOptions) Symbol(eventSourceOptions) Symbol(options) Symbol(factory) Symbol(clients) Symbol(origins) Symbol(onDrain) Symbol(onConnect) Symbol(onDisconnect) Symbol(onConnectionError)
+globalThis[Symbol(undici.globalDispatcher.2)]._events open: (extensible)
+globalThis[Symbol(undici.globalDispatcher.2)][Symbol(webSocketOptions)] open: (extensible)
+globalThis[Symbol(undici.globalDispatcher.2)][Symbol(eventSourceOptions)] open: (extensible)
+globalThis[Symbol(undici.globalDispatcher.2)][Symbol(options)] open: (extensible) maxOrigins connect tls
+globalThis[Symbol(undici.globalDispatcher.2)][Symbol(clients)] open: (extensible)
+globalThis[Symbol(undici.globalDispatcher.2)][Symbol(origins)] open: (extensible)
+globalThis[Symbol(undici.globalDispatcher.2)]<proto> open: (extensible) constructor stats Symbol(running) Symbol(dispatch) Symbol(close) Symbol(destroy)
+globalThis[Symbol(undici.globalDispatcher.2)]<proto>.constructor<proto> open: (extensible) length name
+globalThis[Symbol(undici.globalDispatcher.2)]<proto>.constructor<proto><proto> open: (extensible) length name
+globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto> open: (extensible) constructor webSocketOptions eventSourceOptions destroyed closed close destroy dispatch
+globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto><proto> open: (extensible) constructor dispatch close destroy compose request stream pipeline upgrade connect
+globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto><proto>.request open: (extensible) length name prototype RequestHandler
+globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto><proto>.request.RequestHandler.prototype open: (extensible) constructor onConnect onHeaders onData onComplete onError
+globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto><proto>.request.RequestHandler<proto> open: (extensible) length name bind
+globalThis[Symbol(undici.globalDispatcher.2)]<proto><proto><proto>.request.RequestHandler.prototype<proto> open: (extensible) constructor runInAsyncScope emitDestroy asyncId triggerAsyncId bind
+
+# A global node defines outside the intrinsics --frozen-intrinsics freezes, its members or its prototype: the lock holds its binding on globalThis, and node's own code writes these objects, so no design freezes the web globals.
+globalThis.Atomics open: (extensible) load store add sub and or xor exchange compareExchange isLockFree wait waitAsync notify pause Symbol(Symbol.toStringTag)
+globalThis.Buffer open: (extensible) length name prototype poolSize from copyBytesFrom of alloc allocUnsafe allocUnsafeSlow isBuffer compare isEncoding concat byteLength Symbol(Symbol.species) Symbol(kIsEncodingSymbol)
+globalThis.DOMException open: (extensible) length name
+globalThis.AbortController open: (extensible) length name Symbol(kMakeTransferable)
+globalThis.AbortSignal open: (extensible) length name abort timeout any
+globalThis.Event open: (extensible) length name
+globalThis.EventTarget open: (extensible) length name Symbol(nodejs.event_target)
+globalThis.ReadableStream open: (extensible) length name from
+globalThis.MessageChannel open: (extensible) length name prototype
+globalThis.MessagePort open: (extensible) length name prototype
+globalThis.PerformanceObserver open: (extensible) length name supportedEntryTypes
+globalThis.performance open: (extensible) Symbol(kEvents) Symbol(events.maxEventTargetListeners) Symbol(events.maxEventTargetListenersWarned) Symbol(kHandlers) Symbol(performance)
+globalThis.Response open: (extensible) length name error json redirect
+globalThis.WebSocket open: (extensible) length name
+globalThis.SubtleCrypto open: (extensible) length name supports
+globalThis.Float16Array open: (extensible) length name
+globalThis.navigator open: (extensible)
+globalThis.Buffer.prototype open: (extensible) constructor readBigUInt64LE readBigUInt64BE readBigUint64LE readBigUint64BE readBigInt64LE readBigInt64BE writeBigUInt64LE writeBigUInt64BE writeBigUint64LE writeBigUint64BE writeBigInt64LE writeBigInt64BE readUIntLE readUInt32LE readUInt16LE readUInt8 readUIntBE readUInt32BE readUInt16BE readUintLE readUint32LE readUint16LE readUint8 readUintBE readUint32BE readUint16BE readIntLE readInt32LE readInt16LE readInt8 readIntBE readInt32BE readInt16BE writeUIntLE writeUInt32LE writeUInt16LE writeUInt8 writeUIntBE writeUInt32BE writeUInt16BE writeUintLE writeUint32LE writeUint16LE writeUint8 writeUintBE writeUint32BE writeUint16BE writeIntLE writeInt32LE writeInt16LE writeInt8 writeIntBE writeInt32BE writeInt16BE readFloatLE readFloatBE readDoubleLE readDoubleBE writeFloatLE writeFloatBE writeDoubleLE writeDoubleBE asciiSlice base64Slice base64urlSlice latin1Slice hexSlice ucs2Slice utf8Slice asciiWrite base64Write base64urlWrite latin1Write hexWrite ucs2Write utf8Write copy toString equals inspect compare indexOf lastIndexOf includes fill write toJSON subarray slice swap16 swap32 swap64 toLocaleString Symbol(nodejs.util.inspect.custom)
+globalThis.DOMException.prototype open: (extensible) constructor name message code Symbol(messaging_clone_symbol) Symbol(messaging_deserialize_symbol) Symbol(Symbol.toStringTag)
+globalThis.AbortController.prototype open: (extensible) constructor signal abort Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.AbortSignal.prototype open: (extensible) constructor aborted reason throwIfAborted onabort Symbol(nodejs.util.inspect.custom) Symbol(kNewListener) Symbol(kRemoveListener) Symbol(messaging_transfer_symbol) Symbol(messaging_transfer_list_symbol) Symbol(messaging_deserialize_symbol) Symbol(Symbol.toStringTag)
+globalThis.Event.prototype open: (extensible) constructor initEvent stopImmediatePropagation preventDefault target currentTarget srcElement type cancelable defaultPrevented timeStamp composedPath returnValue bubbles composed eventPhase cancelBubble stopPropagation Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.EventTarget.prototype open: (extensible) constructor addEventListener removeEventListener dispatchEvent Symbol(kNewListener) Symbol(kRemoveListener) Symbol(kRemoveWeakListenerHelper) Symbol(nodejs.internal.kHybridDispatch) Symbol(kCreateEvent) Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.CustomEvent.prototype open: (extensible) constructor detail Symbol(Symbol.toStringTag)
+globalThis.TextEncoder.prototype open: (extensible) constructor encoding encode encodeInto Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.TextDecoder.prototype open: (extensible) constructor decode encoding fatal ignoreBOM Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.TransformStream.prototype open: (extensible) constructor readable writable Symbol(nodejs.util.inspect.custom) Symbol(messaging_transfer_symbol) Symbol(messaging_transfer_list_symbol) Symbol(messaging_deserialize_symbol) Symbol(Symbol.toStringTag)
+globalThis.TransformStreamDefaultController.prototype open: (extensible) constructor desiredSize enqueue error terminate Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.WritableStream.prototype open: (extensible) constructor locked abort close getWriter Symbol(nodejs.stream.errored) Symbol(nodejs.stream.writable) Symbol(nodejs.webstream.controllerErrorFunction) Symbol(nodejs.webstream.isClosedPromise) Symbol(nodejs.util.inspect.custom) Symbol(messaging_transfer_symbol) Symbol(messaging_transfer_list_symbol) Symbol(messaging_deserialize_symbol) Symbol(Symbol.toStringTag)
+globalThis.WritableStreamDefaultController.prototype open: (extensible) constructor signal error Symbol(kAbort) Symbol(kError) Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.WritableStreamDefaultWriter.prototype open: (extensible) constructor closed desiredSize ready abort close releaseLock write Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.ReadableStream.prototype open: (extensible) constructor locked cancel getReader pipeThrough pipeTo tee values Symbol(nodejs.stream.disturbed) Symbol(nodejs.stream.errored) Symbol(nodejs.stream.readable) Symbol(nodejs.webstream.controllerErrorFunction) Symbol(nodejs.webstream.isClosedPromise) Symbol(nodejs.util.inspect.custom) Symbol(messaging_transfer_symbol) Symbol(messaging_transfer_list_symbol) Symbol(messaging_deserialize_symbol) Symbol(Symbol.asyncIterator) Symbol(Symbol.toStringTag)
+globalThis.ReadableStreamDefaultReader.prototype open: (extensible) constructor read releaseLock closed cancel Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.ReadableStreamBYOBReader.prototype open: (extensible) constructor read releaseLock closed cancel Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.ReadableStreamBYOBRequest.prototype open: (extensible) constructor view respond respondWithNewView Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.ReadableByteStreamController.prototype open: (extensible) constructor byobRequest desiredSize close enqueue error Symbol(kCancel) Symbol(kPull) Symbol(kRelease) Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.ReadableStreamDefaultController.prototype open: (extensible) constructor desiredSize close enqueue error Symbol(kCancel) Symbol(kPull) Symbol(kRelease) Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.ByteLengthQueuingStrategy.prototype open: (extensible) constructor highWaterMark size Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.CountQueuingStrategy.prototype open: (extensible) constructor highWaterMark size Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.TextEncoderStream.prototype open: (extensible) constructor encoding readable writable Symbol(nodejs.util.inspect.custom)
+globalThis.TextDecoderStream.prototype open: (extensible) constructor encoding fatal ignoreBOM readable writable Symbol(nodejs.util.inspect.custom)
+globalThis.CompressionStream.prototype open: (extensible) constructor readable writable Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.DecompressionStream.prototype open: (extensible) constructor readable writable Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.BroadcastChannel.prototype open: (extensible) constructor name close postMessage ref unref onmessage onmessageerror Symbol(nodejs.util.inspect.custom)
+globalThis.MessagePort.prototype open: (extensible) postMessage start constructor ref unref hasRef onmessage onmessageerror close
+globalThis.MessagePort<proto> open: (extensible) length name defaultMaxListeners Symbol(kIsNodeEventTarget)
+globalThis.Blob.prototype open: (extensible) constructor type size slice arrayBuffer text bytes stream textStream Symbol(nodejs.util.inspect.custom) Symbol(messaging_clone_symbol) Symbol(messaging_deserialize_symbol) Symbol(Symbol.toStringTag)
+globalThis.File.prototype open: (extensible) constructor name lastModified Symbol(nodejs.util.inspect.custom) Symbol(messaging_clone_symbol) Symbol(messaging_deserialize_symbol) Symbol(Symbol.toStringTag)
+globalThis.Performance.prototype open: (extensible) constructor clearMarks clearMeasures clearResourceTimings getEntries getEntriesByName getEntriesByType mark measure now setResourceTimingBufferSize timeOrigin toJSON eventLoopUtilization nodeTiming markResourceTiming timerify onresourcetimingbufferfull Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.PerformanceEntry.prototype open: (extensible) constructor name entryType startTime duration toJSON Symbol(nodejs.util.inspect.custom)
+globalThis.PerformanceMark.prototype open: (extensible) constructor detail toJSON Symbol(Symbol.toStringTag)
+globalThis.PerformanceMeasure.prototype open: (extensible) constructor detail toJSON Symbol(Symbol.toStringTag)
+globalThis.PerformanceObserver.prototype open: (extensible) constructor observe disconnect takeRecords Symbol(kMaybeBuffer) Symbol(kDispatch) Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.PerformanceObserverEntryList.prototype open: (extensible) constructor getEntries getEntriesByType getEntriesByName Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.PerformanceResourceTiming.prototype open: (extensible) constructor name startTime duration initiatorType workerStart redirectStart redirectEnd fetchStart domainLookupStart domainLookupEnd connectStart connectEnd secureConnectionStart nextHopProtocol requestStart finalResponseHeadersStart firstInterimResponseStart responseStart responseEnd encodedBodySize decodedBodySize transferSize deliveryType responseStatus renderBlockingStatus contentType contentEncoding toJSON Symbol(Symbol.toStringTag)
+globalThis.FormData.prototype open: (extensible) constructor append delete get getAll has set keys values entries forEach Symbol(nodejs.util.inspect.custom) Symbol(Symbol.iterator) Symbol(Symbol.toStringTag)
+globalThis.Headers.prototype open: (extensible) constructor append delete get has set getSetCookie keys values entries forEach Symbol(nodejs.util.inspect.custom) Symbol(Symbol.iterator) Symbol(Symbol.toStringTag)
+globalThis.Request.prototype open: (extensible) constructor method url headers destination referrer referrerPolicy mode credentials cache redirect integrity keepalive isReloadNavigation isHistoryNavigation signal body bodyUsed duplex clone blob arrayBuffer text json formData bytes Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.Response.prototype open: (extensible) constructor type url redirected status ok statusText headers body bodyUsed clone blob arrayBuffer text json formData bytes Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.MessageEvent.prototype open: (extensible) constructor data origin lastEventId source ports initMessageEvent Symbol(Symbol.toStringTag)
+globalThis.CloseEvent.prototype open: (extensible) constructor wasClean code reason Symbol(Symbol.toStringTag)
+globalThis.WebSocket.prototype open: (extensible) constructor close send readyState bufferedAmount url extensions protocol onopen onerror onclose onmessage binaryType Symbol(Symbol.toStringTag)
+globalThis.crypto<proto> open: (extensible) constructor subtle getRandomValues randomUUID Symbol(Symbol.toStringTag)
+globalThis.CryptoKey.prototype open: (extensible) constructor type extractable algorithm usages Symbol(nodejs.util.inspect.custom) Symbol(Symbol.toStringTag)
+globalThis.SubtleCrypto.prototype open: (extensible) constructor encrypt decrypt sign verify digest generateKey deriveKey deriveBits importKey exportKey wrapKey unwrapKey getPublicKey encapsulateBits encapsulateKey decapsulateBits decapsulateKey Symbol(Symbol.toStringTag)
+globalThis.SuppressedError.prototype open: (extensible) constructor name message
+globalThis.DisposableStack.prototype open: (extensible) constructor use dispose adopt defer move disposed Symbol(Symbol.dispose) Symbol(Symbol.toStringTag)
+globalThis.AsyncDisposableStack.prototype open: (extensible) constructor use disposeAsync adopt defer move disposed Symbol(Symbol.asyncDispose) Symbol(Symbol.toStringTag)
+globalThis.Float16Array.prototype open: (extensible) constructor
+globalThis.Navigator.prototype open: (extensible) constructor hardwareConcurrency locks language languages userAgent platform
+globalThis.MessagePort.prototype<proto> open: (extensible) constructor setMaxListeners getMaxListeners eventNames listenerCount off removeListener on addListener emit once removeAllListeners
+globalThis.Performance.prototype.nodeTiming open: (extensible) name entryType startTime duration nodeStart v8Start environment loopStart loopExit bootstrapComplete idleTime uvMetricsInfo
+globalThis.Performance.prototype.nodeTiming<proto> open: (extensible) constructor toJSON Symbol(nodejs.util.inspect.custom)
+globalThis.crypto open: (extensible)
+
+[node:crypto]
+# A parent class or object reached through [[Prototype]], which the freeze does not follow (the stream bases, EventEmitter, Crypto and SubtleCrypto): node writes to them on its instances, as the design of step 3b says of EventEmitter.prototype. A method a frozen object inherits from one could still be replaced by a module the step loads, each of which its code owner reviews.
+node:crypto.KeyObject<proto> open: (extensible) length name prototype
+node:crypto.Cipheriv<proto> open: (extensible) length name prototype
+node:crypto.Cipheriv<proto><proto> open: (extensible) length name prototype
+node:crypto.KeyObject.prototype<proto> open: (extensible) constructor
+node:crypto.Sign<proto> open: (extensible) length name prototype WritableState fromWeb toWeb
+node:crypto.webcrypto<proto> open: (extensible) constructor subtle getRandomValues randomUUID Symbol(Symbol.toStringTag)
+node:crypto.subtle<proto> open: (extensible) constructor encrypt decrypt sign verify digest generateKey deriveKey deriveBits importKey exportKey wrapKey unwrapKey getPublicKey encapsulateBits encapsulateKey decapsulateBits decapsulateKey Symbol(Symbol.toStringTag)
+node:crypto.Cipheriv.prototype<proto> open: (extensible) constructor _readableState _writableState
+node:crypto.Sign.prototype<proto> open: (extensible) constructor pipe write cork uncork setDefaultEncoding _write _writev end destroy _undestroy _destroy Symbol(nodejs.rejection) Symbol(Symbol.asyncDispose)
+node:crypto.Sign<proto><proto> open: (extensible) length name prototype isDestroyed isDisturbed isErrored isReadable isWritable Readable Writable Duplex Transform PassThrough duplexPair pipeline addAbortSignal finished destroy compose setDefaultHighWaterMark getDefaultHighWaterMark promises Stream _isArrayBufferView _isUint8Array _uint8ArrayToBuffer
+node:crypto.subtle<proto>.constructor open: (extensible) length name supports
+node:crypto.Cipheriv.prototype<proto><proto> open: (extensible) constructor _final _transform _write _read
+node:crypto.Cipheriv<proto><proto><proto> open: (extensible) length name prototype fromWeb toWeb from
+node:crypto.Sign.prototype<proto><proto> open: (extensible) constructor pipe eventNames
+node:crypto.Sign<proto>.WritableState.prototype open: (extensible) constructor getBuffer Symbol(kOnConstructed)
+node:crypto.Sign<proto><proto>.Readable open: (extensible) length name prototype ReadableState _fromList from fromWeb toWeb wrap
+node:crypto.Sign<proto><proto>.pipeline open: (extensible) length name prototype
+node:crypto.Sign<proto><proto>.finished open: (extensible) length name prototype
+node:crypto.Sign<proto><proto><proto> open: (extensible) length name prototype addAbortListener once on getEventListeners getMaxListeners listenerCount EventEmitter usingDomains captureRejectionSymbol EventEmitterAsyncResource errorMonitor setMaxListeners init
+node:crypto.Cipheriv.prototype<proto><proto><proto> open: (extensible) constructor write cork uncork setDefaultEncoding _write _writev end destroy
+node:crypto.Sign.prototype<proto><proto><proto> open: (extensible) constructor _events _eventsCount _maxListeners setMaxListeners getMaxListeners emit addListener on prependListener once prependOnceListener removeListener off removeAllListeners listeners rawListeners listenerCount eventNames Symbol(kCapture)
+node:crypto.Sign<proto><proto>.Readable.prototype open: (extensible) constructor destroy _undestroy _destroy push unshift isPaused setEncoding read _read pipe unpipe on addListener removeListener off removeAllListeners resume pause wrap iterator compose drop filter flatMap map take every forEach reduce toArray some find Symbol(nodejs.rejection) Symbol(Symbol.asyncDispose) Symbol(Symbol.asyncIterator) Symbol(Stream.toAsyncStreamable)
+node:crypto.Sign<proto><proto>.PassThrough.prototype open: (extensible) constructor _transform
+node:crypto.Sign<proto><proto>.Readable.ReadableState.prototype open: (extensible) constructor Symbol(kOnConstructed)
+
+[node:fs]
+# A parent class or object reached through [[Prototype]], which the freeze does not follow (the stream bases, EventEmitter, Crypto and SubtleCrypto): node writes to them on its instances, as the design of step 3b says of EventEmitter.prototype. A method a frozen object inherits from one could still be replaced by a module the step loads, each of which its code owner reviews.
+node:fs.ReadStream<proto> open: (extensible) length name prototype ReadableState _fromList from fromWeb toWeb wrap
+node:fs.WriteStream<proto> open: (extensible) length name prototype WritableState fromWeb toWeb
+node:fs.Utf8Stream<proto> open: (extensible) length name prototype addAbortListener once on getEventListeners getMaxListeners listenerCount EventEmitter usingDomains captureRejectionSymbol EventEmitterAsyncResource errorMonitor setMaxListeners init
+node:fs.Stats.prototype<proto> open: (extensible) constructor isDirectory isFile isBlockDevice isCharacterDevice isSymbolicLink isFIFO isSocket
+node:fs.Stats<proto><proto> open: (extensible) length name prototype
+node:fs.ReadStream.prototype<proto> open: (extensible) constructor destroy _undestroy _destroy push unshift isPaused setEncoding read _read pipe unpipe on addListener removeListener off removeAllListeners resume pause wrap iterator compose drop filter flatMap map take every forEach reduce toArray some find Symbol(nodejs.rejection) Symbol(Symbol.asyncDispose) Symbol(Symbol.asyncIterator) Symbol(Stream.toAsyncStreamable)
+node:fs.ReadStream<proto><proto> open: (extensible) length name prototype isDestroyed isDisturbed isErrored isReadable isWritable Readable Writable Duplex Transform PassThrough duplexPair pipeline addAbortSignal finished destroy compose setDefaultHighWaterMark getDefaultHighWaterMark promises Stream _isArrayBufferView _isUint8Array _uint8ArrayToBuffer
+node:fs.WriteStream.prototype<proto> open: (extensible) constructor pipe write cork uncork setDefaultEncoding _write _writev end destroy _undestroy _destroy Symbol(nodejs.rejection) Symbol(Symbol.asyncDispose)
+node:fs.Utf8Stream.prototype<proto> open: (extensible) constructor _events _eventsCount _maxListeners setMaxListeners getMaxListeners emit addListener on prependListener once prependOnceListener removeListener off removeAllListeners listeners rawListeners listenerCount eventNames Symbol(kCapture)
+node:fs.ReadStream.prototype<proto><proto> open: (extensible) constructor pipe eventNames
+node:fs.ReadStream<proto>.ReadableState.prototype open: (extensible) constructor Symbol(kOnConstructed)
+node:fs.ReadStream<proto><proto>.Duplex open: (extensible) length name prototype fromWeb toWeb from
+node:fs.ReadStream<proto><proto>.pipeline open: (extensible) length name prototype
+node:fs.ReadStream<proto><proto>.finished open: (extensible) length name prototype
+node:fs.WriteStream<proto>.WritableState.prototype open: (extensible) constructor getBuffer Symbol(kOnConstructed)
+node:fs.ReadStream<proto><proto>.Duplex.prototype open: (extensible) constructor write cork uncork setDefaultEncoding _write _writev end destroy
+node:fs.ReadStream<proto><proto>.Transform.prototype open: (extensible) constructor _final _transform _write _read
+node:fs.ReadStream<proto><proto>.PassThrough.prototype open: (extensible) constructor _transform
+
+[node:net]
+# A parent class or object reached through [[Prototype]], which the freeze does not follow (the stream bases, EventEmitter, Crypto and SubtleCrypto): node writes to them on its instances, as the design of step 3b says of EventEmitter.prototype. A method a frozen object inherits from one could still be replaced by a module the step loads, each of which its code owner reviews.
+node:net.Server<proto> open: (extensible) length name prototype addAbortListener once on getEventListeners getMaxListeners listenerCount EventEmitter usingDomains captureRejectionSymbol EventEmitterAsyncResource errorMonitor setMaxListeners init
+node:net.Socket<proto> open: (extensible) length name prototype fromWeb toWeb from
+node:net.Server.prototype<proto> open: (extensible) constructor _events _eventsCount _maxListeners setMaxListeners getMaxListeners emit addListener on prependListener once prependOnceListener removeListener off removeAllListeners listeners rawListeners listenerCount eventNames Symbol(kCapture)
+node:net.Socket.prototype<proto> open: (extensible) constructor write cork uncork setDefaultEncoding _write _writev end destroy
+node:net.Socket<proto><proto> open: (extensible) length name prototype ReadableState _fromList from fromWeb toWeb wrap
+node:net.Socket.prototype<proto><proto> open: (extensible) constructor destroy _undestroy _destroy push unshift isPaused setEncoding read _read pipe unpipe on addListener removeListener off removeAllListeners resume pause wrap iterator compose drop filter flatMap map take every forEach reduce toArray some find Symbol(nodejs.rejection) Symbol(Symbol.asyncDispose) Symbol(Symbol.asyncIterator) Symbol(Stream.toAsyncStreamable)
+node:net.Socket<proto><proto><proto> open: (extensible) length name prototype isDestroyed isDisturbed isErrored isReadable isWritable Readable Writable Duplex Transform PassThrough duplexPair pipeline addAbortSignal finished destroy compose setDefaultHighWaterMark getDefaultHighWaterMark promises Stream _isArrayBufferView _isUint8Array _uint8ArrayToBuffer
+node:net.Socket.prototype<proto><proto><proto> open: (extensible) constructor pipe eventNames
+node:net.Socket<proto><proto>.ReadableState.prototype open: (extensible) constructor Symbol(kOnConstructed)
+node:net.Socket<proto><proto><proto>.Writable open: (extensible) length name prototype WritableState fromWeb toWeb
+node:net.Socket<proto><proto><proto>.pipeline open: (extensible) length name prototype
+node:net.Socket<proto><proto><proto>.finished open: (extensible) length name prototype
+node:net.Socket<proto><proto><proto>.Writable.prototype open: (extensible) constructor pipe write cork uncork setDefaultEncoding _write _writev end destroy _undestroy _destroy Symbol(nodejs.rejection) Symbol(Symbol.asyncDispose)
+node:net.Socket<proto><proto><proto>.Transform.prototype open: (extensible) constructor _final _transform _write _read
+node:net.Socket<proto><proto><proto>.PassThrough.prototype open: (extensible) constructor _transform
+node:net.Socket<proto><proto><proto>.Writable.WritableState.prototype open: (extensible) constructor getBuffer Symbol(kOnConstructed)

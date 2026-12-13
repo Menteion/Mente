@@ -25,7 +25,6 @@ import { fileURLToPath } from "node:url";
 import {
   buildProgram,
   checkUnderRuns,
-  childEnv,
   cleanOutput,
   outputOf,
   readSandboxRoots,
@@ -154,7 +153,7 @@ async function main(): Promise<void> {
       const dir = childDir(work, `odin-document-${i + 1}`);
       createFile(join(dir, "block.odin"), block);
       const [c, a] = sandboxed(tools.sandbox, dir, tools.odin, ["check", ".", "-no-entry-point"]);
-      const p = runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: 120_000 });
+      const p = runProcess(c, a, { cwd: dir, timeoutMs: 120_000 });
       // The block goes into the log beside the compiler's message, so that its author can fix it.
       if (p.status !== 0) failures.push(`odin document block ${i + 1}: odin check rejects it\n${block}\n${cleanOutput(p.stderr + p.stdout, dir).join("\n")}`);
       removeTree(dir);

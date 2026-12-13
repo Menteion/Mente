@@ -131,7 +131,7 @@ jobs:
             MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
             MENTE_RUNTIME_ENTRY=sandbox-check "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
             --disallow-code-generation-from-strings --permission --allow-worker \
-            --disable-warning=PERM0006 --allow-fs-read="/proc/self/ns/pid" \
+            --disable-warning=PERM0006 --frozen-intrinsics --allow-fs-read="/proc/self/ns/pid" \
             --allow-fs-read="/proc/self/ns/mnt" --allow-fs-read="/proc/self/ns/net" \
             --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" \
             --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" \
@@ -173,7 +173,7 @@ jobs:
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true BENCH_CANARY_DRIVER=BENCH-DRIVER-MARKER-7f3a91c2 RUNNER_TEMP="$RUNNER_TEMP" \
             MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=sandbox-check-host \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
+            --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics \
             --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
@@ -220,7 +220,7 @@ jobs:
             RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
             MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
+            --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics \
             --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
@@ -257,7 +257,7 @@ jobs:
             RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
             MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=prelim \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
+            --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics \
             --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
@@ -291,7 +291,7 @@ jobs:
             MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
             MENTE_RUNTIME_ENTRY=probe "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
             --disallow-code-generation-from-strings --permission --allow-worker \
-            --disable-warning=PERM0006 --allow-fs-read="/proc/self/ns/pid" \
+            --disable-warning=PERM0006 --frozen-intrinsics --allow-fs-read="/proc/self/ns/pid" \
             --allow-fs-read="/proc/self/ns/mnt" --allow-fs-read="/proc/self/ns/net" \
             --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" \
             --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" \
@@ -318,7 +318,7 @@ jobs:
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true MENTE_HOST_NS="$host_ns" \
             MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=check \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
+            --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics \
             --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
@@ -359,7 +359,7 @@ jobs:
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true MENTE_HOST_NS="$host_ns" \
             MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=check \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
+            --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics \
             --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
@@ -370,7 +370,10 @@ jobs:
           echo "::$token::"
           wait "$reader"
           want="check:benchmark: corpus.lock names held-out commit $(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock), but $set is at $HELD_OUT_COMMIT"
-          if [ "$status" = 1 ] && [ "$(cat "$RUNNER_TEMP/held-out-check.err")" = "$want" ]; then status=0; else
+          # The freeze's warning has no code for --disable-warning to name, and prints once for each
+          # thread that reaches it before the end: its two lines, exactly, are taken out (G5).
+          got="$(/usr/bin/sed -E -e '/^\(node:[0-9]+\) ExperimentalWarning: Frozen intristics is an experimental feature and might change at any time$/d' -e '/^\(Use .node --trace-warnings \.\.\.. to show where the warning was created\)$/d' "$RUNNER_TEMP/held-out-check.err")"
+          if [ "$status" = 1 ] && [ "$got" = "$want" ]; then status=0; else
             echo "::error::the held-out check of the stand-in ended with status $status, not 1 at its last stage, the commit:"
             cat "$RUNNER_TEMP/held-out-check.err"
             status=1
@@ -418,7 +421,7 @@ jobs:
               RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
               MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench \
               "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-              --permission --allow-worker --disable-warning=PERM0006 \
+              --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics \
               --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
               --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
               --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
@@ -461,7 +464,7 @@ jobs:
             RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
             MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=bench-merge \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
+            --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics \
             --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
@@ -496,7 +499,7 @@ jobs:
             RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" \
             MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=prelim \
             "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings \
-            --permission --allow-worker --disable-warning=PERM0006 \
+            --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics \
             --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" \
             --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" \
             --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" \
@@ -533,7 +536,7 @@ jobs:
             MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json \
             MENTE_RUNTIME_ENTRY=probe "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" \
             --disallow-code-generation-from-strings --permission --allow-worker \
-            --disable-warning=PERM0006 --allow-fs-read="/proc/self/ns/pid" \
+            --disable-warning=PERM0006 --frozen-intrinsics --allow-fs-read="/proc/self/ns/pid" \
             --allow-fs-read="/proc/self/ns/mnt" --allow-fs-read="/proc/self/ns/net" \
             --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" \
             --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" \
