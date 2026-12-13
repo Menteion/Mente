@@ -1376,7 +1376,6 @@ const COST_BUDGET: u64 = 4_000;
 /// ([`Gen::no_candidate`]).
 const NO_CANDIDATE_CHANCE: u64 = 25;
 
-/// What `Gen::mark` saves.
 /// The conditions to `guard` before the statement being generated, and what the calls and
 /// assignments generated so far in it change. Operands and arguments are evaluated left to
 /// right (`core-calculus.md`, item 10), and the generator writes a statement's expressions in
@@ -1385,8 +1384,17 @@ const NO_CANDIDATE_CHANCE: u64 = 25;
 /// reads. A condition is added only through [`Hoisted::state`] and [`Hoisted::state_at`],
 /// which refuse such a one, and [`Hoisted::own`], a `guard` statement's own condition; the
 /// fields are private to this module, so no route of the generator adds one otherwise.
+/// [`Hoisted::state_at`] refuses a condition that reads a binding none of the operands it is
+/// given reads, so an operand left out of them fails closed.
+///
+/// Held by review only: that every write of a binding in a statement whose conditions are
+/// hoisted is recorded by [`Hoisted::change`], as a call's `mut` arguments
+/// ([`Gen::arguments`]) and an assignment ([`Gen::assign`]) are. The generator's other
+/// writes are statements of their own, written where nothing is pending: a loop's step, the
+/// first statements of a block a loop with no candidate holds, the compound of a binding
+/// declared for it, and an array of literals assigned to a place.
 mod hoisted {
-    use super::{Binding, Gen, E};
+    use super::{names, Binding, Gen, E};
 
     /// A point of the statement being generated: the calls evaluated before it. Only
     /// [`Hoisted::now`] makes one.
@@ -1427,9 +1435,14 @@ mod hoisted {
         }
 
         /// Adds `c`, a condition over the operands `reads`, each generated at its point:
-        /// refused where one of them reads a binding a call evaluated before it changes.
+        /// refused where one of them reads a binding a call evaluated before it changes, and
+        /// where `c` reads a binding none of them reads, whose point is not known.
         #[must_use]
         pub(super) fn state_at(&mut self, c: E, reads: &[(&E, Pos)], binds: &[Binding]) -> bool {
+            let unlisted = |n: &str| !reads.iter().any(|&(e, _)| names(e, &|m| m == n));
+            if names(&c, &unlisted) {
+                return false;
+            }
             for &(e, Pos(n)) in reads {
                 if Gen::reads_any(e, &self.names(n, binds)) {
                     return false;
@@ -1501,6 +1514,7 @@ mod hoisted {
 
 use hoisted::{Hoisted, Pos};
 
+/// What `Gen::mark` saves.
 struct Mark {
     seen: Vec<(bool, bool)>,
     pending: (usize, usize),
@@ -5442,7 +5456,13 @@ impl Gen {
             }
             _ => ("=", self.full(&ty, 1)),
         };
-        if let (E::Name(_), Ty::Int(t)) = (&place, &ty) {
+        self.assign(id, place, &ty, op, value)
+    }
+
+    /// The assignment `place op value` to binding `id`, of type `ty`, its value generated, with
+    /// the conditions its value needs before it; nothing where the value always traps.
+    fn assign(&mut self, id: usize, place: E, ty: &Ty, op: &'static str, value: E) -> Vec<S> {
+        if let (E::Name(_), Ty::Int(t)) = (&place, ty) {
             let now = self.known_range(id, *t);
             let then = match op {
                 "=" => self.fact(&value),
@@ -11183,6 +11203,8 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         assert!(!h.state(ex.clone(), &g.binds));
         assert!(h.state_at(ex.clone(), &[(&ex, start)], &g.binds));
         assert!(!h.state_at(ex.clone(), &[(&ey, start), (&ex, h.now())], &g.binds));
+        // A condition that reads a binding none of its operands reads is refused.
+        assert!(!h.state_at(ey.clone(), &[(&ex, start)], &g.binds));
         h.change(y);
         assert!(!h.state(ey.clone(), &g.binds));
         assert_eq!(h.len(), 2);
@@ -11198,5 +11220,31 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         assert_eq!(names, ["x"]);
         assert_eq!((h.len(), h.changed().len()), (0, 0));
         assert_eq!(h.mark(), (0, 0));
+    }
+
+    /// An assignment changes its place once its value is evaluated, so what a `guard` its value
+    /// needs told of the place holds no more after it: `x = 100`, after a value's `guard` held
+    /// `x` within 2 to 79, leaves `x` known to be 100, and the statement reachable.
+    #[test]
+    fn test_an_assignment_keeps_what_it_assigns_past_the_guards_of_its_value() {
+        let mut g = Gen::new(0, Mode::Refined);
+        g.scopes = vec![Vec::new()];
+        let x = g.declare("x".into(), Ty::Int(INTS[2]), Kind::Var, None);
+        let guard = E::bin(
+            Op::And,
+            E::bin(Op::Ge, E::name("x"), E::Lit("2".into())),
+            E::bin(Op::Le, E::name("x"), E::Lit("79".into())),
+        );
+        assert!(g.state(guard));
+        let out = g.assign(
+            x,
+            E::name("x"),
+            &Ty::Int(INTS[2]),
+            "=",
+            E::Lit("100".into()),
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(g.binds[x].known, Some(R::point(Num::small(100))));
+        assert!(!g.doomed);
     }
 }
