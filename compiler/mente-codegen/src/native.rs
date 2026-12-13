@@ -70,11 +70,11 @@ fn cl_type(t: cfg::Ty, ptr: Type) -> Type {
 }
 
 fn int_type(i: IntTy) -> Type {
-    match i.bits {
-        8 => types::I8,
-        16 => types::I16,
-        32 => types::I32,
-        64 => types::I64,
+    match i.byte_size() {
+        1 => types::I8,
+        2 => types::I16,
+        4 => types::I32,
+        8 => types::I64,
         _ => types::I128,
     }
 }
@@ -1062,7 +1062,7 @@ impl Translate {
                 // gives a signed value its 0 or -1; an unsigned value is 0 there.
                 let k = args[1];
                 let kt = e.b.func.dfg.value_type(k);
-                let last = e.iconst(kt, i64::from(i.bits) - 1);
+                let last = e.iconst(kt, i64::from(i.shift_amounts()) - 1);
                 let past = e.b.ins().icmp(IntCC::UnsignedGreaterThan, k, last);
                 let within = e.b.ins().select(past, last, k);
                 if i.signed {

@@ -1957,8 +1957,15 @@ fn width_reads(code: &str) -> Vec<(String, String)> {
             i += 1;
             continue;
         }
-        let end = (i..b.len()).find(|&k| !word_char(b[k])).unwrap_or(b.len());
-        let word: String = b[i..end].iter().collect();
+        let mut end = (i..b.len()).find(|&k| !word_char(b[k])).unwrap_or(b.len());
+        let mut word: String = b[i..end].iter().collect();
+        // A raw identifier, `r#bits`, is the identifier after its `r#`.
+        if word == "r" && b.get(end) == Some(&'#') && b.get(end + 1).is_some_and(|&c| word_char(c))
+        {
+            let at = end + 1;
+            end = (at..b.len()).find(|&k| !word_char(b[k])).unwrap_or(b.len());
+            word = b[at..end].iter().collect();
+        }
         let before = b[..i].iter().rev().find(|c| !c.is_whitespace()).copied();
         let after = b[end..].iter().find(|c| !c.is_whitespace()).copied();
         let read = match word.as_str() {
@@ -1994,19 +2001,24 @@ fn width_reads(code: &str) -> Vec<(String, String)> {
 /// and read by Tier 1, the static ranges of `wide.rs` and the lowering. A copy of it, or of any
 /// other fact of a type's width, is a reading of the width; so the width is closed twice:
 ///
-/// - by type: the width of the checker's `IntTy` is private to `types.rs`, so outside it a
-///   reader asks the method named for its question, and a copy written from the width does not
-///   compile, in the checker, the lowering, the interpreter and the instruments alike;
-/// - by this test, default-deny: every function of `mente-sema` and `mente-codegen` outside
-///   their tests that reads a width, as the field `.bits`, a call of one of [`WIDTH_METHODS`] or an integer type's `BITS`,
-///   is listed here with how many times and why, so that a new reading, in any spelling, in a
-///   new function or an old one, fails until it is reviewed and listed. The lowering cannot be
-///   closed by type: it gives MIR its machine types, whose width is MIR's own and public.
+/// - by type: the width of the checker's `IntTy` is private to `types.rs`, and that of MIR's
+///   `IntTy` to `mente-mir`'s `cfg` module, so outside them a reader asks the method named for
+///   its question, and a copy written from the width does not compile, in the checker, MIR,
+///   the lowering, native code, the interpreter and the instruments alike;
+/// - by this test, default-deny: every function of `mente-sema`, `mente-mir` and
+///   `mente-codegen` outside their tests that reads a width, as the field `.bits` (a raw
+///   `r#bits` included), a call of one of [`WIDTH_METHODS`] or an integer type's `BITS`, is
+///   listed here with how many times and why. A new reading, in a new function or an old one,
+///   fails until it is reviewed and listed, and so does a new method or helper of either type,
+///   at its definition.
 ///
 /// The reference interpreter derives a type's width from its range by itself, by the
 /// independence rule, and the program generator and the coverage table, instruments, read it
 /// through the methods; neither is in the checked paths this list holds. Held by review only:
-/// a copy that reads no width at all, such as one comparing a type's largest value.
+/// a copy that reads no width at all, such as one comparing a type's largest value, its name
+/// (`to_string`, `name`) or the type itself with a constant; and a near-copy through another
+/// question, such as operands searched by `Int::is_one_128_bit_type`, which differs from
+/// `Int::checked_at_operator` exactly on operands of mixed types.
 #[test]
 fn test_every_reading_of_a_width_is_listed_with_its_question() {
     const LISTED: &[(&str, &str, &str, usize, &str)] = &[
@@ -2019,13 +2031,6 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
         ),
         (
             "mente-codegen/src/lower.rs",
-            "common",
-            "bits",
-            5,
-            "the MIR type in which two machine integers compare",
-        ),
-        (
-            "mente-codegen/src/lower.rs",
             "mir",
             "machine_bits",
             1,
@@ -2033,31 +2038,10 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
         ),
         (
             "mente-codegen/src/lower.rs",
-            "named",
-            "bits",
-            1,
-            "the name of a MIR integer type, as a message writes it",
-        ),
-        (
-            "mente-codegen/src/lower.rs",
             "size",
             "byte_size",
             1,
             "the bytes a shape fills in memory",
-        ),
-        (
-            "mente-codegen/src/native.rs",
-            "inst",
-            "bits",
-            1,
-            "a shift's last amount, in machine code",
-        ),
-        (
-            "mente-codegen/src/native.rs",
-            "int_type",
-            "bits",
-            1,
-            "the Cranelift type of a MIR integer type",
         ),
         (
             "mente-sema/src/always_traps.rs",
@@ -2213,9 +2197,114 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
             1,
             "the bit that holds a value's sign",
         ),
+        (
+            "mente-codegen/src/native.rs",
+            "inst",
+            "shift_amounts",
+            1,
+            "a shift's last amount, in machine code",
+        ),
+        (
+            "mente-codegen/src/native.rs",
+            "int_type",
+            "byte_size",
+            1,
+            "the Cranelift type of a MIR integer type",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "",
+            "bits",
+            1,
+            "the field's declaration",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "byte_size",
+            "bits",
+            1,
+            "the bytes a value fills",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "common",
+            "bits",
+            5,
+            "the integer type in which two machine integers compare",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "fmt",
+            "bits",
+            1,
+            "the name of a MIR integer type, as MIR is printed",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "from_bits",
+            "bits",
+            3,
+            "a value of a type, from its two's-complement bits",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "load",
+            "byte_size",
+            2,
+            "the bytes a load reads",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "max",
+            "bits",
+            1,
+            "the largest value of a type",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "min",
+            "bits",
+            1,
+            "the smallest value of a type",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "new",
+            "bits",
+            1,
+            "the constructor of a MIR integer type",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "shift_amounts",
+            "bits",
+            1,
+            "the amounts a shift takes",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "size",
+            "byte_size",
+            1,
+            "the bytes a memory shape fills",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "store",
+            "byte_size",
+            2,
+            "the bytes a store writes",
+        ),
+        (
+            "mente-mir/src/cfg.rs",
+            "to_bits",
+            "bits",
+            2,
+            "a value's two's-complement bits in a type",
+        ),
     ];
     let mut found: BTreeMap<(String, String, String), usize> = BTreeMap::new();
-    for krate in ["mente-sema", "mente-codegen"] {
+    for krate in ["mente-sema", "mente-mir", "mente-codegen"] {
         for (file, text) in sources(&compiler().join(krate).join("src")) {
             for (function, word) in width_reads(&text) {
                 *found.entry((file.clone(), function, word)).or_default() += 1;
@@ -2257,6 +2346,7 @@ fn test_the_scan_finds_each_reading_of_a_width() {
                fn f(t: IntTy) -> bool { t.mask() == u128::MAX || t.byte_size() == 16 || t.sign_bit() > 0 }\n\
                // fn g(t: IntTy) -> bool { t.bits == 128 }\n\
                fn g(t: Option<IntTy>) -> u32 { t.map_or(0, IntTy::shift_amounts) }\n\
+               fn i(t: IntTy) -> bool { t.r#bits == 128 && r#t.r#shift_amounts() > 0 }\n\
                fn h() -> &'static str { \"t.bits == 128\" }\n\
                fn orbits(habits: u32) -> u32 { habits }\n\
                #[cfg(test)]\nmod tests {\n    fn t(t: IntTy) -> u32 { t.bits }\n}\n";
@@ -2277,6 +2367,8 @@ fn test_the_scan_finds_each_reading_of_a_width() {
             ("f", "byte_size"),
             ("f", "sign_bit"),
             ("g", "shift_amounts"),
+            ("i", "bits"),
+            ("i", "shift_amounts"),
         ]
     );
 }

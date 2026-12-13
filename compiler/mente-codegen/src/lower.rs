@@ -412,7 +412,7 @@ fn with_leaf(t: &SemaTy, leaf: SemaIntTy) -> Result<Shape, String> {
 
 /// The integer type of the checker that is the machine type `m`.
 fn named(m: IntTy) -> Result<SemaIntTy, String> {
-    let name = format!("{}{}", if m.signed { "i" } else { "u" }, m.bits);
+    let name = m.to_string();
     SemaIntTy::named(&name).ok_or_else(|| format!("a machine type `{}` without a name", name))
 }
 
@@ -2083,7 +2083,7 @@ impl<'a> Lower<'a> {
         (a, ta): (NodeId, IntTy),
         (b, tb): (NodeId, IntTy),
     ) -> Result<NodeId, String> {
-        if let Some(c) = common(ta, tb) {
+        if let Some(c) = ta.common(tb) {
             let a = self.cast(a, ta, c);
             let b = self.cast(b, tb, c);
             return Ok(self.inst(Op::Cmp(op), Ty::Bool, &[a, b]));
@@ -3708,24 +3708,6 @@ impl<'a> Lower<'a> {
     }
 }
 
-/// The integer type in which two of `a` and `b` compare, when there is one: a u128 and a
-/// signed type have none.
-fn common(a: IntTy, b: IntTy) -> Option<IntTy> {
-    if a == b {
-        return Some(a);
-    }
-    match (a.signed, b.signed) {
-        (false, false) | (true, true) => Some(IntTy::new(a.bits.max(b.bits), a.signed)),
-        _ => {
-            let (u, s) = if a.signed { (b, a) } else { (a, b) };
-            if u.bits == 128 {
-                return None;
-            }
-            Some(IntTy::new(s.bits.max(u.bits * 2), true))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4970,16 +4952,16 @@ pub fn passes(mut r: R) -> u8 = set(mut r)
         );
         assert_eq!(machine(n(-1), Num::new(false, u128::MAX)), None);
         assert_eq!(
-            common(IntTy::new(8, false), IntTy::new(64, true)),
+            IntTy::new(8, false).common(IntTy::new(64, true)),
             Some(IntTy::new(64, true))
         );
         assert_eq!(
-            common(IntTy::new(64, false), IntTy::new(8, true)),
+            IntTy::new(64, false).common(IntTy::new(8, true)),
             Some(IntTy::new(128, true))
         );
-        assert_eq!(common(IntTy::new(128, false), IntTy::new(8, true)), None);
+        assert_eq!(IntTy::new(128, false).common(IntTy::new(8, true)), None);
         assert_eq!(
-            common(IntTy::new(16, true), IntTy::new(32, true)),
+            IntTy::new(16, true).common(IntTy::new(32, true)),
             Some(IntTy::new(32, true))
         );
     }
