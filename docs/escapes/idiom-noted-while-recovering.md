@@ -1,6 +1,6 @@
 ---
 date: 2026-12-12
-fixed-by: https://github.com/Menteion/Mente/pull/0
+fixed-by: https://github.com/Menteion/Mente/pull/272
 area: checker
 missed-by: The parser's tests of idioms held each idiom in a statement that parses, and the assertion in Parser::note rested on a claim no test held, that an error stops its statement's parse before any idiom after it; mn fuzz met it on 2026-12-10, and its red night went unread.
 guard: fn test_an_idiom_met_while_recovering_is_not_reported in mente-syntax

@@ -1,6 +1,6 @@
 ---
 date: 2026-12-12
-fixed-by: https://github.com/Menteion/Mente/pull/0
+fixed-by: https://github.com/Menteion/Mente/pull/272
 area: MIR
 missed-by: The tests of lowering held an if or a match of no type, whose branches all leave by the type rule, and the generated programs, which are well typed in every part, never hold code that no path reaches and that gives another type than the function's result; mn fuzz met it on 2026-12-07 and 2026-12-09, and its red nights went unread.
 guard: fn test_branches_that_all_leave_in_their_operands_lower_to_no_value in mente-codegen
