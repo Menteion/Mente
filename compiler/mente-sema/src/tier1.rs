@@ -6155,9 +6155,10 @@ impl<'a> Fx<'a> {
             | BinaryOp::Gt
             | BinaryOp::Ge => TOP,
         };
-        // An operation on 128-bit operands is narrowed into their type (`core-calculus.md`,
-        // item 4).
-        match [lt, rt].into_iter().flatten().find(|t| t.bits == 128) {
+        // An operation checked at its operator against a 128-bit type is narrowed into it
+        // (`core-calculus.md`, item 4).
+        let operands = [le, re].map(|e| self.typing.exprs[e.0 as usize].as_int());
+        match Int::checked_at_operator(operands.into_iter().flatten()) {
             Some(t) => {
                 // Left to run time, as a shift's result is.
                 let _ = self.fits(st, &v, Some(t), (span, self.id(by, Role::Result)));
@@ -6347,10 +6348,7 @@ impl<'a> Fx<'a> {
         // An operation checked at its operator against a 128-bit type (`core-calculus.md`,
         // item 4) gives a value that already lies within it, as any value of one 128-bit type
         // does; an operation of no such operand is computed exactly and narrowed here.
-        let int = |e: ExprId| match &self.typing.exprs[e.0 as usize] {
-            Ty::Int(i) => Some(*i),
-            Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
-        };
+        let int = |e: ExprId| self.typing.exprs[e.0 as usize].as_int();
         let checked = match &self.tree.expr(scrutinee).kind {
             ExprKind::Binary {
                 op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem,

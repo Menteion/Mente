@@ -3001,17 +3001,11 @@ impl<'a> Lower<'a> {
     /// The 128-bit type an operation on `operands` is checked against at its operator, if any,
     /// as Tier 1 reads it (`Int::checked_at_operator`).
     fn checked_at_operator(&self, operands: &[ExprId]) -> Option<SemaIntTy> {
-        SemaInt::checked_at_operator(operands.iter().filter_map(|e| {
-            match &self.s.f.typing.exprs[e.0 as usize] {
-                SemaTy::Int(i) => Some(*i),
-                SemaTy::Bool
-                | SemaTy::Array(..)
-                | SemaTy::Struct(_)
-                | SemaTy::Enum(_)
-                | SemaTy::Unit
-                | SemaTy::Any => None,
-            }
-        }))
+        SemaInt::checked_at_operator(
+            operands
+                .iter()
+                .filter_map(|e| self.s.f.typing.exprs[e.0 as usize].as_int()),
+        )
     }
 
     /// The integer type of an expression, as the interpreter's operations take it.

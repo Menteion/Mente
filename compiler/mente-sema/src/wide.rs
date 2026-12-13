@@ -25,7 +25,7 @@ use mente_syntax::Span;
 
 use crate::check::Typing;
 use crate::names::Resolution;
-use crate::types::{IntTy, Ty};
+use crate::types::{Int, IntTy, Ty};
 
 /// An integer whose magnitude lies below 2^128.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -738,11 +738,11 @@ impl Wide<'_> {
         b: Option<ExprId>,
         bind: Option<ExprId>,
     ) -> Option<Range> {
-        let wide = [Some(a), b]
-            .into_iter()
-            .flatten()
-            .filter_map(|o| self.typed(o))
-            .find(|t| t.bits == 128);
+        // Checked at its operator against a 128-bit type, it lies within that type.
+        let operands = [Some(a), b].into_iter().flatten();
+        let wide = Int::checked_at_operator(
+            operands.filter_map(|o| self.typing.exprs[o.0 as usize].as_int()),
+        );
         if let Some(t) = wide {
             return Some(Range::of(t));
         }

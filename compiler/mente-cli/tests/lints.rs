@@ -1928,3 +1928,74 @@ mod tests {
         found
     );
 }
+
+/// The places in `code` that pick a type by its width being 128, as `.find(|t| t.bits == 128)`
+/// or `.filter(|t| t.bits == 128)` does: each the code before it, for the report.
+fn width_picks(code: &str) -> Vec<String> {
+    let squeezed: String = code_only(code)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let mut out = Vec::new();
+    for (at, _) in squeezed.match_indices(".bits==128)") {
+        let before = &squeezed[..at];
+        let name_start = before
+            .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .map_or(0, |k| k + 1);
+        let name = &before[name_start..];
+        let head = &before[..name_start];
+        let opened = format!("|{}|", name);
+        if !name.is_empty()
+            && head.ends_with(&opened)
+            && [".find(", ".filter("]
+                .iter()
+                .any(|f| head[..head.len() - opened.len()].ends_with(f))
+        {
+            out.push(before[before.len().saturating_sub(80)..].to_string());
+        }
+    }
+    out
+}
+
+/// Whether an operation is checked at its operator against a 128-bit type is one fact
+/// (`core-calculus.md`, item 4), defined once, by `Int::checked_at_operator` in
+/// `mente-sema/src/types.rs`, from its operands' types: Tier 1, the static ranges of `wide.rs`
+/// and the lowering read it. No other file of `mente-sema` or `mente-codegen` picks a type by
+/// its width being 128, the form each copy of it took. The reference interpreter derives its
+/// own by the independence rule, and the program generator, an instrument, its own classes.
+#[test]
+fn test_the_operator_check_is_read_from_its_one_definition() {
+    let mut copies = Vec::new();
+    for krate in ["mente-sema", "mente-codegen"] {
+        for (file, text) in sources(&compiler().join(krate).join("src")) {
+            if file == "mente-sema/src/types.rs" {
+                continue;
+            }
+            for at in width_picks(&text) {
+                copies.push(format!("{}: ...{}", file, at));
+            }
+        }
+    }
+    assert!(
+        copies.is_empty(),
+        "a type picked by its width being 128 outside `Int::checked_at_operator`; call it:\n{}",
+        copies.join("\n")
+    );
+    // The copies `wide.rs` and Tier 1 held, and the definition itself, are each found; a test of
+    // a width that picks nothing, or a comment, is not.
+    let types = fs::read_to_string(compiler().join("mente-sema/src/types.rs")).unwrap();
+    assert_eq!(width_picks(&types).len(), 1);
+    let wide = "let w = [Some(a), b]\n    .into_iter()\n    .filter_map(|o| self.typed(o))\n    .find(|t| t.bits == 128);";
+    assert_eq!(width_picks(wide).len(), 1);
+    let tier1 = "match [lt, rt].into_iter().flatten().find(|t| t.bits == 128) {";
+    assert_eq!(width_picks(tier1).len(), 1);
+    assert_eq!(width_picks("x.filter(|w| w.bits == 128)").len(), 1);
+    for clean in [
+        "if t.bits == 128 { 1 } else { 2 }",
+        "t.is_some_and(|t| t.bits == 128)",
+        "x.find(|t| u.bits == 128)",
+        "// .find(|t| t.bits == 128)",
+    ] {
+        assert!(width_picks(clean).is_empty(), "{}", clean);
+    }
+}

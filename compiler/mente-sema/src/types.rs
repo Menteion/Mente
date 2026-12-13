@@ -299,6 +299,15 @@ impl Ty {
         Ty::Int(Int::one(t))
     }
 
+    /// The integer types of an integer, and none of any other type: what an operand gives
+    /// [`Int::checked_at_operator`].
+    pub fn as_int(&self) -> Option<Int> {
+        match self {
+            Ty::Int(i) => Some(*i),
+            Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
+        }
+    }
+
     /// The type a type expression names, its refinement aside.
     pub fn of(tree: &Tree, t: TypeId) -> Ty {
         match &tree.ty(t).kind {
