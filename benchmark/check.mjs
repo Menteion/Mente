@@ -8,15 +8,19 @@
 //
 // Usage:
 //   node benchmark/check.mjs                      check the public corpus
-//   node benchmark/check.mjs --held-out <dir>     check the held-out set too
+//   node benchmark/check.mjs --held-out <dir> --held-out-commit <commit>
+//                                                 check the held-out set too
 //   node benchmark/check.mjs --bless [...]        rewrite corpus.lock
+//
+// The held-out set's commit is the one benchmark/held-out-commit.sh prints for <dir>, which refuses
+// a tree with any change: this checker, which loads the set's code, starts no process (G1 (a) of
+// the design of step 3b).
 //
 // The file is also a module: the functions it exports parse and print the
 // neutral values and run a test line through a reference solution.
 
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { own, setOwn } from "./own.mjs";
 import { adoptRoot, existsStep, listStep, readStep, replaceFile } from "./harness/step-fs.ts";
@@ -718,8 +722,6 @@ function writeLock(taskLines, heldOut, heldOutLines) {
   replaceFile(LOCK, text);
 }
 
-function git(dir, ...args) { return execFileSync(process.platform === "win32" ? "git" : "/usr/bin/git", ["-C", dir, ...args], { encoding: "utf8" }).trim(); }
-
 async function loadTasks(dir, set) {
   const tdir = path.join(dir, "tasks");
   const files = listStep(tdir).filter((f) => f.endsWith(".md")).sort();
@@ -735,13 +737,19 @@ async function loadTasks(dir, set) {
 async function main() {
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
-    if (own(argv, i) === "--held-out") i++;
-    else if (own(argv, i) !== "--bless") throw new Error(`usage: node benchmark/check.mjs [--held-out <dir>] [--bless]; ${own(argv, i)} is none of them`);
+    if (own(argv, i) === "--held-out" || own(argv, i) === "--held-out-commit") i++;
+    else if (own(argv, i) !== "--bless") throw new Error(`usage: node benchmark/check.mjs [--held-out <dir> --held-out-commit <commit>] [--bless]; ${own(argv, i)} is none of them`);
   }
   const bless = argv.includes("--bless");
   const hi = argv.indexOf("--held-out");
   const heldOutDir = hi >= 0 ? path.resolve(own(argv, hi + 1) ?? "") : null;
   if (hi >= 0 && !own(argv, hi + 1)) throw new Error("--held-out needs a directory");
+  // The held-out set's commit, as benchmark/held-out-commit.sh prints it for the set's directory:
+  // a full commit id, with --held-out alone.
+  const ci = argv.indexOf("--held-out-commit");
+  const heldOutCommit = ci >= 0 ? (own(argv, ci + 1) ?? "") : null;
+  if ((heldOutDir === null) !== (heldOutCommit === null)) throw new Error("--held-out and --held-out-commit go together: the commit is the one benchmark/held-out-commit.sh prints for the set");
+  if (heldOutCommit !== null && !/^[0-9a-f]{40}$/.test(heldOutCommit)) throw new Error("--held-out-commit needs a full commit id, 40 lowercase hex digits");
 
   const rows = readComposition();
   const pub = await loadTasks(HERE, "public");
@@ -760,16 +768,14 @@ async function main() {
     if (held.tasks.some((t) => t.meta.kind !== "solve")) throw new Error("the held-out set holds solve tasks only");
     heldTests = held.tests;
     const lines = held.tasks.map((t) => `held-out-task ${t.meta.milestone} ${coreMark(t.meta)}`).sort();
-    const dirty = git(heldOutDir, "status", "--porcelain");
-    if (dirty) throw new Error(`${heldOutDir}: uncommitted changes; commit them before checking or blessing`);
-    const commit = git(heldOutDir, "rev-parse", "HEAD");
+    const commit = heldOutCommit;
     if (bless) { heldOut = { repo: HELD_OUT_REPO, commit }; heldOutLines = lines; }
     else {
       if (!heldOut || heldOut.commit !== commit) throw new Error(`corpus.lock names held-out commit ${heldOut?.commit}, but ${heldOutDir} is at ${commit}`);
       if (lines.join("\n") !== [...heldOutLines].sort().join("\n")) throw new Error("corpus.lock's held-out tasks do not match the held-out set");
     }
   }
-  if (!heldOut) throw new Error("corpus.lock names no held-out commit; bless it with --held-out <dir>");
+  if (!heldOut) throw new Error("corpus.lock names no held-out commit; bless it with --held-out <dir> --held-out-commit <commit>");
   compareCounts("the held-out set", countBy(heldOutLines, (l) => own(l.split(" "), 1)), rows, "heldOut");
 
   if (bless) {

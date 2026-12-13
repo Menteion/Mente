@@ -16,8 +16,10 @@
 // sandbox as the measured run (benchmark/harness/sandbox.sh), and --out lies outside the workspace,
 // which the sandbox hides.
 //
-// It runs in the workflow "Harness", which installs the toolchains toolchains.json pins; the Rust
-// toolchain defaults to that pin, and `--rust-toolchain ""` takes `rustc` as it is.
+// It runs in the workflow "Harness", which installs the toolchains toolchains.json pins. With no
+// --rustc it builds with the pinned toolchain's own rustc under RUSTUP_HOME where it is installed;
+// otherwise with --rustc, or the rustup proxy, given RUSTUP_TOOLCHAIN, by default the pin, and
+// `--rust-toolchain ""` takes `rustc` as it is.
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -29,7 +31,7 @@ import {
   readSandboxRoots,
   runCases,
   runProcess,
-  rustcInSysroot,
+  rustVersion,
   sandboxed,
   verdictOf,
   type Tools,
@@ -72,7 +74,7 @@ async function main(): Promise<void> {
   const tools: Tools = {
     mn: option("mn", ""),
     native: false,
-    rustc: option("rustc", "rustc"),
+    rustc: option("rustc", ""),
     rustToolchain: option("rust-toolchain", pins.rust.toolchain),
     odin: option("odin", "odin"),
     sandbox: option("sandbox", ""),
@@ -91,13 +93,10 @@ async function main(): Promise<void> {
   tools.work = work;
   if (fixtures && languages.includes("mente") && !tools.mn) throw new Error("the Mente fixtures need --mn");
   if (fixtures && languages.includes("rust")) {
-    const probeDir = childDir(work, "version-rustc");
-    tools.rustc = await rustcInSysroot(tools.rustc, tools.rustToolchain, probeDir);
-    const env = childEnv(tools.rustToolchain ? { RUSTUP_TOOLCHAIN: tools.rustToolchain } : {});
-    console.log(`${outputOf("rustc --version", await runProcess(tools.rustc, ["--version"], { cwd: probeDir, env, timeoutMs: 60_000 }))} at ${tools.rustc}`);
+    console.log(rustVersion(tools, childDir(work, "version-rustc")));
   }
   if (document || languages.includes("odin")) {
-    console.log(outputOf("odin version", await runProcess(tools.odin, ["version"], { cwd: childDir(work, "version-odin"), timeoutMs: 60_000 })));
+    console.log(outputOf("odin version", runProcess(tools.odin, ["version"], { cwd: childDir(work, "version-odin"), timeoutMs: 60_000 })));
   }
   const tasks = listStep(join(here, "..", "tasks"))
     .filter((f) => f.endsWith(".md"))
@@ -124,8 +123,8 @@ async function main(): Promise<void> {
           continue;
         }
         const probe: Case[] = task.probe.map((call) => ({ call, expected: "", value: true, leaves: false }));
-        const build = await buildProgram(lang, dir, program, sig, probe, tools);
-        const results = build.ok ? await runCases(build, sig, probe, tools) : [];
+        const build = buildProgram(lang, dir, program, sig, probe, tools);
+        const results = build.ok ? runCases(build, sig, probe, tools) : [];
         removeTree(build.dir);
         const verdict = verdictOf(build.ok, results);
         const detail = build.ok ? results.map((r) => `${r.call}: ${r.got}`).join("; ") : build.diagnostics.join("\n");
@@ -134,13 +133,13 @@ async function main(): Promise<void> {
         continue;
       }
       const cases = [...task.examples, ...task.hidden].map(parseCase).filter((c): c is Case => c !== null);
-      const build = await buildProgram(lang, dir, program, sig, cases, tools);
+      const build = buildProgram(lang, dir, program, sig, cases, tools);
       if (!build.ok) {
         failures.push(`${lang} ${task.id}: does not build\n${build.diagnostics.join("\n")}`);
         removeTree(build.dir);
         continue;
       }
-      const results = await runCases(build, sig, cases, tools);
+      const results = runCases(build, sig, cases, tools);
       removeTree(build.dir);
       const failed = results.filter((r) => !r.pass);
       for (const r of failed) failures.push(`${lang} ${task.id}: ${r.call} should give ${r.expected}, gave ${r.got}`);
@@ -155,7 +154,7 @@ async function main(): Promise<void> {
       const dir = childDir(work, `odin-document-${i + 1}`);
       createFile(join(dir, "block.odin"), block);
       const [c, a] = sandboxed(tools.sandbox, dir, tools.odin, ["check", ".", "-no-entry-point"]);
-      const p = await runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: 120_000 });
+      const p = runProcess(c, a, { cwd: dir, env: childEnv(), timeoutMs: 120_000 });
       // The block goes into the log beside the compiler's message, so that its author can fix it.
       if (p.status !== 0) failures.push(`odin document block ${i + 1}: odin check rejects it\n${block}\n${cleanOutput(p.stderr + p.stdout, dir).join("\n")}`);
       removeTree(dir);

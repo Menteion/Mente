@@ -11,7 +11,9 @@
 # c55cf8f: env's arguments are readable in /proc), and reaches git as an extra header through git's
 # config environment, masked first; it is never in held-out-set/.git/config, or in any line this
 # script prints. held-out-set must not be there before it, in any form: a link there would have
-# taken the checkout wherever it pointed (the review of aafe59b).
+# taken the checkout wherever it pointed (the review of aafe59b). Its last step reads the commit
+# the set is at by benchmark/held-out-commit.sh, which refuses a tree with any change, the one
+# script beside it that reads the set by git.
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 token=""
@@ -37,7 +39,8 @@ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_C
   git -C held-out-set fetch -q --no-tags --depth=1 https://github.com/Menteion/mente-bench-heldout "$HELD_OUT_COMMIT" > /dev/null 2>&1 || { echo "the held-out set could not be fetched"; exit 1; }
 unset auth token
 git -C held-out-set -c advice.detachedHead=false checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || { echo "the held-out set could not be checked out"; exit 1; }
-if [ "$(git -C held-out-set rev-parse HEAD 2> /dev/null)" != "$HELD_OUT_COMMIT" ]; then
+commit="$(/usr/bin/bash --noprofile --norc -p "${0%/*}/../held-out-commit.sh" held-out-set 2> /dev/null)" || { echo "the held-out set's tree has changes, or no commit"; exit 1; }
+if [ "$commit" != "$HELD_OUT_COMMIT" ]; then
   echo "the held-out set is not at the commit corpus.lock names"
   exit 1
 fi

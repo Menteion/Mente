@@ -38,6 +38,13 @@ export const RUNTIME_BUILTINS = new Map([
 /// (Step 3b, T1, in the gate classes' design).
 export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "execve", "report"];
 
+/// The members of `process` the preload fixes before any module runs (R3 of the design of step 3b,
+/// the first part of G2): the lists it replaces with frozen copies, and the values it locks as they
+/// are; `env` it replaces with a frozen copy of its string entries, with no prototype. Each then
+/// stands non-writable and non-configurable, so no module changes what another reads after it.
+export const FROZEN_LISTS = ["argv", "execArgv"];
+export const LOCKED_VALUES = ["platform", "arch"];
+
 /// The entry points of node's file system and of its sockets, which a step loads only from a file
 /// of its `fsFiles` (benchmark/harness/step-fs.ts) and of its `netFiles`
 /// (benchmark/harness/step-net.ts): judged by the importer, as node:child_process is by
@@ -45,6 +52,12 @@ export const REMOVED = ["getBuiltinModule", "binding", "_linkedBinding", "dlopen
 /// RUNTIME_BUILTINS, which lists no other way to a file or a socket.
 export const FS_ENTRIES = ["fs", "fs/promises"];
 export const NET_ENTRIES = ["net"];
+/// The module a spawner gets for node:child_process, by its path under the repository root: its
+/// namespace is exactly spawnSync and execFileSync, so no ChildProcess exists in a step (V1 (ii)
+/// of the design of step 3b). The hooks resolve node:child_process to it for an importer among
+/// the spawners, admit the builtin itself for this module alone, and refuse this module to every
+/// importer outside the spawners (R2).
+export const CHILD_PROCESS_SYNC = ".github/scripts/lib/child-process-sync.mjs";
 
 /// The members that end the process, which the preload replaces with wrappers that always end it
 /// with status 1: an early end is a failure, never a run that ended green with its checks unrun.
@@ -319,8 +332,18 @@ export function realPath(url) {
 /// The keys a configuration of the runtime may hold: what the preload reads, and, in an entry of
 /// benchmark/harness/permission.json's `steps`, the step's script and reads, which its line holds,
 /// and `host`, true for a step that runs outside the root half, which the policy lets only the
-/// harness's job, which holds no secret, run.
-const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "fsFiles", "netFiles", "script", "reads", "writes", "host"]);
+/// harness's job, which holds no secret, run; and `childWrites`, the directories its root half binds
+/// writable for its children alone, which its line grants node no write of (V1 (i) of the design
+/// of step 3b: the sandbox check's --canary).
+const CONFIG_KEYS = new Set(["files", "builtins", "spawners", "fsFiles", "netFiles", "script", "reads", "writes", "childWrites", "host", "env"]);
+
+/// The names and values an entry's `env` may hold: literals its line passes to node as they stand,
+/// so they need no quoting, and no name the runtime reads or a secret's name could take (S2 of the
+/// design of step 3b: the canary's variable stands in sandbox-check's line, since the preload's
+/// frozen environment refuses the step's own write of it).
+export const STEP_ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+export const STEP_ENV_VALUE = /^[A-Za-z0-9._-]+$/;
+const STEP_ENV_RESERVED = /^(?:MENTE_|NODE_)|key|token|secret|password|credential/i;
 
 /// What a run of the runtime may load, as the preload reads it from MENTE_RUNTIME (a JSON file) and
 /// MENTE_RUNTIME_ENTRY (a key of its `steps`, if given): `files`, paths relative to the repository
@@ -352,10 +375,18 @@ export function runtimeConfig(json, entry) {
     const unloaded = [...config.fsFiles, ...config.netFiles].filter((f) => !config.files.includes(f));
     if (unloaded.length > 0) throw new Error(`the runtime's configuration${name} names fsFiles or netFiles it does not load: ${unloaded.join(", ")}`);
     if (!strings(config.reads) || !strings(config.writes)) throw new Error(`the runtime's configuration${name} does not name its reads and writes`);
-    const bad = [...config.reads, ...config.writes].filter((g) => !grantForm(g));
+    if (Object.hasOwn(config, "childWrites") && !strings(config.childWrites)) throw new Error(`the runtime's configuration${name} does not name its childWrites as a list`);
+    const bad = [...config.reads, ...config.writes, ...(config.childWrites ?? [])].filter((g) => !grantForm(g));
     if (bad.length > 0) throw new Error(`the runtime's configuration${name} grants places of no form a grant takes: ${bad.join(", ")}`);
   }
+  if (entry === undefined && Object.hasOwn(config, "childWrites")) throw new Error(`the runtime's configuration holds childWrites, which only a step holds`);
   if (entry === undefined && (Object.hasOwn(config, "fsFiles") || Object.hasOwn(config, "netFiles"))) throw new Error(`the runtime's configuration holds fsFiles or netFiles, which only a step holds`);
+  if (Object.hasOwn(config, "env")) {
+    const env = config.env;
+    if (entry === undefined || env === null || typeof env !== "object" || Array.isArray(env)) throw new Error(`the runtime's configuration${name} holds env, which only a step may hold, as an object`);
+    const badEnv = Object.entries(env).filter(([n, v]) => !STEP_ENV_NAME.test(n) || STEP_ENV_RESERVED.test(n) || typeof v !== "string" || !STEP_ENV_VALUE.test(v));
+    if (badEnv.length > 0) throw new Error(`the runtime's configuration${name} passes variables of no form its line takes: ${badEnv.map(([n]) => n).join(", ")}`);
+  }
   if (Object.hasOwn(config, "host") && (entry === undefined || config.host !== true)) throw new Error(`the runtime's configuration${name} holds host, which only a step may hold, and only as true`);
   return config;
 }
@@ -368,7 +399,10 @@ export function runtimeConfig(json, entry) {
 export function runtimeRules(config, realRoot) {
   const paths = (files) => files.map((f) => path.join(realRoot, f));
   const only = (files) => (files === undefined ? null : paths(files));
-  return { admitted: paths(config.files), builtins: [...config.builtins], spawners: paths(config.spawners), fsFiles: only(config.fsFiles), netFiles: only(config.netFiles) };
+  // A run with spawners loads the substituted module too, which no configuration names: no
+  // module imports it by its text, the hooks resolve to it.
+  const substitute = config.spawners.length > 0 ? path.join(realRoot, CHILD_PROCESS_SYNC) : null;
+  return { admitted: [...paths(config.files), ...(substitute === null ? [] : [substitute])], builtins: [...config.builtins], spawners: paths(config.spawners), substitute, fsFiles: only(config.fsFiles), netFiles: only(config.netFiles) };
 }
 
 /// The files that alone may load the builtin `name`, with the name of their list, or null for a
@@ -386,27 +420,38 @@ export function judgedByImporter(url, rules) {
   return url.startsWith("node:") && importers(url.slice("node:".length), rules) !== null;
 }
 
+/// The URL node:child_process resolves to for the module at `parent` (a real path, or null): the
+/// substituted module's, for a module of `rules.spawners`, or null, where the URL resolves as it is
+/// and `refusal` judges it.
+export function substitution(url, rules, parent) {
+  return url === "node:child_process" && parent !== null && rules.substitute !== null && rules.substitute !== undefined && rules.spawners.has(parent) ? pathToFileURL(rules.substitute).href : null;
+}
+
 /// Why a URL may not be loaded by the module at `parent` (a real path, or null where node gives
-/// none), or null when it may, under `rules` (runtimeRules, as Sets): a builtin of `rules.builtins`;
-/// `node:child_process` from a real path of `rules.spawners` alone, and an entry of FS_ENTRIES or
+/// none; undefined at a load, where node gives no importer and the importer was judged when the URL
+/// resolved), or null when it may, under `rules` (runtimeRules, as Sets): a builtin of `rules.builtins`;
+/// `node:child_process` from the substituted module alone (CHILD_PROCESS_SYNC; a spawner's import
+/// resolves to that module, `substitution`), and that module from a real path of `rules.spawners`
+/// alone, when it resolves; an entry of FS_ENTRIES or
 /// NET_ENTRIES, where the rules name `fsFiles` or `netFiles`, from a real path of those alone; or a
 /// `file:` URL whose real path is of `rules.admitted`, with no query or fragment, and for a file of
 /// `rules.fsFiles` or `rules.netFiles` by exactly the URL of its real path: node keeps one module
 /// for each URL, so a query, a fragment or another path to the same file would load a door a second
 /// time, with a registry of its own and its builtins granted (the Fable final pass of PR 260, L4).
 /// Every other scheme (`data:`, `http:`, `blob:`) is refused.
-export function refusal(url, realPathOf, rules, parent = null) {
+export function refusal(url, realPathOf, rules, parent = undefined) {
   if (url.startsWith("node:")) {
     const name = url.slice("node:".length);
+    if (name === "child_process") return parent !== null && parent !== undefined && parent === rules.substitute ? null : `node:child_process, loaded by ${parent ?? "no module"}, which is not the module a spawner gets in its place, ${CHILD_PROCESS_SYNC}`;
     const by = importers(name, rules);
     if (by !== null && (parent === null || !by[1].has(parent))) return `node:${name}, loaded by ${parent ?? "no module"}, which is none of the run's ${by[0]}`;
-    if (name === "child_process") return null;
     return rules.builtins.has(name) ? null : `the builtin node:${name}, which the run may not load`;
   }
   if (!url.startsWith("file:")) return `${url.split(":")[0]}: URLs, which the run may not load`;
   if (/[?#]/.test(url)) return `${url}, whose query or fragment would load its file as a second module`;
   const real = realPathOf(url);
   if (real === null) return `${url}, which is no file`;
+  if (parent !== undefined && real === rules.substitute && (parent === null || !rules.spawners.has(parent))) return `${real}, the module a spawner gets for node:child_process, loaded by ${parent ?? "no module"}, which is none of the run's spawners`;
   const door = [rules.fsFiles, rules.netFiles].some((d) => d !== null && d !== undefined && d.has(real));
   if (door && url !== pathToFileURL(real).href) return `${url}, which names ${real}, a door of the run, by another URL than its own, and would load it a second time`;
   return rules.admitted.has(real) ? null : `${real}, which is no file the run may load`;

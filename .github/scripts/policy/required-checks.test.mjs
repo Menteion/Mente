@@ -5,7 +5,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { FACTS, read } from "./repo.mjs";
 import { SANDBOX_SOURCES, runnersOf } from "./sandbox.mjs";
-import { ENTRY_GUARD } from "./secrets.mjs";
+import { SHARD_LOOP } from "./secrets.mjs";
 import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, needsOf, normalize, requiredChecks, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -167,7 +167,9 @@ const NESTED_GATES = new Map([]);
 /// itself is a list whose failure the shell forgives; it holds a pipe in a shell without pipefail,
 /// which GitHub's bash has only when a step names it (`shell: bash`, here or in the defaults); or
 /// the step turns errexit or pipefail off. The one suffix allowed is `|| status=$?`, with
-/// `exit "$status"` on a later line of the script.
+/// `exit "$status"` on a later line of the script; and the one background form, a shard of the
+/// bench step's loop (SHARD_LOOP of secrets.mjs), whose lines around it are exactly the loop's and
+/// whose wait keeps the status, with `exit "$status"` on a later line.
 export function gateLineProblems(script, command, pipefail, nested = false) {
   const found = [];
   const text = String(script);
@@ -175,7 +177,12 @@ export function gateLineProblems(script, command, pipefail, nested = false) {
   if (/\bset\s+-[a-z]*o\s+pipefail\b/.test(text)) pipefail = true;
   if (/\|\||&&|;|&\s*$/.test(command)) found.push(`${command} is itself a list whose failure the shell forgives`);
   const lines = logicalLines(text);
-  const holding = lines.flatMap((l, k) => (l.trim() === command || l.trim() === `${command} || status=$?` ? [[l, k]] : []));
+  const trimmed = lines.map((l) => l.trim());
+  const inLoop = (k) =>
+    JSON.stringify(trimmed.slice(k - SHARD_LOOP.before.length, k)) === JSON.stringify(SHARD_LOOP.before) &&
+    JSON.stringify(trimmed.slice(k + 1, k + 1 + SHARD_LOOP.after.length)) === JSON.stringify(SHARD_LOOP.after);
+  const sharded = new Set(lines.flatMap((l, k) => (l.trim() === `${command}${SHARD_LOOP.suffix}` && k >= SHARD_LOOP.before.length && inLoop(k) ? [k] : [])));
+  const holding = lines.flatMap((l, k) => (l.trim() === command || l.trim() === `${command} || status=$?` || sharded.has(k) ? [[l, k]] : []));
   if (holding.length === 0) found.push(`no line of the script is exactly ${command}`);
   // Before the command, nothing that could end the script, or change how it ends, while the step
   // still passed: an exit with no failing literal, return, exec, a trap, a kill, eval, builtin or
@@ -187,10 +194,6 @@ export function gateLineProblems(script, command, pipefail, nested = false) {
   const start = String.raw`(?:^|[;&|({]\s*|\b(?:then|do|else|elif|if|while|until)\s+|!\s+)`;
   for (const line of lines.slice(0, first).map((l) => l.trim())) {
     if (line === "" || line.startsWith("#")) continue;
-    // The entry guard, exactly as the secrets policy pins it at the end of the root half's prelude:
-    // its kills reach only the last sudo child of the step's shell, once that shell is gone, so it
-    // can end no script that still runs (the Fable final pass of PR 260, F2).
-    if (line === ENTRY_GUARD) continue;
     if (new RegExp(`${start}exit(?!\\s+[1-9][0-9]*\\s*(?:[;&|)}]|$))\\b`).test(line)) found.push(`it may exit before ${command}: ${line}`);
     if (new RegExp(`${start}(return|exec|trap|kill|eval|builtin|command|source|alias|shopt|enable)\\b`).test(line)) found.push(`it runs a word that could end or bend the script before ${command}: ${line}`);
     if (new RegExp(`${start}\\.\\s`).test(line) && !SANDBOX_SOURCES.includes(line)) found.push(`it sources a script before ${command}: ${line}`);
@@ -198,7 +201,7 @@ export function gateLineProblems(script, command, pipefail, nested = false) {
   }
   for (const [line, k] of holding) {
     if (line.trim() !== command && !lines.slice(k + 1).some((l) => /\bexit "\$status"/.test(l))) found.push(`keeps the status of ${command} and never exits with it`);
-    if (!nested && /^\s/.test(line)) found.push(`${command} is nested in a compound command`);
+    if (!nested && !sharded.has(k) && /^\s/.test(line)) found.push(`${command} is nested in a compound command`);
     if (!pipefail && /(^|[^|])\|([^|]|$)/.test(command)) found.push(`${command} is piped in a shell without pipefail`);
   }
   return found;
@@ -224,7 +227,7 @@ check("every required job runs the commands it exists for, in steps that cannot 
     const releases = scriptTexts(doc, job).some((t) => /\bcargo\s+(build|test|run)\b[^\n]*--release/.test(t));
     if (releases) assert.ok(commands.includes("bash .github/scripts/overflow-proof.sh"), `${key} builds in release without proving its overflow checks`);
     for (const command of commands) {
-      const runs = steps(job).filter((s) => typeof s.run === "string" && logicalLines(s.run).some((l) => l.trim() === command || l.trim() === `${command} || status=$?`));
+      const runs = steps(job).filter((s) => typeof s.run === "string" && logicalLines(s.run).some((l) => l.trim() === command || l.trim() === `${command} || status=$?` || l.trim() === `${command}${SHARD_LOOP.suffix}`));
       assert.ok(runs.length > 0, `${key}: no step runs exactly ${command}`);
       for (const s of runs) {
         const where = `${stepKey(file, id, s)}, which runs ${command}`;
@@ -285,11 +288,21 @@ check("every required job runs the commands it exists for, in steps that cannot 
   ]) {
     assert.ok(verdict(script), `the line rule lets through: ${script}`);
   }
-  // The entry guard passes as pinned, and a copy of it that kills the shell itself does not.
-  assert.ok(!verdict(`${ENTRY_GUARD}\ngate --x\n`), "the line rule refuses the pinned entry guard");
-  const bent = ENTRY_GUARD.replace('kill -TERM "$s"', 'kill -TERM "$$"');
-  assert.notEqual(bent, ENTRY_GUARD);
-  assert.ok(verdict(`${bent}\ngate --x\n`), "the line rule lets through a guard that kills the shell");
+  // The one background form: the shard loop, exactly, ending in `exit "$status"`. Any other loop
+  // around it, a loop with no wait or a wait that forgives, or no exit with the status, is refused.
+  const loop = (before, line, after, end = 'exit "$status"') => [...before, line, ...after, end].join("\n") + "\n";
+  assert.ok(!verdict(loop(SHARD_LOOP.before, `  gate --x${SHARD_LOOP.suffix}`, SHARD_LOOP.after)), "the line rule refuses the shard loop");
+  for (const script of [
+    loop(SHARD_LOOP.before, "  gate --x &", SHARD_LOOP.after, "true"),
+    loop(SHARD_LOOP.before.slice(1), "  gate --x &", SHARD_LOOP.after),
+    loop(["pids=()", "for shard in 0; do"], "  gate --x &", SHARD_LOOP.after),
+    loop(SHARD_LOOP.before, "  gate --x &", SHARD_LOOP.after.map((l) => (l.startsWith("wait") ? 'wait "$pid" || true' : l))),
+    loop(SHARD_LOOP.before, "  gate --x &", SHARD_LOOP.after.filter((l) => !l.startsWith("wait"))),
+    loop(SHARD_LOOP.before, "  gate --x & disown", SHARD_LOOP.after),
+    loop([], "gate --x &", SHARD_LOOP.after),
+  ]) {
+    assert.ok(verdict(script), `the line rule lets through: ${script}`);
+  }
   // And a script of a form the two readings disagree on, before a gate command, is refused outright:
   // a fold glued to its word, which bash joins with no break, behind a `#` that may begin a comment,
   // or after an escaped blank; a here-document whose delimiter line ends in a backslash, which
