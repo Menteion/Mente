@@ -203,13 +203,6 @@ fn arithmetic(op: Arith, a: Range, b: Range) -> Option<Range> {
     }
 }
 
-fn int_ty(t: &Ty) -> Option<IntTy> {
-    match t {
-        Ty::Int(i) => i.operand_type(),
-        Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
-    }
-}
-
 /// `E0222` for each operation of `f` whose exact result might leave both `i128` and `u128`.
 /// `src` is the text the spans point into, for the fixes.
 pub fn check(f: &FnSyntax, resolution: &Resolution, typing: &Typing, src: &str) -> Vec<Diagnostic> {
@@ -319,7 +312,7 @@ struct Wide<'a> {
 
 impl Wide<'_> {
     fn typed(&self, e: ExprId) -> Option<IntTy> {
-        int_ty(&self.typing.exprs[e.0 as usize])
+        self.typing.exprs[e.0 as usize].operand_type()
     }
 
     fn range(&mut self, e: ExprId) -> Option<Range> {
@@ -600,7 +593,11 @@ impl Wide<'_> {
                         | Ty::Enum(_)
                         | Ty::Unit
                         | Ty::Any => {
-                            return if array { int_ty(t).map(Range::of) } else { own };
+                            return if array {
+                                t.operand_type().map(Range::of)
+                            } else {
+                                own
+                            };
                         }
                     }
                 }

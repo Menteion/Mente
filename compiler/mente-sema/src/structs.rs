@@ -273,7 +273,7 @@ impl Structs {
     pub fn layout_of(&self, t: &Ty) -> Option<(u128, u128)> {
         match t {
             Ty::Int(i) => {
-                let bytes = i.operand_type().map_or(16, |i| u128::from(i.bits / 8));
+                let bytes = i.operand_type().map_or(16, |i| u128::from(i.byte_size()));
                 Some((bytes, bytes))
             }
             Ty::Bool => Some((1, 1)),

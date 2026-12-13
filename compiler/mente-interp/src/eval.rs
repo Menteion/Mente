@@ -18,6 +18,7 @@ use mente_syntax::Span;
 use std::sync::Arc;
 
 use crate::host::{self, Host};
+use crate::int::width;
 use crate::kinds::{kinds, Kind};
 use crate::{Event, Int, Limits, Observer, Shown, Stop, Tracer, Trap, TrapKind, Value};
 
@@ -1330,7 +1331,7 @@ impl<'m> Machine<'m> {
                 let x = self.int_as(frame, operand, here, joined)?.negate();
                 // On an `i128` or `u128` operand, checked at the operator (`core-calculus.md`,
                 // item 4).
-                match kind.ty().filter(|t| t.bits == 128) {
+                match kind.ty().filter(|&t| width(t) == 128) {
                     Some(t) => Value::Int(fit(x, t, span)?),
                     None => Value::Int(x),
                 }
@@ -1792,12 +1793,12 @@ impl<'m> Machine<'m> {
                     None => worked_in(ctx, "a shift of literals among integers no type holds")?,
                 };
                 let k = match b.to_u128() {
-                    Some(k) if k < u128::from(t.bits) => k as u32,
+                    Some(k) if k < u128::from(width(t)) => k as u32,
                     _ => {
                         return trap(
                             TrapKind::ShiftAmount {
                                 amount: b,
-                                width: t.bits,
+                                width: width(t),
                             },
                             span,
                         )
@@ -1844,7 +1845,7 @@ impl<'m> Machine<'m> {
         };
         // An operation on 128-bit operands may leave 128 bits, so it is narrowed into their
         // type (`core-calculus.md`, item 4).
-        let wide = [lt, rt].into_iter().flatten().find(|t| t.bits == 128);
+        let wide = [lt, rt].into_iter().flatten().find(|&t| width(t) == 128);
         match (result, wide) {
             (Some(v), Some(t)) => fit(v, t, span).map(Value::Int),
             (Some(v), None) => Ok(Value::Int(v)),

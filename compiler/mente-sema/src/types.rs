@@ -10,11 +10,16 @@ use mente_syntax::diagnostics::{Applicability, Diagnostic};
 use mente_syntax::tree::{Bound, Tree, TypeId, TypeKind};
 
 /// A standard integer type. `usize` is 64 bits wide and unsigned, and a type of its own.
+///
+/// Its width is private to this file: a reader outside it asks the method named for its
+/// question (the amounts a shift takes, the bytes a value fills, the bits it is kept in, or
+/// whether an operation is checked at its operator, [`Int::checked_at_operator`]), so that no
+/// reader writes a copy of one of those facts from the width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntTy {
     pub name: &'static str,
     pub signed: bool,
-    pub bits: u32,
+    bits: u32,
 }
 
 /// The standard integer types, smallest range first, as a suggestion picks them.
@@ -131,6 +136,33 @@ impl IntTy {
         }
     }
 
+    /// The amounts a shift of a value of the type may take are 0 up to one below this
+    /// (`core-calculus.md`, item 4).
+    pub fn shift_amounts(self) -> u32 {
+        self.bits
+    }
+
+    /// The width of the machine integer a value of the type is kept in, which the lowering
+    /// gives its MIR type.
+    pub fn machine_bits(self) -> u8 {
+        self.bits as u8
+    }
+
+    /// The bytes a value of the type fills in memory.
+    pub fn byte_size(self) -> u32 {
+        self.bits / 8
+    }
+
+    /// The bits a value of the type is kept in, as a mask of the low bits of a `u128`.
+    pub fn mask(self) -> u128 {
+        u128::MAX >> (128 - self.bits)
+    }
+
+    /// The bit of that mask that holds the sign of a value of a signed type, in two's complement.
+    pub fn sign_bit(self) -> u128 {
+        1 << (self.bits - 1)
+    }
+
     /// The magnitude of the smallest value of the type: 0, or 2^(N-1) for `iN`.
     pub fn min_magnitude(self) -> u128 {
         if self.signed {
@@ -218,6 +250,13 @@ impl Int {
         }
     }
 
+    /// Whether this is one type of its own, and one of the 128-bit types: every value an
+    /// expression of it gives lies within it, as no value is computed past its range without a
+    /// check at its operator (`core-calculus.md`, item 4).
+    pub fn is_one_128_bit_type(self) -> bool {
+        self.type_of_its_own().is_some_and(|t| t.bits == 128)
+    }
+
     /// Whether these are operands of different types.
     pub fn is_mixed(self) -> bool {
         match self.0 {
@@ -300,12 +339,19 @@ impl Ty {
     }
 
     /// The integer types of an integer, and none of any other type: what an operand gives
-    /// [`Int::checked_at_operator`].
+    /// [`Int::checked_at_operator`]. The one reading of a type as an integer's: no reader
+    /// writes its own match for it.
     pub fn as_int(&self) -> Option<Int> {
         match self {
             Ty::Int(i) => Some(*i),
             Ty::Bool | Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
         }
+    }
+
+    /// The integer type an operation takes a value of this type as ([`Int::operand_type`]),
+    /// and none for a value of any other type.
+    pub fn operand_type(&self) -> Option<IntTy> {
+        self.as_int().and_then(Int::operand_type)
     }
 
     /// The type a type expression names, its refinement aside.

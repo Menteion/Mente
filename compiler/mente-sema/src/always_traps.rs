@@ -32,7 +32,7 @@ impl Rule {
             Rule::Shift(t) => format!(
                 "outside the shift amounts of `{}` (0 to {})",
                 t.name,
-                t.bits.saturating_sub(1)
+                t.shift_amounts().saturating_sub(1)
             ),
             Rule::Index(0) => "where an array of 0 holds no index".to_string(),
             Rule::Index(n) => format!("outside the indexes of an array of {} (0 to {})", n, n - 1),
