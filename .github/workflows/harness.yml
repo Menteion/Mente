@@ -372,7 +372,7 @@ jobs:
           want="check:benchmark: corpus.lock names held-out commit $(awk '$1 == "held-out" { print $3 }' benchmark/corpus.lock), but $set is at $HELD_OUT_COMMIT"
           # The freeze's warning has no code for --disable-warning to name, and prints once for each
           # thread that reaches it before the end: its two lines, exactly, are taken out (G5).
-          got="$(/usr/bin/sed -E -e '/^\(node:[0-9]+\) ExperimentalWarning: Frozen intristics is an experimental feature and might change at any time$/d' -e '/^\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)$/d' "$RUNNER_TEMP/held-out-check.err")"
+          got="$(/usr/bin/sed -E -e '/^\(node:[0-9]+\) ExperimentalWarning: Frozen intristics is an experimental feature and might change at any time$/d' -e '/^\(Use .node --trace-warnings \.\.\.. to show where the warning was created\)$/d' "$RUNNER_TEMP/held-out-check.err")"
           if [ "$status" = 1 ] && [ "$got" = "$want" ]; then status=0; else
             echo "::error::the held-out check of the stand-in ended with status $status, not 1 at its last stage, the commit:"
             cat "$RUNNER_TEMP/held-out-check.err"
