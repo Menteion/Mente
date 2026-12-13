@@ -2427,6 +2427,124 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       assert.deepEqual(JSON.parse(bareR3.stdout).held, [], "bare, a write the step refuses also failed, so the plant proves nothing");
       stepConfig(good);
     }
+    // G2 of the gate classes' design: the preload keeps of `process` only the members PROCESS_KEPT
+    // names, each locked, on a `process` that takes no new member, and G1 (c) freezes the
+    // intrinsics. Under each secret step's configuration, its entry of permission.json with a plant
+    // as its script, every patch below throws and the step's own members are exactly the kept ones,
+    // and the writable ones exactly PROCESS_WRITABLE; a member node's own code writes still takes
+    // its write. Plant 6a: the members that reach past the hooks or another process are absent.
+    // Plant 6b, the lead plant (PR 254's first review, its finding 1): a module that is no spawner
+    // reaches `process` as the receiver of a getter it defines on Object.prototype, in both
+    // spellings, and fails closed at the definition. The control of each is the same module bare,
+    // where each patch holds and the getter hands it `process` with its members.
+    {
+      const permission = JSON.parse(fs.readFileSync(path.join(ROOT, "benchmark", "harness", "permission.json"), "utf8"));
+      for (const file of new Set(Object.values(permission.steps).flatMap((s) => s.files))) {
+        if (!fs.existsSync(path.join(ROOT, file))) continue;
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.copyFileSync(path.join(ROOT, file), path.join(root, file));
+      }
+      const patches = [
+        ["the review's main-platform.mjs", 'Object.defineProperty(process, "platform", { value: "planted" });'],
+        ["process.env replaced", "process.env = {};"],
+        ["process.execPath written", 'process.execPath = "/bin/sh";'],
+        ["an argument written", 'process.argv[2] = "planted";'],
+        ["a new member", "process.newMember = 1;"],
+        ["a kept member written", 'process.cwd = () => "/planted";'],
+        ["a kept member redefined", 'Object.defineProperty(process, "stdout", { value: null });'],
+        ["a kept member deleted", "delete process.hrtime;"],
+      ];
+      const absent = ["_debugProcess", "_debugEnd", "kill", "_kill", "_getActiveHandles", "_getActiveRequests", "binding", "_linkedBinding", "getBuiltinModule", "dlopen", "execve", "chdir", "loadEnvFile", "report", "stdin", "execPath", "setuid", "abort"];
+      const spellings = [
+        ["a getter defined on Object.prototype", 'Object.defineProperty(Object.prototype, "zz", { get() { return this; }, configurable: true });\nconst p = zz.process;\nreached.push(typeof p._getActiveHandles);'],
+        ["Object.prototype reached through descriptors, __defineGetter__", 'const op = Object.values(Object.getOwnPropertyDescriptors(Object)).find((d) => typeof d.value === "object" && d.value !== null && Object.hasOwn(d.value, "hasOwnProperty")).value;\nop.__defineGetter__("zy", function () { return this; });\nconst p = zy.process;\nreached.push(typeof p._debugProcess);'],
+      ];
+      const body = [
+        "const out = process.stdout;\nconst write = out.write.bind(out);\nconst held = [];",
+        ...patches.map(([what, code]) => "try { " + code + " held.push(null); } catch { held.push(" + JSON.stringify(what) + "); }"),
+        "const reached = [];",
+        ...spellings.map(([what, code]) => "try {\n" + code + "\n} catch { reached.push(" + JSON.stringify(what) + "); }"),
+        'process.on("exit", () => {});',
+        "const members = Reflect.ownKeys(process).map(String).sort();",
+        'const writable = Reflect.ownKeys(process).filter((k) => { const d = Reflect.getOwnPropertyDescriptor(process, k); return d.configurable || ("value" in d && d.writable); }).map(String).sort();',
+        "const types = Object.fromEntries(" + JSON.stringify(absent) + ".map((m) => [m, typeof process[m]]));",
+        "write(JSON.stringify({ held, reached, members, writable, types, extensible: Object.isExtensible(process) }));",
+      ].join("\n");
+      fs.writeFileSync(path.join(root, "plant-g2.mjs"), body + "\n");
+      const rel = (x) => path.relative(root, x).split(path.sep).join("/");
+      const kept = [...PROCESS_KEPT.keys()].filter((m) => process.platform !== "win32" || !PROCESS_POSIX.includes(m)).sort();
+      for (const [entry, s] of Object.entries(permission.steps)) {
+        const { childWrites: _c, env: _e, host: _h, ...rest } = s;
+        const cfg = { ...rest, script: "plant-g2.mjs", files: [...copy.own.map(rel), ...s.files, "plant-g2.mjs"], reads: [`${root}${path.sep}*`], writes: [], host: true };
+        stepConfig(cfg);
+        const under = spawnSync(process.execPath, [...stepOptions(cfg, noAnchor), "plant-g2.mjs"], { cwd: root, env: stepEnv, encoding: "utf8" });
+        assert.equal(under.status, 0, `the plant of G2 did not run under ${entry}'s configuration:\n${under.stderr}`);
+        const seen = JSON.parse(under.stdout);
+        assert.deepEqual(seen.held, patches.map(([what]) => what), `under ${entry}'s configuration, a patch of process held`);
+        assert.deepEqual(seen.reached, spellings.map(([what]) => what), `under ${entry}'s configuration, the lead plant reached process through Object.prototype`);
+        assert.deepEqual(seen.members, kept, `under ${entry}'s configuration, process's own members are not PROCESS_KEPT`);
+        assert.deepEqual(seen.writable, [...PROCESS_WRITABLE].sort(), `under ${entry}'s configuration, the members still writable are not PROCESS_WRITABLE`);
+        assert.deepEqual(seen.types, Object.fromEntries(absent.map((m) => [m, "undefined"])), `under ${entry}'s configuration, a member that reaches past the hooks or another process stands`);
+        assert.equal(seen.extensible, false, `under ${entry}'s configuration, process takes a new member`);
+      }
+      const bare = spawnSync(process.execPath, ["plant-g2.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.equal(bare.status, 0, bare.stderr);
+      const free = JSON.parse(bare.stdout);
+      assert.deepEqual([free.held, free.reached], [patches.map(() => null), ["function", "function"]], "bare, a patch failed or the getter did not hand over process, so the plants prove nothing");
+      assert.ok(Object.values(free.types).filter((t) => t === "function").length >= 10 && free.extensible, "bare, process lacks the members the step's lock removes");
+      stepConfig(good);
+    }
+    // Plant 9 of the gate classes' design, on Linux, where SIGUSR1 is: in a step `process.kill` is
+    // undefined to call; and a configuration of the test's own that keeps `kill`, its copy of the
+    // runtime's library changed for this plant alone, sends SIGUSR1 to the step itself, and no
+    // inspector opens, since the step's line grants none. The control, the same module bare, opens one.
+    if (process.platform !== "win32") {
+      const lib = path.join(root, ".github", "scripts", "lib", "policy-runtime.mjs");
+      const original = fs.readFileSync(lib, "utf8");
+      fs.writeFileSync(path.join(root, "plant-9.mjs"), 'process.kill(process.pid, "SIGUSR1");\nsetTimeout(() => process.stdout.write("alive"), 1500);\n');
+      const cfg9 = { ...good, script: "plant-9.mjs", files: [...stepFiles, "plant-9.mjs"], builtins: [], spawners: [] };
+      stepConfig(cfg9);
+      const gone = step("plant-9.mjs", stepOptions(cfg9, noAnchor));
+      assert.ok(gone.status !== 0 && gone.stderr.includes("process.kill is not a function"), `process.kill stood in the step:\n${gone.stderr}`);
+      const withKill = original.replace('  ["getuid", ', '  ["kill", "plant 9 of the run tests alone"],\n  ["getuid", ');
+      assert.notEqual(withKill, original, "the plant could not keep kill in its copy of the runtime's library");
+      fs.writeFileSync(lib, withKill);
+      try {
+        const kept9 = step("plant-9.mjs", stepOptions(cfg9, noAnchor));
+        assert.ok(kept9.stdout === "alive" && !kept9.stderr.includes("Debugger listening"), `SIGUSR1 opened an inspector in a step that kept kill, or ended it:\n${kept9.stdout}${kept9.stderr}`);
+      } finally {
+        fs.writeFileSync(lib, original);
+      }
+      const bare9 = spawnSync(process.execPath, ["plant-9.mjs"], { cwd: root, env: bareEnv(), encoding: "utf8" });
+      assert.ok(bare9.stderr.includes("Debugger listening"), `bare, SIGUSR1 opened no inspector, so the plant proves nothing:\n${bare9.stderr}`);
+      stepConfig(good);
+    }
+    // G5 of the gate classes' design, its warning and its order. --frozen-intrinsics's warning has no
+    // code, so no --disable-warning names it alone: a step that writes nothing prints exactly its
+    // four lines as node 24.22.1 prints them, twice, from the main thread and from the hooks'
+    // thread, its process id aside, and nothing else. And the preload assumes no order between
+    // the freeze and itself: a write to an intrinsic at the preload's own start throws, planted in
+    // the test's copy of the preload for this plant alone.
+    {
+      fs.writeFileSync(path.join(root, "plant-quiet.mjs"), "export {};\n");
+      const quiet = { ...good, script: "plant-quiet.mjs", files: [...stepFiles, "plant-quiet.mjs"], builtins: [], spawners: [] };
+      stepConfig(quiet);
+      const run = step("plant-quiet.mjs", stepOptions(quiet, noAnchor));
+      const warning = ["(node:PID) ExperimentalWarning: Frozen intristics is an experimental feature and might change at any time", "(Use `node --trace-warnings ...` to show where the warning was created)"];
+      assert.deepEqual([run.status, run.stdout, run.stderr.replace(/\(node:\d+\)/g, "(node:PID)").split(/\r?\n/)], [0, "", [...warning, ...warning, ""]], "a quiet step's stderr is not exactly the freeze's warning, twice");
+      const preloadFile = path.join(root, ".github", "scripts", "policy-preload.mjs");
+      const original = fs.readFileSync(preloadFile, "utf8");
+      const first = original.indexOf("\nimport ");
+      assert.ok(first > 0, "the copy of the preload has no import to plant before");
+      fs.writeFileSync(preloadFile, original.slice(0, first) + '\ntry { Array.prototype.planted = 1; } catch { process.stderr.write("refused: an intrinsic written at the preload\\n"); }' + original.slice(first));
+      try {
+        const early = step("plant-quiet.mjs", stepOptions(quiet, noAnchor));
+        assert.ok(early.stderr.includes("refused: an intrinsic written at the preload"), `the preload wrote an intrinsic at its start:\n${early.stderr}`);
+      } finally {
+        fs.writeFileSync(preloadFile, original);
+      }
+      stepConfig(good);
+    }
     // Plants 13a to 13c of the gate classes' design (R1), under sandbox-check's narrowed line: its
     // grants as stepOptions builds them from its entry of permission.json, the anchors under a root
     // of the test's own, with node's permission model alone. Each write a later process of the job
