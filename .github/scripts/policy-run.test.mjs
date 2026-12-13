@@ -2678,7 +2678,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       stepConfig(good);
     }
     // Plant 9 of the gate classes' design, on Linux, where SIGUSR1 is: in a step `process.kill`
-    // throws at the read; and a configuration of the test's own that keeps `kill`, its copy of the
+    // throws at the read; and a configuration of the test's own that keeps `kill` and `_kill`, its copy of the
     // runtime's library changed for this plant alone, sends SIGUSR1 to the step itself, and no
     // inspector opens, since the step's line grants none. The control, the same module bare, opens one.
     if (process.platform !== "win32") {
@@ -2689,7 +2689,7 @@ check("the policy's runtime refuses each route out of it, each planted beside a 
       stepConfig(cfg9);
       const gone = step("plant-9.mjs", stepOptions(cfg9, noAnchor));
       assert.ok(gone.status !== 0 && gone.stderr.includes("process.kill is not kept by the runtime"), `process.kill stood in the step:\n${gone.stderr}`);
-      const withKill = original.replace('  ["getuid", ', '  ["kill", "plant 9 of the run tests alone"],\n  ["getuid", ');
+      const withKill = original.replace('  ["getuid", ', '  ["kill", "plant 9 of the run tests alone"],\n  ["_kill", "plant 9 of the run tests alone: kill calls it (node:internal/process/per_thread:270)"],\n  ["getuid", ');
       assert.notEqual(withKill, original, "the plant could not keep kill in its copy of the runtime's library");
       fs.writeFileSync(lib, withKill);
       try {
