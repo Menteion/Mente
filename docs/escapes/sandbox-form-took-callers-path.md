@@ -1,6 +1,6 @@
 ---
 date: 2026-12-13
-fixed-by: https://github.com/Menteion/Mente/pull/PRNUM
+fixed-by: https://github.com/Menteion/Mente/pull/270
 area: harness
 missed-by: 'Plant 2b of the policy''s run test and the statement it held, "unconfined forms pass PATH=/usr/bin:/bin", which left the sandbox form''s own shell out: under the runtime runProcess gave the sandbox form the PATH its caller chose, and sandbox.sh looked realpath and sudo up on it, outside the sandbox. The reviews of PR 261 judged the names of a child''s environment, not its values.'
 guard: node test "the policy's runtime refuses each route out of it, each planted beside a control that shows the route real"
