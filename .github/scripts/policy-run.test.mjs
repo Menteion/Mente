@@ -126,7 +126,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 30;
+const FLOOR = 31;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -231,17 +231,20 @@ check("limits.sh refuses an alias, a runner or a compiler from outside the repos
     // Sourced on a runner the script knows no limits for, it stops either at a refusal or at the
     // case of the runner, after every refusal passed.
     const run = (vars, cargoHome = home) => {
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|NEXTEST_|RUSTC|RUSTDOC)/i.test(k)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|__CARGO_|NEXTEST_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_|RUST_|BASH_ENV|BASH_FUNC_|LD_|DYLD_|GLIBC_TUNABLES$|GCONV_PATH$|SHELLOPTS$|BASHOPTS$|PS4$|ENV$)/i.test(k)));
       const r = spawnSync(bashPath(), ["-eo", "pipefail", ".github/scripts/fixtures/source-limits.sh"], { cwd: ROOT, encoding: "utf8", env: { ...env, ...vars, CARGO_HOME: cargoHome.replace(/\\/g, "/"), RUNNER_OS: "Elsewhere" }, timeout: 30000 });
       return `${r.stdout}${r.stderr}`;
     };
     assert.match(run({}), /defines no limits for Elsewhere/, "limits.sh refuses a clean environment");
     assert.match(run({ NEXTEST_PROFILE: "mutants" }), /defines no limits for Elsewhere/, "the mutation runs' profile is refused");
     assert.match(run({ RUSTFLAGS: "-D warnings" }), /defines no limits for Elsewhere/, "the Rust jobs' flags are refused");
+    // The variables that say where a tool lives or how it prints, and the commit of cargo-mutants
+    // the mutation runs build, pass with any value.
+    assert.match(run({ RUSTUP_HOME: "/x", CARGO_TERM_COLOR: "always", CARGO_MUTANTS_REV: "b00aff0" }), /defines no limits for Elsewhere/, "a variable the jobs set is refused");
     // Under the mutation runs' profile, and only there, every build caps the lints at warnings; a
     // cap already in the environment is refused, which could undo the Rust jobs' `-D warnings`.
     const flags = (vars) => {
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|NEXTEST_|RUSTC|RUSTDOC)/i.test(k)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CARGO_|__CARGO_|NEXTEST_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_|RUST_|BASH_ENV|BASH_FUNC_|LD_|DYLD_|GLIBC_TUNABLES$|GCONV_PATH$|SHELLOPTS$|BASHOPTS$|PS4$|ENV$)/i.test(k)));
       const r = spawnSync(bashPath(), ["-eo", "pipefail", ".github/scripts/fixtures/limits-flags.sh"], { cwd: ROOT, encoding: "utf8", env: { ...env, ...vars, CARGO_HOME: home.replace(/\\/g, "/"), RUNNER_OS: "Elsewhere" }, timeout: 30000 });
       return /flags=\[([^\]]*)\]/.exec(r.stdout)?.[1];
     };
@@ -268,6 +271,35 @@ check("limits.sh refuses an alias, a runner or a compiler from outside the repos
       { RUSTC: "x" },
       { NEXTEST_RETRIES: "3" },
       { NEXTEST_PROFILE: "default" },
+      // A value is read whole, whatever lines it spans (the T3 bug hunt of 19bfe68b: the first
+      // line of each passed as the allowed value, and the second named no variable).
+      { RUSTFLAGS: "-D warnings\n-C overflow-checks=off" },
+      { RUSTFLAGS: "-D warnings\n" },
+      { NEXTEST_PROFILE: "mutants\nRUSTFLAGS=-C overflow-checks=off" },
+      // Every variable of a family is refused but the few named, not a list of known ones.
+      { CARGO_INCREMENTAL: "0" },
+      { CARGO_TARGET_DIR: "/tmp/t" },
+      { CARGO_UNSTABLE_BUILD_STD: "true" },
+      { RUSTC_BOOTSTRAP: "1" },
+      { RUSTDOC_X: "x" },
+      { RUSTUP_DIST_SERVER: "http://x" },
+      { NEXTEST_HIDE_PROGRESS_BAR: "1" },
+      // Empty, so that the loader of the test's own bash, which reads it too, loads nothing.
+      { LD_PRELOAD: "" },
+      { LD_LIBRARY_PATH: "/tmp" },
+      { DYLD_INSERT_LIBRARIES: "/tmp/x.dylib" },
+      { "BASH_FUNC_cargo%%": "() { :; }" },
+      // Rust's test harness and standard library, cargo's internal names, bash's options and
+      // prompt, and the C library's (the first review of pull request 274, its finding 5).
+      { RUST_MIN_STACK: "1" },
+      { RUST_TEST_THREADS: "1" },
+      { __CARGO_FIX_PLZ: "1" },
+      { SHELLOPTS: "braceexpand:hashall:interactive-comments" },
+      { BASHOPTS: "checkwinsize" },
+      { PS4: "+ " },
+      { ENV: "/nonexistent" },
+      { GCONV_PATH: "/nonexistent" },
+      { GLIBC_TUNABLES: "" },
     ]) {
       assert.match(run(vars), /::error::a variable above would change what the tests run/, `limits.sh lets through ${JSON.stringify(vars)}`);
     }
@@ -1007,7 +1039,7 @@ check("the Commits check fails on every event while a base change is newer than 
     const env = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !k.startsWith("GITHUB_")));
     // Every pull request's body declares what it is (root-cause-first).
     const DECLARED = "Not a fix: a fixture of the Commits check's run test.";
-    const spawnWith = (eventName, payload, body = DECLARED) =>
+    const spawnWith = (eventName, payload, body = DECLARED, extra = {}) =>
       new Promise((done) => {
         api.body = body;
         const event = path.join(dir, "event.json");
@@ -1016,6 +1048,7 @@ check("the Commits check fails on every event while a base change is newer than 
           cwd: dir,
           env: {
             ...env,
+            ...extra,
             GITHUB_EVENT_NAME: eventName,
             GITHUB_EVENT_PATH: event,
             GITHUB_REPOSITORY: "o/r",
@@ -1024,11 +1057,13 @@ check("the Commits check fails on every event while a base change is newer than 
           },
         });
         let stdout = "";
+        let stderr = "";
         child.stdout.on("data", (d) => (stdout += d));
-        child.on("close", (status) => done({ status, stdout }));
+        child.stderr.on("data", (d) => (stderr += d));
+        child.on("close", (status) => done({ status, stdout, stderr }));
       });
-    const run = (head, action, changes) =>
-      spawnWith("pull_request", { action, changes, pull_request: { number: 7, base: { sha: base }, head: { sha: head } } });
+    const run = (head, action, changes, extra = {}) =>
+      spawnWith("pull_request", { action, changes, pull_request: { number: 7, base: { sha: base }, head: { sha: head } } }, DECLARED, extra);
     const change = (at) => ({ event: "base_ref_changed", created_at: at });
     const first = push("b\n");
     // A body with no declaration fails, read from the API as it stands, not from the event's copy,
@@ -1069,6 +1104,65 @@ check("the Commits check fails on every event while a base change is newer than 
     const second = push("c\n");
     api.runs.set(second, [{ created_at: "2026-11-12T13:00:00Z" }]);
     assert.equal((await run(second, "synchronize")).status, 0);
+    // Each commit is read from its object as stored, for exactly the ids git lists (the T3 bug hunt
+    // of 19bfe68b, and the gate-classes design, page C, L1 and C-6). Each plant is a commit on
+    // `second` that git's log shows clean, which the check refuses; HEAD stays where it is.
+    const planted = (message, ...config) => {
+      const file = path.join(dir, ".git", "planted-message");
+      fs.writeFileSync(file, message);
+      const id = sh(...config, "commit-tree", sh("rev-parse", `${second}^{tree}`), "-p", second, "-F", file);
+      api.runs.set(id, [{ created_at: "2026-11-12T13:00:00Z" }]);
+      return id;
+    };
+    const refusedAt = async (id, says, why, extra = {}) => {
+      const r = await run(id, "synchronize", undefined, extra);
+      assert.equal(r.status, 1, why);
+      assert.match(`${r.stdout}${r.stderr}`, says, why);
+    };
+    // A message holding the old form's separators: \x1e and \x1f ended its record early and hid
+    // its CJK text in a record of its own making, whose id nothing checked.
+    await refusedAt(planted("Fine subject\n\nBody line.\n\x1e\u4e2d hidden\x1fok\x1fok\n"), /::error::commit [0-9a-f]{7} "Fine subject": CJK text in its message, line 4/, "a message that holds the old form's separators hid its CJK text");
+    // A replacement object: git's log shows the clean commit that stands in for the one pushed.
+    const unfinished = planted("wip: replaced\n");
+    sh("replace", unfinished, planted("Clean subject\n"));
+    assert.equal(sh("log", "-1", "--format=%s", unfinished), "Clean subject", "the replacement does not stand in for the commit in git's log");
+    await refusedAt(unfinished, /::error::commit [0-9a-f]{7} "wip: replaced": its subject starts with "wip"/, "a replacement object stood in for the commit pushed");
+    sh("replace", "-d", unfinished);
+    // A subject of two lines: git's log joins them, and the subject judged would not be the first.
+    const joined = planted("Fine subject\nwip: joined\n");
+    assert.equal(sh("log", "-1", "--format=%s", joined), "Fine subject wip: joined", "git's log does not join the first paragraph's lines");
+    await refusedAt(joined, /::error::commit [0-9a-f]{7}: its subject runs on to a second line/, "a first paragraph of two lines was read as git's log shows it");
+    // A message in another encoding, which git's log re-encodes before it is read.
+    await refusedAt(planted(Buffer.from("Caf\xe9 fix\n", "latin1"), "-c", "i18n.commitEncoding=ISO-8859-1"), /::error::commit [0-9a-f]{7}: its message is in the encoding "ISO-8859-1", not UTF-8/, "a message in another encoding was read re-encoded");
+    // A graft, from the environment or from the repository, and a shallow file each cut the commit
+    // `wip: hidden` out of git's list of what `clean` adds to `second`, which every plain git below
+    // shows; the check reads the parents the objects store, or refuses the repository (the first
+    // review of pull request 274, its findings 1 and 2).
+    const hidden = planted("wip: hidden\n");
+    const message = path.join(dir, ".git", "clean-message");
+    fs.writeFileSync(message, "Clean subject\n");
+    const clean = sh("commit-tree", sh("rev-parse", `${second}^{tree}`), "-p", hidden, "-F", message);
+    api.runs.set(clean, [{ created_at: "2026-11-12T13:00:00Z" }]);
+    const listed = (extra = {}) => execFileSync("git", ["rev-list", `${second}..${clean}`], { cwd: dir, env: { ...GIT_TEST_ENV, ...extra }, encoding: "utf8" }).trim().split("\n");
+    assert.equal(listed().length, 2, "the plant's two commits are not both listed without a graft");
+    const graft = path.join(dir, ".git", "planted-grafts");
+    fs.writeFileSync(graft, `${clean} ${second}\n`);
+    assert.deepEqual(listed({ GIT_GRAFT_FILE: graft }), [clean], "a graft file in the environment does not hide the commit from plain git");
+    await refusedAt(clean, /::error::commit [0-9a-f]{7} "wip: hidden": its subject starts with "wip"/, "a graft file in the check's environment hid a commit", { GIT_GRAFT_FILE: graft });
+    fs.copyFileSync(graft, path.join(dir, ".git", "info", "grafts"));
+    try {
+      assert.deepEqual(listed(), [clean], "the repository's grafts do not hide the commit from plain git");
+      await refusedAt(clean, /::error::commit [0-9a-f]{7} "wip: hidden": its subject starts with "wip"/, "the repository's grafts hid a commit");
+    } finally {
+      fs.rmSync(path.join(dir, ".git", "info", "grafts"));
+    }
+    fs.writeFileSync(path.join(dir, ".git", "shallow"), `${clean}\n`);
+    try {
+      assert.deepEqual(listed(), [clean], "a shallow file does not cut the commit from plain git's list");
+      await refusedAt(clean, /^error: the repository is shallow/m, "a shallow repository's list of the commits was read");
+    } finally {
+      fs.rmSync(path.join(dir, ".git", "shallow"));
+    }
     // In the merge queue, the pull request's head comes from the API: the group's branch names the
     // base, and the group's commit merges the head into it.
     api.head = second;
@@ -1161,7 +1255,7 @@ check("the collector reads the repository it is in, and runs no program git's co
     const repo = path.join(dir, "repo");
     fs.mkdirSync(path.join(repo, ".github", "scripts", "lib"), { recursive: true });
     fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(repo, ".github", "scripts", "policy-collect.mjs"));
-    fs.copyFileSync(path.join(HERE, "lib", "git-isolation.mjs"), path.join(repo, ".github", "scripts", "lib", "git-isolation.mjs"));
+    for (const lib of ["build-time-code.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(repo, ".github", "scripts", "lib", lib));
     fs.writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n");
     const sh = testGit(repo);
     sh("init", "-q", "-b", "main");
@@ -1203,7 +1297,75 @@ check("the collector reads the repository it is in, and runs no program git's co
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(marker), "the collector's git runs the fsmonitor of the repository's configuration");
     const facts = JSON.parse(fs.readFileSync(path.join(repo, "target", "policy-facts.json"), "utf8"));
-    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/git-isolation.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n", stripped: {} });
+    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/build-time-code.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/program-isolation.mjs", ".github/scripts/lib/programs.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n", stripped: {} });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("lib/programs.mjs starts git by the absolute path PATH gives it, never a git of the working directory or of a directory PATH names relatively, and cargo only past the toolchain's checks", () => {
+  // On Windows libuv looks for a bare name in the child's working directory before PATH, unless
+  // NoDefaultCurrentDirectoryInExePath is set, and on POSIX execvp reads a relative entry of PATH
+  // after the change of directory (the verification of cdeee7d5, N3, and of its fix, V1). A git is
+  // planted in the repository and in a directory PATH names relatively; the control, a start by the
+  // bare name, runs it; lib/programs.mjs's read runs the git PATH holds absolutely and lists the
+  // repository's file. And cargo's report is refused before cargo starts where a configuration of
+  // cargo's in the tree could name a program (the design review of 274's redesign, F1 and F4).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mente-programs-"));
+  try {
+    const lib = path.join(dir, "lib");
+    fs.mkdirSync(lib);
+    for (const f of ["build-time-code.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", f), path.join(lib, f));
+    const repo = path.join(dir, "repo");
+    fs.mkdirSync(path.join(repo, "plants"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
+    const sh = testGit(repo);
+    sh("init", "-q", "-b", "main");
+    sh("add", "a.txt");
+    const crate = path.join(dir, "crate");
+    fs.mkdirSync(path.join(crate, ".cargo"), { recursive: true });
+    fs.writeFileSync(path.join(crate, "rust-toolchain.toml"), '[toolchain]\nchannel = "1.0.0"\n');
+    fs.writeFileSync(path.join(crate, ".cargo", "config.toml"), '[build]\nrustc-wrapper = "planted"\n');
+    const csh = testGit(crate);
+    csh("init", "-q", "-b", "main");
+    csh("add", "-A");
+    // The plants, written after the last git of the test's own, which would find them too: on
+    // Windows node itself, which answers --version with its own; on POSIX a script.
+    const windows = process.platform === "win32";
+    let planted;
+    for (const at of [repo, path.join(repo, "plants")]) {
+      if (windows) {
+        const exe = path.join(at, "git.exe");
+        try {
+          fs.linkSync(process.execPath, exe);
+        } catch {
+          fs.copyFileSync(process.execPath, exe);
+        }
+        planted = process.version;
+      } else {
+        fs.writeFileSync(path.join(at, "git"), "#!/bin/sh\necho planted\n", { mode: 0o755 });
+        planted = "planted";
+      }
+    }
+    const pathOf = Object.entries(GIT_TEST_ENV).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "";
+    const env = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !["PATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH"].includes(k.toUpperCase())));
+    env.PATH = ["plants", pathOf].join(path.delimiter);
+    const programs = pathToFileURL(path.join(lib, "programs.mjs")).href;
+    const code = [
+      'import { execFileSync } from "node:child_process";',
+      `import { cargoMetadata, lsFiles } from ${JSON.stringify(programs)};`,
+      'const control = execFileSync("git", ["--version"], { encoding: "utf8" }).trim();',
+      'let refusal = "";',
+      `try { cargoMetadata(${JSON.stringify(crate)}); } catch (e) { refusal = e.message; }`,
+      "console.log(JSON.stringify({ control, files: lsFiles(process.cwd()), refusal }));",
+    ].join("\n");
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.control, planted, "the control: a start by the bare name does not run the planted git, so the test shows nothing");
+    assert.deepEqual(out.files, ["a.txt"], "lib/programs.mjs ran a git of the working directory or of a directory PATH names relatively");
+    assert.match(out.refusal, /^cargo metadata does not run here:\n/, "cargoMetadata ran cargo where the toolchain's checks fail");
+    assert.match(out.refusal, /\.cargo\/config\.toml: a cargo configuration file in the tree/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1220,7 +1382,7 @@ check("the collector in a partial clone fetches no missing object, through the p
     const src = path.join(dir, "src");
     fs.mkdirSync(path.join(src, ".github", "scripts", "lib"), { recursive: true });
     fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(src, ".github", "scripts", "policy-collect.mjs"));
-    fs.copyFileSync(path.join(HERE, "lib", "git-isolation.mjs"), path.join(src, ".github", "scripts", "lib", "git-isolation.mjs"));
+    for (const lib of ["build-time-code.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(src, ".github", "scripts", "lib", lib));
     fs.writeFileSync(path.join(src, "ROADMAP.md"), "# Old\n");
     const ssh = testGit(src);
     ssh("init", "-q", "-b", "main");
@@ -1848,7 +2010,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), text);
     };
-    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
+    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/program-isolation.mjs", ".github/scripts/lib/programs.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
     put(".github/scripts/tools.sh", "exit 0\n");
     put(".github/scripts/test-sandbox.sh", 'echo "test-sandbox.sh $*" >> "$RUNNER_TEMP/sandbox.log"\n');
     put(".github/scripts/limits.sh", ": limits\n");

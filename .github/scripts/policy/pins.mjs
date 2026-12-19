@@ -61,8 +61,8 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "0a9f487046b2dedc577b1681c0a883a7ad486f3319536ad8844b33496a38bd27"],
-  [".github/scripts/limits.sh", "40747e4a7344895ce42dd902adb28dd669809d4dd6821d3c1e01921552669ed0"],
+  [".github/scripts/policy/modules.json", "d1dcefbecc261fd6bc12d2d5bbe760d42a41fcff44a96817304e09d8414f595a"],
+  [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
   [".github/scripts/lib/job-object.cs", "aa78b142be7db5de8cf53593b6a5eaf9c62f378a85d4584ec341476345bec908"],
@@ -71,14 +71,14 @@ export const PINNED_FILES = new Map([
   [".github/scripts/commit-on-main.sh", "ff3e3901d0f81fd54bbee91bf170454a082a4ef868d9e8fb490a98f5ef0da0f8"],
   [".github/scripts/lib/vendored.mjs", "92518a2d62c0a69500b9d84ec03104e33fce980c74e2178fee0a22008c0f7a67"],
   [".github/scripts/fuzz-summary.mjs", "5f434a6b1c82003c27e5b531609d2877e0e8c61628bd49261f0f045df4616fea"],
-  [".github/scripts/nightly-alarm.mjs", "4d6a389e64a183ea0935fee1060d02a02a68e3dd40f2b7b6bd5c0daa47e1da59"],
+  [".github/scripts/nightly-alarm.mjs", "8143c8769943856b8563f370f118c7824d47416d0b7a9e3171b4f67931e0f900"],
   [".github/scripts/lib/nightly-alarm.mjs", "6ec77c6bcf004da4da9896d70839f1b843e7c0ba44f324c18231dc697741a5df"],
   [".github/scripts/install-mdbook.sh", "1bbc5b95423f7c849ab9e2e036108fc198120177beee4bf6d8d239bb7832eef6"],
   [".github/scripts/test-list.mjs", "6aa8a0c532adf0a5ccef1e65b9a4a0f05090929db3be40d667d9ebefc828df09"],
   [".github/scripts/lib/coverage-drops.mjs", "21357fa9b7506a5f0d6db9c2554c60c46a90e729b0bb361e3ddb37aba0c08e38"],
   [".github/scripts/lib/test-list.mjs", "9aab6d21844be4b964bcfa9e19257c4b2c61ce3cf40f03a0319b1a759bc05b6b"],
   [".github/scripts/lib/test-times.mjs", "3ca15a31f747f5125186af1648202803a2563f347a326a13c06642cc5a9bc372"],
-  [".github/scripts/test-times.mjs", "397e521bd3c3932429a6c16b5634c0de99ec9b2cf3203eb148ee51c462a392e9"],
+  [".github/scripts/test-times.mjs", "7041e78b2628b34f1c6afc6b5eb69b7ace80fa90b221b28ffc195b0ed27a15a4"],
   [".github/scripts/tools.sh", "225879a047f3321bb29f8ea02f15d717093ad5990fa8c496f2cc09e8e0073778"],
   [".github/scripts/test-sandbox.sh", "9ac640fe36800bc80902151031552ff8f218c104f03c85a3a79951df880a7bbd"],
   // The sandbox's one program, cargo's runner and the namespace's first process, which
@@ -89,15 +89,17 @@ export const PINNED_FILES = new Map([
   // The policy's collector, its runtime (the launcher, its preload, its hooks and their libraries), its run
   // tests and the fixtures they run instead of a text handed to bash (policy-runtime-judge): run by
   // the Documentation job, pinned like every script it runs.
-  [".github/scripts/policy-judge.mjs", "d33b3d8299e87d9765f3c02676e243833e533f67791ea623a151d55ef521ba6f"],
+  [".github/scripts/policy-judge.mjs", "f684067ce641ffd06f07b2fbafca9512e8803c08e0d62c6c81d522bdd67e6013"],
   [".github/scripts/policy-preload.mjs", "0f6e61b29dd10d5ec636286288732f6f397602fdc7077f13cac07475880c36bc"],
   [".github/scripts/policy-hooks.mjs", "57b978608fb9c90581fe5a8a806e1a9657c4d0f3c0c4be2b3e84ed43c2e605e3"],
   [".github/scripts/lib/child-process-sync.mjs", "4ef94e9d65b59a9374f339f19bf7d02d6ec94f203d9913334cf4f7a332052f0d"],
+  [".github/scripts/lib/programs.mjs", "d4e337ddfceb8055b030e78087bb8606fd8f0fe262f730a7173df421f82c4c60"],
+  [".github/scripts/lib/program-isolation.mjs", "93bf9f8972d9701629ab2baa075a5ee3a977386395bf1ea5ea6702151a1eb3bb"],
   [".github/scripts/lib/policy-runtime.mjs", "029fccb2e3fb73d8b55c114d7236a644b17d5328dc24ea54ef1c5ee84e9fdb2f"],
-  [".github/scripts/lib/policy-launch.mjs", "e0ce1cac1f8bfe0530b7a7e8ffa2cef3a246885e2b552e522e8c8d4f1eaa71bd"],
+  [".github/scripts/lib/policy-launch.mjs", "c32e63b25b75dedd781af5b9bc762ade5ed0ab1053971c2d3f7bf99d56a5f43d"],
   [".github/scripts/lib/gate-files.mjs", "d6b51379941d373b9f96183e62e6e721f97ba5626784794d341c3235ed0f9a55"],
-  [".github/scripts/policy-collect.mjs", "99d541a727b15df6f6dc0e0ab8e29e4e4aceaa0b3e5ce07e7ad73ec5b7d7d7a6"],
-  [".github/scripts/policy-run.test.mjs", "9a00fda0cc298d97e2fb41efa2fdbce8b640a9caafcb466819b4faa96e834e24"],
+  [".github/scripts/policy-collect.mjs", "3eed382244b080b8ff01407818b5ec954d5894ad49ff835a8de6aebd6717b68b"],
+  [".github/scripts/policy-run.test.mjs", "3e6be517e5c07561b17785007653191759ca37768ca1010c0854ca23cf0b5d71"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -106,24 +108,24 @@ export const PINNED_FILES = new Map([
   // The node scripts the pinned jobs run, and the modules they import: the build-time check, the
   // Mutants floor, the watch, the actions' pins and the YAML reader the policy reads every
   // workflow with.
-  [".github/scripts/build-time-code.mjs", "a8c617b8b9469fd0ff872c9b5ce3bc6eedd56d0bb0e3386bd443a171943fa488"],
+  [".github/scripts/build-time-code.mjs", "a99c119008e2028823bbc1639e5ff0acb0733f6f320c96de7af45e16b6feca51"],
   [".github/scripts/lib/build-time-code.mjs", "63f9ac203f1dc34e55792953de527d7ebdb482c069c4345040208abe35e5aee6"],
-  [".github/scripts/mutants-floor.mjs", "d5d77a5c925392289dc769e1b3c47a0aba73c090a860480c67e44174afd06b77"],
+  [".github/scripts/mutants-floor.mjs", "55429ae32606b82be7c2bcbaefc931d2975ece0438fa6a17c8c32d9707f311a5"],
   [".github/scripts/lib/mutants-floor.mjs", "687e9bab4553969a7ba9ada603ec7c738345497ed0075a1bf8a5cb70a8b32693"],
-  [".github/scripts/lib/git-isolation.mjs", "bccb2d57edf60ef62ae62b678d33a9527960b6a48a4811c1dcf7b089b05943fb"],
-  [".github/scripts/watch.mjs", "55168acde1c9d16a823db62389483640e24e745dfd39ad6e984cf88c3200a7d3"],
+  [".github/scripts/lib/git-isolation.mjs", "0d28ba99aa4500db34fa8020915a5f689074d22f135dbb92265f320debb5553b"],
+  [".github/scripts/watch.mjs", "ed2fc1c4b3265391a9184fa247813a5433f3516761b6b74c8fc8c4f1f11290fc"],
   [".github/scripts/lib/watch.mjs", "895bedf2e57eb8dd3fc327a33d34e2adedf2770df18de599fae304a6819fe502"],
-  [".github/scripts/action-pins.mjs", "bd00d9668bd34d435875f03a526af5329e156df0c5669167f72e2be4f4a9518d"],
+  [".github/scripts/action-pins.mjs", "23993740f00977f7c4d3a722775d03ed63d87abbbf154c0dbfa8f38b4de54996"],
   [".github/scripts/lib/action-pins.mjs", "f08a9cec14bea0adb5a077a2dc33a52b668868bcd6cc15de2691c57ad8e837dc"],
   [".github/scripts/yaml.test.mjs", "9b8611fccba64bb929958f5baa47452de2fd8a4cd59f739a2ce23f721db5c44d"],
   [".github/scripts/lib/yaml.mjs", "41f3af88165de49806ae89831f16882da82044be4c4ee1566a9d3ef317bf1368"],
-  [".github/scripts/lib/commits.mjs", "0ac75bf9db3625fae54ddcb75fc1e31b68fb61389bd7747b56d637a9edb276a3"],
-  [".github/scripts/commits.mjs", "33c4156781145f9c0a0e127fb99c304a85e1ed508e1321c4e56a3992ce6d4322"],
+  [".github/scripts/lib/commits.mjs", "abd15ca4c30853c0c7f1f7677b08ed14a198ddc4553009fd29bd2437862a7064"],
+  [".github/scripts/commits.mjs", "5fec3afabec160c713cc8d8426a97242895fce9711d0f88dedaa30296ca76996"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
   // The guard over spec-guard's report and every comment of a Markdown file, which verify:docs
   // runs, and its tests, which the Documentation job runs (spec-guard-status-cannot-disable).
-  [".github/scripts/guard-whole.mjs", "e134a749e30c19b27dc1ab34fc57d79f7b6fe6ac6117a565b21e588818673a29"],
+  [".github/scripts/guard-whole.mjs", "36e5867de4c7f90ab88eec9686b5fcb6c35e48bd8ff73656ded536d4ce77c88b"],
   [".github/scripts/lib/guard-whole.mjs", "8eec1abeba6acf7b78219ee81bf2db3677c6ea5858da4816fb7bf2fdb97907f1"],
   [".github/scripts/guard-whole.test.mjs", "dc0c94dd6c845e66105fd9d63e640cf937d7ef6bcd85626a12ab6840a5456913"],
   // Every file on the API key's path and on the lock's, which run beside the key or as root: a line
@@ -151,7 +153,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/fetch-held-out.sh", "134b589593c17d649e88f61cea3fbbaa6e237191ba24f3d0d6c5dd665604d559"],
   // The one reader of the held-out set beside the checker, which fetch-held-out.sh and the check
   // step run for its commit (G1 (a) of the gate classes design).
-  ["benchmark/held-out-commit.sh", "ccbc5b1b1cb6976f7883a969f93432e4d4a77742175151359b5b392518117ac9"],
+  ["benchmark/held-out-commit.sh", "f797716722ad8c0f4fa0fdfc7ced80c8799061317d89f4409c00ed0ad15aaced"],
   // The broker's own module, which start-broker.sh names through the workspace's path.
   ["benchmark/harness/broker.ts", "c1a52354f9dbf7228e2b6e3a2f7cf194938f381cd914b432779c8239083f510e"],
   // Every file a secret job runs before its secret steps, with every module those import: none of

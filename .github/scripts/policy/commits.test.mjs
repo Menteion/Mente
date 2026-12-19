@@ -2,14 +2,15 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, declarationProblems, declaringAuthor, problems, proseLines, pullRequestOf, requestProblems } from "../lib/commits.mjs";
+import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
+import { GIT_READS, batchInput } from "../lib/git-isolation.mjs";
 import { read } from "./repo.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 5;
+const FLOOR = 6;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -51,6 +52,74 @@ check("the Commits check refuses unfinished subjects, CJK text and a changed bas
   assert.deepEqual(problems([], null, true), ["base changed: push a commit to re-run the instruments"]);
   // A subject reaches the log quoted, so it cannot open a workflow command of its own.
   assert.match(problems([{ sha: "1234567", subject: "wip\n::error::x", message: "" }], null)[0], /"wip\\n::error::x"/);
+});
+
+check("each commit is read from its object as stored, for exactly the ids git lists, or refused", () => {
+  // No format, log option, configuration or replacement object shapes what is read (the T3 bug
+  // hunt of 19bfe68b: a message holding the old form's separators, \x1e and \x1f, hid its CJK text).
+  // Nor a commit-graph file, and a shallow repository is refused: git's list follows the parents
+  // the objects store (the first review of pull request 274, its finding 2).
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  assert.deepEqual(GIT_READS.isShallow(), ["rev-parse", "--is-shallow-repository"]);
+  assert.deepEqual(GIT_READS.revList(b, a), ["--no-replace-objects", "-c", "core.commitGraph=false", "rev-list", "--reverse", `${b}..${a}`]);
+  assert.deepEqual(GIT_READS.catFileBatch(), ["--no-replace-objects", "cat-file", "--batch"]);
+  assert.equal(batchInput([a, b]), `${a}\n${b}\n`);
+  // Each id a full commit id: never an option, a range or a name git would resolve.
+  for (const bad of ["--exec=x", "HEAD", "a".repeat(39), "A".repeat(40), `${a}..${b}`, `${a}\n`]) {
+    assert.throws(() => GIT_READS.revList(bad, a), /the base is no full commit id/);
+    assert.throws(() => GIT_READS.revList(a, bad), /the head is no full commit id/);
+    assert.throws(() => batchInput([a, bad]), /an object is no full commit id/);
+  }
+  const headers = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n";
+  const object = (message, extra = "") => Buffer.concat([Buffer.from(`${headers}${extra}\n`, "latin1"), Buffer.isBuffer(message) ? message : Buffer.from(message, "utf8")]);
+  const batch = (...records) => Buffer.concat(records.flatMap(([id, bytes]) => [Buffer.from(`${id} commit ${bytes.length}\n`), bytes, Buffer.from("\n")]));
+  const hidden = "One\n\nBody.\n\x1e\u4e2d hidden\x1fok\x1fok\n";
+  const read = readCommits([a, b], batch([a, object(hidden)], [b, object("Two\n")]));
+  assert.deepEqual(read, [
+    { sha: a, subject: "One", message: hidden, unreadable: null },
+    { sha: b, subject: "Two", message: "Two\n", unreadable: null },
+  ]);
+  assert.match(problems(read, null)[0], /CJK text in its message, line 4/);
+  assert.deepEqual(readCommits([], Buffer.alloc(0)), []);
+  // The batch is held to git's list: another id, another type, a size that is not the object's,
+  // a missing object or one more than listed is an error.
+  for (const [ids, out] of [
+    [[a, b], batch([b, object("x\n")], [a, object("y\n")])],
+    [[a], Buffer.from(`${a} tree 0\n\n`)],
+    [[a], Buffer.from(`${a} missing\n`)],
+    [[a], Buffer.concat([Buffer.from(`${a} commit 999\n`), object("x\n"), Buffer.from("\n")])],
+    [[a], batch([a, object("x\n")]).subarray(0, -1)],
+    [[a, b], batch([a, object("x\n")])],
+    [[a], batch([a, object("x\n")], [b, object("y\n")])],
+    // The lengths line up, but the byte after the object is not its newline (the first review of
+    // pull request 274, its finding 6: only this case holds that check).
+    [[a, b], Buffer.from(`${a} commit 2\nxyZ${b} commit 1\ny\n`)],
+  ]) {
+    assert.throws(() => readCommits(ids, out), /git's object/, `objects ${JSON.stringify(out.toString("latin1"))} for ${ids.length} ids are read`);
+  }
+  // A message git's tools would show otherwise than its bytes is refused, by name.
+  const refused = (bytes) => commitOf(a, bytes).unreadable;
+  assert.match(refused(object("Latin\n", "encoding ISO-8859-1\n")), /encoding "ISO-8859-1", not UTF-8/);
+  assert.equal(refused(object("Plain\n", "encoding UTF-8\n")), null);
+  assert.match(refused(object("Nul\0hidden\n")), /holds a NUL/);
+  assert.match(refused(object(Buffer.from([0x4f, 0x6b, 0xff, 0x0a]))), /not UTF-8/);
+  assert.match(refused(object("\nLater subject\n")), /starts with a blank line/);
+  assert.match(refused(object(" \t\nLater subject\n")), /starts with a blank line/);
+  assert.match(refused(object("Fine subject\nwip: joined by git\n")), /runs on to a second line/);
+  // git's blank line holds spaces, tabs and carriage returns alone: a line of a form feed or a
+  // vertical tab is text it joins to the subject, or the subject itself (finding 4 of the review).
+  for (const ws of ["\f", "\v"]) {
+    assert.match(refused(object(`Fine subject\n${ws}\nwip: after it\n`)), /runs on to a second line/, `a line of ${JSON.stringify(ws)} ends the subject`);
+    assert.equal(refused(object(`${ws}\nwip: after it\n`)), "its subject runs on to a second line, which git's tools join to it: end the subject with a blank line", `a subject of ${JSON.stringify(ws)} is read as a blank line`);
+  }
+  assert.equal(refused(object("Fine subject\n\r\nBody\n")), null, "a line of a carriage return alone, which git reads as blank, is refused");
+  assert.match(refused(Buffer.from(headers, "latin1")), /no blank line after its headers/);
+  for (const ok of ["Subject", "Subject\n", "Subject\n\nBody\nmore\n", "Subject\n \nBody\n", "", "\n"]) assert.equal(refused(object(ok)), null, `${JSON.stringify(ok)} is refused`);
+  // A byte order mark is kept as text, never dropped before the subject is judged.
+  assert.equal(commitOf(a, object("\uFEFFwip\n")).subject, "\uFEFFwip");
+  // Each refusal is a problem of its commit, and a message not read is judged no further.
+  assert.deepEqual(problems([commitOf(a, object("x\0\u4e2d\n"))], null), [`commit aaaaaaa: its message holds a NUL`]);
+  assert.deepEqual(problems([commitOf(a, object("wip\nmore\n"))], null), ["commit aaaaaaa: its subject runs on to a second line, which git's tools join to it: end the subject with a blank line", 'commit aaaaaaa "wip": its subject starts with "wip"']);
 });
 
 check("the base-change rule reads every source and the head's first run", () => {
