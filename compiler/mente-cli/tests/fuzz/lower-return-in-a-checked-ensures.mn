@@ -1,0 +1,7 @@
+fn takes0(xs:[0]u8)->bool=true
+@checked fn bound(b:u8[0..1],xs:[4]u8)->u16
+  ensures(if b<1{val t:[0]u8=[result;0]
+    return 10
+    takes0(t)and xs[result]>0}else{true}){
+  300
+}

@@ -670,8 +670,9 @@ struct Lower<'a> {
     b: Builder,
     /// Whether each block has its terminator; one that never gets one is unreachable.
     ended: Vec<bool>,
-    /// The enclosing loops' heads and exits.
-    loops: Vec<(BlockId, BlockId)>,
+    /// The enclosing loops being lowered, innermost last: each by its statement, with its head
+    /// and its exit.
+    loops: Vec<(StmtId, BlockId, BlockId)>,
     /// Where an array result goes.
     sret: Option<NodeId>,
     /// This function's `decreases` measure on entry, for its recursive calls.
@@ -1230,7 +1231,13 @@ impl<'a> Lower<'a> {
                 return Ok(V::Never);
             }
             StmtKind::Break | StmtKind::Continue => {
-                let (head, exit) = *self.loops.last().ok_or("a jump outside a loop")?;
+                let target = self.s.f.resolution.targets[s.0 as usize];
+                let (_, head, exit) = *self
+                    .loops
+                    .iter()
+                    .rev()
+                    .find(|l| Some(l.0) == target)
+                    .ok_or("a jump to no loop being lowered")?;
                 let to = if matches!(tree.stmt(s).kind, StmtKind::Break) {
                     exit
                 } else {
@@ -1324,7 +1331,7 @@ impl<'a> Lower<'a> {
                 }
             }
         }
-        self.loops.push((head, exit));
+        self.loops.push((s, head, exit));
         let v = self.body(body)?;
         self.loops.pop();
         if !v.never() {

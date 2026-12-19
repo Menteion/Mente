@@ -304,9 +304,14 @@ const CANDIDATES: &[&str] = &[
 
 /// A condition that assigns or passes a place `mut`, anywhere inside it, which the checker
 /// refuses (`E0236`): the condition of a `while`, a `guard` or an `if`, a `bool` scrutinee, a
-/// contract clause or an operand of `and` or `or` changes nothing (`core-calculus.md`, item 10),
-/// so no generated program holds one ([`NOT_GENERATED`]).
-const CONDITIONS: &[&str] = &["condition that assigns or passes mut"];
+/// contract clause or an operand of `and` or `or` changes nothing (`core-calculus.md`, item 10);
+/// and a contract clause that leaves other than by a trap, which the checker refuses too
+/// (`E0237`, `ghost-contracts-and-totality.md`, item 2). So no generated program holds either
+/// ([`NOT_GENERATED`]).
+const CONDITIONS: &[&str] = &[
+    "condition that assigns or passes mut",
+    "contract clause that leaves",
+];
 
 /// A nested array literal that narrows its integers by itself (`core-calculus.md`, item 4,
 /// Norman's decision of 2026-11-21): a row whose elements have one integer type, inside a literal
@@ -560,6 +565,10 @@ pub(super) const NOT_GENERATED: &[(&str, &str)] = &[
     (
         "condition that assigns or passes mut",
         "a condition changes nothing, and the checker refuses one that does (E0236)",
+    ),
+    (
+        "contract clause that leaves",
+        "a contract clause leaves only by a trap, and the checker refuses one that leaves otherwise (E0237)",
     ),
 ];
 
@@ -1803,6 +1812,31 @@ fn reached_no_candidates(
     if a_condition_changes_state(&f.syntax) {
         seen.insert("condition that assigns or passes mut".to_string());
     }
+    if a_clause_leaves(&f.syntax) {
+        seen.insert("contract clause that leaves".to_string());
+    }
+}
+
+/// Whether a contract clause of `f`, a function's or a loop's, leaves other than by a trap: the
+/// second row of [`CONDITIONS`], read from the tree's one definition of what leaves
+/// (`Tree::leaves`), never decided again here.
+fn a_clause_leaves(f: &FnSyntax) -> bool {
+    let tree = &f.tree;
+    let targets = tree.loop_targets();
+    let mut clauses: Vec<ExprId> = f.contracts.iter().map(|c| c.expr).collect();
+    for s in &tree.stmts {
+        if let StmtKind::While {
+            invariants,
+            decreases,
+            ..
+        } = &s.kind
+        {
+            clauses.extend(invariants.iter().chain(decreases));
+        }
+    }
+    clauses
+        .into_iter()
+        .any(|c| !tree.leaves(c, &targets).is_empty())
 }
 
 /// Whether a condition of `f` holds an assignment or a `mut` argument, by their spans: the row of
@@ -2638,6 +2672,42 @@ fn test_a_condition_that_changes_state_is_seen() {
             "{}",
             body
         );
+    }
+}
+
+/// The row of a contract clause that leaves, which no generated program holds since the checker
+/// refuses it, is seen where a parsed function holds one: a `return` in a `requires`, a `break`
+/// in an `invariant` of a loop inside a loop, and a `break` in the condition of a loop inside an
+/// `ensures`; and not where the clause only traps, or leaves a loop inside itself.
+#[test]
+fn test_a_clause_that_leaves_is_seen() {
+    let function = |src: &str| {
+        let src = format!(
+            "module t
+{}
+",
+            src
+        );
+        let module = mente_syntax::parse_module(&src).unwrap();
+        mente_syntax::parse_bodies(&src, &module)
+            .into_iter()
+            .filter_map(|p| p.syntax)
+            .next_back()
+            .unwrap()
+    };
+    for src in [
+        "pub fn f(b: bool) -> u8\n  requires (if b {\n    return 1\n  } else {\n    true\n  })\n{\n  1\n}",
+        "pub fn f(b: bool) -> u8 {\n  while b {\n    while b invariant (if b {\n      break\n    } else {\n      true\n    }) {\n    }\n  }\n  1\n}",
+        "pub fn f(b: bool) -> u8\n  ensures (if b {\n    while (if b {\n      break\n    } else {\n      false\n    }) {\n    }\n    true\n  } else {\n    true\n  })\n{\n  1\n}",
+    ] {
+        assert!(a_clause_leaves(&function(src)), "{}", src);
+    }
+    for src in [
+        "pub fn f(b: bool) -> u8\n  requires (if b {\n    unreachable(\"no\")\n  } else {\n    true\n  })\n{\n  1\n}",
+        "pub fn f(b: bool) -> u8\n  requires (if b {\n    while b {\n      break\n    }\n    true\n  } else {\n    true\n  })\n{\n  1\n}",
+        "pub fn f(b: bool) -> u8 {\n  while b {\n    return 1\n  }\n  1\n}",
+    ] {
+        assert!(!a_clause_leaves(&function(src)), "{}", src);
     }
 }
 
