@@ -6,13 +6,18 @@
 // its absolute path, arguments, environment and limits itself; every other gate module starts one
 // only by an operation of it that OPERATIONS gives that module by name, called where it stands, so
 // that no module names a program, an option, an environment or a working directory, and none hands
-// an operation on (F1). A module that starts a process or holds an operation is imported only by the
-// modules IMPORTERS lists for it, vendor/ included, so that a grant is judged at every importer (the
-// final pass on 274, F1). The modules of vendor/ have their imports judged too, their bodies held by
-// VENDORED and their pins (F3). Every shell file under .github/scripts and benchmark stands in
-// SHELL_FILES with its kind. Round 1 of this rule read the text `child_process` in .mjs files and
-// trusted its exemptions by name, which seven planted starters passed (the verification of 274, N1);
-// round 3 judged each spawner's options, which a shadowed gitEnv passed (the verification of 274, V1).
+// an operation on (F1). A module that starts a process or holds an operation is held, and so is every
+// module IMPORTERS lists as allowed to import a held module: each has its own entry in IMPORTERS, `[]`
+// for an entry point, and is imported only by the modules that entry lists, vendor/ included. So the
+// held set is STARTERS and OPERATIONS closed under "may import a held module", no chain of imports
+// from a module with no entry reaches a starter, and a grant is judged at every importer, at any
+// depth (the final pass on 274, F1, and the verification of its fixes, F1-T, which started node
+// through a module that imported policy-judge.mjs). The modules of vendor/ have their imports
+// judged too, their bodies held by VENDORED and their pins (F3). Every shell file under
+// .github/scripts and benchmark stands in SHELL_FILES with its kind. Round 1 of this rule read the
+// text `child_process` in .mjs files and trusted its exemptions by name, which seven planted starters
+// passed (the verification of 274, N1); round 3 judged each spawner's options, which a shadowed
+// gitEnv passed (the verification of 274, V1).
 //
 // What no reading closes, stated.
 // - Reflection over any value a module holds reaches Function, and Function reaches every global and
@@ -111,22 +116,26 @@ export const OPERATIONS = new Map([
 ]);
 
 /// What a module of vendor/ may import beyond SHARED_BUILTINS and the other modules of vendor/, by
-/// name of the module: a builtin by its name, a gate module by its path (the verification of 274's
-/// redesign, L1: a vendored module took lib/programs.mjs's operations, or the runtime's substitute,
-/// and handed them on, with neither OPERATIONS nor an entry's unimported seeing it).
-export const VENDOR_IMPORTS = new Map([[`${VENDOR}acorn-upgrade.mjs`, ["node:zlib", `${DIR}lib/vendored.mjs`]]]);
+/// name of the module: builtins by their names and gate modules by their paths, in two fields, so
+/// that no path passes as a builtin (the verification of 274's redesign, L1: a vendored module took
+/// lib/programs.mjs's operations, or the runtime's substitute, and handed them on, with neither
+/// OPERATIONS nor an entry's unimported seeing it; the verification of its fixes, T3).
+export const VENDOR_IMPORTS = new Map([[`${VENDOR}acorn-upgrade.mjs`, { builtins: ["node:zlib"], modules: [`${DIR}lib/vendored.mjs`] }]]);
 
-/// Who may import each module that starts a process or holds an operation of lib/programs.mjs, every
-/// entry of STARTERS and every key of OPERATIONS, by path: a module of vendor/ or any other gate
-/// module that imports one and is not listed fails, and so does a listed one that does not import it.
-/// One fact for every such module, so that a grant is judged at every importer and not only at the
-/// direct import (the verification of 274's redesign, L1, and the final pass on it, F1: a module with
-/// no entry started node through lib/policy-launch.mjs's launch, or ran a granted CLI by importing it
-/// for its effect). Test modules import what they test, held by their pins.
+/// Who may import each held module, by path: every entry of STARTERS, every key of OPERATIONS, and
+/// every module a list of this map names, at any depth. A module of vendor/ or any other gate module
+/// that imports one and is not listed fails, and so does a listed one that does not import it. One
+/// fact for every such module, so that a grant is judged at every importer and not only at the direct
+/// import (the verification of 274's redesign, L1, and the final pass on it, F1: a module with no
+/// entry started node through lib/policy-launch.mjs's launch, or ran a granted CLI by importing it
+/// for its effect; the verification of its fixes, F1-T: one hop further, through policy-judge.mjs,
+/// which lib/policy-launch.mjs's list names and which runs when it is imported). Test modules import
+/// what they test, held by their pins.
 export const IMPORTERS = new Map([
   [PROGRAMS_MODULE, [...OPERATIONS.keys()]],
   [`${DIR}lib/child-process-sync.mjs`, []],
   [`${DIR}lib/policy-launch.mjs`, [`${DIR}policy-judge.mjs`]],
+  [`${DIR}policy-judge.mjs`, []],
   [`${DIR}policy-preload.mjs`, []],
   [`${DIR}policy/starters.mjs`, []],
   [`${DIR}action-pins.mjs`, []],
@@ -309,7 +318,7 @@ function vendorProblems(file, text, targets) {
   }
   const problems = [];
   const imports = [];
-  const allowed = VENDOR_IMPORTS.get(file) ?? [];
+  const { builtins = [], modules = [] } = VENDOR_IMPORTS.get(file) ?? {};
   for (const { node } of walk(ast)) {
     const at = `${file}:${node.loc.start.line}`;
     if (node.type === "ImportExpression") problems.push(`${at}: import(), a load at run time, not a static import`);
@@ -319,9 +328,9 @@ function vendorProblems(file, text, targets) {
     if (spec.startsWith("./") || spec.startsWith("../")) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
       if (/[?#%\\]/.test(spec) || !targets.has(target)) problems.push(`${at}: ${spec}, no tracked module of .github/scripts named plainly`);
-      else if (!target.startsWith(VENDOR) && !allowed.includes(target)) problems.push(`${at}: ${spec}, a gate module no module of vendor/ imports but by VENDOR_IMPORTS`);
+      else if (!target.startsWith(VENDOR) && !modules.includes(target)) problems.push(`${at}: ${spec}, a gate module no module of vendor/ imports but by VENDOR_IMPORTS`);
       imports.push(target);
-    } else if (!SHARED_BUILTINS.has(spec) && !allowed.includes(spec)) {
+    } else if (!SHARED_BUILTINS.has(spec) && !builtins.includes(spec)) {
       problems.push(`${at}: ${spec}, which no module of vendor/ imports but by VENDOR_IMPORTS`);
     }
   }
@@ -356,10 +365,13 @@ export function startersProblems(tracked, read) {
   }
   for (const f of OPERATIONS.keys()) if (!modules.includes(f)) problems.push(`OPERATIONS names ${f}, no module of .github/scripts`);
   for (const f of STARTERS.keys()) if (!modules.includes(f)) problems.push(`STARTERS names ${f}, no module of .github/scripts`);
+  // The held set: STARTERS and OPERATIONS, closed under "may import a held module" (F1-T). A Set's
+  // iteration visits what is added to it while it runs, so this loop reaches the fixed point.
   const held = new Set([...STARTERS.keys(), ...OPERATIONS.keys()]);
-  for (const f of held) if (!IMPORTERS.has(f)) problems.push(`${f}: an entry of STARTERS or OPERATIONS that IMPORTERS does not name`);
+  for (const f of held) for (const g of IMPORTERS.get(f) ?? []) held.add(g);
+  for (const f of held) if (!IMPORTERS.has(f)) problems.push(`${f}: a held module, of STARTERS or OPERATIONS or listed by IMPORTERS, that IMPORTERS gives no entry`);
   for (const [f, listed] of IMPORTERS) {
-    if (!held.has(f)) problems.push(`IMPORTERS names ${f}, no entry of STARTERS or OPERATIONS`);
+    if (!held.has(f)) problems.push(`IMPORTERS names ${f}, which is no entry of STARTERS or OPERATIONS and which no held module's list names`);
     const by = importedBy.get(f) ?? [];
     for (const g of by) if (!listed.includes(g)) problems.push(`${f} is imported by ${g}, which IMPORTERS does not list`);
     for (const g of listed) if (!by.includes(g)) problems.push(`IMPORTERS lists ${g} for ${f}, which does not import it`);

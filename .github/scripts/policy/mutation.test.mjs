@@ -961,7 +961,14 @@ check("every module node can load under .github/scripts starts git or cargo only
     // launcher's export, or a granted CLI for its effect (the final pass on 274, F1).
     ["a launcher's export taken", module('import { launch } from "./lib/policy-launch.mjs";\nlaunch({});\n'), /lib\/policy-launch\.mjs is imported by \.github\/scripts\/plant\.mjs, which IMPORTERS does not list/],
     ["a granted CLI imported for its effect", module('import "./build-time-code.mjs";\n'), /build-time-code\.mjs is imported by \.github\/scripts\/plant\.mjs, which IMPORTERS does not list/],
+    // One hop further: a module with no entry imports a module that a held module's list names, the
+    // launcher's own entry point, which runs when it is imported (the verification of 274's fixes,
+    // F1-T, which started node for every policy test so).
+    ["a listed entry point imported", planted({ [`${S}plant-argv.mjs`]: 'process.argv.push(".github/scripts/policy/*.test.mjs");\n', [`${S}plant.mjs`]: 'import "./plant-argv.mjs";\nimport "./policy-judge.mjs";\n' }), /^\.github\/scripts\/policy-judge\.mjs is imported by \.github\/scripts\/plant\.mjs, which IMPORTERS does not list$/m],
     ["acorn-upgrade taking another gate module", planted({}, { [`${S}vendor/acorn-upgrade.mjs`]: ['import zlib from "node:zlib";', 'import zlib from "node:zlib";\nimport { lsFiles } from "../lib/programs.mjs";'] }), /acorn-upgrade\.mjs:\d+: \.\.\/lib\/programs\.mjs, a gate module no module of vendor\/ imports/],
+    // A gate module's path given as a bare specifier, which VENDOR_IMPORTS takes as a module and not
+    // as a builtin (the verification of 274's fixes, T3).
+    ["acorn-upgrade taking a path as a builtin", planted({}, { [`${S}vendor/acorn-upgrade.mjs`]: ['import zlib from "node:zlib";', 'import zlib from "node:zlib";\nimport ".github/scripts/lib/vendored.mjs";'] }), /acorn-upgrade\.mjs:\d+: \.github\/scripts\/lib\/vendored\.mjs, which no module of vendor\/ imports but by VENDOR_IMPORTS/],
     // The shell files.
     ["an unclassified shell file", planted({ "benchmark/plant.sh": "true\n" }), /benchmark\/plant\.sh: a shell file SHELL_FILES does not classify/],
     ["a shebang file", planted({ [`${S}plant`]: "#!/bin/sh\ntrue\n" }), /plant: a shell file SHELL_FILES does not classify/],
@@ -979,16 +986,26 @@ check("every module node can load under .github/scripts starts git or cargo only
   // redesign, L3).
   assert.match(startersProblems(all.filter((f) => f !== `${S}watch.mjs`), read).join("\n"), /^OPERATIONS names \.github\/scripts\/watch\.mjs, no module of \.github\/scripts$/m);
   // An importer IMPORTERS lists that does not import the module, its module removed; and the map
-    // equal to the entries of STARTERS and OPERATIONS, each way (F1).
+  // equal to the held set, STARTERS and OPERATIONS closed under its own lists, each way (F1, F1-T).
   assert.match(startersProblems(all.filter((f) => f !== `${S}policy-judge.mjs`), read).join("\n"), /^IMPORTERS lists \.github\/scripts\/policy-judge\.mjs for \.github\/scripts\/lib\/policy-launch\.mjs, which does not import it$/m);
-  for (const [change, why] of [
-    [() => IMPORTERS.delete(`${S}watch.mjs`), /^\.github\/scripts\/watch\.mjs: an entry of STARTERS or OPERATIONS that IMPORTERS does not name$/m],
-    [() => IMPORTERS.set(`${S}plant.mjs`, []), /^IMPORTERS names \.github\/scripts\/plant\.mjs, no entry of STARTERS or OPERATIONS$/m],
+  const HELD_NO_ENTRY = "a held module, of STARTERS or OPERATIONS or listed by IMPORTERS, that IMPORTERS gives no entry";
+  for (const [change, added, why] of [
+    [() => IMPORTERS.delete(`${S}watch.mjs`), {}, new RegExp(`^\\.github/scripts/watch\\.mjs: ${HELD_NO_ENTRY}$`, "m")],
+    // A module a held module's list names, given no entry of its own (F1-T).
+    [() => IMPORTERS.delete(`${S}policy-judge.mjs`), {}, new RegExp(`^\\.github/scripts/policy-judge\\.mjs: ${HELD_NO_ENTRY}$`, "m")],
+    // Two hops: a module granted policy-judge.mjs, so held itself, with no entry, imported by a
+    // module with no entry (F1-T).
+    [
+      () => IMPORTERS.set(`${S}policy-judge.mjs`, [`${S}plant-mid.mjs`]),
+      { [`${S}plant-mid.mjs`]: 'import "./policy-judge.mjs";\n', [`${S}plant.mjs`]: 'import "./plant-mid.mjs";\n' },
+      new RegExp(`^\\.github/scripts/plant-mid\\.mjs: ${HELD_NO_ENTRY}$`, "m"),
+    ],
+    [() => IMPORTERS.set(`${S}plant.mjs`, []), { [`${S}plant.mjs`]: "" }, /^IMPORTERS names \.github\/scripts\/plant\.mjs, which is no entry of STARTERS or OPERATIONS and which no held module's list names$/m],
   ]) {
     const kept = new Map(IMPORTERS);
     try {
       change();
-      assert.match(startersProblems(all, read).join("\n"), why);
+      assert.match(planted(added), why);
     } finally {
       IMPORTERS.clear();
       for (const [k, v] of kept) IMPORTERS.set(k, v);
