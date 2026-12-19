@@ -4,10 +4,10 @@
 // output holds a line only for a finding (the review of 560ccd9: a line feed alone made every
 // shard read its listing as wrong). It reads, for `tree`, the files git tracks in the working
 // directory, the tree judged, with their modes, so that a symbolic link shows as one.
-import { lsFilesStaged } from "./lib/git.mjs";
+import { lsFilesStaged } from "./lib/programs.mjs";
 import { main } from "./lib/mutants-floor.mjs";
 
-/// The files git tracks in the working directory, each `{ path, mode }`, read by lib/git.mjs's
+/// The files git tracks in the working directory, each `{ path, mode }`, read by lib/programs.mjs's
 /// fixed read, isolated from every program the repository's configuration names and from any fetch.
 const tracked = () =>
   lsFilesStaged(process.cwd())

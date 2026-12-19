@@ -311,7 +311,7 @@ export function bodyMain(args, readFile) {
 }
 
 /// The commits reachable from `head` and not from `base`, oldest first, read through `git`, whose
-/// reads its caller gives as lib/git.mjs runs them, each with its arguments fixed and isolated:
+/// reads its caller gives as lib/programs.mjs runs them, each with its arguments fixed and isolated:
 /// `isShallow()`, git's answer to whether the repository is shallow, which the reader refuses,
 /// since a cut parent ends git's list early; `revList(base, head)`, the commits' ids, oldest first,
 /// with no replacement object and no commit-graph file standing in for the parents the objects

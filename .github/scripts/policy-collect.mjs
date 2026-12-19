@@ -1,6 +1,6 @@
 // The workflow policy's collector (policy-runtime-judge in docs/design-review.md): the facts the
 // policy reads from git, gathered here, so that the policy itself starts no process. It reads git
-// only by lib/git.mjs's fixed reads, and writes target/policy-facts.json, which
+// only by lib/programs.mjs's fixed reads, and writes target/policy-facts.json, which
 // the policy's modules (.github/scripts/policy/) read and refuse when they are of another commit than the one
 // checked out.
 //
@@ -9,7 +9,7 @@ import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { blob, commitOf, lsFiles, mergeBaseOfMain, tags } from "./lib/git.mjs";
+import { blob, commitOf, lsFiles, mergeBaseOfMain, tags } from "./lib/programs.mjs";
 
 // It takes no arguments, and refuses one before it reads anything.
 if (process.argv.slice(2).length > 0) {

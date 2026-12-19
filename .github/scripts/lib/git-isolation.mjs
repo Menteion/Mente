@@ -1,5 +1,5 @@
 // git as the gate scripts run it, isolated from every program the repository's configuration or
-// the runner's environment could name: the one definition lib/git.mjs runs git by, each read's
+// the runner's environment could name: the one definition lib/programs.mjs runs git by, each read's
 // arguments fixed in GIT_READS, which the policy holds (mutation.test.mjs, policy/starters.mjs).
 
 /// Every key by which a git command could start a program, set on its own command line, which wins
@@ -46,6 +46,14 @@ const id = (value, what) => {
   if (typeof value !== "string" || !ID.test(value)) throw new Error(`${what} is no full commit id: ${JSON.stringify(value)}`);
   return value;
 };
+/// A repository of GitHub, `<owner>/<name>`, its name not starting with a dot; and a tag, not
+/// starting with a dot or a dash: each only a segment of the URL or the ref ls-remote asks for.
+const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
+const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+const checked = (value, re, what) => {
+  if (typeof value !== "string" || !re.test(value)) throw new Error(`no ${what}: ${JSON.stringify(value)}`);
+  return value;
+};
 const FILE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/;
 /// A path inside the tree of plain segments, none starting with `.` or `-`, so no `..` and no option.
 const file = (value) => {
@@ -53,7 +61,7 @@ const file = (value) => {
   return value;
 };
 
-/// git's arguments for each read lib/git.mjs runs, after GIT_ISOLATION, each fixed and its data
+/// git's arguments for each read lib/programs.mjs runs, after GIT_ISOLATION, each fixed and its data
 /// checked (the review of the design for pull request 274's N1, its C1). No read sets a key
 /// GIT_ISOLATION sets.
 export const GIT_READS = Object.freeze({
@@ -66,6 +74,19 @@ export const GIT_READS = Object.freeze({
   mergeBaseOfMain: () => ["merge-base", "HEAD", "origin/main"],
   lsFiles: () => ["ls-files", "-z"],
   lsFilesStaged: () => ["ls-files", "-s", "-z"],
+  // The files git lists with the untracked ones it does not ignore, by the repository's own ignore
+  // files alone: core.excludesFile's default, $XDG_CONFIG_HOME/git/ignore, is read whatever
+  // GIT_CONFIG_GLOBAL says, so the environment could hide a file (the design review of 274's
+  // redesign, F6).
+  lsFilesWithOthers: () => ["-c", "core.excludesFile=/dev/null", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+  lsFilesDeleted: () => ["ls-files", "-z", "--deleted"],
+  // The files changed between the merge base of `base` and `head`, and `head`, renames listed as a
+  // deletion and an addition.
+  diffNames: (base, head) => ["diff", "--name-only", "--no-renames", "-z", `${id(base, "the base")}...${id(head, "the head")}`],
+  // A tag of a GitHub repository, over https alone: GIT_ISOLATION's protocol.allow=never refuses
+  // every transport, and this widens https only, which url.*.insteadOf cannot turn into another
+  // (the design review of 274's redesign, F2).
+  lsRemoteTag: (repo, tag) => ["-c", "protocol.https.allow=always", "ls-remote", `https://github.com/${checked(repo, REPO, "repository of GitHub")}`, `refs/tags/${checked(tag, TAG, "tag")}`, `refs/tags/${tag}^{}`],
   tags: () => ["tag", "-l"],
   // The blob as stored: cat-file runs no textconv filter, which `git show` may.
   blob: (commit, name) => ["cat-file", "blob", `${id(commit, "the commit")}:${file(name)}`],

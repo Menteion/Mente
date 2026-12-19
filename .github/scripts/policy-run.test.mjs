@@ -126,7 +126,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 30;
+const FLOOR = 31;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -1255,7 +1255,7 @@ check("the collector reads the repository it is in, and runs no program git's co
     const repo = path.join(dir, "repo");
     fs.mkdirSync(path.join(repo, ".github", "scripts", "lib"), { recursive: true });
     fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(repo, ".github", "scripts", "policy-collect.mjs"));
-    for (const lib of ["git-isolation.mjs", "git.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(repo, ".github", "scripts", "lib", lib));
+    for (const lib of ["build-time-code.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(repo, ".github", "scripts", "lib", lib));
     fs.writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n");
     const sh = testGit(repo);
     sh("init", "-q", "-b", "main");
@@ -1297,7 +1297,75 @@ check("the collector reads the repository it is in, and runs no program git's co
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(marker), "the collector's git runs the fsmonitor of the repository's configuration");
     const facts = JSON.parse(fs.readFileSync(path.join(repo, "target", "policy-facts.json"), "utf8"));
-    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/git.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n", stripped: {} });
+    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/build-time-code.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/program-isolation.mjs", ".github/scripts/lib/programs.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n", stripped: {} });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("lib/programs.mjs starts git by the absolute path PATH gives it, never a git of the working directory or of a directory PATH names relatively, and cargo only past the toolchain's checks", () => {
+  // On Windows libuv looks for a bare name in the child's working directory before PATH, unless
+  // NoDefaultCurrentDirectoryInExePath is set, and on POSIX execvp reads a relative entry of PATH
+  // after the change of directory (the verification of cdeee7d5, N3, and of its fix, V1). A git is
+  // planted in the repository and in a directory PATH names relatively; the control, a start by the
+  // bare name, runs it; lib/programs.mjs's read runs the git PATH holds absolutely and lists the
+  // repository's file. And cargo's report is refused before cargo starts where a configuration of
+  // cargo's in the tree could name a program (the design review of 274's redesign, F1 and F4).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mente-programs-"));
+  try {
+    const lib = path.join(dir, "lib");
+    fs.mkdirSync(lib);
+    for (const f of ["build-time-code.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", f), path.join(lib, f));
+    const repo = path.join(dir, "repo");
+    fs.mkdirSync(path.join(repo, "plants"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
+    const sh = testGit(repo);
+    sh("init", "-q", "-b", "main");
+    sh("add", "a.txt");
+    const crate = path.join(dir, "crate");
+    fs.mkdirSync(path.join(crate, ".cargo"), { recursive: true });
+    fs.writeFileSync(path.join(crate, "rust-toolchain.toml"), '[toolchain]\nchannel = "1.0.0"\n');
+    fs.writeFileSync(path.join(crate, ".cargo", "config.toml"), '[build]\nrustc-wrapper = "planted"\n');
+    const csh = testGit(crate);
+    csh("init", "-q", "-b", "main");
+    csh("add", "-A");
+    // The plants, written after the last git of the test's own, which would find them too: on
+    // Windows node itself, which answers --version with its own; on POSIX a script.
+    const windows = process.platform === "win32";
+    let planted;
+    for (const at of [repo, path.join(repo, "plants")]) {
+      if (windows) {
+        const exe = path.join(at, "git.exe");
+        try {
+          fs.linkSync(process.execPath, exe);
+        } catch {
+          fs.copyFileSync(process.execPath, exe);
+        }
+        planted = process.version;
+      } else {
+        fs.writeFileSync(path.join(at, "git"), "#!/bin/sh\necho planted\n", { mode: 0o755 });
+        planted = "planted";
+      }
+    }
+    const pathOf = Object.entries(GIT_TEST_ENV).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "";
+    const env = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !["PATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH"].includes(k.toUpperCase())));
+    env.PATH = ["plants", pathOf].join(path.delimiter);
+    const programs = pathToFileURL(path.join(lib, "programs.mjs")).href;
+    const code = [
+      'import { execFileSync } from "node:child_process";',
+      `import { cargoMetadata, lsFiles } from ${JSON.stringify(programs)};`,
+      'const control = execFileSync("git", ["--version"], { encoding: "utf8" }).trim();',
+      'let refusal = "";',
+      `try { cargoMetadata(${JSON.stringify(crate)}); } catch (e) { refusal = e.message; }`,
+      "console.log(JSON.stringify({ control, files: lsFiles(process.cwd()), refusal }));",
+    ].join("\n");
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.control, planted, "the control: a start by the bare name does not run the planted git, so the test shows nothing");
+    assert.deepEqual(out.files, ["a.txt"], "lib/programs.mjs ran a git of the working directory or of a directory PATH names relatively");
+    assert.match(out.refusal, /^cargo metadata does not run here:\n/, "cargoMetadata ran cargo where the toolchain's checks fail");
+    assert.match(out.refusal, /\.cargo\/config\.toml: a cargo configuration file in the tree/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1314,7 +1382,7 @@ check("the collector in a partial clone fetches no missing object, through the p
     const src = path.join(dir, "src");
     fs.mkdirSync(path.join(src, ".github", "scripts", "lib"), { recursive: true });
     fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(src, ".github", "scripts", "policy-collect.mjs"));
-    for (const lib of ["git-isolation.mjs", "git.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(src, ".github", "scripts", "lib", lib));
+    for (const lib of ["build-time-code.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(src, ".github", "scripts", "lib", lib));
     fs.writeFileSync(path.join(src, "ROADMAP.md"), "# Old\n");
     const ssh = testGit(src);
     ssh("init", "-q", "-b", "main");
@@ -1942,7 +2010,7 @@ check("a shard's listing and its run hold it to the names the plan dealt, as mut
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), text);
     };
-    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/git.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
+    for (const f of [".github/scripts/mutants-floor.mjs", ".github/scripts/lib/mutants-floor.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/program-isolation.mjs", ".github/scripts/lib/programs.mjs", ".github/scripts/lib/build-time-code.mjs"]) put(f, read(f));
     put(".github/scripts/tools.sh", "exit 0\n");
     put(".github/scripts/test-sandbox.sh", 'echo "test-sandbox.sh $*" >> "$RUNNER_TEMP/sandbox.log"\n');
     put(".github/scripts/limits.sh", ": limits\n");

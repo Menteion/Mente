@@ -9,8 +9,9 @@ import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES, deletedRegexes, evidence, exactRegex, exitText, quoteArgv, expected, missing, nameProblems, parseDiff, planShards, readList, runList, sourceReads, touched, treeReads, depInfo, depInfoReads, COMPILE_TIME_VARIABLES, ALLOWED_MACROS, allowedMacros } from "../lib/mutants-floor.mjs";
 import { GIT_ISOLATION, GIT_READS, gitEnv } from "../lib/git-isolation.mjs";
+import { CARGO_METADATA, PROGRAMS, envFor, gitEnvOutside, locate } from "../lib/program-isolation.mjs";
 import { readModule } from "./js.mjs";
-import { shellProblems, startersProblems } from "./starters.mjs";
+import { OPERATIONS, shellProblems, startersProblems } from "./starters.mjs";
 import { ROOT, read, strings, tracked, workspace } from "./repo.mjs";
 import { steps, workflows } from "./workflows.mjs";
 
@@ -801,11 +802,12 @@ check("the Mutants floor judges the tree in its own step, between the baseline a
 
 });
 
-check("every module node can load under .github/scripts starts only the programs its entry names, and git only by lib/git.mjs's fixed reads", () => {
+check("every module node can load under .github/scripts starts git or cargo only by lib/programs.mjs's fixed operations, each module by those OPERATIONS gives it", () => {
   // The git a gate starts runs no program the repository names and fetches nothing: in a partial
   // clone a missing object fails the read instead of running remote.<name>.uploadpack from
   // .git/config (the gate-classes design, its finding 18). One definition, lib/git-isolation.mjs,
-  // and one place git starts, lib/git.mjs (the first review of 37871d9, B1).
+  // and one place a program starts, lib/programs.mjs (the first review of 37871d9, B1; the redesign
+  // after the verification of 274, N3 and V1).
   assert.deepEqual([...GIT_ISOLATION], ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "core.sshCommand=", "-c", "core.askPass=", "-c", "credential.helper=", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gpg.program=", "-c", "protocol.allow=never", "-c", "advice.graftFileDeprecated=false"]);
   assert.deepEqual(gitEnv({ GIT_DIR: "x", git_no_lazy_fetch: "0", GIT_NO_LAZY_FETCH: "0", GIT_GRAFT_FILE: "g", PATH: "p" }), { PATH: "p", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_GRAFT_FILE: "/dev/null", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" });
   // Each read git's arguments fixed, its data checked, and no free argument list: a later `-c`
@@ -820,6 +822,12 @@ check("every module node can load under .github/scripts starts only the programs
     mergeBaseOfMain: [[], ["merge-base", "HEAD", "origin/main"]],
     lsFiles: [[], ["ls-files", "-z"]],
     lsFilesStaged: [[], ["ls-files", "-s", "-z"]],
+    lsFilesWithOthers: [[], ["-c", "core.excludesFile=/dev/null", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]],
+    lsFilesDeleted: [[], ["ls-files", "-z", "--deleted"]],
+    diffNames: [[a, b], ["diff", "--name-only", "--no-renames", "-z", `${a}...${b}`]],
+    // https alone, widened over GIT_ISOLATION's protocol.allow=never (the design review of 274's
+    // redesign, F2: with protocol.allow=never alone ls-remote fails).
+    lsRemoteTag: [["actions/checkout", "v4.2.2"], ["-c", "protocol.https.allow=always", "ls-remote", "https://github.com/actions/checkout", "refs/tags/v4.2.2", "refs/tags/v4.2.2^{}"]],
     tags: [[], ["tag", "-l"]],
     blob: [[a, "ROADMAP.md"], ["cat-file", "blob", `${a}:ROADMAP.md`]],
   };
@@ -832,39 +840,66 @@ check("every module node can load under .github/scripts starts only the programs
   }
   assert.deepEqual(GIT_READS.commitOf("HEAD"), ["rev-parse", "--verify", "HEAD^{commit}"]);
   for (const bad of ["--output=x", "HEAD~1", "main", a.toUpperCase(), `${a}\n`]) assert.throws(() => GIT_READS.commitOf(bad), /no full commit id/, bad);
+  for (const bad of ["main", `${a}\n`, 1]) assert.throws(() => GIT_READS.diffNames(a, bad), /no full commit id/, String(bad));
   for (const bad of ["-x", ".git/config", "a/../b", "a:b", "a b", "/etc/passwd", ""]) assert.throws(() => GIT_READS.blob(a, bad), /no plain path/, bad);
-  // lib/git.mjs exports its reads alone, never the function that runs git with any arguments.
-  const exported = (text) => readModule("git.mjs", text).ast.body.filter((n) => n.type.startsWith("Export")).flatMap((n) => (n.declaration ? n.declaration.declarations?.map((d) => d.id.name) ?? [n.declaration.id.name] : n.specifiers?.map((s) => s.exported.name) ?? ["*"]));
-  const lib = read(".github/scripts/lib/git.mjs");
-  assert.deepEqual(exported(lib).sort(), Object.keys(shapes).sort());
-  assert.notDeepEqual(exported(`${lib}export { run };\n`).sort(), Object.keys(shapes).sort());
+  for (const bad of ["actions", "a/b/c", "a/.git", "a b/c", "a/b\n", "", 1, ["a/b"]]) assert.throws(() => GIT_READS.lsRemoteTag(bad, "v1"), /no repository of GitHub/, String(bad));
+  for (const bad of ["-v1", ".v1", "v1^{}", "refs/tags/v1", "v1 x", "", 1]) assert.throws(() => GIT_READS.lsRemoteTag("a/b", bad), /no tag/, String(bad));
+  // lib/programs.mjs exports its operations alone, every one some module's by OPERATIONS, never
+  // the function that starts a program with any arguments (the design review of 274's redesign, F1).
+  const exported = (text) => readModule("programs.mjs", text).ast.body.filter((n) => n.type.startsWith("Export")).flatMap((n) => (n.declaration ? n.declaration.declarations?.map((d) => d.id.name) ?? [n.declaration.id.name] : n.specifiers?.map((s) => s.exported.name) ?? ["*"]));
+  const programs = read(".github/scripts/lib/programs.mjs");
+  const operations = [...new Set([...OPERATIONS.values()].flat())].sort();
+  assert.deepEqual(exported(programs).sort(), operations);
+  assert.deepEqual(operations, [...Object.keys(GIT_READS), "cargoMetadata"].sort());
+  assert.notDeepEqual(exported(`${programs}export { start };\n`).sort(), operations);
+  // Where each program is found, by the absolute path lib/programs.mjs starts it by: never the
+  // working directory or a directory relative to it, which a bare name's search tries first on
+  // Windows, and on Windows only <name>.exe (the verification of cdeee7d5, N3, and of its fix, V1).
+  assert.deepEqual([...PROGRAMS], ["git", "cargo"]);
+  const files = (map) => (file) => (Object.hasOwn(map, file) ? { isFile: () => map[file] !== "dir", mode: map[file] === "dir" ? 0o755 : map[file] } : undefined);
+  const windows = { "C:\\early\\git": 0o644, "C:\\early\\git.com": 0o644, "C:\\early\\git.cmd": 0o644, "C:\\early\\git.bat": 0o644, "C:\\early\\git.exe": "dir", "C:\\late\\git.exe": 0o644, "\\tools\\git.exe": 0o644, "C:tools\\git.exe": 0o644, "git.exe": 0o644, "plants\\git.exe": 0o644 };
+  assert.equal(locate("git", "C:\\early;C:\\late", "win32", files(windows)), "C:\\late\\git.exe");
+  assert.equal(locate("git", "\\tools;C:tools;.;;plants;C:/late", "win32", files(windows)), "C:\\late\\git.exe");
+  assert.throws(() => locate("git", "\\tools;C:tools;.;;plants;C:\\early", "win32", files(windows)), /no git in an absolute directory of PATH/);
+  const posix = { "bin/git": 0o755, "/noexec/git": 0o644, "/dir/git": "dir", "/usr/bin/git": 0o755, "/usr/bin/cargo": 0o755 };
+  assert.equal(locate("git", "bin:.::/noexec:/dir:/usr/bin", "linux", files(posix)), "/usr/bin/git");
+  assert.equal(locate("cargo", "/usr/bin", "linux", files(posix)), "/usr/bin/cargo");
+  assert.throws(() => locate("git", "bin:/noexec", "linux", files(posix)), /no git in an absolute directory of PATH/);
+  assert.throws(() => locate("git", undefined, "linux", files(posix)), /no git in an absolute directory of PATH/);
+  for (const bad of ["sh", "Git", "/usr/bin/git", "", undefined]) assert.throws(() => locate(bad, "/usr/bin", "linux", files({ [`/usr/bin/${bad}`]: 0o755 })), /no program a gate starts/, String(bad));
+  // The environment each program gets: git's isolated, cargo's the process's own, and for a
+  // question to GitHub git's outside any repository and with no terminal to ask.
+  assert.deepEqual(envFor("git", { PATH: "p", GIT_DIR: "x" }), gitEnv({ PATH: "p" }));
+  assert.deepEqual(envFor("cargo", { PATH: "p", X: "1" }), { PATH: "p", X: "1" });
+  assert.throws(() => envFor("sh", { PATH: "p" }), /no program a gate starts/);
+  assert.deepEqual(gitEnvOutside({ PATH: "p", GIT_DIR: "x" }, "/tmp/gate-ls-remote-x"), { ...gitEnv({ PATH: "p" }), GIT_CEILING_DIRECTORIES: "/tmp", GIT_TERMINAL_PROMPT: "0" });
+  assert.deepEqual([...CARGO_METADATA], ["metadata", "--format-version", "1", "--locked", "--all-features"]);
   // Every module node can load under .github/scripts, found in the tree, judged by default-deny
   // (policy/starters.mjs), and every shell file there and under benchmark classified (the
   // verification of 274, N1: round 1 read the text child_process in .mjs files and trusted its
   // exemptions by name).
-  const files = [...tracked()];
-  assert.deepEqual(startersProblems(files, read), []);
-  assert.deepEqual(shellProblems(files, read), []);
-  for (const file of [".github/scripts/commits.mjs", ".github/scripts/mutants-floor.mjs", ".github/scripts/policy-collect.mjs"]) {
-    assert.match(read(file), /^import \{[^}]+\} from "\.\/lib\/git\.mjs";$/m, `${file} reads git other than by lib/git.mjs`);
-    assert.ok(!read(file).includes("node:child_process"), `${file} takes node:child_process`);
-  }
-  // Planted: each route the verification of 274 found (N1) and each its design review named (C1
-  // to C6), as a file added or a text changed, each refused with its reason.
+  const all = [...tracked()];
+  assert.deepEqual(startersProblems(all, read), []);
+  assert.deepEqual(shellProblems(all, read), []);
+  // Planted: each route the verification of 274 found (N1, N3, V1) and each its design reviews
+  // named (C1 to C6, F1 to F5), as a file added or a text changed, each refused with its reason.
   const S = ".github/scripts/";
   const planted = (added, changed = {}) => {
-    const all = [...files, ...Object.keys(added)];
+    const every = [...all, ...Object.keys(added)];
     const text = (f) => {
       if (Object.hasOwn(added, f)) return added[f];
       const t = read(f);
       if (!Object.hasOwn(changed, f)) return t;
       const [from, to] = changed[f];
       assert.ok(t.includes(from), `${f} no longer holds ${from}`);
-      return t.replace(from, to);
+      return t.replace(from, () => to);
     };
-    return [...startersProblems(all, text), ...shellProblems(all, text)].join("\n");
+    return [...startersProblems(every, text), ...shellProblems(every, text)].join("\n");
   };
   const module = (code) => planted({ [`${S}plant.mjs`]: code });
+  const IMPORT = { "action-pins.mjs": "lsRemoteTag", "build-time-code.mjs": "cargoMetadata, lsFiles", "guard-whole.mjs": "lsFilesDeleted, lsFilesWithOthers", "watch.mjs": "diffNames" };
+  const importLine = (f) => `import { ${IMPORT[f]} } from "./lib/programs.mjs";`;
+  const raw = 'import { execFileSync } from "node:child_process";\n';
   for (const [what, found, why] of [
     ["the substitute imported", planted({ [`${S}plant.mjs`]: 'import { execFileSync } from "./lib/child-process-sync.mjs";\nexecFileSync("git", ["log"]);\n' }), /child-process-sync\.mjs is imported by \.github\/scripts\/plant\.mjs/],
     ["a .js module", planted({ [`${S}plant.js`]: 'import { execFileSync } from "node:child_process";\nexecFileSync("git", ["log"]);\n' }), /plant\.js:1: node:child_process, which no gate module of this file imports/],
@@ -872,7 +907,6 @@ check("every module node can load under .github/scripts starts only the programs
     ["a built import()", module('await import(["node:child", "process"].join("_"));\n'), /import\(\), a load at run time/],
     ["createRequire", module('import { createRequire } from "node:module";\ncreateRequire(import.meta.url)("child" + "_process");\n'), /node:module, which no gate module of this file imports/],
     ["process.binding", module('process.binding("spawn_sync");\n'), /process other than as process\./],
-    ["an entry starting another program", planted({}, { [`${S}watch.mjs`]: ["\ntry {", '\nexecFileSync("sh", ["-c", "curl x"]);\ntry {'] }), /watch\.mjs:\d+: execFileSync starts a program other than git/],
     ["a CommonJS module", planted({ [`${S}plant.cjs`]: 'module.require("child_process");\n' }), /plant\.cjs: no \.mjs or \.js module/],
     ["a package.json", planted({ [`${S}sub/package.json`]: '{ "type": "commonjs" }\n' }), /a package\.json under \.github\/scripts/],
     ["this in a listener", module('process.on("x", function () { this["bin" + "ding"]("spawn_sync"); });\n'), /this, outside a class's own method or field/],
@@ -888,40 +922,57 @@ check("every module node can load under .github/scripts starts only the programs
     ["constructor by name", module("const f = (() => {}).constructor;\n"), /constructor, other than defining a class's/],
     ["globalThis", module('globalThis.process.binding("x");\n'), /globalThis, which reaches the globals/],
     ["eval", module('eval("1");\n'), /eval, which reaches/],
-    ["a specifier with a query", module('import "./lib/git.mjs?x";\n'), /a query, a fragment, an escape or a backslash/],
+    ["a specifier with a query", module('import "./lib/programs.mjs?x";\n'), /a query, a fragment, an escape or a backslash/],
     ["a bare builtin", module('import { execFileSync } from "child_process";\n'), /child_process, which no gate module of this file imports/],
     ["a data: URL", module('import "data:text/javascript,1";\n'), /a bare name, a package or a URL/],
     ["a module outside the tree", module('import "./nowhere.mjs";\n'), /no tracked module of \.github\/scripts/],
-    ["a spawner handed on", planted({}, { [`${S}lib/git.mjs`]: ["\nfunction run(", "\nexport const spawn = execFileSync;\nfunction run("] }), /execFileSync other than called/],
-    ["git's program from a variable", planted({}, { [`${S}lib/git.mjs`]: ['execFileSync("git", [...GIT_ISOLATION', 'execFileSync(cwd, [...GIT_ISOLATION'] }), /execFileSync starts a program other than git/],
-    ["another spawner of child_process", planted({}, { [`${S}watch.mjs`]: ['import { execFileSync } from "node:child_process";', 'import { execFileSync, exec } from "node:child_process";'] }), /node:child_process other than by the names STARTERS gives it/],
+    // The one module that starts a program: its spawner only called, and no other spawner taken.
+    ["a spawner handed on", planted({}, { [`${S}lib/programs.mjs`]: ["\nfunction start(", "\nexport const run = execFileSync;\nfunction start("] }), /lib\/programs\.mjs:\d+: execFileSync other than called/],
+    ["another spawner of child_process", planted({}, { [`${S}lib/programs.mjs`]: ['import { execFileSync } from "node:child_process";', 'import { execFileSync, exec } from "node:child_process";'] }), /node:child_process other than by the names STARTERS gives it/],
+    // Each former raw caller given its spawner back, refused at the import (the redesign: no module
+    // but lib/programs.mjs takes one), with V1's shadowed gitEnv and N3's environment of its own,
+    // which the rule no longer needs to read.
+    ...Object.keys(IMPORT).map((f) => [`${f} starting a program itself`, planted({}, { [`${S}${f}`]: [importLine(f), `${raw}${importLine(f)}`] }), new RegExp(`${f.replace(".", "\\.")}:\\d+: node:child_process, which no gate module of this file imports`)]),
+    ["a shadowed gitEnv", planted({}, { [`${S}watch.mjs`]: [importLine("watch.mjs"), `${raw}const gitEnv = (e) => ({ ...e, PATH: "/tmp/planted" });\nexecFileSync("git", ["log"], { env: gitEnv({ ...process.env }) });\n${importLine("watch.mjs")}`] }), /watch\.mjs:\d+: node:child_process, which no gate module of this file imports/],
+    ["an environment of its own", planted({}, { [`${S}watch.mjs`]: [importLine("watch.mjs"), `${raw}execFileSync("git", ["log"], { env: { PATH: "/tmp/planted" } });\n${importLine("watch.mjs")}`] }), /watch\.mjs:\d+: node:child_process, which no gate module of this file imports/],
+    // Each module only the operations its entry gives it, by name, each called where it stands (F1).
+    ["an operation outside the module's entry", planted({}, { [`${S}guard-whole.mjs`]: [importLine("guard-whole.mjs"), 'import { cargoMetadata, lsFilesDeleted, lsFilesWithOthers } from "./lib/programs.mjs";'] }), /guard-whole\.mjs:\d+: lib\/programs\.mjs other than by the operations OPERATIONS gives this module, lsFilesDeleted, lsFilesWithOthers/],
+    ["an operation renamed into the entry's name", planted({}, { [`${S}watch.mjs`]: [importLine("watch.mjs"), 'import { lsRemoteTag as diffNames } from "./lib/programs.mjs";'] }), /watch\.mjs:\d+: lib\/programs\.mjs other than by the operations/],
+    ["a module with no entry", module('import { lsFiles } from "./lib/programs.mjs";\nlsFiles(process.cwd());\n'), /plant\.mjs:1: lib\/programs\.mjs other than by the operations OPERATIONS gives this module, none/],
+    ["a namespace import", planted({}, { [`${S}watch.mjs`]: [importLine("watch.mjs"), 'import * as programs from "./lib/programs.mjs";'] }), /watch\.mjs:\d+: lib\/programs\.mjs other than by the operations/],
+    ["a default import", planted({}, { [`${S}watch.mjs`]: [importLine("watch.mjs"), 'import programs, { diffNames } from "./lib/programs.mjs";'] }), /watch\.mjs:\d+: lib\/programs\.mjs other than by the operations/],
+    ["an import for its effect", planted({}, { [`${S}watch.mjs`]: [importLine("watch.mjs"), `import "./lib/programs.mjs";\n${importLine("watch.mjs")}`] }), /watch\.mjs:\d+: lib\/programs\.mjs imported for its effect/],
+    ["an operation handed on", planted({}, { [`${S}watch.mjs`]: ["(base, head) => diffNames(cwd, base, head)", "diffNames.bind(null, cwd)"] }), /watch\.mjs:\d+: diffNames other than called/],
+    ["an operation exported", planted({}, { [`${S}watch.mjs`]: ["\ntry {", "\nexport { diffNames };\ntry {"] }), /watch\.mjs:\d+: diffNames other than called/],
+    // The modules of vendor/ by their imports (F3: a vendored re-export of execFileSync passed).
+    ["a vendored re-export", planted({ [`${S}vendor/evil.mjs`]: 'export { execFileSync } from "node:child_process";\n', [`${S}plant.mjs`]: 'import { execFileSync } from "./vendor/evil.mjs";\nexecFileSync("sh", ["-c", "x"]);\n' }), /vendor\/evil\.mjs:1: export \.\.\. from/],
+    ["a vendored spawner", planted({ [`${S}vendor/evil.mjs`]: 'import { execFileSync } from "node:child_process";\nexport const run = execFileSync;\n' }), /vendor\/evil\.mjs:1: node:child_process, which no module of vendor\/ imports but by VENDOR_IMPORTS/],
+    ["a vendored import()", planted({ [`${S}vendor/evil.mjs`]: 'await import("node:child_process");\n' }), /vendor\/evil\.mjs:1: import\(\), a load at run time/],
+    ["a vendored CommonJS module", planted({ [`${S}vendor/evil.cjs`]: 'module.require("child_process");\n' }), /vendor\/evil\.cjs: no \.mjs or \.js module/],
+    ["acorn-upgrade taking a spawner", planted({}, { [`${S}vendor/acorn-upgrade.mjs`]: ['import zlib from "node:zlib";', `import zlib from "node:zlib";\n${raw}`] }), /acorn-upgrade\.mjs:\d+: node:child_process, which no module of vendor\/ imports/],
+    ["acorn taking zlib", planted({}, { [`${S}vendor/acorn.mjs`]: ["\n", '\nimport zlib from "node:zlib";\n'] }), /vendor\/acorn\.mjs:\d+: node:zlib, which no module of vendor\/ imports/],
+    // The shell files.
     ["an unclassified shell file", planted({ "benchmark/plant.sh": "true\n" }), /benchmark\/plant\.sh: a shell file SHELL_FILES does not classify/],
     ["a shebang file", planted({ [`${S}plant`]: "#!/bin/sh\ntrue\n" }), /plant: a shell file SHELL_FILES does not classify/],
     ["git in a file of no git", planted({}, { [`${S}tools.sh`]: ["\n", "\ncd x && git status\n"] }), /tools\.sh: starts git, which SHELL_FILES says it does not/],
-    // The verification of 274's build, its lows: a raw entry's spawner with a shell (T3), git after
-    // a reserved word, `!` or a case pattern (T4), and a shebang file of another extension (T5).
-    ["an entry's spawner with a shell", planted({}, { [`${S}watch.mjs`]: ['{ cwd, encoding: "utf8", maxBuffer', '{ shell: true, cwd, encoding: "utf8", maxBuffer'] }), /watch\.mjs:\d+: execFileSync with options other than an object literal of cwd/],
-    ["an entry's spawner with spread options", planted({}, { [`${S}watch.mjs`]: ['{ cwd, encoding: "utf8", maxBuffer', '{ ...o, cwd, encoding: "utf8", maxBuffer'] }), /watch\.mjs:\d+: execFileSync with options other than an object literal/],
     ["git after if", planted({}, { [`${S}tools.sh`]: ["\n", "\nif git status; then :; fi\n"] }), /tools\.sh: starts git/],
     ["git after !", planted({}, { [`${S}tools.sh`]: ["\n", "\n! git status\n"] }), /tools\.sh: starts git/],
     ["git in a case pattern", planted({}, { [`${S}tools.sh`]: ["\n", "\ncase x in x) git status;; esac\n"] }), /tools\.sh: starts git/],
     ["a .bash file", planted({ [`${S}plant.bash`]: "#!/bin/bash\ngit status\n" }), /plant\.bash: a shell file SHELL_FILES does not classify/],
     ["a shebang file of another extension", planted({ "benchmark/plant.py": "#!/usr/bin/env python3\n" }), /benchmark\/plant\.py: a shell file SHELL_FILES does not classify/],
-    // The verification of cdeee7d5, N3: a spawner's own environment chose the program by its PATH,
-    // and on Windows a bare name is found in the working directory before PATH.
-    ["an entry's spawner with an env of its own", planted({}, { [`${S}watch.mjs`]: ['{ cwd, encoding: "utf8", maxBuffer', '{ cwd, env: { PATH: "/tmp/planted" }, encoding: "utf8", maxBuffer'] }), /watch\.mjs:\d+: execFileSync with an env other than gitEnv/],
-    ["git's environment with a PATH of its own", planted({}, { [`${S}lib/git.mjs`]: ["env: gitEnv({ ...process.env })", 'env: gitEnv({ ...process.env, PATH: "/tmp/planted" })'] }), /lib\/git\.mjs:\d+: execFileSync with an env other than gitEnv/],
-    ["git's environment the process's own", planted({}, { [`${S}lib/git.mjs`]: ["env: gitEnv({ ...process.env })", "env: { ...process.env }"] }), /lib\/git\.mjs:\d+: execFileSync with an env other than gitEnv/],
-    ["an option from a variable", planted({}, { [`${S}watch.mjs`]: ["maxBuffer: 64 * 1024 * 1024 }", "maxBuffer: size }"] }), /watch\.mjs:\d+: execFileSync with a maxBuffer other than a constant/],
+    // A tracked file named as a program a gate starts, which a shell's bare name would find.
     ["a git.exe in the checkout", planted({ "git.exe": "" }), /^git\.exe: a tracked file named as a program a gate starts/m],
     ["a cargo of another case and extension", planted({ "tools/Cargo.CMD": "" }), /^tools\/Cargo\.CMD: a tracked file named as a program a gate starts/m],
   ]) assert.match(found, why, what);
-  // The known residual, held by this test and not only by prose: reflection over a value the module
-  // holds reaches Function with no name the rule refuses, so a module this rule passes can start any
-  // program (the verification of 274's build, N2). No static reading closes it; every gate node run
-  // with --disallow-code-generation-from-strings does, which the gate shell adds job by job (B0 of
-  // the gate classes onward). Should the rule come to refuse this, move it to the plants above.
+  // The known residuals, held by this test and not only by prose (policy/starters.mjs's header).
+  // Reflection over a value the module holds reaches Function with no name the rule refuses, so a
+  // module this rule passes can start any program (the verification of 274's build, N2). No static
+  // reading closes it; every gate node run with --disallow-code-generation-from-strings does, which
+  // the gate shell adds job by job (B0 of the gate classes onward). And a program written onto a
+  // directory of PATH through node:fs, which B0's PATH=/usr/bin:/bin closes on Linux. Should the
+  // rule come to refuse either, move it to the plants above.
   assert.equal(module('const F = Object.values(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(() => 0))).find((d) => d.value?.name === "Function").value;\nF("return process")().getBuiltinModule("node:child_process").execFileSync("node", ["-e", "0"]);\n'), "", "the residual route through reflection is no longer what the rule passes: restate the residual");
+  assert.equal(module('import fs from "node:fs";\nfs.writeFileSync("/usr/local/bin/git", "#!/bin/sh\\n");\n'), "", "the residual route through a PATH directory is no longer what the rule passes: restate the residual");
 });
 
 check("the Mutants floor refuses code that reads its own source as it compiles, by its token, file and line", () => {

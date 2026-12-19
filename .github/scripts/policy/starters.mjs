@@ -1,39 +1,50 @@
 // Which gate code may start a process, and how (the design for pull request 274's N1, as its review
-// changed it, C1 to C7). Every module node can load under .github/scripts is read whole by acorn
-// (js.mjs) and judged by default-deny: what it may import, how it may name `process`, and which
-// program each of its calls of a spawner starts. A module starts a process only where STARTERS gives
-// it the spawner's import, and only the programs its entry names; git only through lib/git.mjs,
-// whose reads are fixed (GIT_READS). Every shell file under .github/scripts and benchmark stands in
+// changed it, C1 to C7, and the redesign that closed its N3 and V1 by construction, as its review
+// changed it, F1 to F6). Every module node can load under .github/scripts is read whole by acorn
+// (js.mjs) and judged by default-deny: what it may import, and how it may name `process`. One module
+// imports a spawner and starts a program for the gates, lib/programs.mjs, which names each program,
+// its absolute path, arguments, environment and limits itself; every other gate module starts one
+// only by an operation of it that OPERATIONS gives that module by name, called where it stands, so
+// that no module names a program, an option, an environment or a working directory, and none hands
+// an operation on (F1). The modules of vendor/ have their imports judged too, their bodies held by
+// VENDORED and their pins (F3). Every shell file under .github/scripts and benchmark stands in
 // SHELL_FILES with its kind. Round 1 of this rule read the text `child_process` in .mjs files and
-// trusted its exemptions by name, which seven planted starters passed (the verification of 274, N1).
+// trusted its exemptions by name, which seven planted starters passed (the verification of 274, N1);
+// round 3 judged each spawner's options, which a shadowed gitEnv passed (the verification of 274, V1).
 //
-// What no reading closes, stated. Reflection over any value a module holds reaches Function, and
-// Function reaches every global and so any program: a computed key (`process.stdout[k]`),
-// `Object.getOwnPropertyDescriptors`, `Object.getPrototypeOf`, `Reflect`, a stack trace's hook,
-// none of which spells a name this rule refuses (the verification of 274's build, N2, which ran a
-// program from a module this rule passed). A denylist of them would be one more enumeration. Held
-// by each file's pin and the code owner's review until every gate node runs with
-// --disallow-code-generation-from-strings, which makes a reached Function throw: the gate shell
-// adds it beside env -i and PATH=/usr/bin:/bin, job by job (B0 of the gate classes onward), and the
-// policy plants the route as passing this rule, so that this statement is held by a test.
-//
-// Where a bare program name is found. By PATH: the gate shell's PATH=/usr/bin:/bin, and no spawner
-// call naming an environment of its own, whose PATH would choose the program: env is absent or
-// exactly gitEnv({ ...process.env }), which keeps the process's PATH (the verification of cdeee7d5,
-// N3). In the working directory, which libuv searches first on Windows, trying .com and .exe: the
-// bare name cannot be found there, since each gate's working directory is in the checkout today and
-// the policy refuses a tracked file named as a program any entry starts (programFile). cwd's value
-// is not judged, so that each working directory is in the checkout is held by review. A program
-// written into the checkout at run time by an earlier step of the job is the change's own code, on
-// a runner that runs it anyway; on Linux execvp does not search the working directory.
+// What no reading closes, stated.
+// - Reflection over any value a module holds reaches Function, and Function reaches every global and
+//   so any program: a computed key (`process.stdout[k]`), `Object.getOwnPropertyDescriptors`,
+//   `Object.getPrototypeOf`, `Reflect`, a stack trace's hook, none of which spells a name this rule
+//   refuses (the verification of 274's build, N2, which ran a program from a module this rule
+//   passed). A denylist of them would be one more enumeration. Held by each file's pin and the code
+//   owner's review until every gate node runs with --disallow-code-generation-from-strings, which
+//   makes a reached Function throw: the gate shell adds it beside env -i and PATH=/usr/bin:/bin, job
+//   by job (B0 of the gate classes onward), and the policy plants the route as passing this rule, so
+//   that this statement is held by a test.
+// - lib/programs.mjs is the only judged module that starts git or cargo, but not the only one that
+//   starts a process: lib/policy-launch.mjs starts node by node:test's run, policy-preload.mjs holds
+//   process.getBuiltinModule, and lib/child-process-sync.mjs starts the program its caller names.
+//   Each is held by its entry below, its pin and review; that lib/programs.mjs calls its spawner
+//   once, with the absolute path its search gives, is held by its pin and review too.
+// - A program written onto a directory of PATH through node:fs, which every module may import: on
+//   Linux the gate shell's PATH=/usr/bin:/bin names directories no job's user writes (B0); on Windows
+//   it is held by the pins and review.
+// - Where a program is found. lib/programs.mjs starts each by the absolute path locate finds in an
+//   absolute directory of PATH, never by a bare name, which Windows looks up in the working
+//   directory first, so a working directory chooses no program (the verification of cdeee7d5, N3).
+//   No tracked file is named as a program a gate starts (programFile), which keeps a shell's bare
+//   name off the checkout. Tracked files alone: a program written into the checkout at run time by
+//   an earlier step of the job is the change's own code, on a runner that runs it anyway.
 //
 // Test modules (*.test.mjs) start processes in their fixtures, held by their pins, and no other
-// module imports one. Gate modules
-// outside .github/scripts (benchmark/check.mjs, benchmark/harness/*.ts) are held by the rules for a
-// secret job's modules (readSecretModule), not by these; perf/run.mjs and site/build.mjs, which
-// workflows also run, are the change's own code, not gate code.
+// module imports one. Gate modules outside .github/scripts (benchmark/check.mjs,
+// benchmark/harness/*.ts) are held by the rules for a secret job's modules (readSecretModule), not
+// by these; perf/run.mjs and site/build.mjs, which workflows also run, are the change's own code,
+// not gate code.
 
 import path from "node:path";
+import { PROGRAMS } from "../lib/program-isolation.mjs";
 import { readModule } from "./js.mjs";
 
 const DIR = ".github/scripts/";
@@ -43,8 +54,11 @@ const DIR = ".github/scripts/";
 const LOADABLE = /\.(mjs|cjs|js|ts|mts|cts|jsx|tsx)$/;
 const STANDS = /\.(mjs|js)$/;
 const TEST = /\.test\.mjs$/;
-/// The vendored modules, held byte for byte by VENDORED (lib/vendored.mjs): imported, not judged.
+/// The vendored modules, held byte for byte by VENDORED (lib/vendored.mjs): their imports judged,
+/// their bodies not (F3).
 const VENDOR = `${DIR}vendor/`;
+/// The module that starts a program for the gates.
+const PROGRAMS_MODULE = `${DIR}lib/programs.mjs`;
 
 /// The builtins any gate module may import, as measured: none starts a process or loads code.
 export const SHARED_BUILTINS = new Set(["node:fs", "node:path", "node:url", "node:crypto", "node:os", "node:assert/strict"]);
@@ -53,41 +67,36 @@ export const SHARED_BUILTINS = new Set(["node:fs", "node:path", "node:url", "nod
 export const PROCESS_MEMBERS = new Set(["argv", "cwd", "env", "execArgv", "exit", "exitCode", "platform", "stderr", "stdout"]);
 
 /// Each module that imports a builtin outside SHARED_BUILTINS, judged by what it does: the names it
-/// takes from each (by name, no default and no namespace), the programs each call of a spawner it
-/// takes starts, as a string literal (null: its caller's, for the runtime's substitute), whether no
-/// module may import it, and the names of the rules it may use, for the runtime alone.
+/// takes from each (by name, no default and no namespace), whether no module may import it, and the
+/// names of the rules it may use, for the runtime alone. A spawner it takes stands only as a callee.
 export const STARTERS = new Map([
-  [`${DIR}lib/git.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["git"], why: "the one place a gate module starts git, by its fixed reads (GIT_READS)" }],
-  [`${DIR}action-pins.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["git"], why: "raw: git ls-remote of an action's repository, briefed (briefs/git-callers-isolated.md)" }],
-  [`${DIR}build-time-code.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["cargo", "git"], why: "raw: cargo metadata and git ls-files, briefed (briefs/git-callers-isolated.md)" }],
-  [`${DIR}guard-whole.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["git"], why: "raw: git ls-files of the Markdown files, briefed (briefs/git-callers-isolated.md)" }],
-  [`${DIR}watch.mjs`, { imports: { "node:child_process": ["execFileSync"] }, programs: ["git"], why: "raw: git diff of the change's files, briefed (briefs/git-callers-isolated.md)" }],
-  [`${DIR}lib/child-process-sync.mjs`, { imports: { "node:child_process": ["execFileSync", "spawnSync"] }, programs: null, unimported: true, why: "the runtime's substitute for node:child_process in a secret step, loaded by its hooks alone, which starts the program its caller names" }],
-  [`${DIR}lib/policy-launch.mjs`, { imports: { "node:test": ["run"], "node:test/reporters": ["spec"] }, programs: [], why: "the policy's launcher: node:test's run starts node for each test file" }],
-  [`${DIR}policy-collect.mjs`, { imports: { "node:module": ["stripTypeScriptTypes"] }, programs: [], why: "strips TypeScript's types, which starts nothing" }],
-  [`${DIR}policy/starters.mjs`, { imports: {}, programs: [], names: ["constructor"], why: "this rule, which spells the name it refuses" }],
-  [`${DIR}policy-preload.mjs`, { imports: { "node:module": ["register"] }, programs: [], unimported: true, names: ["Function", "globalThis", "process", "this"], why: "the policy's runtime, loaded by node's --import alone, which hardens process and the globals" }],
+  [PROGRAMS_MODULE, { imports: { "node:child_process": ["execFileSync"] }, why: "the one place a gate module starts git or cargo, by its fixed operations, each by its absolute path" }],
+  [`${DIR}lib/child-process-sync.mjs`, { imports: { "node:child_process": ["execFileSync", "spawnSync"] }, unimported: true, why: "the runtime's substitute for node:child_process in a secret step, loaded by its hooks alone, which starts the program its caller names" }],
+  [`${DIR}lib/policy-launch.mjs`, { imports: { "node:test": ["run"], "node:test/reporters": ["spec"] }, why: "the policy's launcher: node:test's run starts node for each test file" }],
+  [`${DIR}policy-collect.mjs`, { imports: { "node:module": ["stripTypeScriptTypes"] }, why: "strips TypeScript's types, which starts nothing" }],
+  [`${DIR}policy/starters.mjs`, { imports: {}, names: ["constructor"], why: "this rule, which spells the name it refuses" }],
+  [`${DIR}policy-preload.mjs`, { imports: { "node:module": ["register"] }, unimported: true, names: ["Function", "globalThis", "process", "this"], why: "the policy's runtime, loaded by node's --import alone, which hardens process and the globals" }],
 ]);
 
-/// The options a spawner's call may give, as an object literal: never `shell`, `argv0` or `detached`.
-const SPAWN_OPTIONS = new Set(["cwd", "input", "encoding", "maxBuffer", "env", "stdio", "timeout"]);
-/// The options whose value must be a constant: a literal, an array of them, or arithmetic of them.
-const CONSTANT_OPTIONS = new Set(["encoding", "maxBuffer", "stdio", "timeout"]);
-const constant = (v) =>
-  (v.type === "Literal" && typeof v.value !== "object") || (v.type === "BinaryExpression" && constant(v.left) && constant(v.right)) || (v.type === "ArrayExpression" && v.elements.every((e) => e !== null && constant(e)));
-/// Whether `v` is exactly `gitEnv({ ...process.env })`, gitEnv the local name lib/git-isolation.mjs's
-/// gitEnv is imported by.
-function isGitEnv(v, name) {
-  if (name === null || v.type !== "CallExpression" || v.callee.type !== "Identifier" || v.callee.name !== name || v.arguments.length !== 1) return false;
-  const [arg] = v.arguments;
-  if (arg.type !== "ObjectExpression" || arg.properties.length !== 1 || arg.properties[0].type !== "SpreadElement") return false;
-  const m = arg.properties[0].argument;
-  return m.type === "MemberExpression" && !m.computed && !m.optional && m.object.type === "Identifier" && m.object.name === "process" && m.property.name === "env";
-}
-/// The files named as a program an entry starts, by any case, bare or with a Windows extension: on
-/// Windows libuv looks a bare name up in the child's working directory before PATH, and every
-/// gate's working directory is in the checkout (the verification of cdeee7d5, N3).
-const programFile = (programs) => new RegExp(`^(?:${programs.join("|")})(?:\\.(?:exe|com|cmd|bat))?$`, "i");
+/// The operations of lib/programs.mjs each module may import, by name, and no other module any:
+/// least privilege, so that a module that lists the Markdown files cannot start cargo (F1).
+export const OPERATIONS = new Map([
+  [`${DIR}action-pins.mjs`, ["lsRemoteTag"]],
+  [`${DIR}build-time-code.mjs`, ["cargoMetadata", "lsFiles"]],
+  [`${DIR}commits.mjs`, ["catFileBatch", "isShallow", "revList"]],
+  [`${DIR}guard-whole.mjs`, ["lsFilesDeleted", "lsFilesWithOthers"]],
+  [`${DIR}mutants-floor.mjs`, ["lsFilesStaged"]],
+  [`${DIR}policy-collect.mjs`, ["blob", "commitOf", "lsFiles", "mergeBaseOfMain", "tags"]],
+  [`${DIR}watch.mjs`, ["diffNames"]],
+]);
+
+/// The builtins a module of vendor/ may import beyond SHARED_BUILTINS, by name of the module.
+export const VENDOR_IMPORTS = new Map([[`${VENDOR}acorn-upgrade.mjs`, ["node:zlib"]]]);
+
+/// The files named as a program a gate starts, by any case, bare or with a Windows extension: a
+/// shell's bare name is looked up on Windows in its working directory first (the verification of
+/// cdeee7d5, N3).
+const programFile = new RegExp(`^(?:${PROGRAMS.join("|")})(?:\\.(?:exe|com|cmd|bat))?$`, "i");
 /// Names no gate module refers to: other names for the global object, code from strings, and
 /// CommonJS's loaders.
 const REFUSED = new Set(["globalThis", "global", "eval", "Function", "require", "module", "exports"]);
@@ -160,10 +169,11 @@ export function moduleProblems(file, text, { targets, tests }) {
   } catch (e) {
     return { problems: [e.message], imports };
   }
-  const entry = STARTERS.get(file) ?? { imports: {}, programs: [] };
+  const entry = STARTERS.get(file) ?? { imports: {} };
   const allowedNames = new Set(entry.names ?? []);
-  const spawners = new Set();
-  let gitEnvName = null;
+  const operations = OPERATIONS.get(file) ?? [];
+  // The local names of the spawners and operations the module takes, each only a callee.
+  const starts = new Set();
   const all = [...walk(ast)];
   for (const { node } of all) {
     const at = `${file}:${node.loc.start.line}`;
@@ -177,7 +187,13 @@ export function moduleProblems(file, text, { targets, tests }) {
         continue;
       }
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
-      if (target === `${DIR}lib/git-isolation.mjs`) for (const s of node.specifiers) if (s.type === "ImportSpecifier" && s.imported.name === "gitEnv") gitEnvName = s.local.name;
+      if (target === PROGRAMS_MODULE) {
+        for (const s of node.specifiers) {
+          if (s.type !== "ImportSpecifier" || !operations.includes(s.imported.name)) problems.push(`${at}: lib/programs.mjs other than by the operations OPERATIONS gives this module${operations.length === 0 ? ", none" : `, ${operations.join(", ")}`}`);
+          else starts.add(s.local.name);
+        }
+        if (node.specifiers.length === 0) problems.push(`${at}: lib/programs.mjs imported for its effect, by no operation`);
+      }
       if (tests.has(target)) problems.push(`${at}: ${spec}, a test module, which no gate module imports`);
       else if (!targets.has(target)) problems.push(`${at}: ${spec}, no tracked module of .github/scripts`);
       else imports.push(target);
@@ -186,7 +202,7 @@ export function moduleProblems(file, text, { targets, tests }) {
     } else if (spec.startsWith("node:") && Object.hasOwn(entry.imports, spec)) {
       for (const s of node.specifiers) {
         if (s.type !== "ImportSpecifier" || !entry.imports[spec].includes(s.imported.name)) problems.push(`${at}: ${spec} other than by the names STARTERS gives it, ${entry.imports[spec].join(", ")}`);
-        else if (spec === "node:child_process") spawners.add(s.local.name);
+        else if (spec === "node:child_process") starts.add(s.local.name);
       }
     } else {
       problems.push(`${at}: ${spec}, which no gate module of this file imports: a builtin outside SHARED_BUILTINS and its entry, a bare name, a package or a URL`);
@@ -205,25 +221,9 @@ export function moduleProblems(file, text, { targets, tests }) {
     if (!isReference(node, up)) continue;
     const { node: p, key } = parentOf(up);
     if (REFUSED.has(node.name) && !allowedNames.has(node.name)) problems.push(`${at}: ${node.name}, which reaches the globals, code from strings or a loader by another name`);
-    if (spawners.has(node.name) && p.type !== "ImportSpecifier") {
-      if (!(p.type === "CallExpression" && key === "callee")) problems.push(`${at}: ${node.name} other than called, which hands on a spawner`);
-      else if (entry.programs !== null) {
-        const [program, , options] = p.arguments;
-        if (!(program?.type === "Literal" && entry.programs.includes(program.value))) problems.push(`${at}: ${node.name} starts a program other than ${entry.programs.join(" or ")}, named by a literal`);
-        // Its options an object literal of SPAWN_OPTIONS alone: no `shell`, which runs the arguments
-        // as a command line, no spread and no computed key (the verification of 274's build, T3).
-        const plain = (o) => o.type === "Property" && !o.computed && o.key.type === "Identifier" && SPAWN_OPTIONS.has(o.key.name);
-        // And each value judged (the verification of cdeee7d5, N3: an env of its own chose the
-        // program by its PATH): env absent or exactly gitEnv({ ...process.env }), which keeps the
-        // process's PATH; encoding, maxBuffer, stdio and timeout constants; cwd and input any value,
-        // since the program a bare name finds is held by programFile and data reaches no program.
-        for (const o of options?.type === "ObjectExpression" ? options.properties.filter(plain) : []) {
-          if (o.key.name === "env" && !isGitEnv(o.value, gitEnvName)) problems.push(`${at}: ${node.name} with an env other than gitEnv({ ...process.env }), whose PATH would choose the program`);
-          if (CONSTANT_OPTIONS.has(o.key.name) && !constant(o.value)) problems.push(`${at}: ${node.name} with a ${o.key.name} other than a constant`);
-        }
-        if (!(options?.type === "ObjectExpression" && options.properties.every(plain)) || p.arguments.length !== 3) problems.push(`${at}: ${node.name} with options other than an object literal of ${[...SPAWN_OPTIONS].join(", ")}`);
-      }
-    }
+    // A spawner, or an operation of lib/programs.mjs, only called where it stands: never handed on,
+    // held, exported or passed, so that no module the rule does not name starts one (F5).
+    if (starts.has(node.name) && p.type !== "ImportSpecifier" && !(p.type === "CallExpression" && key === "callee")) problems.push(`${at}: ${node.name} other than called, which hands on a way to start a program`);
     if (node.name !== "process" || allowedNames.has("process")) continue;
     const member = p.type === "MemberExpression" && key === "object" && !p.computed && !p.optional ? p.property.name : null;
     if (member === null || !PROCESS_MEMBERS.has(member)) {
@@ -250,6 +250,35 @@ export function moduleProblems(file, text, { targets, tests }) {
   return { problems, imports };
 }
 
+/// The problems of a module of vendor/, by its imports alone: each a module of .github/scripts, a
+/// builtin of SHARED_BUILTINS, or one VENDOR_IMPORTS gives it; no load at run time and nothing
+/// handed on from another module (F3: a vendored re-export of node:child_process passed).
+function vendorProblems(file, text, targets) {
+  if (!STANDS.test(file)) return [`${file}: no .mjs or .js module, which node would load other than as an ES module`];
+  let ast;
+  try {
+    ({ ast } = readModule(file, text));
+  } catch (e) {
+    return [e.message];
+  }
+  const problems = [];
+  const allowed = VENDOR_IMPORTS.get(file) ?? [];
+  for (const { node } of walk(ast)) {
+    const at = `${file}:${node.loc.start.line}`;
+    if (node.type === "ImportExpression") problems.push(`${at}: import(), a load at run time, not a static import`);
+    if (node.type === "ExportAllDeclaration" || (node.type === "ExportNamedDeclaration" && node.source)) problems.push(`${at}: export ... from, which hands on another module's names`);
+    if (node.type !== "ImportDeclaration") continue;
+    const spec = String(node.source.value);
+    if (spec.startsWith("./") || spec.startsWith("../")) {
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+      if (/[?#%\\]/.test(spec) || !targets.has(target)) problems.push(`${at}: ${spec}, no tracked module of .github/scripts named plainly`);
+    } else if (!SHARED_BUILTINS.has(spec) && !allowed.includes(spec)) {
+      problems.push(`${at}: ${spec}, which no module of vendor/ imports but by VENDOR_IMPORTS`);
+    }
+  }
+  return problems;
+}
+
 /// The problems of every module node can load under .github/scripts, among `tracked` files whose
 /// text `read` gives: each judged (moduleProblems), no package.json that would make a .js file
 /// CommonJS (C2), each entry of STARTERS a module of the set, and no module importing one whose
@@ -269,8 +298,10 @@ export function startersProblems(tracked, read) {
     for (const t of r.imports) importedBy.set(t, [...(importedBy.get(t) ?? []), f]);
   }
   // No file of the checkout named as a program any entry starts, by any case or Windows extension.
-  const programs = programFile([...new Set([...STARTERS.values()].flatMap((e) => e.programs ?? []))]);
-  for (const f of tracked) if (programs.test(path.posix.basename(f))) problems.push(`${f}: a tracked file named as a program a gate starts, which Windows would run from the working directory`);
+  for (const f of tracked) if (programFile.test(path.posix.basename(f))) problems.push(`${f}: a tracked file named as a program a gate starts, which Windows would run from the working directory`);
+  // Each module of vendor/ by its imports alone (F3).
+  for (const f of files.filter((g) => g.startsWith(VENDOR) && LOADABLE.test(g))) problems.push(...vendorProblems(f, read(f), targets));
+  for (const f of OPERATIONS.keys()) if (!modules.includes(f)) problems.push(`OPERATIONS names ${f}, no module of .github/scripts`);
   for (const [f, entry] of STARTERS) {
     if (!modules.includes(f)) problems.push(`STARTERS names ${f}, no module of .github/scripts`);
     if (entry.unimported && importedBy.has(f)) problems.push(`${f} is imported by ${importedBy.get(f).join(", ")}, which its entry says no module does`);
