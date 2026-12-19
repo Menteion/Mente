@@ -951,6 +951,11 @@ check("every module node can load under .github/scripts starts git or cargo only
     ["a vendored CommonJS module", planted({ [`${S}vendor/evil.cjs`]: 'module.require("child_process");\n' }), /vendor\/evil\.cjs: no \.mjs or \.js module/],
     ["acorn-upgrade taking a spawner", planted({}, { [`${S}vendor/acorn-upgrade.mjs`]: ['import zlib from "node:zlib";', `import zlib from "node:zlib";\n${raw}`] }), /acorn-upgrade\.mjs:\d+: node:child_process, which no module of vendor\/ imports/],
     ["acorn taking zlib", planted({}, { [`${S}vendor/acorn.mjs`]: ["\n", '\nimport zlib from "node:zlib";\n'] }), /vendor\/acorn\.mjs:\d+: node:zlib, which no module of vendor\/ imports/],
+    // A gate module taken by a module of vendor/ and handed on, past OPERATIONS and an entry's
+    // unimported (the verification of 274's redesign, L1).
+    ["a vendored operation handed on", planted({ [`${S}vendor/evil.mjs`]: 'import { cargoMetadata } from "../lib/programs.mjs";\nexport const run = cargoMetadata;\n' }), /vendor\/evil\.mjs:1: \.\.\/lib\/programs\.mjs, a gate module no module of vendor\/ imports but by VENDOR_IMPORTS/],
+    ["the substitute vendored", planted({ [`${S}vendor/evil.mjs`]: 'import { execFileSync } from "../lib/child-process-sync.mjs";\nexport const run = execFileSync;\n' }), /child-process-sync\.mjs is imported by \.github\/scripts\/vendor\/evil\.mjs, which its entry says no module does/],
+    ["acorn-upgrade taking another gate module", planted({}, { [`${S}vendor/acorn-upgrade.mjs`]: ['import zlib from "node:zlib";', 'import zlib from "node:zlib";\nimport { lsFiles } from "../lib/programs.mjs";'] }), /acorn-upgrade\.mjs:\d+: \.\.\/lib\/programs\.mjs, a gate module no module of vendor\/ imports/],
     // The shell files.
     ["an unclassified shell file", planted({ "benchmark/plant.sh": "true\n" }), /benchmark\/plant\.sh: a shell file SHELL_FILES does not classify/],
     ["a shebang file", planted({ [`${S}plant`]: "#!/bin/sh\ntrue\n" }), /plant: a shell file SHELL_FILES does not classify/],
@@ -964,6 +969,9 @@ check("every module node can load under .github/scripts starts git or cargo only
     ["a git.exe in the checkout", planted({ "git.exe": "" }), /^git\.exe: a tracked file named as a program a gate starts/m],
     ["a cargo of another case and extension", planted({ "tools/Cargo.CMD": "" }), /^tools\/Cargo\.CMD: a tracked file named as a program a gate starts/m],
   ]) assert.match(found, why, what);
+  // An entry of OPERATIONS that names no module, its module removed (the verification of 274's
+  // redesign, L3).
+  assert.match(startersProblems(all.filter((f) => f !== `${S}watch.mjs`), read).join("\n"), /^OPERATIONS names \.github\/scripts\/watch\.mjs, no module of \.github\/scripts$/m);
   // The known residuals, held by this test and not only by prose (policy/starters.mjs's header).
   // Reflection over a value the module holds reaches Function with no name the rule refuses, so a
   // module this rule passes can start any program (the verification of 274's build, N2). No static

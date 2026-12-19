@@ -1330,10 +1330,12 @@ check("lib/programs.mjs starts git by the absolute path PATH gives it, never a g
     csh("init", "-q", "-b", "main");
     csh("add", "-A");
     // The plants, written after the last git of the test's own, which would find them too: on
-    // Windows node itself, which answers --version with its own; on POSIX a script.
+    // Windows node itself, which answers --version with its own; on POSIX a script. Each route is
+    // run on its own, with its own control, so that a route the runner does not take fails the
+    // control rather than pass on the other's plant (the verification of 274's redesign, L2).
     const windows = process.platform === "win32";
-    let planted;
-    for (const at of [repo, path.join(repo, "plants")]) {
+    const planted = windows ? process.version : "planted";
+    const plant = (at) => {
       if (windows) {
         const exe = path.join(at, "git.exe");
         try {
@@ -1341,15 +1343,14 @@ check("lib/programs.mjs starts git by the absolute path PATH gives it, never a g
         } catch {
           fs.copyFileSync(process.execPath, exe);
         }
-        planted = process.version;
-      } else {
-        fs.writeFileSync(path.join(at, "git"), "#!/bin/sh\necho planted\n", { mode: 0o755 });
-        planted = "planted";
+        return exe;
       }
-    }
+      const script = path.join(at, "git");
+      fs.writeFileSync(script, "#!/bin/sh\necho planted\n", { mode: 0o755 });
+      return script;
+    };
     const pathOf = Object.entries(GIT_TEST_ENV).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "";
-    const env = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !["PATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH"].includes(k.toUpperCase())));
-    env.PATH = ["plants", pathOf].join(path.delimiter);
+    const base = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !["PATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH"].includes(k.toUpperCase())));
     const programs = pathToFileURL(path.join(lib, "programs.mjs")).href;
     const code = [
       'import { execFileSync } from "node:child_process";',
@@ -1359,13 +1360,24 @@ check("lib/programs.mjs starts git by the absolute path PATH gives it, never a g
       `try { cargoMetadata(${JSON.stringify(crate)}); } catch (e) { refusal = e.message; }`,
       "console.log(JSON.stringify({ control, files: lsFiles(process.cwd()), refusal }));",
     ].join("\n");
-    const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: repo, env, encoding: "utf8" });
-    assert.equal(r.status, 0, r.stderr);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.control, planted, "the control: a start by the bare name does not run the planted git, so the test shows nothing");
-    assert.deepEqual(out.files, ["a.txt"], "lib/programs.mjs ran a git of the working directory or of a directory PATH names relatively");
-    assert.match(out.refusal, /^cargo metadata does not run here:\n/, "cargoMetadata ran cargo where the toolchain's checks fail");
-    assert.match(out.refusal, /\.cargo\/config\.toml: a cargo configuration file in the tree/);
+    const run = (route, entries) => {
+      const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: repo, env: { ...base, PATH: [...entries, pathOf].join(path.delimiter) }, encoding: "utf8" });
+      assert.equal(r.status, 0, `${route}: ${r.stderr}`);
+      const out = JSON.parse(r.stdout);
+      assert.equal(out.control, planted, `${route}: the control, a start by the bare name, does not run the planted git, so the test shows nothing`);
+      assert.deepEqual(out.files, ["a.txt"], `${route}: lib/programs.mjs ran the planted git`);
+      assert.match(out.refusal, /^cargo metadata does not run here:\n/, "cargoMetadata ran cargo where the toolchain's checks fail");
+      assert.match(out.refusal, /\.cargo\/config\.toml: a cargo configuration file in the tree/);
+    };
+    // The working directory alone: on Windows by the search libuv makes there before PATH, with
+    // NoDefaultCurrentDirectoryInExePath removed; on POSIX by PATH's entry ".", the one way execvp
+    // looks there.
+    const inRepo = plant(repo);
+    run("the working directory", windows ? [] : ["."]);
+    fs.rmSync(inRepo);
+    // A directory PATH names relatively alone, from a working directory that holds no plant.
+    plant(path.join(repo, "plants"));
+    run("a relative entry of PATH", ["plants"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

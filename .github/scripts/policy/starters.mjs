@@ -90,8 +90,11 @@ export const OPERATIONS = new Map([
   [`${DIR}watch.mjs`, ["diffNames"]],
 ]);
 
-/// The builtins a module of vendor/ may import beyond SHARED_BUILTINS, by name of the module.
-export const VENDOR_IMPORTS = new Map([[`${VENDOR}acorn-upgrade.mjs`, ["node:zlib"]]]);
+/// What a module of vendor/ may import beyond SHARED_BUILTINS and the other modules of vendor/, by
+/// name of the module: a builtin by its name, a gate module by its path (the verification of 274's
+/// redesign, L1: a vendored module took lib/programs.mjs's operations, or the runtime's substitute,
+/// and handed them on, with neither OPERATIONS nor an entry's unimported seeing it).
+export const VENDOR_IMPORTS = new Map([[`${VENDOR}acorn-upgrade.mjs`, ["node:zlib", `${DIR}lib/vendored.mjs`]]]);
 
 /// The files named as a program a gate starts, by any case, bare or with a Windows extension: a
 /// shell's bare name is looked up on Windows in its working directory first (the verification of
@@ -250,18 +253,20 @@ export function moduleProblems(file, text, { targets, tests }) {
   return { problems, imports };
 }
 
-/// The problems of a module of vendor/, by its imports alone: each a module of .github/scripts, a
-/// builtin of SHARED_BUILTINS, or one VENDOR_IMPORTS gives it; no load at run time and nothing
-/// handed on from another module (F3: a vendored re-export of node:child_process passed).
+/// The problems of a module of vendor/, by its imports alone: each a module of vendor/, a builtin of
+/// SHARED_BUILTINS, or a builtin or gate module VENDOR_IMPORTS gives it; no load at run time and
+/// nothing handed on from another module (F3: a vendored re-export of node:child_process passed).
+/// Its imports are returned, so that an entry's unimported sees a vendored importer too (L1).
 function vendorProblems(file, text, targets) {
-  if (!STANDS.test(file)) return [`${file}: no .mjs or .js module, which node would load other than as an ES module`];
+  if (!STANDS.test(file)) return { problems: [`${file}: no .mjs or .js module, which node would load other than as an ES module`], imports: [] };
   let ast;
   try {
     ({ ast } = readModule(file, text));
   } catch (e) {
-    return [e.message];
+    return { problems: [e.message], imports: [] };
   }
   const problems = [];
+  const imports = [];
   const allowed = VENDOR_IMPORTS.get(file) ?? [];
   for (const { node } of walk(ast)) {
     const at = `${file}:${node.loc.start.line}`;
@@ -272,11 +277,13 @@ function vendorProblems(file, text, targets) {
     if (spec.startsWith("./") || spec.startsWith("../")) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
       if (/[?#%\\]/.test(spec) || !targets.has(target)) problems.push(`${at}: ${spec}, no tracked module of .github/scripts named plainly`);
+      else if (!target.startsWith(VENDOR) && !allowed.includes(target)) problems.push(`${at}: ${spec}, a gate module no module of vendor/ imports but by VENDOR_IMPORTS`);
+      imports.push(target);
     } else if (!SHARED_BUILTINS.has(spec) && !allowed.includes(spec)) {
       problems.push(`${at}: ${spec}, which no module of vendor/ imports but by VENDOR_IMPORTS`);
     }
   }
-  return problems;
+  return { problems, imports };
 }
 
 /// The problems of every module node can load under .github/scripts, among `tracked` files whose
@@ -300,7 +307,11 @@ export function startersProblems(tracked, read) {
   // No file of the checkout named as a program any entry starts, by any case or Windows extension.
   for (const f of tracked) if (programFile.test(path.posix.basename(f))) problems.push(`${f}: a tracked file named as a program a gate starts, which Windows would run from the working directory`);
   // Each module of vendor/ by its imports alone (F3).
-  for (const f of files.filter((g) => g.startsWith(VENDOR) && LOADABLE.test(g))) problems.push(...vendorProblems(f, read(f), targets));
+  for (const f of files.filter((g) => g.startsWith(VENDOR) && LOADABLE.test(g))) {
+    const r = vendorProblems(f, read(f), targets);
+    problems.push(...r.problems);
+    for (const t of r.imports) importedBy.set(t, [...(importedBy.get(t) ?? []), f]);
+  }
   for (const f of OPERATIONS.keys()) if (!modules.includes(f)) problems.push(`OPERATIONS names ${f}, no module of .github/scripts`);
   for (const [f, entry] of STARTERS) {
     if (!modules.includes(f)) problems.push(`STARTERS names ${f}, no module of .github/scripts`);
