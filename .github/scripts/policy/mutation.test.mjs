@@ -928,6 +928,30 @@ check("every module node can load under .github/scripts starts git or cargo only
     ["a bare builtin", module('import { execFileSync } from "child_process";\n'), /child_process, which no gate module of this file imports/],
     ["a data: URL", module('import "data:text/javascript,1";\n'), /a bare name, a package or a URL/],
     ["a module outside the tree", module('import "./nowhere.mjs";\n'), /no tracked module of \.github\/scripts/],
+    // A tracked module named by a spelling other than its one, which node keys by a URL that may
+    // differ by platform (the design of 274's S1, A2), in a gate module and in vendor/.
+    ...[
+      "./lib//watch.mjs",
+      "./lib/./watch.mjs",
+      "././lib/watch.mjs",
+      "./sub/../lib/watch.mjs",
+      "./../scripts/lib/watch.mjs",
+      "../scripts/lib/watch.mjs",
+      "./lib/watch.mjs.",
+      "./lib/.watch.mjs",
+    ].map((spec) => [`the spelling ${spec}`, module(`import "${spec}";\n`), /not the one spelling of a path/]),
+    ["a vendored module by ../lib/./", planted({ [`${S}vendor/evil.mjs`]: 'import "../lib/./watch.mjs";\n' }), /vendor\/evil\.mjs:1: \.\.\/lib\/\.\/watch\.mjs, no tracked module of \.github\/scripts named plainly/],
+    ["a vendored module by ./../", planted({ [`${S}vendor/evil.mjs`]: 'import "./../lib/watch.mjs";\n' }), /vendor\/evil\.mjs:1: \.\/\.\.\/lib\/watch\.mjs, no tracked module of \.github\/scripts named plainly/],
+    ["a module in another case", module('import "./LIB/watch.mjs";\n'), /no tracked module of \.github\/scripts/],
+    // import.meta other than as a member that resolves and loads nothing (A3).
+    ...[
+      'import.meta.resolve("./lib/watch.mjs");\n',
+      'import.meta["resolve"]("./lib/watch.mjs");\n',
+      "const m = import.meta;\n",
+      "const { resolve } = import.meta;\n",
+      "import.meta.other;\n",
+      "f(import.meta);\n",
+    ].map((code) => [`import.meta in ${code.trim()}`, module(code), /import\.meta other than as import\.meta\.url, import\.meta\.dirname, import\.meta\.filename, import\.meta\.main/]),
     // The one module that starts a program: its spawner only called, and no other spawner taken.
     ["a spawner handed on", planted({}, { [`${S}lib/programs.mjs`]: ["\nfunction start(", "\nexport const run = execFileSync;\nfunction start("] }), /lib\/programs\.mjs:\d+: execFileSync other than called/],
     ["another spawner of child_process", planted({}, { [`${S}lib/programs.mjs`]: ['import { execFileSync } from "node:child_process";', 'import { execFileSync, exec } from "node:child_process";'] }), /node:child_process other than by the names STARTERS gives it/],
@@ -982,6 +1006,11 @@ check("every module node can load under .github/scripts starts git or cargo only
     ["a git.exe in the checkout", planted({ "git.exe": "" }), /^git\.exe: a tracked file named as a program a gate starts/m],
     ["a cargo of another case and extension", planted({ "tools/Cargo.CMD": "" }), /^tools\/Cargo\.CMD: a tracked file named as a program a gate starts/m],
   ]) assert.match(found, why, what);
+  // The controls of A2 and A3: a module by its one spelling, and the members of import.meta a gate
+  // module may name, pass.
+  assert.equal(module('import "./lib/watch.mjs";\nconsole.log(import.meta.url, import.meta.dirname, import.meta.filename, import.meta.main);\n'), "");
+  assert.equal(planted({ [`${S}lib/plant.mjs`]: 'import "../policy/js.mjs";\nimport "./watch.mjs";\n' }), "");
+  assert.equal(planted({ [`${S}vendor/plant.mjs`]: 'import "./plant-b.mjs";\n', [`${S}vendor/plant-b.mjs`]: 'import "node:fs";\n' }), "");
   // An entry of OPERATIONS that names no module, its module removed (the verification of 274's
   // redesign, L3).
   assert.match(startersProblems(all.filter((f) => f !== `${S}watch.mjs`), read).join("\n"), /^OPERATIONS names \.github\/scripts\/watch\.mjs, no module of \.github\/scripts$/m);

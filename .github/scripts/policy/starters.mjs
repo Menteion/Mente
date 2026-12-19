@@ -19,6 +19,24 @@
 // passed (the verification of 274, N1); round 3 judged each spawner's options, which a shadowed
 // gitEnv passed (the verification of 274, V1).
 //
+// The premise (the design of 274's S1). Every module this rule judges is named by one tracked path P,
+// and node loads it from the URL of P itself: it reads the bytes this rule reads and resolves its
+// imports from P's directory, and node loads no other code into a gate process but what the list
+// below names. So an edge of this rule's graph is an edge of node's, and the reverse. Three rules
+// make it true, for a fresh checkout of the commit before any step writes the tree:
+// - A1, the index (indexProblems in policy/repo.mjs, which readFacts throws on, so no policy test
+//   runs without it): every entry of git's index a regular file at stage 0, never a link, a
+//   submodule or a conflict; every path ASCII over [A-Za-z0-9_./-] with no empty segment, none
+//   ending in `.` and none a device name; and no two of every path and directory prefix equal under
+//   case folding unless byte-equal. So no path is a link fs follows, a case twin or an 8.3 short name
+//   (`~` is outside the set) written over another file on a Windows checkout.
+// - A2, a specifier names its target by its one spelling (canonicalTarget): `./` and the path from
+//   the module's directory, or that path alone where it starts with `../`, each later segment over
+//   [A-Za-z0-9_.-] not starting or ending with `.`, and the target a tracked path byte for byte.
+// - A3, no other way to load code: import.meta stands only as import.meta.url, .dirname, .filename
+//   or .main, which resolve and load nothing; import(), export-from, require, createRequire and the
+//   builtins outside SHARED_BUILTINS are refused as before.
+//
 // What no reading closes, stated.
 // - Reflection over any value a module holds reaches Function, and Function reaches every global and
 //   so any program: a computed key (`process.stdout[k]`), `Object.getOwnPropertyDescriptors`,
@@ -55,6 +73,11 @@
 // - cargo's environment. cargo reads RUSTC, RUSTC_WRAPPER, RUSTUP_TOOLCHAIN and CARGO_BUILD_* from
 //   the environment it inherits, which envFor hands on whole (lib/program-isolation.mjs): held by
 //   the job that sets it, by B0's env -i, and by review (F3).
+// - A write through node:fs that a later load reads: a module or program written into the checkout,
+//   $GITHUB_ENV or $GITHUB_PATH, a directory of PATH, on Linux /proc/self/mem. node:fs is shared and
+//   gate modules write reports and step files by their job, to paths computed at run time, so no
+//   allowlist of names closes it: held by the pins and code-owner review, and planted as passing
+//   (mutation.test.mjs). A tree written after checkout by an earlier step lies outside the premise.
 // - tools/, the pre-push hook and the laptop's gates, run from the verified copy of main
 //   (briefs/gate-tools-from-main.md), is outside this rule: it starts git by its bare name
 //   (tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs), briefed in
@@ -111,7 +134,7 @@ export const OPERATIONS = new Map([
   [`${DIR}commits.mjs`, ["catFileBatch", "isShallow", "revList"]],
   [`${DIR}guard-whole.mjs`, ["lsFilesDeleted", "lsFilesWithOthers"]],
   [`${DIR}mutants-floor.mjs`, ["lsFilesStaged"]],
-  [`${DIR}policy-collect.mjs`, ["blob", "commitOf", "lsFiles", "mergeBaseOfMain", "tags"]],
+  [`${DIR}policy-collect.mjs`, ["blob", "commitOf", "lsFilesStaged", "mergeBaseOfMain", "tags"]],
   [`${DIR}watch.mjs`, ["diffNames"]],
 ]);
 
@@ -197,6 +220,29 @@ function thisOfClass(up) {
   return false;
 }
 
+/// A segment of a relative specifier past its leading `./` or `../` run: over [A-Za-z0-9_.-], and
+/// neither starting nor ending with `.`, so never `.` or `..`.
+const SPEC_SEGMENT = /^[A-Za-z0-9_-]([A-Za-z0-9_.-]*[A-Za-z0-9_-])?$/;
+/// The path a relative specifier of `file` names, only if it is that path's one spelling (the design
+/// of 274's S1, A2): `rel`, the path relative to `file`'s directory, where `rel` starts with `../`,
+/// and `./` + `rel` otherwise; null for any other spelling, such as `./lib//x.mjs`,
+/// `./sub/../lib/x.mjs` or `./../x.mjs`, which node keys by a URL that may differ by platform.
+/// One function for gate modules and for vendor/.
+export function canonicalTarget(file, spec) {
+  const dir = path.posix.dirname(file);
+  const target = path.posix.normalize(path.posix.join(dir, spec));
+  const rel = path.posix.relative(dir, target);
+  const canonical = rel.startsWith("../") ? rel : `./${rel}`;
+  const segments = spec.split("/");
+  const lead = segments.findIndex((s) => s !== ".." && s !== ".");
+  const ok = spec === canonical && lead > 0 && segments.slice(lead).every((s) => SPEC_SEGMENT.test(s));
+  return ok ? target : null;
+}
+
+/// The members of `import.meta` a gate module may name, each only as `import.meta.<member>`: none
+/// resolves or loads a module (A3).
+const META_MEMBERS = new Set(["url", "dirname", "filename", "main"]);
+
 /// Whether the node at the end of `up` stands where ESTree makes a reference a write target.
 function written(node, up) {
   const { node: p, key } = parentOf(up);
@@ -240,7 +286,11 @@ export function moduleProblems(file, text, { targets, tests }) {
         problems.push(`${at}: ${spec}, a specifier with a query, a fragment, an escape or a backslash`);
         continue;
       }
-      const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+      const target = canonicalTarget(file, spec);
+      if (target === null) {
+        problems.push(`${at}: ${spec}, not the one spelling of a path: ./ and the path from this module's directory, or that path alone where it starts with ../, each segment over [A-Za-z0-9_.-] and not starting or ending with .`);
+        continue;
+      }
       if (target === PROGRAMS_MODULE) {
         for (const s of node.specifiers) {
           if (s.type !== "ImportSpecifier" || !operations.includes(s.imported.name)) problems.push(`${at}: lib/programs.mjs other than by the operations OPERATIONS gives this module${operations.length === 0 ? ", none" : `, ${operations.join(", ")}`}`);
@@ -265,6 +315,10 @@ export function moduleProblems(file, text, { targets, tests }) {
   for (const { node, up } of all) {
     const at = `${file}:${node.loc?.start.line}`;
     if (node.type === "ThisExpression" && !allowedNames.has("this") && !thisOfClass(up)) problems.push(`${at}: this, outside a class's own method or field`);
+    if (node.type === "MetaProperty" && node.meta.name === "import") {
+      const { node: p, key } = parentOf(up);
+      if (!(p?.type === "MemberExpression" && key === "object" && !p.computed && META_MEMBERS.has(p.property.name))) problems.push(`${at}: import.meta other than as import.meta.${[...META_MEMBERS].join(", import.meta.")}, the members that resolve and load nothing`);
+    }
     if (!allowedNames.has("constructor") && ((node.type === "Literal" && node.value === "constructor") || (node.type === "TemplateElement" && node.value.cooked === "constructor"))) problems.push(`${at}: "constructor", the way to Function`);
     if (node.type !== "Identifier") continue;
     if (node.name === "constructor") {
@@ -326,7 +380,7 @@ function vendorProblems(file, text, targets) {
     if (node.type !== "ImportDeclaration") continue;
     const spec = String(node.source.value);
     if (spec.startsWith("./") || spec.startsWith("../")) {
-      const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+      const target = canonicalTarget(file, spec) ?? spec;
       if (/[?#%\\]/.test(spec) || !targets.has(target)) problems.push(`${at}: ${spec}, no tracked module of .github/scripts named plainly`);
       else if (!target.startsWith(VENDOR) && !modules.includes(target)) problems.push(`${at}: ${spec}, a gate module no module of vendor/ imports but by VENDOR_IMPORTS`);
       imports.push(target);

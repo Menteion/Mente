@@ -9,7 +9,8 @@ import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { blob, commitOf, lsFiles, mergeBaseOfMain, tags } from "./lib/programs.mjs";
+import { indexEntries } from "./lib/git-index.mjs";
+import { blob, commitOf, lsFilesStaged, mergeBaseOfMain, tags } from "./lib/programs.mjs";
 
 // It takes no arguments, and refuses one before it reads anything.
 if (process.argv.slice(2).length > 0) {
@@ -39,11 +40,15 @@ function policyBase() {
 
 // The base as a full commit id, whatever form named it.
 const base = commitOf(ROOT, policyBase());
+// The index, read once: its paths and the mode and stage of each, which policy/repo.mjs's
+// indexProblems judges, so that every path the policy reads is one regular file on every checkout.
+const index = indexEntries(lsFilesStaged(ROOT));
 const facts = {
   // The commit the facts are of, which the policy compares with the one checked out.
   head: commitOf(ROOT, "HEAD"),
-  // The files of the repository, as git's index holds them.
-  tracked: lsFiles(ROOT),
+  // The files of the repository, as git's index holds them, and the mode and stage of each.
+  tracked: index.tracked,
+  modes: index.modes,
   // The milestones' tags, and ROADMAP.md as the base holds it.
   base,
   tags: tags(ROOT),

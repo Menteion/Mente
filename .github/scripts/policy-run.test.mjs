@@ -1255,7 +1255,7 @@ check("the collector reads the repository it is in, and runs no program git's co
     const repo = path.join(dir, "repo");
     fs.mkdirSync(path.join(repo, ".github", "scripts", "lib"), { recursive: true });
     fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(repo, ".github", "scripts", "policy-collect.mjs"));
-    for (const lib of ["build-time-code.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(repo, ".github", "scripts", "lib", lib));
+    for (const lib of ["build-time-code.mjs", "git-index.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(repo, ".github", "scripts", "lib", lib));
     fs.writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n");
     const sh = testGit(repo);
     sh("init", "-q", "-b", "main");
@@ -1297,7 +1297,52 @@ check("the collector reads the repository it is in, and runs no program git's co
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(marker), "the collector's git runs the fsmonitor of the repository's configuration");
     const facts = JSON.parse(fs.readFileSync(path.join(repo, "target", "policy-facts.json"), "utf8"));
-    assert.deepEqual(facts, { head, tracked: [".github/scripts/lib/build-time-code.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/program-isolation.mjs", ".github/scripts/lib/programs.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"], base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n", stripped: {} });
+    const tracked = [".github/scripts/lib/build-time-code.mjs", ".github/scripts/lib/git-index.mjs", ".github/scripts/lib/git-isolation.mjs", ".github/scripts/lib/program-isolation.mjs", ".github/scripts/lib/programs.mjs", ".github/scripts/policy-collect.mjs", "ROADMAP.md"];
+    assert.deepEqual(facts, { head, tracked, modes: Object.fromEntries(tracked.map((f) => [f, "100644 0"])), base: head, tags: ["m0a", "m0b"], baseRoadmap: "# Roadmap\n", stripped: {} });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("the policy's facts refuse an index whose path a checkout writes as another file, as the tests read them", () => {
+  // The layout of the review of 274's S1: .github/scripts/sub/alias.mjs a link in git's index to
+  // ../policy-judge.mjs, which node would load with its imports resolved from sub/, where empty
+  // stand-ins wait under sub/lib/. The real collector collects it in a repository of its own, and
+  // policy/repo.mjs imported there as every policy test imports it throws, naming the link (the
+  // design of S1, plant 1). The control, the same layout with the entry a regular file of mode
+  // 100755, imports.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mente-index-"));
+  try {
+    for (const [mode, refused] of [["120000", true], ["100755", false]]) {
+      const repo = path.join(dir, mode);
+      fs.mkdirSync(path.join(repo, ".github", "scripts", "lib"), { recursive: true });
+      fs.mkdirSync(path.join(repo, ".github", "scripts", "policy"));
+      fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(repo, ".github", "scripts", "policy-collect.mjs"));
+      fs.copyFileSync(path.join(HERE, "policy", "repo.mjs"), path.join(repo, ".github", "scripts", "policy", "repo.mjs"));
+      for (const lib of ["build-time-code.mjs", "git-index.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(repo, ".github", "scripts", "lib", lib));
+      fs.writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n");
+      fs.mkdirSync(path.join(repo, ".github", "scripts", "sub", "lib"), { recursive: true });
+      for (const lib of ["programs.mjs", "git-isolation.mjs"]) fs.writeFileSync(path.join(repo, ".github", "scripts", "sub", "lib", lib), "");
+      const sh = testGit(repo);
+      sh("init", "-q", "-b", "main");
+      sh("add", "-A");
+      fs.writeFileSync(path.join(dir, "link-text"), "../policy-judge.mjs");
+      const blob = sh("hash-object", "-w", path.join(dir, "link-text"));
+      sh("update-index", "--add", "--cacheinfo", `${mode},${blob},.github/scripts/sub/alias.mjs`);
+      sh("commit", "-q", "-m", "Base");
+      assert.match(sh("ls-files", "-s", ".github/scripts/sub/alias.mjs"), new RegExp(`^${mode} `), "the index holds the entry planted");
+      const env = Object.fromEntries(Object.entries(GIT_TEST_ENV).filter(([k]) => !k.startsWith("GITHUB_")));
+      const collected = spawnSync(process.execPath, [path.join(repo, ".github", "scripts", "policy-collect.mjs")], { cwd: repo, encoding: "utf8", env });
+      assert.equal(collected.status, 0, collected.stderr);
+      const facts = JSON.parse(fs.readFileSync(path.join(repo, "target", "policy-facts.json"), "utf8"));
+      assert.equal(facts.modes[".github/scripts/sub/alias.mjs"], `${mode} 0`, "the collector records the entry's mode");
+      const url = pathToFileURL(path.join(repo, ".github", "scripts", "policy", "repo.mjs")).href;
+      const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)});`], { cwd: repo, encoding: "utf8", env });
+      if (refused) {
+        assert.notEqual(imported.status, 0, "policy/repo.mjs imported facts whose index holds a link");
+        assert.match(imported.stderr, /the index holds what the policy cannot read as one file on every checkout: \.github\/scripts\/sub\/alias\.mjs: 120000 0, not a regular file at stage 0/);
+      } else assert.equal(imported.status, 0, imported.stderr);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1394,7 +1439,7 @@ check("the collector in a partial clone fetches no missing object, through the p
     const src = path.join(dir, "src");
     fs.mkdirSync(path.join(src, ".github", "scripts", "lib"), { recursive: true });
     fs.copyFileSync(path.join(HERE, "policy-collect.mjs"), path.join(src, ".github", "scripts", "policy-collect.mjs"));
-    for (const lib of ["build-time-code.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(src, ".github", "scripts", "lib", lib));
+    for (const lib of ["build-time-code.mjs", "git-index.mjs", "git-isolation.mjs", "program-isolation.mjs", "programs.mjs"]) fs.copyFileSync(path.join(HERE, "lib", lib), path.join(src, ".github", "scripts", "lib", lib));
     fs.writeFileSync(path.join(src, "ROADMAP.md"), "# Old\n");
     const ssh = testGit(src);
     ssh("init", "-q", "-b", "main");

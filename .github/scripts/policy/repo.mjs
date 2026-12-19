@@ -52,6 +52,43 @@ const stripped = (facts) => {
   const keys = Object.keys(s);
   return keys.length === want.length && want.every((f) => Object.hasOwn(s, f) && (s[f] === null || typeof s[f] === "string"));
 };
+/// The paths the index may hold: ASCII over a set with no `~`, which every 8.3 short name holds, no
+/// `:`, space or backslash; and segments of Windows' reserved device names, by their stem.
+const INDEX_NAME = /^[A-Za-z0-9_./-]+$/;
+const DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+/// The problems of the index, from the collector's `tracked` and `modes` (lib/git-index.mjs), so
+/// that every path the policy reads is one regular file, read as the same bytes, on every checkout
+/// (the design of 274's S1, A1, as its review changed it, D1 and V1). Refused: an entry other than a
+/// regular file at stage 0 (a link, which fs follows; a submodule; a conflict); a path outside
+/// INDEX_NAME, with an empty segment, a segment ending in `.` or a reserved device name; and two
+/// members equal but for ASCII case in the one set of every path and every directory prefix, which a
+/// case-insensitive checkout writes as one file (a twin, or a file beside a directory of its name).
+/// It reads only the index, never the disk: git's index is what every runner checks out.
+export function indexProblems(tracked, modes) {
+  if (modes === null || typeof modes !== "object" || Array.isArray(modes)) return ["the index's modes are not an object"];
+  const problems = [];
+  const paths = new Set(tracked);
+  if (paths.size !== tracked.length) problems.push("a path tracked twice");
+  for (const f of Object.keys(modes)) if (!paths.has(f)) problems.push(`${f}: a mode of no tracked path`);
+  const members = new Set();
+  for (const f of tracked) {
+    if (!Object.hasOwn(modes, f)) problems.push(`${f}: no mode in the index`);
+    else if (!/^10(0644|0755) 0$/.test(modes[f])) problems.push(`${f}: ${modes[f]}, not a regular file at stage 0 (a link, a submodule or a conflict), which node and a checkout read as another file`);
+    const segments = f.split("/");
+    if (!INDEX_NAME.test(f) || segments.some((s) => s === "" || s.endsWith("."))) problems.push(`${f}: a path outside [A-Za-z0-9_./-] or with a segment empty or ending in ".", which a checkout may write as another file (an 8.3 short name holds ~)`);
+    else if (segments.some((s) => DEVICE.test(s.split(".")[0]))) problems.push(`${f}: a reserved device name of Windows as a segment`);
+    for (let k = 1; k <= segments.length; k++) members.add(segments.slice(0, k).join("/"));
+  }
+  // One set of every path and every directory prefix, so that a file beside a directory of its
+  // name in another case is a pair as much as two files are (V1).
+  const folded = new Map();
+  for (const member of members) {
+    const key = member.replace(/[A-Z]/g, (c) => c.toLowerCase());
+    if (folded.has(key)) problems.push(`${member} and ${folded.get(key)}: equal but for case, one file or directory on a case-insensitive checkout`);
+    else folded.set(key, member);
+  }
+  return problems;
+}
 export function readFacts(text, head) {
   if (text === null) throw new Error("no facts from the collector: run node .github/scripts/policy-collect.mjs first, as npm run test:ci does");
   const facts = JSON.parse(text);
@@ -65,8 +102,13 @@ export function readFacts(text, head) {
     /^[0-9a-f]{40}$/.test(facts.base) &&
     names(facts.tags) &&
     typeof facts.baseRoadmap === "string" &&
+    facts.modes !== null &&
+    typeof facts.modes === "object" &&
+    !Array.isArray(facts.modes) &&
     stripped(facts);
   if (!whole) throw new Error("the collector's facts are not whole: run node .github/scripts/policy-collect.mjs again");
+  const index = indexProblems(facts.tracked, facts.modes);
+  if (index.length > 0) throw new Error(`the index holds what the policy cannot read as one file on every checkout: ${index[0]}`);
   return facts;
 }
 export const FACTS = readFacts(fs.existsSync(FACTS_FILE) ? fs.readFileSync(FACTS_FILE, "utf8") : null, gitHead(ROOT));
