@@ -32,9 +32,10 @@ It is the class of [`join-reached-by-no-branch`](join-reached-by-no-branch.md): 
 composed whether a branch gives a value from a piece of the fact, here its last expression,
 rather than asking the one definition. Which branches of an `if` or a `match` give a value, and
 which expression gives it, is now `ends::branches` alone, the one place a block's last
-expression is read for its value; the checker's own readers, which run before its types are
-known, ask `ends::branches_by_control`. The lint that lists every reading of the fact outside
-`ends.rs` now lists every read of a block's last statement, each with why it decides no value.
+expression is read for its value, through `Branch::value`; it reads no type, so the checker's
+own readers, which run before its types are known, ask it too. The lint that lists every reading
+of the fact outside `ends.rs` now lists every read of a block's last statement, each with why it
+decides no value.
 
 The program generator's `leaving_values` writes a branch or an arm whose statement leaves before
 a last expression its type cannot hold, beside one of `u128`, and as a literal operand of a
