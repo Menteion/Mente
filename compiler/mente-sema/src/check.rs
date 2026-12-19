@@ -22,6 +22,7 @@ use mente_syntax::tree::{
 };
 use mente_syntax::Span;
 
+use crate::ends::{arm_leaves, block_ends, block_leaves, branches_by_control, else_leaves};
 use crate::literals::{self, Taken};
 use crate::names::{closest, BindingId, BindingKind, Resolution};
 use crate::octagon::Exact;
@@ -83,6 +84,10 @@ pub struct Typing {
     /// For each expression that is the value `e` of a compound assignment `p op= e`, the type
     /// of `p op e`, the operator's value, which then lands in `p` (`core-calculus.md`, item 6).
     pub compounds: Vec<Option<Ty>>,
+    /// For each expression, whether control can reach its end (`crate::ends`).
+    pub(crate) ends: Vec<bool>,
+    /// For each block, whether control can reach its end (`crate::ends`).
+    pub(crate) block_ends: Vec<bool>,
 }
 
 /// Checks the types of `f`, whose names `resolution` binds. `signatures` holds, for each
@@ -106,6 +111,8 @@ pub fn check(
             (_, None) => Ty::Any,
         })
         .collect();
+    // Whether control reaches the end of each expression and block, read by the checks below.
+    let (ends, block_ends) = crate::ends::tables(tree);
     let mut c = Checker {
         tree,
         structs,
@@ -120,6 +127,8 @@ pub fn check(
             literals: Vec::new(),
             arrays: Vec::new(),
             compounds: vec![None; tree.exprs.len()],
+            ends,
+            block_ends,
         },
         negated: negated_literals(tree),
         src,
@@ -3584,171 +3593,6 @@ pub fn is_place(tree: &Tree, e: ExprId) -> bool {
     }
 }
 
-/// Whether control can reach the end of `b`, rather than leave it by `return`, `break`,
-/// `continue`, `todo` or `unreachable`.
-pub fn block_ends(tree: &Tree, b: BlockId) -> bool {
-    tree.block(b)
-        .stmts
-        .iter()
-        .all(|&s| match &tree.stmt(s).kind {
-            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => false,
-            StmtKind::Expr(e) | StmtKind::Discard(e) | StmtKind::Binding { init: e, .. } => {
-                expr_ends(tree, *e)
-            }
-            // The place's indexes are evaluated before the value.
-            StmtKind::Assign { place, value, .. } => {
-                expr_ends(tree, *place) && expr_ends(tree, *value)
-            }
-            // A `guard`'s `else` never reaches its end (`E0211`), and a loop's body may not run:
-            // either ends where its condition does.
-            StmtKind::While { cond, .. } | StmtKind::Guard { cond, .. } => expr_ends(tree, *cond),
-        })
-}
-
-/// Whether control can reach the end of `e`: every operand it always evaluates does, in the
-/// order it evaluates them. The right operand of `and` and `or` may not run, so it never stops
-/// its operation from ending.
-pub fn expr_ends(tree: &Tree, e: ExprId) -> bool {
-    let all = |items: Vec<ExprId>| items.into_iter().all(|x| expr_ends(tree, x));
-    match &tree.expr(e).kind {
-        ExprKind::Todo(_) | ExprKind::Unreachable(_) => false,
-        ExprKind::Int { .. } | ExprKind::Bool(_) | ExprKind::Name(_) | ExprKind::Error => true,
-        ExprKind::Unary { operand, .. } => expr_ends(tree, *operand),
-        ExprKind::Binary {
-            op: BinaryOp::And | BinaryOp::Or,
-            lhs,
-            ..
-        } => expr_ends(tree, *lhs),
-        ExprKind::Binary {
-            op:
-                BinaryOp::Eq
-                | BinaryOp::Ne
-                | BinaryOp::Lt
-                | BinaryOp::Le
-                | BinaryOp::Gt
-                | BinaryOp::Ge
-                | BinaryOp::BitOr
-                | BinaryOp::BitXor
-                | BinaryOp::BitAnd
-                | BinaryOp::Shl
-                | BinaryOp::Shr
-                | BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Rem,
-            lhs,
-            rhs,
-        } => expr_ends(tree, *lhs) && expr_ends(tree, *rhs),
-        ExprKind::Index { base, index } => expr_ends(tree, *base) && expr_ends(tree, *index),
-        ExprKind::Field { base, .. } => expr_ends(tree, *base),
-        ExprKind::Call { args, .. } => all(args.iter().map(|a| a.value).collect()),
-        ExprKind::Construct { fields, .. } => all(fields.iter().map(|f| f.value).collect()),
-        ExprKind::Variant { payload, .. } => match payload {
-            Payload::None => true,
-            Payload::Named(fields) => all(fields.iter().map(|f| f.value).collect()),
-            Payload::Positional(args) => all(args.iter().map(|a| a.value).collect()),
-        },
-        ExprKind::Array(items) => all(items.clone()),
-        ExprKind::Repeat { value, .. } => expr_ends(tree, *value),
-        ExprKind::If {
-            cond,
-            then,
-            otherwise,
-        } => {
-            expr_ends(tree, *cond)
-                && match otherwise {
-                    Some(o) => block_ends(tree, *then) || else_ends(tree, *o),
-                    // Without `else`, the `if` ends whenever its condition is false.
-                    None => true,
-                }
-        }
-        // A `match` is exhaustive, so its end is reached only through an arm that ends.
-        ExprKind::Match { scrutinee, arms } => {
-            expr_ends(tree, *scrutinee) && arms.iter().any(|a| arm_ends(tree, a.body))
-        }
-    }
-}
-
-/// Whether control can reach the end of an arm.
-pub fn arm_ends(tree: &Tree, body: ArmBody) -> bool {
-    match body {
-        ArmBody::Expr(x) => expr_ends(tree, x),
-        ArmBody::Block(b) => block_ends(tree, b),
-    }
-}
-
-fn else_ends(tree: &Tree, o: Else) -> bool {
-    match o {
-        Else::Block(b) => block_ends(tree, b),
-        Else::If(i) => expr_ends(tree, i),
-    }
-}
-
-/// Whether the branch `b` leaves, so that it has any type (`core-calculus.md`, item 6): a
-/// statement of it is `return`, `break` or `continue`, or holds a value that leaves. An operand
-/// that leaves does not: the branch then gives its operation's type, which its `if` or `match`
-/// shares, though control never reaches its end ([`block_ends`]).
-pub fn block_leaves(tree: &Tree, b: BlockId) -> bool {
-    tree.block(b)
-        .stmts
-        .iter()
-        .any(|&s| match &tree.stmt(s).kind {
-            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
-            StmtKind::Expr(e)
-            | StmtKind::Discard(e)
-            | StmtKind::Binding { init: e, .. }
-            | StmtKind::Assign { value: e, .. } => value_leaves(tree, *e),
-            StmtKind::While { .. } | StmtKind::Guard { .. } => false,
-        })
-}
-
-/// Whether the value `e` is itself one that leaves: `todo`, `unreachable`, or an `if` or a
-/// `match` whose every branch leaves.
-pub fn value_leaves(tree: &Tree, e: ExprId) -> bool {
-    match &tree.expr(e).kind {
-        ExprKind::Todo(_) | ExprKind::Unreachable(_) => true,
-        ExprKind::If {
-            then,
-            otherwise: Some(o),
-            ..
-        } => block_leaves(tree, *then) && else_leaves(tree, *o),
-        // Without `else`, an `if` gives no value, and runs on when its condition is false.
-        ExprKind::If {
-            otherwise: None, ..
-        } => false,
-        ExprKind::Match { arms, .. } => arms.iter().all(|a| arm_leaves(tree, a.body)),
-        ExprKind::Int { .. }
-        | ExprKind::Bool(_)
-        | ExprKind::Name(_)
-        | ExprKind::Unary { .. }
-        | ExprKind::Binary { .. }
-        | ExprKind::Index { .. }
-        | ExprKind::Field { .. }
-        | ExprKind::Call { .. }
-        | ExprKind::Construct { .. }
-        | ExprKind::Variant { .. }
-        | ExprKind::Array(_)
-        | ExprKind::Repeat { .. }
-        | ExprKind::Error => false,
-    }
-}
-
-/// Whether an arm leaves, so that it has any type.
-pub fn arm_leaves(tree: &Tree, body: ArmBody) -> bool {
-    match body {
-        ArmBody::Expr(x) => value_leaves(tree, x),
-        ArmBody::Block(b) => block_leaves(tree, b),
-    }
-}
-
-fn else_leaves(tree: &Tree, o: Else) -> bool {
-    match o {
-        Else::Block(b) => block_leaves(tree, b),
-        Else::If(i) => value_leaves(tree, i),
-    }
-}
-
 /// Whether `e` is an operation whose value depends on the type it works in: `~`, a bit
 /// operation or a shift.
 fn works_in_a_type(tree: &Tree, e: ExprId) -> bool {
@@ -3799,20 +3643,6 @@ fn works_in_a_type(tree: &Tree, e: ExprId) -> bool {
 /// [`works_in_a_type`] names, a shift's amount aside, and through the values of the branches,
 /// arms and indexed elements among them, holds such an operation.
 fn below_works_in_a_type(tree: &Tree, e: ExprId) -> bool {
-    let tail = |b: BlockId| {
-        let s = *tree.block(b).stmts.last()?;
-        match &tree.stmt(s).kind {
-            StmtKind::Expr(x) => Some(*x),
-            StmtKind::Binding { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::While { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Discard(_) => None,
-        }
-    };
     let operands: Vec<ExprId> = match &tree.expr(e).kind {
         ExprKind::Unary { op, operand } => match op {
             UnaryOp::BitNot | UnaryOp::Neg => vec![*operand],
@@ -3837,23 +3667,10 @@ fn below_works_in_a_type(tree: &Tree, e: ExprId) -> bool {
             | BinaryOp::Gt
             | BinaryOp::Ge => vec![],
         },
-        ExprKind::If {
-            then, otherwise, ..
-        } => {
-            let mut values: Vec<ExprId> = tail(*then).into_iter().collect();
-            match otherwise {
-                Some(Else::Block(b)) => values.extend(tail(*b)),
-                Some(Else::If(i)) => values.push(*i),
-                None => {}
-            }
-            values
-        }
-        ExprKind::Match { arms, .. } => arms
-            .iter()
-            .filter_map(|arm| match arm.body {
-                ArmBody::Expr(x) => Some(x),
-                ArmBody::Block(b) => tail(b),
-            })
+        // Each branch and arm that gives a value (`ends::branches_by_control`).
+        ExprKind::If { .. } | ExprKind::Match { .. } => branches_by_control(tree, e)
+            .into_iter()
+            .filter_map(|b| b.value)
             .collect(),
         ExprKind::Index { base, .. } => vec![*base],
         ExprKind::Array(items) => items.clone(),

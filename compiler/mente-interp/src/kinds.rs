@@ -7,13 +7,14 @@
 //! literals among its operands, a suffixed literal's included, and derives the type of every
 //! operator, branch, arm and indexed element over them here, with a join of its own taken from
 //! the ranges of the types; so a slip in the checker's join, or in which operators make one
-//! expression, shows as a difference when the paths are compared.
+//! expression, shows as a difference when the paths are compared. Which branches give a value,
+//! and which expression gives it, is read from the checker's one definition
+//! (`mente_sema::ends::branches`), as every path reads it.
 
+use mente_sema::ends;
 use mente_sema::types::{IntTy, Ty, INT_TYPES};
 use mente_sema::CheckedFn;
-use mente_syntax::tree::{
-    ArmBody, BinaryOp, BlockId, Else, ExprId, ExprKind, StmtKind, Tree, UnaryOp,
-};
+use mente_syntax::tree::{BinaryOp, ExprId, ExprKind, UnaryOp};
 
 /// The integer type of an expression as derived here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,21 +77,20 @@ fn holding(a: IntTy, b: IntTy) -> Option<IntTy> {
 
 /// The kind of every expression of `f`, by its id.
 pub(crate) fn kinds(f: &CheckedFn) -> Vec<Kind> {
-    let tree = &f.syntax.tree;
-    let exprs = &f.typing.exprs;
-    let mut out = vec![None; exprs.len()];
-    for i in 0..exprs.len() {
-        kind(tree, exprs, ExprId(i as u32), &mut out);
+    let mut out = vec![None; f.typing.exprs.len()];
+    for i in 0..out.len() {
+        kind(f, ExprId(i as u32), &mut out);
     }
     out.into_iter().map(|k| k.unwrap_or(Kind::Other)).collect()
 }
 
 /// The kind of `e`: an operator's from its operands', a leaf's from its static type.
-fn kind(tree: &Tree, exprs: &[Ty], e: ExprId, out: &mut [Option<Kind>]) -> Kind {
+fn kind(f: &CheckedFn, e: ExprId, out: &mut [Option<Kind>]) -> Kind {
     if let Some(k) = out[e.0 as usize] {
         return k;
     }
-    let mut of = |x: ExprId| kind(tree, exprs, x, out);
+    let (tree, exprs) = (&f.syntax.tree, &f.typing.exprs);
+    let mut of = |x: ExprId| kind(f, x, out);
     let k = match &tree.expr(e).kind {
         ExprKind::Unary { op, operand } => match op {
             UnaryOp::Neg | UnaryOp::BitNot => of(*operand),
@@ -124,25 +124,16 @@ fn kind(tree: &Tree, exprs: &[Ty], e: ExprId, out: &mut [Option<Kind>]) -> Kind 
         ExprKind::Repeat { value, .. } => of(*value),
         // An element read from an array has the array's element kind.
         ExprKind::Index { base, .. } => of(*base),
-        // The branches and the arms give each other their kinds, a branch that ends in no value
-        // none; an `if` without `else` gives no integer.
+        // An `if` without `else` gives no integer.
         ExprKind::If {
-            then, otherwise, ..
-        } => {
-            let first = tail(tree, *then).map_or(Kind::Literal, &mut of);
-            match otherwise {
-                Some(Else::Block(b)) => first.join(tail(tree, *b).map_or(Kind::Literal, &mut of)),
-                Some(Else::If(i)) => first.join(of(*i)),
-                None => Kind::Other,
-            }
-        }
-        ExprKind::Match { arms, .. } => arms.iter().fold(Kind::Literal, |k, arm| {
-            let body = match arm.body {
-                ArmBody::Expr(x) => Some(x),
-                ArmBody::Block(b) => tail(tree, b),
-            };
-            k.join(body.map_or(Kind::Literal, &mut of))
-        }),
+            otherwise: None, ..
+        } => Kind::Other,
+        // The branches and the arms give each other their kinds, one that gives no value none.
+        ExprKind::If { .. } | ExprKind::Match { .. } => ends::branches(tree, &f.typing, e)
+            .iter()
+            .fold(Kind::Literal, |k, b| {
+                k.join(b.value.map_or(Kind::Literal, &mut of))
+            }),
         ExprKind::Int { .. }
         | ExprKind::Bool(_)
         | ExprKind::Name(_)
@@ -156,23 +147,6 @@ fn kind(tree: &Tree, exprs: &[Ty], e: ExprId, out: &mut [Option<Kind>]) -> Kind 
     };
     out[e.0 as usize] = Some(k);
     k
-}
-
-/// The expression whose value block `b` gives, its last statement's; none where it ends in no
-/// value.
-fn tail(tree: &Tree, b: BlockId) -> Option<ExprId> {
-    let s = *tree.block(b).stmts.last()?;
-    match &tree.stmt(s).kind {
-        StmtKind::Expr(x) => Some(*x),
-        StmtKind::Binding { .. }
-        | StmtKind::Assign { .. }
-        | StmtKind::While { .. }
-        | StmtKind::Guard { .. }
-        | StmtKind::Return(_)
-        | StmtKind::Break
-        | StmtKind::Continue
-        | StmtKind::Discard(_) => None,
-    }
 }
 
 #[cfg(test)]

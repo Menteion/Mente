@@ -1,0 +1,48 @@
+// expect: pass
+module conformance
+// A contract clause that reaches `todo` or `unreachable`, a loop's `decreases` or `invariant`, a
+// `requires` or an `ensures`, traps where it is evaluated, on every execution path, as any
+// expression that reaches one does (core-calculus.md, item 9). A measure that so gives no value
+// is never compared, with zero or with the measure before it, since nothing past the trap runs.
+// The lowering once refused a measure of no value, and with it the whole module, which the
+// interpreter ran (the second review of PR 272). A function's measure of no value is refused at
+// its calls (E0507), where Tier 1 follows no value of it.
+
+pub fn loop_measure(n: u8) -> u8 {
+  var i: u8 = 0
+  while i < n decreases todo("measure") {
+    i += 1
+  }
+  i
+}
+
+pub fn loop_second_measure(n: u8) -> u8 {
+  var i: u8 = 0
+  while i < n decreases n - i decreases n - i + unreachable("measure") {
+    i += 1
+  }
+  i
+}
+
+@checked
+pub fn loop_invariant(n: u8) -> u8 {
+  var i: u8 = 0
+  while i < n invariant i <= n + todo("invariant") {
+    i += 1
+  }
+  i
+}
+
+@checked
+fn required(n: u8) -> u8
+  requires n < todo("requires")
+= n
+
+pub fn call_required(n: u8) -> u8 = required(n)
+
+@checked
+fn ensured(n: u8) -> u8
+  ensures result == n + unreachable("ensures")
+= n
+
+pub fn call_ensured(n: u8) -> u8 = ensured(n)

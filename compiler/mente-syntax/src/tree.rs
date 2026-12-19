@@ -784,7 +784,10 @@ impl Tree {
                 StmtKind::Return(Some(e)) | StmtKind::Discard(e) | StmtKind::Expr(e) => {
                     out.push(Node::E(e.0));
                 }
-                _ => {}
+                // Named, with no wildcard, so that a kind added later does not compile until it
+                // says what it holds: what it does not name is outside every subtree, and so
+                // outside every search for a leave in a clause (`Tree::leaves`).
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             },
             Node::B(i) => out.extend(self.blocks[i as usize].stmts.iter().map(|s| Node::S(s.0))),
             Node::T(i) => {

@@ -1,0 +1,24 @@
+// expect: pass
+module conformance
+// An `if` or a `match` whose every branch leaves where it runs gives no value, though a branch
+// that leaves only in an operand, as `not todo("b")` does, gives the type the others share
+// (core-calculus.md, item 6). Nothing reaches its end, nor what follows it, which no path
+// reaches, so the checker does not hold it to the function's result type: `y` is a `bool` in a
+// function that returns a `u8`.
+enum E {
+  A
+  B
+}
+
+pub fn by_if(c: bool) -> u8 {
+  val y = if c { todo("a") } else { not todo("b") }
+  y
+}
+
+pub fn by_match(e: E) -> u8 {
+  val y = match e {
+    E.A => todo("a")
+    E.B => not todo("b")
+  }
+  y
+}
