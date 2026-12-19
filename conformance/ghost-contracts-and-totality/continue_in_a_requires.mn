@@ -1,0 +1,15 @@
+// expect: E0237
+module conformance
+// A contract clause leaves only by a trap (ghost-contracts-and-totality.md, item 2,
+// clauses-leave-nothing; Norman, 2026-12-12): a `continue` there leaves a loop outside the clause.
+
+@checked
+pub fn f(b: bool, n: u8) -> u8
+  requires (if b {
+    continue
+  } else {
+    true
+  })
+{
+  n
+}

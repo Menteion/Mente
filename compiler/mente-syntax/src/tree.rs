@@ -387,6 +387,30 @@ pub enum Else {
 }
 
 impl ExprKind {
+    /// What an expression of this kind does with control by its kind alone
+    /// ([`Control`]). Written with no wildcard, so that a new kind does not compile until it
+    /// says whether it leaves.
+    pub fn control(&self) -> Control {
+        match self {
+            ExprKind::Todo(_) | ExprKind::Unreachable(_) => Control::Traps,
+            ExprKind::Int { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Name(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Variant { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Array(_)
+            | ExprKind::Repeat { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Error => Control::Goes,
+        }
+    }
+
     /// Whether this is an array literal, its elements written out or repeated.
     pub fn is_array_literal(&self) -> bool {
         match self {
@@ -469,6 +493,59 @@ pub enum StmtKind {
     Continue,
     /// `_ = e`: a value discarded on purpose.
     Discard(ExprId),
+    Expr(ExprId),
+}
+
+impl StmtKind {
+    /// What a statement of this kind does with control by its kind alone ([`Control`]).
+    /// Written with no wildcard, so that a new kind does not compile until it says whether it
+    /// leaves.
+    pub fn control(&self) -> Control {
+        match self {
+            StmtKind::Return(_) => Control::Leaves(Leave::Return),
+            StmtKind::Break => Control::Leaves(Leave::Break),
+            StmtKind::Continue => Control::Leaves(Leave::Continue),
+            StmtKind::While { .. } => Control::Loops,
+            StmtKind::Binding { .. }
+            | StmtKind::Assign { .. }
+            | StmtKind::Guard { .. }
+            | StmtKind::Discard(_)
+            | StmtKind::Expr(_) => Control::Goes,
+        }
+    }
+}
+
+/// How a node leaves what holds it other than by a trap ([`Tree::leaves`]): its function, or
+/// the loop it targets ([`Tree::loop_targets`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    Return,
+    Break,
+    Continue,
+}
+
+/// What a node does with control by its kind alone, apart from what it holds
+/// (`core-calculus.md`, item 10): the one classification every reader of a leave reads,
+/// [`ExprKind::control`] and [`StmtKind::control`]. A kind that leaves, such as a
+/// propagation that returns from its function, is classified `Leaves` where it is added, and
+/// every contract clause that holds it is refused (`E0237`) with no reader changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Control goes on, through what the node holds, to what follows it.
+    Goes,
+    /// The run stops with a trap.
+    Traps,
+    /// Control leaves what holds the node.
+    Leaves(Leave),
+    /// A loop: a `break` or a `continue` in its body targets it, and one in its condition or
+    /// a clause of it targets the loop around it ([`Tree::loop_targets`]).
+    Loops,
+}
+
+/// A node that leaves ([`Tree::leaves`]): a statement, or an expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Site {
+    Stmt(StmtId),
     Expr(ExprId),
 }
 
@@ -736,6 +813,116 @@ impl Tree {
             stack.extend(kids.iter().copied());
         }
         out
+    }
+
+    /// The loop each `break` and `continue` of the tree targets, by statement: the one
+    /// definition every reader of a jump reads (name resolution's `E0208`, [`Tree::leaves`],
+    /// the reference interpreter and the lowering). A jump targets the innermost loop whose body
+    /// holds it, and none where no loop's body does; one in a loop's condition or a clause of it
+    /// targets the loop around that loop. Every other statement targets none. Computed without
+    /// recursion, as [`Tree::subtree`] is.
+    pub fn loop_targets(&self) -> Vec<Option<StmtId>> {
+        let mut out = vec![None; self.stmts.len()];
+        let mut kids = Vec::new();
+        let mut held = [
+            vec![false; self.exprs.len()],
+            vec![false; self.stmts.len()],
+            vec![false; self.blocks.len()],
+        ];
+        for n in self.nodes() {
+            self.children(n, &mut kids);
+            for &k in &kids {
+                match k {
+                    Node::E(i) => held[0][i as usize] = true,
+                    Node::S(i) => held[1][i as usize] = true,
+                    Node::B(i) => held[2][i as usize] = true,
+                    Node::T(_) => {}
+                }
+            }
+        }
+        let mut stack: Vec<(Node, Option<StmtId>)> = self
+            .nodes()
+            .filter(|&n| match n {
+                Node::E(i) => !held[0][i as usize],
+                Node::S(i) => !held[1][i as usize],
+                Node::B(i) => !held[2][i as usize],
+                Node::T(_) => false,
+            })
+            .map(|n| (n, None))
+            .collect();
+        while let Some((n, target)) = stack.pop() {
+            if let Node::S(i) = n {
+                let kind = &self.stmts[i as usize].kind;
+                match kind.control() {
+                    Control::Leaves(Leave::Break | Leave::Continue) => out[i as usize] = target,
+                    // Every part of the loop named, so that a part added to a loop says which
+                    // loop its jumps target.
+                    Control::Loops => {
+                        if let StmtKind::While {
+                            cond,
+                            invariants,
+                            decreases,
+                            body,
+                        } = kind
+                        {
+                            stack.extend(
+                                std::iter::once(cond)
+                                    .chain(invariants)
+                                    .chain(decreases)
+                                    .map(|e| (Node::E(e.0), target)),
+                            );
+                            stack.push((Node::B(body.0), Some(StmtId(i))));
+                        }
+                        continue;
+                    }
+                    Control::Leaves(Leave::Return) | Control::Goes | Control::Traps => {}
+                }
+            }
+            self.children(n, &mut kids);
+            stack.extend(kids.iter().map(|&k| (k, target)));
+        }
+        out
+    }
+
+    /// The nodes that leave the subtree `root` heads other than by a trap, in the order they
+    /// stand: each node whose kind leaves ([`Control::Leaves`]), but a `break` or a
+    /// `continue` whose loop ([`Tree::loop_targets`]) stands inside the subtree, which leaves
+    /// only that loop. `targets` is the tree's [`Tree::loop_targets`].
+    pub fn leaves(&self, root: ExprId, targets: &[Option<StmtId>]) -> Vec<(Site, Leave)> {
+        let inside = self.subtree(root);
+        let mut held = vec![false; self.stmts.len()];
+        for s in &inside.stmts {
+            held[s.0 as usize] = true;
+        }
+        let mut out: Vec<(Site, Leave)> = inside
+            .exprs
+            .iter()
+            .filter_map(|&e| match self.expr(e).kind.control() {
+                Control::Leaves(l) => Some((Site::Expr(e), l)),
+                Control::Goes | Control::Traps | Control::Loops => None,
+            })
+            .collect();
+        for &s in &inside.stmts {
+            match self.stmt(s).kind.control() {
+                Control::Leaves(Leave::Return) => out.push((Site::Stmt(s), Leave::Return)),
+                Control::Leaves(l @ (Leave::Break | Leave::Continue)) => {
+                    if !targets[s.0 as usize].is_some_and(|t| held[t.0 as usize]) {
+                        out.push((Site::Stmt(s), l));
+                    }
+                }
+                Control::Goes | Control::Traps | Control::Loops => {}
+            }
+        }
+        out.sort_by_key(|&(at, _)| self.site_span(at).start);
+        out
+    }
+
+    /// Where the node `at` stands.
+    pub fn site_span(&self, at: Site) -> Span {
+        match at {
+            Site::Stmt(s) => self.stmt(s).span,
+            Site::Expr(e) => self.expr(e).span,
+        }
     }
 
     /// The node of the greatest height, an expression, a block or a type counting one level
@@ -1244,6 +1431,8 @@ fn render_bound(b: &Bound) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{ExprId, Leave, StmtId, StmtKind};
+
     /// A function whose body is `body`, as the module holds it, and its syntax tree.
     fn parsed(body: &str) -> (String, crate::tree::FnSyntax) {
         let src = format!("module m\npub fn d(x: i32) -> i32 {}\n", body);
@@ -1338,5 +1527,68 @@ mod tests {
         let at = f.tree.too_deep(3).unwrap();
         assert_eq!(&src[at.start..at.end], C);
         assert!(f.tree.too_deep(4).is_none());
+    }
+
+    /// The loop each jump targets, in every position a jump stands: a loop's body; its
+    /// condition, invariant and measure, which belong to the loop around it; a `guard`'s else, a
+    /// `match` arm and an `else if`, which belong to the loop that holds them; and no loop.
+    #[test]
+    fn test_each_jump_targets_the_loop_whose_body_holds_it() {
+        let (src, f) = parsed(
+            "{\n  var i: i32 = 0\n  while i < 3 {\n    while (if x > 0 { break } else { i < 2 }) invariant (if x > 1 { continue } else { true }) decreases (if x > 2 { break } else { 3 - i }) {\n      break\n    }\n    guard x > 3 else {\n      break\n    }\n    match x > 4 {\n      true => {\n        continue\n      }\n      false => {\n        i += 1\n      }\n    }\n    if x > 5 {\n      i += 1\n    } else if x > 6 {\n      break\n    } else {\n      i += 2\n    }\n    i += 1\n  }\n  break\n  i\n}",
+        );
+        let tree = &f.tree;
+        let by_kind = |kind: fn(&StmtKind) -> bool| {
+            let mut found: Vec<StmtId> = (0..tree.stmts.len() as u32)
+                .map(StmtId)
+                .filter(|&s| kind(&tree.stmt(s).kind))
+                .collect();
+            found.sort_by_key(|&s| tree.stmt(s).span.start);
+            found
+        };
+        let loops = by_kind(|k| matches!(k, StmtKind::While { .. }));
+        let jumps = by_kind(|k| matches!(k, StmtKind::Break | StmtKind::Continue));
+        let targets = tree.loop_targets();
+        let (outer, inner) = (Some(loops[0]), Some(loops[1]));
+        assert_eq!(
+            jumps
+                .iter()
+                .map(|s| targets[s.0 as usize])
+                .collect::<Vec<_>>(),
+            [outer, outer, outer, inner, outer, outer, outer, None],
+            "{}",
+            src
+        );
+        assert!(targets
+            .iter()
+            .enumerate()
+            .all(|(i, t)| t.is_none() || jumps.contains(&StmtId(i as u32))));
+    }
+
+    /// What leaves a subtree: a `return`, and a `break` or a `continue` whose loop stands outside
+    /// it, even one in the condition of a loop of the subtree; never a jump in the body of a loop
+    /// of the subtree, nor a trap.
+    #[test]
+    fn test_a_subtree_is_left_by_each_jump_to_a_loop_outside_it() {
+        let (src, f) = parsed(
+            "{\n  while x > 0 {\n    val a = if x > 1 {\n      while x > 2 {\n        if x > 3 {\n          continue\n        }\n        break\n      }\n      todo(\"later\")\n    } else {\n      0\n    }\n    val b = if x > 4 {\n      while (if x > 5 { break } else { false }) {\n      }\n      return 1\n    } else {\n      0\n    }\n    x = a + b\n  }\n  x\n}",
+        );
+        let tree = &f.tree;
+        let targets = tree.loop_targets();
+        let root = |at: &str| {
+            let start = src.find(at).unwrap();
+            ExprId(
+                (0..tree.exprs.len() as u32)
+                    .find(|&e| tree.exprs[e as usize].span.start == start)
+                    .unwrap(),
+            )
+        };
+        assert_eq!(tree.leaves(root("if x > 1"), &targets), []);
+        let left: Vec<_> = tree
+            .leaves(root("if x > 4"), &targets)
+            .into_iter()
+            .map(|(at, l)| (&src[tree.site_span(at).start..tree.site_span(at).end], l))
+            .collect();
+        assert_eq!(left, [("break", Leave::Break), ("return 1", Leave::Return)]);
     }
 }
