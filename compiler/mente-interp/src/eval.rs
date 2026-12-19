@@ -61,7 +61,11 @@ fn ended(outcome: Flow<(Value, Vec<Value>)>) -> Result<(Value, Vec<Value>), Stop
         Ok(v) => Ok(v),
         Err(e) => match *e {
             Exit::Stop(s) => Err(s),
-            Exit::Return(..) => Ok((Value::Unit, Vec::new())),
+            // The body gives every `return` of it as the function's result (`Machine::body`), so
+            // one that comes here left a contract clause, which the checker refuses (`E0237`).
+            Exit::Return(..) => Err(Stop::Broken(
+                "a `return` left a contract clause, which the checker refuses".to_string(),
+            )),
             // Every jump of a checked function targets a loop of it (`Resolution::targets`).
             Exit::Break(_) | Exit::Continue(_) => Err(Stop::Broken(
                 "a `break` or a `continue` left its function, which targets no loop of it"

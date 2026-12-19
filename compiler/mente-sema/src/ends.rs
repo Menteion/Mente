@@ -32,7 +32,7 @@
 //! a block nothing reaches. The gap errs on the safe side, since it checks more and never less.
 
 use mente_syntax::tree::{
-    ArmBody, BinaryOp, BlockId, Else, ExprId, ExprKind, Payload, StmtKind, Tree,
+    ArmBody, BinaryOp, BlockId, Control, Else, ExprId, ExprKind, Payload, StmtKind, Tree,
 };
 
 use crate::check::Typing;
@@ -184,25 +184,42 @@ pub(crate) fn tables(tree: &Tree) -> (Vec<bool>, Vec<bool>) {
     (exprs, blocks)
 }
 
+/// Whether control goes on past a node of a kind that does `c` with it: the one reading here of
+/// what a kind does by itself (`Control`, `core-calculus.md`, item 10). A kind that leaves or
+/// traps is classified so where it is added, and each of the four walks below reads it here, so
+/// that none of them names the kinds that leave. What each walk still matches on a kind is what
+/// the node evaluates, which is its own.
+fn goes_on(c: Control) -> bool {
+    match c {
+        Control::Goes | Control::Loops => true,
+        Control::Traps | Control::Leaves(_) => false,
+    }
+}
+
 /// Whether control can reach the end of `b`, rather than leave it by `return`, `break`,
 /// `continue`, `todo` or `unreachable`.
 pub(crate) fn block_ends(tree: &Tree, b: BlockId) -> bool {
-    tree.block(b)
-        .stmts
-        .iter()
-        .all(|&s| match &tree.stmt(s).kind {
-            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => false,
-            StmtKind::Expr(e) | StmtKind::Discard(e) | StmtKind::Binding { init: e, .. } => {
-                expr_ends(tree, *e)
+    tree.block(b).stmts.iter().all(|&s| {
+        let kind = &tree.stmt(s).kind;
+        goes_on(kind.control())
+            && match kind {
+                StmtKind::Expr(e) | StmtKind::Discard(e) | StmtKind::Binding { init: e, .. } => {
+                    expr_ends(tree, *e)
+                }
+                // The place's indexes are evaluated before the value.
+                StmtKind::Assign { place, value, .. } => {
+                    expr_ends(tree, *place) && expr_ends(tree, *value)
+                }
+                // A `guard`'s `else` never reaches its end (`E0211`), and a loop's body may not
+                // run: either ends where its condition does.
+                StmtKind::While { cond, .. } | StmtKind::Guard { cond, .. } => {
+                    expr_ends(tree, *cond)
+                }
+                // That these leave is their control's, read above; nothing they evaluate is
+                // read here.
+                StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
             }
-            // The place's indexes are evaluated before the value.
-            StmtKind::Assign { place, value, .. } => {
-                expr_ends(tree, *place) && expr_ends(tree, *value)
-            }
-            // A `guard`'s `else` never reaches its end (`E0211`), and a loop's body may not run:
-            // either ends where its condition does.
-            StmtKind::While { cond, .. } | StmtKind::Guard { cond, .. } => expr_ends(tree, *cond),
-        })
+    })
 }
 
 /// Whether control can reach the end of `e`: every operand it always evaluates does, in the
@@ -210,8 +227,13 @@ pub(crate) fn block_ends(tree: &Tree, b: BlockId) -> bool {
 /// its operation from ending.
 pub(crate) fn expr_ends(tree: &Tree, e: ExprId) -> bool {
     let all = |items: Vec<ExprId>| items.into_iter().all(|x| expr_ends(tree, x));
-    match &tree.expr(e).kind {
-        ExprKind::Todo(_) | ExprKind::Unreachable(_) => false,
+    let kind = &tree.expr(e).kind;
+    if !goes_on(kind.control()) {
+        return false;
+    }
+    match kind {
+        // That these trap is their control's, read above.
+        ExprKind::Todo(_) | ExprKind::Unreachable(_) => true,
         ExprKind::Int { .. } | ExprKind::Bool(_) | ExprKind::Name(_) | ExprKind::Error => true,
         ExprKind::Unary { operand, .. } => expr_ends(tree, *operand),
         ExprKind::Binary {
@@ -290,24 +312,29 @@ pub(crate) fn else_ends(tree: &Tree, o: Else) -> bool {
 /// that leaves does not: the branch then gives its operation's type, which its `if` or `match`
 /// shares, though control never reaches its end ([`block_ends`]).
 pub(crate) fn block_leaves(tree: &Tree, b: BlockId) -> bool {
-    tree.block(b)
-        .stmts
-        .iter()
-        .any(|&s| match &tree.stmt(s).kind {
-            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
-            StmtKind::Expr(e)
-            | StmtKind::Discard(e)
-            | StmtKind::Binding { init: e, .. }
-            | StmtKind::Assign { value: e, .. } => value_leaves(tree, *e),
-            StmtKind::While { .. } | StmtKind::Guard { .. } => false,
-        })
+    tree.block(b).stmts.iter().any(|&s| {
+        let kind = &tree.stmt(s).kind;
+        !goes_on(kind.control())
+            || match kind {
+                StmtKind::Expr(e)
+                | StmtKind::Discard(e)
+                | StmtKind::Binding { init: e, .. }
+                | StmtKind::Assign { value: e, .. } => value_leaves(tree, *e),
+                StmtKind::While { .. } | StmtKind::Guard { .. } => false,
+                // That these leave is their control's, read above.
+                StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => false,
+            }
+    })
 }
 
 /// Whether the value `e` is itself one that leaves: `todo`, `unreachable`, or an `if` or a
 /// `match` whose every branch leaves.
 pub(crate) fn value_leaves(tree: &Tree, e: ExprId) -> bool {
-    match &tree.expr(e).kind {
-        ExprKind::Todo(_) | ExprKind::Unreachable(_) => true,
+    let kind = &tree.expr(e).kind;
+    if !goes_on(kind.control()) {
+        return true;
+    }
+    match kind {
         ExprKind::If {
             then,
             otherwise: Some(o),
@@ -318,7 +345,10 @@ pub(crate) fn value_leaves(tree: &Tree, e: ExprId) -> bool {
             otherwise: None, ..
         } => false,
         ExprKind::Match { arms, .. } => arms.iter().all(|a| arm_leaves(tree, a.body)),
-        ExprKind::Int { .. }
+        // That these trap is their control's, read above.
+        ExprKind::Todo(_)
+        | ExprKind::Unreachable(_)
+        | ExprKind::Int { .. }
         | ExprKind::Bool(_)
         | ExprKind::Name(_)
         | ExprKind::Unary { .. }
