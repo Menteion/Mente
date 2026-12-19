@@ -6,7 +6,9 @@
 // its absolute path, arguments, environment and limits itself; every other gate module starts one
 // only by an operation of it that OPERATIONS gives that module by name, called where it stands, so
 // that no module names a program, an option, an environment or a working directory, and none hands
-// an operation on (F1). The modules of vendor/ have their imports judged too, their bodies held by
+// an operation on (F1). A module that starts a process or holds an operation is imported only by the
+// modules IMPORTERS lists for it, vendor/ included, so that a grant is judged at every importer (the
+// final pass on 274, F1). The modules of vendor/ have their imports judged too, their bodies held by
 // VENDORED and their pins (F3). Every shell file under .github/scripts and benchmark stands in
 // SHELL_FILES with its kind. Round 1 of this rule read the text `child_process` in .mjs files and
 // trusted its exemptions by name, which seven planted starters passed (the verification of 274, N1);
@@ -25,8 +27,8 @@
 // - lib/programs.mjs is the only judged module that starts git or cargo, but not the only one that
 //   starts a process: lib/policy-launch.mjs starts node by node:test's run, policy-preload.mjs holds
 //   process.getBuiltinModule, and lib/child-process-sync.mjs starts the program its caller names.
-//   Each is held by its entry below, its pin and review; that lib/programs.mjs calls its spawner
-//   once, with the absolute path its search gives, is held by its pin and review too.
+//   Each is held by its entry below, IMPORTERS, its pin and review; that lib/programs.mjs calls its
+//   spawner once, with the absolute path its search gives, is held by its pin and review too.
 // - A program written onto a directory of PATH through node:fs, which every module may import: on
 //   Linux the gate shell's PATH=/usr/bin:/bin names directories no job's user writes (B0); on Windows
 //   it is held by the pins and review.
@@ -36,6 +38,22 @@
 //   No tracked file is named as a program a gate starts (programFile), which keeps a shell's bare
 //   name off the checkout. Tracked files alone: a program written into the checkout at run time by
 //   an earlier step of the job is the change's own code, on a runner that runs it anyway.
+// - npm's PATH. A gate started by `npm run` has the checkout's node_modules/.bin, and each
+//   ancestor's, first on PATH, absolute directories, where locate would take a git on POSIX (npm's
+//   links carry the execute bit): held by ci.yml running the policy through node itself before
+//   npm ci, by npm ci replacing node_modules, by the lock's pin and by programFile; on Windows npm's
+//   shims are .cmd files, which locate never takes (the final pass on 274, F3).
+// - The child's PATH. locate skips a relative entry of PATH for the gate's own search, but envFor
+//   hands PATH on whole, so a program the child looks up itself (cargo's rustc, git's helpers) may
+//   read `.` or an empty entry against the working directory, the checkout: held by git putting its
+//   exec path first, by rustup putting its own directories first, and by review (F3).
+// - cargo's environment. cargo reads RUSTC, RUSTC_WRAPPER, RUSTUP_TOOLCHAIN and CARGO_BUILD_* from
+//   the environment it inherits, which envFor hands on whole (lib/program-isolation.mjs): held by
+//   the job that sets it, by B0's env -i, and by review (F3).
+// - tools/, the pre-push hook and the laptop's gates, run from the verified copy of main
+//   (briefs/gate-tools-from-main.md), is outside this rule: it starts git by its bare name
+//   (tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs), briefed in
+//   briefs/git-callers-isolated.md (F3).
 //
 // Test modules (*.test.mjs) start processes in their fixtures, held by their pins, and no other
 // module imports one. Gate modules outside .github/scripts (benchmark/check.mjs,
@@ -48,11 +66,13 @@ import { PROGRAMS } from "../lib/program-isolation.mjs";
 import { readModule } from "./js.mjs";
 
 const DIR = ".github/scripts/";
-/// What node runs as a module by its name, which the set takes whole; of them only ES modules read
-/// as such stand: `.cjs` and `.cts` are CommonJS, whose `module.require` loads anything (C2), and
+/// What node runs as a module by its name, which the set takes whole; of them only `.mjs` stands,
+/// the one name node reads as an ES module whatever a package.json says: `.cjs` and `.cts` are
+/// CommonJS, whose `module.require` loads anything (C2), a `.js` file is an ES module only by the
+/// root package.json's type, which this rule does not read (the final pass on 274, F2), and
 /// TypeScript and JSX are no gate script's today.
 const LOADABLE = /\.(mjs|cjs|js|ts|mts|cts|jsx|tsx)$/;
-const STANDS = /\.(mjs|js)$/;
+const STANDS = /\.mjs$/;
 const TEST = /\.test\.mjs$/;
 /// The vendored modules, held byte for byte by VENDORED (lib/vendored.mjs): their imports judged,
 /// their bodies not (F3).
@@ -67,15 +87,15 @@ export const SHARED_BUILTINS = new Set(["node:fs", "node:path", "node:url", "nod
 export const PROCESS_MEMBERS = new Set(["argv", "cwd", "env", "execArgv", "exit", "exitCode", "platform", "stderr", "stdout"]);
 
 /// Each module that imports a builtin outside SHARED_BUILTINS, judged by what it does: the names it
-/// takes from each (by name, no default and no namespace), whether no module may import it, and the
-/// names of the rules it may use, for the runtime alone. A spawner it takes stands only as a callee.
+/// takes from each (by name, no default and no namespace), and the names of the rules it may use, for
+/// the runtime alone; IMPORTERS holds who may import it. A spawner it takes stands only as a callee.
 export const STARTERS = new Map([
   [PROGRAMS_MODULE, { imports: { "node:child_process": ["execFileSync"] }, why: "the one place a gate module starts git or cargo, by its fixed operations, each by its absolute path" }],
-  [`${DIR}lib/child-process-sync.mjs`, { imports: { "node:child_process": ["execFileSync", "spawnSync"] }, unimported: true, why: "the runtime's substitute for node:child_process in a secret step, loaded by its hooks alone, which starts the program its caller names" }],
+  [`${DIR}lib/child-process-sync.mjs`, { imports: { "node:child_process": ["execFileSync", "spawnSync"] }, why: "the runtime's substitute for node:child_process in a secret step, loaded by its hooks alone, which starts the program its caller names" }],
   [`${DIR}lib/policy-launch.mjs`, { imports: { "node:test": ["run"], "node:test/reporters": ["spec"] }, why: "the policy's launcher: node:test's run starts node for each test file" }],
   [`${DIR}policy-collect.mjs`, { imports: { "node:module": ["stripTypeScriptTypes"] }, why: "strips TypeScript's types, which starts nothing" }],
   [`${DIR}policy/starters.mjs`, { imports: {}, names: ["constructor"], why: "this rule, which spells the name it refuses" }],
-  [`${DIR}policy-preload.mjs`, { imports: { "node:module": ["register"] }, unimported: true, names: ["Function", "globalThis", "process", "this"], why: "the policy's runtime, loaded by node's --import alone, which hardens process and the globals" }],
+  [`${DIR}policy-preload.mjs`, { imports: { "node:module": ["register"] }, names: ["Function", "globalThis", "process", "this"], why: "the policy's runtime, loaded by node's --import alone, which hardens process and the globals" }],
 ]);
 
 /// The operations of lib/programs.mjs each module may import, by name, and no other module any:
@@ -95,6 +115,28 @@ export const OPERATIONS = new Map([
 /// redesign, L1: a vendored module took lib/programs.mjs's operations, or the runtime's substitute,
 /// and handed them on, with neither OPERATIONS nor an entry's unimported seeing it).
 export const VENDOR_IMPORTS = new Map([[`${VENDOR}acorn-upgrade.mjs`, ["node:zlib", `${DIR}lib/vendored.mjs`]]]);
+
+/// Who may import each module that starts a process or holds an operation of lib/programs.mjs, every
+/// entry of STARTERS and every key of OPERATIONS, by path: a module of vendor/ or any other gate
+/// module that imports one and is not listed fails, and so does a listed one that does not import it.
+/// One fact for every such module, so that a grant is judged at every importer and not only at the
+/// direct import (the verification of 274's redesign, L1, and the final pass on it, F1: a module with
+/// no entry started node through lib/policy-launch.mjs's launch, or ran a granted CLI by importing it
+/// for its effect). Test modules import what they test, held by their pins.
+export const IMPORTERS = new Map([
+  [PROGRAMS_MODULE, [...OPERATIONS.keys()]],
+  [`${DIR}lib/child-process-sync.mjs`, []],
+  [`${DIR}lib/policy-launch.mjs`, [`${DIR}policy-judge.mjs`]],
+  [`${DIR}policy-preload.mjs`, []],
+  [`${DIR}policy/starters.mjs`, []],
+  [`${DIR}action-pins.mjs`, []],
+  [`${DIR}build-time-code.mjs`, []],
+  [`${DIR}commits.mjs`, []],
+  [`${DIR}guard-whole.mjs`, []],
+  [`${DIR}mutants-floor.mjs`, []],
+  [`${DIR}policy-collect.mjs`, []],
+  [`${DIR}watch.mjs`, []],
+]);
 
 /// The files named as a program a gate starts, by any case, bare or with a Windows extension: a
 /// shell's bare name is looked up on Windows in its working directory first (the verification of
@@ -165,7 +207,7 @@ function written(node, up) {
 export function moduleProblems(file, text, { targets, tests }) {
   const problems = [];
   const imports = [];
-  if (!STANDS.test(file)) return { problems: [`${file}: no .mjs or .js module, which node would load other than as an ES module, or as TypeScript the policy does not read (C2)`], imports };
+  if (!STANDS.test(file)) return { problems: [`${file}: no .mjs module, which node would load as CommonJS, as an ES module only by a package.json this rule does not read, or as TypeScript the policy does not read (C2, F2)`], imports };
   let ast;
   try {
     ({ ast } = readModule(file, text));
@@ -256,9 +298,9 @@ export function moduleProblems(file, text, { targets, tests }) {
 /// The problems of a module of vendor/, by its imports alone: each a module of vendor/, a builtin of
 /// SHARED_BUILTINS, or a builtin or gate module VENDOR_IMPORTS gives it; no load at run time and
 /// nothing handed on from another module (F3: a vendored re-export of node:child_process passed).
-/// Its imports are returned, so that an entry's unimported sees a vendored importer too (L1).
+/// Its imports are returned, so that IMPORTERS sees a vendored importer too (L1).
 function vendorProblems(file, text, targets) {
-  if (!STANDS.test(file)) return { problems: [`${file}: no .mjs or .js module, which node would load other than as an ES module`], imports: [] };
+  if (!STANDS.test(file)) return { problems: [`${file}: no .mjs module, which node would load as CommonJS, or as an ES module only by a package.json this rule does not read`], imports: [] };
   let ast;
   try {
     ({ ast } = readModule(file, text));
@@ -313,9 +355,14 @@ export function startersProblems(tracked, read) {
     for (const t of r.imports) importedBy.set(t, [...(importedBy.get(t) ?? []), f]);
   }
   for (const f of OPERATIONS.keys()) if (!modules.includes(f)) problems.push(`OPERATIONS names ${f}, no module of .github/scripts`);
-  for (const [f, entry] of STARTERS) {
-    if (!modules.includes(f)) problems.push(`STARTERS names ${f}, no module of .github/scripts`);
-    if (entry.unimported && importedBy.has(f)) problems.push(`${f} is imported by ${importedBy.get(f).join(", ")}, which its entry says no module does`);
+  for (const f of STARTERS.keys()) if (!modules.includes(f)) problems.push(`STARTERS names ${f}, no module of .github/scripts`);
+  const held = new Set([...STARTERS.keys(), ...OPERATIONS.keys()]);
+  for (const f of held) if (!IMPORTERS.has(f)) problems.push(`${f}: an entry of STARTERS or OPERATIONS that IMPORTERS does not name`);
+  for (const [f, listed] of IMPORTERS) {
+    if (!held.has(f)) problems.push(`IMPORTERS names ${f}, no entry of STARTERS or OPERATIONS`);
+    const by = importedBy.get(f) ?? [];
+    for (const g of by) if (!listed.includes(g)) problems.push(`${f} is imported by ${g}, which IMPORTERS does not list`);
+    for (const g of listed) if (!by.includes(g)) problems.push(`IMPORTERS lists ${g} for ${f}, which does not import it`);
   }
   return problems;
 }

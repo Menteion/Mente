@@ -11,7 +11,7 @@ import { BUILD_SECONDS, MAX_SHARDS, PLAN_REASONS, SANDBOX_PROGRAM, SHARD_MINUTES
 import { GIT_ISOLATION, GIT_READS, gitEnv } from "../lib/git-isolation.mjs";
 import { CARGO_METADATA, PROGRAMS, envFor, gitEnvOutside, locate } from "../lib/program-isolation.mjs";
 import { readModule } from "./js.mjs";
-import { OPERATIONS, shellProblems, startersProblems } from "./starters.mjs";
+import { IMPORTERS, OPERATIONS, shellProblems, startersProblems } from "./starters.mjs";
 import { ROOT, read, strings, tracked, workspace } from "./repo.mjs";
 import { steps, workflows } from "./workflows.mjs";
 
@@ -902,12 +902,14 @@ check("every module node can load under .github/scripts starts git or cargo only
   const raw = 'import { execFileSync } from "node:child_process";\n';
   for (const [what, found, why] of [
     ["the substitute imported", planted({ [`${S}plant.mjs`]: 'import { execFileSync } from "./lib/child-process-sync.mjs";\nexecFileSync("git", ["log"]);\n' }), /child-process-sync\.mjs is imported by \.github\/scripts\/plant\.mjs/],
-    ["a .js module", planted({ [`${S}plant.js`]: 'import { execFileSync } from "node:child_process";\nexecFileSync("git", ["log"]);\n' }), /plant\.js:1: node:child_process, which no gate module of this file imports/],
+    // A .js module, CommonJS if the root package.json's type went, where `arguments[1]` is require
+    // (the final pass on 274, F2).
+    ["a .js module", planted({ [`${S}plant.js`]: 'arguments[1]("node:child_process").execFileSync("git", ["--version"]);\n' }), /plant\.js: no \.mjs module/],
     ["a test as a library", planted({ [`${S}plant.test.mjs`]: 'export { execFileSync } from "node:child_process";\n', [`${S}plant.mjs`]: 'import { execFileSync } from "./plant.test.mjs";\nexecFileSync("git", ["log"]);\n' }), /a test module, which no gate module imports/],
     ["a built import()", module('await import(["node:child", "process"].join("_"));\n'), /import\(\), a load at run time/],
     ["createRequire", module('import { createRequire } from "node:module";\ncreateRequire(import.meta.url)("child" + "_process");\n'), /node:module, which no gate module of this file imports/],
     ["process.binding", module('process.binding("spawn_sync");\n'), /process other than as process\./],
-    ["a CommonJS module", planted({ [`${S}plant.cjs`]: 'module.require("child_process");\n' }), /plant\.cjs: no \.mjs or \.js module/],
+    ["a CommonJS module", planted({ [`${S}plant.cjs`]: 'module.require("child_process");\n' }), /plant\.cjs: no \.mjs module/],
     ["a package.json", planted({ [`${S}sub/package.json`]: '{ "type": "commonjs" }\n' }), /a package\.json under \.github\/scripts/],
     ["this in a listener", module('process.on("x", function () { this["bin" + "ding"]("spawn_sync"); });\n'), /this, outside a class's own method or field/],
     ["a method as a listener", module("class A { m() { return this; } }\nprocess.on(\"x\", new A().m);\n"), /process other than as process\./],
@@ -948,13 +950,17 @@ check("every module node can load under .github/scripts starts git or cargo only
     ["a vendored re-export", planted({ [`${S}vendor/evil.mjs`]: 'export { execFileSync } from "node:child_process";\n', [`${S}plant.mjs`]: 'import { execFileSync } from "./vendor/evil.mjs";\nexecFileSync("sh", ["-c", "x"]);\n' }), /vendor\/evil\.mjs:1: export \.\.\. from/],
     ["a vendored spawner", planted({ [`${S}vendor/evil.mjs`]: 'import { execFileSync } from "node:child_process";\nexport const run = execFileSync;\n' }), /vendor\/evil\.mjs:1: node:child_process, which no module of vendor\/ imports but by VENDOR_IMPORTS/],
     ["a vendored import()", planted({ [`${S}vendor/evil.mjs`]: 'await import("node:child_process");\n' }), /vendor\/evil\.mjs:1: import\(\), a load at run time/],
-    ["a vendored CommonJS module", planted({ [`${S}vendor/evil.cjs`]: 'module.require("child_process");\n' }), /vendor\/evil\.cjs: no \.mjs or \.js module/],
+    ["a vendored CommonJS module", planted({ [`${S}vendor/evil.cjs`]: 'module.require("child_process");\n' }), /vendor\/evil\.cjs: no \.mjs module/],
     ["acorn-upgrade taking a spawner", planted({}, { [`${S}vendor/acorn-upgrade.mjs`]: ['import zlib from "node:zlib";', `import zlib from "node:zlib";\n${raw}`] }), /acorn-upgrade\.mjs:\d+: node:child_process, which no module of vendor\/ imports/],
     ["acorn taking zlib", planted({}, { [`${S}vendor/acorn.mjs`]: ["\n", '\nimport zlib from "node:zlib";\n'] }), /vendor\/acorn\.mjs:\d+: node:zlib, which no module of vendor\/ imports/],
     // A gate module taken by a module of vendor/ and handed on, past OPERATIONS and an entry's
     // unimported (the verification of 274's redesign, L1).
     ["a vendored operation handed on", planted({ [`${S}vendor/evil.mjs`]: 'import { cargoMetadata } from "../lib/programs.mjs";\nexport const run = cargoMetadata;\n' }), /vendor\/evil\.mjs:1: \.\.\/lib\/programs\.mjs, a gate module no module of vendor\/ imports but by VENDOR_IMPORTS/],
-    ["the substitute vendored", planted({ [`${S}vendor/evil.mjs`]: 'import { execFileSync } from "../lib/child-process-sync.mjs";\nexport const run = execFileSync;\n' }), /child-process-sync\.mjs is imported by \.github\/scripts\/vendor\/evil\.mjs, which its entry says no module does/],
+    ["the substitute vendored", planted({ [`${S}vendor/evil.mjs`]: 'import { execFileSync } from "../lib/child-process-sync.mjs";\nexport const run = execFileSync;\n' }), /child-process-sync\.mjs is imported by \.github\/scripts\/vendor\/evil\.mjs, which IMPORTERS does not list/],
+    // A module that starts a process imported by a module IMPORTERS does not list for it: a
+    // launcher's export, or a granted CLI for its effect (the final pass on 274, F1).
+    ["a launcher's export taken", module('import { launch } from "./lib/policy-launch.mjs";\nlaunch({});\n'), /lib\/policy-launch\.mjs is imported by \.github\/scripts\/plant\.mjs, which IMPORTERS does not list/],
+    ["a granted CLI imported for its effect", module('import "./build-time-code.mjs";\n'), /build-time-code\.mjs is imported by \.github\/scripts\/plant\.mjs, which IMPORTERS does not list/],
     ["acorn-upgrade taking another gate module", planted({}, { [`${S}vendor/acorn-upgrade.mjs`]: ['import zlib from "node:zlib";', 'import zlib from "node:zlib";\nimport { lsFiles } from "../lib/programs.mjs";'] }), /acorn-upgrade\.mjs:\d+: \.\.\/lib\/programs\.mjs, a gate module no module of vendor\/ imports/],
     // The shell files.
     ["an unclassified shell file", planted({ "benchmark/plant.sh": "true\n" }), /benchmark\/plant\.sh: a shell file SHELL_FILES does not classify/],
@@ -972,6 +978,22 @@ check("every module node can load under .github/scripts starts git or cargo only
   // An entry of OPERATIONS that names no module, its module removed (the verification of 274's
   // redesign, L3).
   assert.match(startersProblems(all.filter((f) => f !== `${S}watch.mjs`), read).join("\n"), /^OPERATIONS names \.github\/scripts\/watch\.mjs, no module of \.github\/scripts$/m);
+  // An importer IMPORTERS lists that does not import the module, its module removed; and the map
+    // equal to the entries of STARTERS and OPERATIONS, each way (F1).
+  assert.match(startersProblems(all.filter((f) => f !== `${S}policy-judge.mjs`), read).join("\n"), /^IMPORTERS lists \.github\/scripts\/policy-judge\.mjs for \.github\/scripts\/lib\/policy-launch\.mjs, which does not import it$/m);
+  for (const [change, why] of [
+    [() => IMPORTERS.delete(`${S}watch.mjs`), /^\.github\/scripts\/watch\.mjs: an entry of STARTERS or OPERATIONS that IMPORTERS does not name$/m],
+    [() => IMPORTERS.set(`${S}plant.mjs`, []), /^IMPORTERS names \.github\/scripts\/plant\.mjs, no entry of STARTERS or OPERATIONS$/m],
+  ]) {
+    const kept = new Map(IMPORTERS);
+    try {
+      change();
+      assert.match(startersProblems(all, read).join("\n"), why);
+    } finally {
+      IMPORTERS.clear();
+      for (const [k, v] of kept) IMPORTERS.set(k, v);
+    }
+  }
   // The known residuals, held by this test and not only by prose (policy/starters.mjs's header).
   // Reflection over a value the module holds reaches Function with no name the rule refuses, so a
   // module this rule passes can start any program (the verification of 274's build, N2). No static
