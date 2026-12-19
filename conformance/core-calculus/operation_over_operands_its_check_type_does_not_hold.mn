@@ -1,0 +1,40 @@
+// expect: pass
+module conformance
+// The binary siblings of a negation whose operand `i128` does not hold: each operand keeps its
+// exact value, and only the result is checked against `i128` (core-calculus.md, item 4). These
+// agreed on every path before negation was taken the same way, and must go on agreeing.
+
+pub fn add(x: u64, q: i64[3..6]) -> i128 = (x * x + q) + (x * x + q)
+
+pub fn sub(x: u64, q: i64[3..6]) -> i128 = (x * x + q) - (x * x + q)
+
+pub fn mul(x: u64, q: i64[3..6]) -> i128 = (x * x + q) * (x * x + q)
+
+pub fn div(x: u64, q: i64[3..6]) -> i128 = (x * x + q) / (x * x + q)
+
+pub fn rem(x: u64, q: i64[3..6]) -> i128 = (x * x + q) % (x * x + q)
+
+// A negation written as a subtraction from 0, and as a product by -1.
+pub fn from_zero(x: u64, q: i64[3..6]) -> i128 = 0 - (x * x + q)
+
+pub fn by_minus_one(x: u64, q: i64[3..6]) -> i128 = (x * x + q) * -1
+
+// An operand that `i128` holds at every value.
+pub fn within(x: u64, q: i64) -> i128 = -(x + q)
+
+// The complement, a narrowing point of its own.
+pub fn complement(x: u64, q: i64[3..6]) -> i128 = ~(x * x + q)
+
+// Compound assignments by the same operands, into a `u8` and into an `i128`: the operation is
+// checked against `i128`, then the result narrowed into the place.
+pub fn into_u8(x: u64, q: i64[3..6]) -> u8 {
+  var y: u8 = 200
+  y -= x * x + q
+  y
+}
+
+pub fn into_i128(x: u64, q: i64[3..6], y0: i128) -> i128 {
+  var y: i128 = y0
+  y -= x * x + q
+  y
+}

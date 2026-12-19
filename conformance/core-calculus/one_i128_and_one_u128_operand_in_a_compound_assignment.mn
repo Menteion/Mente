@@ -1,0 +1,16 @@
+// expect: E0222 E0222
+module conformance
+// A compound assignment's place counts as its own type (core-calculus.md, item 4): `a += b` and
+// `b += a`, for an `i128` `a` and a `u128` `b`, are errors, as `a + b` is.
+
+pub fn into_i128(a0: i128, b: u128) -> i128 {
+  var a: i128 = a0
+  a += b
+  a
+}
+
+pub fn into_u128(a: i128, b0: u128) -> u128 {
+  var b: u128 = b0
+  b += a
+  b
+}
