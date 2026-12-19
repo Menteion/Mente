@@ -126,7 +126,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 31;
+const FLOOR = 32;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
