@@ -19,7 +19,7 @@
 //! [`literal-type-from-operands`]: ../../docs/design-review.md#literal-type-from-operands
 
 use mente_syntax::tree::{
-    ArmBody, AssignOp, BinaryOp, BlockId, Body, Else, ExprId, ExprKind, FnSyntax, Payload, StmtId,
+    ArmBody, AssignOp, BinaryOp, BlockId, Body, ExprId, ExprKind, FnSyntax, Payload, StmtId,
     StmtKind, Tree, UnaryOp,
 };
 
@@ -96,7 +96,7 @@ pub fn taken(f: &FnSyntax, typing: &Typing) -> Table {
     }
     match f.body {
         Some(Body::Expr(e)) => w.expr(e, Around::Nothing),
-        Some(Body::Block(b)) => w.block(b, Around::Nothing),
+        Some(Body::Block(b)) => w.block(b),
         None => {}
     }
     Table {
@@ -442,11 +442,11 @@ pub fn alternatives(tree: &Tree, e: ExprId) -> Vec<ExprId> {
 
 fn collect_alternatives(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
     match &tree.expr(e).kind {
-        // Each branch and arm that gives a value (`ends::branches_by_control`).
+        // Each branch and arm that gives a value (`ends::Branch::value`).
         ExprKind::If { .. } | ExprKind::Match { .. } => {
-            for v in ends::branches_by_control(tree, e)
+            for v in ends::branches(tree, e)
                 .into_iter()
-                .filter_map(|b| b.value)
+                .filter_map(|b| b.value())
             {
                 collect_alternatives(tree, v, out);
             }
@@ -703,14 +703,9 @@ impl Walk<'_> {
                     }
                 }
             },
-            ExprKind::Match { scrutinee, arms } => {
+            ExprKind::Match { scrutinee, .. } => {
                 self.expr(*scrutinee, Around::Nothing);
-                for arm in arms {
-                    match arm.body {
-                        ArmBody::Expr(x) => self.expr(x, here),
-                        ArmBody::Block(b) => self.block(b, here),
-                    }
-                }
+                self.branches(e, here);
             }
             // The elements make the literal's type, so each is the others' operand.
             ExprKind::Array(items) => {
@@ -719,29 +714,58 @@ impl Walk<'_> {
                 }
             }
             ExprKind::Repeat { value, .. } => self.expr(*value, here),
-            ExprKind::If {
-                cond,
-                then,
-                otherwise,
-            } => {
+            ExprKind::If { cond, .. } => {
                 self.expr(*cond, Around::Nothing);
-                self.block(*then, here);
-                match otherwise {
-                    Some(Else::Block(b)) => self.block(*b, here),
-                    Some(Else::If(i)) => self.expr(*i, here),
-                    None => {}
+                self.branches(e, here);
+            }
+        }
+    }
+
+    /// Walks the branches of the `if` or the arms of the `match` `e`: the expression that
+    /// types each (`ends::Branch::typed`), the last expression of one that gives a value or
+    /// leaves in an operand, takes `around`, and every other expression of it, a dead last
+    /// expression of a branch that leaves among them, takes nothing.
+    fn branches(&mut self, e: ExprId, around: Around) {
+        let tree = self.tree;
+        for b in ends::branches(tree, e) {
+            let typed = match b.typed() {
+                ends::Typed::By(x) => Some(x),
+                ends::Typed::Unit | ends::Typed::None => None,
+            };
+            let take = |x: ExprId| {
+                if Some(x) == typed {
+                    around
+                } else {
+                    Around::Nothing
+                }
+            };
+            match b.body {
+                ArmBody::Expr(x) => self.expr(x, take(x)),
+                ArmBody::Block(block) => {
+                    for &s in &tree.block(block).stmts {
+                        let a = match tree.stmt(s).kind {
+                            StmtKind::Expr(x) => take(x),
+                            StmtKind::Binding { .. }
+                            | StmtKind::Assign { .. }
+                            | StmtKind::While { .. }
+                            | StmtKind::Guard { .. }
+                            | StmtKind::Return(_)
+                            | StmtKind::Break
+                            | StmtKind::Continue
+                            | StmtKind::Discard(_) => Around::Nothing,
+                        };
+                        self.stmt(s, a);
+                    }
                 }
             }
         }
     }
 
-    /// Walks a block whose value, its last statement's when that is an expression, takes
-    /// `around`.
-    fn block(&mut self, b: BlockId, around: Around) {
-        let stmts = &self.tree.block(b).stmts;
-        for (i, &s) in stmts.iter().enumerate() {
-            let last = i + 1 == stmts.len();
-            self.stmt(s, if last { around } else { Around::Nothing });
+    /// Walks a block whose value is none the literals in it take a type from: a function's
+    /// body, which its signature types, a loop's body or a guard's `else`.
+    fn block(&mut self, b: BlockId) {
+        for &s in &self.tree.block(b).stmts {
+            self.stmt(s, Around::Nothing);
         }
     }
 
@@ -793,11 +817,11 @@ impl Walk<'_> {
                 for &i in invariants.iter().chain(decreases) {
                     self.expr(i, Around::Nothing);
                 }
-                self.block(*body, Around::Nothing);
+                self.block(*body);
             }
             StmtKind::Guard { cond, otherwise } => {
                 self.expr(*cond, Around::Nothing);
-                self.block(*otherwise, Around::Nothing);
+                self.block(*otherwise);
             }
             StmtKind::Return(value) => {
                 if let Some(e) = value {
@@ -917,6 +941,22 @@ mod tests {
                 text,
                 src
             );
+        }
+    }
+
+    /// The branches of an `if` and the arms of a `match` give their type only to the
+    /// expression that types each (`ends::Branch::typed`): a branch that leaves before its last
+    /// expression is of no type, so that dead expression takes none from the other branches,
+    /// and is an `i64` as literals alone are (`core-calculus.md`, item 6).
+    #[test]
+    fn test_a_dead_last_expression_takes_no_type_from_the_other_branches() {
+        for src in [
+            "pub fn f(a: u8, c: bool) -> u16 = if c { a } else {\n    return 0\n    ~3\n  }",
+            "pub fn f(a: u8, c: bool) -> u16 = if c {\n    return 0\n    ~3\n  } else { a }",
+            "pub fn f(a: u8, c: bool) -> u16 = if c { a } else if c { 1 } else {\n    _ = todo(\"x\")\n    ~3\n  }",
+            "pub fn f(a: u8) -> u16 = match a {\n  0 => {\n    return 0\n    ~3\n  }\n  _ => a\n}",
+        ] {
+            assert_eq!(of(src, "~3"), Some(("i64", From::Alone)), "{}", src);
         }
     }
 

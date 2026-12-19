@@ -4,7 +4,7 @@ module conformance
 // expression stands: by `return`, by a statement that leaves in an operand, `_ = todo("a")`,
 // and by one that leaves in an operand of an operation, `_ = 0 + todo("a")` (core-calculus.md,
 // item 6). So `-1` here is no value of the `if` or the `match`, and the `u128` holds the rest.
-// Which branches give a value is one fact, `mente_sema::ends::branches`; the checker's hull and
+// Which branches give a value is one fact, `mente_sema::ends::Branch::value`; the checker's hull and
 // the lowering's join each once took a branch's last expression for its value and refused
 // these with E0222 (the review of PR 272).
 
@@ -101,5 +101,36 @@ pub fn bits(c: bool, x: u8) -> u8 {
     return 0
     ~3
   })
+  y
+}
+
+// Nor is a branch's dead last expression its type: a live literal beside it takes the type its
+// place gives, `255 << 1` in a `u16` is 510, and `~200` in an `i16` is -201. What types a branch
+// is `mente_sema::ends::Branch::typed`, none for one that leaves; the interpreter once took the
+// dead expression's type, and trapped where MIR and native code gave 510 and -201.
+pub fn shl_ret(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 255 } else {
+    return 0
+    x
+  }) << 1
+  y
+}
+
+pub fn not_ret(c: bool, x: i8) -> i16 {
+  val y: i16 = ~(match c {
+    true => 200
+    false => {
+      return 0
+      x
+    }
+  })
+  y
+}
+
+pub fn todo_ret(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 128 } else {
+    _ = todo("a")
+    x
+  }) << 1
   y
 }

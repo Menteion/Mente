@@ -372,9 +372,9 @@ impl Wide<'_> {
                 let mut hull: Option<Range> = None;
                 let mut ranges = Vec::new();
                 // Only a branch that gives a value holds an integer (item 6).
-                let values = ends::branches(self.tree, self.typing, e)
+                let values = ends::branches(self.tree, e)
                     .into_iter()
-                    .filter_map(|b| b.value);
+                    .filter_map(|b| b.value());
                 for t in values {
                     let Some(r) = self.hull_of(t)? else {
                         continue;
@@ -399,9 +399,9 @@ impl Wide<'_> {
             // A `match`'s arms meet in one machine type, as an `if`'s branches do.
             ExprKind::Match { .. } => {
                 // Only an arm that gives a value holds an integer (item 6).
-                let values = ends::branches(self.tree, self.typing, e)
+                let values = ends::branches(self.tree, e)
                     .into_iter()
-                    .filter_map(|b| Some((b.value?, b.body)));
+                    .filter_map(|b| Some((b.value()?, b.body)));
                 let mut hull: Option<Range> = None;
                 let mut ranges = Vec::new();
                 for (t, body) in values {

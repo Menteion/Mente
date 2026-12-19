@@ -6,16 +6,32 @@
 //! operation's type. An expression gives no value when its type has none
 //! (`Ty::has_no_value`) or control never reaches its end (`Typing::gives_no_value`).
 //!
+//! A branch of an `if` or an arm of a `match` has two facts of item 6: whether it gives a value,
+//! and which expression gives it, (V), [`Branch::value`]; and what types it, (T),
+//! [`Branch::typed`], its last expression where it gives a value or leaves in an operand, Unit
+//! where it ends in a statement that is no expression, and nothing where it leaves itself. Both
+//! are read from one predicate over the branch's syntax, [`Branch::gives`], which the checker
+//! reads before types are known ([`branch_ty`]); each accessor matches every case of [`Gives`],
+//! so a new case fails to compile in both, and the predicates they are read from are private to
+//! this module. A branch's (T) is never [`Typing::gives`], which judges a whole expression by
+//! its type.
+//!
 //! Both halves, and `Ty::has_no_value`, are this crate's own. Every other crate asks the tables
 //! the checker fills once for each function (`Typing::ends`, `Typing::block_ends`,
-//! `Typing::gives_no_value`, `Typing::gives`, `arm_gives`), so no crate outside this one
+//! `Typing::gives_no_value`, `Typing::gives`) and [`branches`], so no crate outside this one
 //! builds a copy of the fact from its pieces: one written so does not compile. Which branches of
-//! an `if` or a `match` give a value, and which expression gives it, is [`branches`] alone: the
-//! last expression of a block is read here and nowhere else, so that no reader takes a block's
-//! last expression for its value where control never reaches it. Five bugs came of readers
-//! that took a type or a block's last expression for the fact (the escapes
-//! `every-branch-leaves-unlowered` and `join-reached-by-no-branch`, and the reviews of pull
-//! requests 189 and 272, twice).
+//! an `if` or a `match` give a value, and which expression gives it or types it, is
+//! [`branches`] alone, and the last statement of a block is read here and nowhere else
+//! ([`last`], which `Checker::block` reads for a block's type), so that no reader takes a
+//! block's last expression for its value where control never reaches it, nor reads a branch's
+//! type from whether it gives a value. `Branch::body` stays public, for the readers that walk a
+//! branch's statements, so a walk of a body that picks its last statement for itself still
+//! compiles: the lint over this module's words and over the spellings of a block's last
+//! statement (`compiler/mente-cli/tests/lints.rs`) is the tripwire for it. Bugs came of readers
+//! that took a type or a block's last expression for the fact, or a branch's (V) for its (T):
+//! the escapes `every-branch-leaves-unlowered`, `join-reached-by-no-branch`,
+//! `branch-value-read-from-its-last-expression` and
+//! `branch-type-read-from-whether-it-gives-a-value`, and the review of pull request 189.
 //!
 //! What holds the fact where it is computed by running is a check of agreement at the one entry
 //! of each path: the lowering's `Lower::expr` and `Lower::body` in `mente-codegen`, and the
@@ -36,6 +52,7 @@ use mente_syntax::tree::{
 };
 
 use crate::check::Typing;
+use crate::types::Ty;
 
 /// What an expression or a branch gives (`core-calculus.md`, item 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +83,10 @@ impl Typing {
         self.gives(e) != Gives::Value
     }
 
-    /// What the expression `e` gives.
+    /// What the expression `e` gives, judged by its type and whether control reaches its end.
+    /// Never what a branch of an `if` or an arm of a `match` gives, nor what types it: that is
+    /// [`Branch::gives`] and [`Branch::typed`], read from the branch's syntax, since an arm of no
+    /// value's type, such as `[todo("a")]`, still has a type that its `if` reads.
     pub fn gives(&self, e: ExprId) -> Gives {
         if self.exprs[e.0 as usize].has_no_value() {
             Gives::NoType
@@ -78,65 +98,98 @@ impl Typing {
     }
 }
 
-/// What the branch or the arm `body` of an `if` or a `match` of the tree `tree` gives.
-pub fn arm_gives(tree: &Tree, typing: &Typing, body: ArmBody) -> Gives {
-    match body {
-        ArmBody::Expr(x) => typing.gives(x),
-        ArmBody::Block(b) if block_leaves(tree, b) => Gives::NoType,
-        ArmBody::Block(b) if !typing.block_ends(b) => Gives::InAnOperand,
-        ArmBody::Block(_) => Gives::Value,
+/// What the branch or the arm `body` of an `if` or a `match` gives, by its syntax alone, so
+/// that the checker reads it before types are known: no type where it leaves itself, its
+/// operation's type and no value where control leaves it in an operand, and a value where
+/// control reaches its end. Read through [`Branch::gives`] and [`branch_ty`], never by itself.
+fn arm_gives(tree: &Tree, body: ArmBody) -> Gives {
+    if arm_leaves(tree, body) {
+        Gives::NoType
+    } else if !arm_ends(tree, body) {
+        Gives::InAnOperand
+    } else {
+        Gives::Value
     }
 }
 
-/// One branch of an `if` or one arm of a `match`: its body, and the expression whose value it
-/// gives, none where it gives none or ends in a statement.
+/// The last statement of a block, or an arm that is an expression: an expression, or a
+/// statement that is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Last {
+    /// The expression of the last statement, or the arm itself.
+    Expr(ExprId),
+    /// A last statement that is no expression, or none at all.
+    Statement,
+}
+
+/// What types a branch or an arm (`core-calculus.md`, item 6, (T)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// The expression whose type the branch has, its last expression or the arm itself: where
+    /// it gives a value, and where control leaves it in an operand, so that it keeps the
+    /// operation's type.
+    By(ExprId),
+    /// Unit: the branch ends in a statement that is no expression.
+    Unit,
+    /// Nothing: the branch leaves itself, and has any type.
+    None,
+}
+
+/// One branch of an `if` or one arm of a `match`, with the two facts item 6 gives it, each
+/// read through its accessor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Branch {
+    /// The branch's block, or the arm or the `else if` that is an expression.
     pub body: ArmBody,
-    pub value: Option<ExprId>,
+    gives: Gives,
+    last: Last,
+}
+
+impl Branch {
+    /// What the branch gives.
+    pub fn gives(&self) -> Gives {
+        self.gives
+    }
+
+    /// (V): the expression whose value the branch gives, its last expression or the arm itself,
+    /// only where it gives a value: never where control leaves it, by a statement before its
+    /// last expression or in an operand, nor where it ends in a statement.
+    pub fn value(&self) -> Option<ExprId> {
+        match (self.gives, self.last) {
+            (Gives::Value, Last::Expr(x)) => Some(x),
+            (Gives::Value, Last::Statement) | (Gives::InAnOperand | Gives::NoType, _) => None,
+        }
+    }
+
+    /// (T): what types the branch, the type of its `if` or `match` joins: its last expression
+    /// where it gives a value or leaves in an operand, Unit where it ends in a statement, and
+    /// nothing where it leaves itself.
+    pub fn typed(&self) -> Typed {
+        match (self.gives, self.last) {
+            (Gives::Value | Gives::InAnOperand, Last::Expr(x)) => Typed::By(x),
+            (Gives::Value | Gives::InAnOperand, Last::Statement) => Typed::Unit,
+            (Gives::NoType, _) => Typed::None,
+        }
+    }
 }
 
 /// The branches of the `if` or the arms of the `match` `e`, in order, and none of any other
 /// expression: an `if`'s block, then its `else` block or the `if` of its `else if`, as
-/// `ArmBody::Expr`. A branch's value is the expression whose value it gives, its last
-/// expression or the arm or `else if` itself, only where the branch gives a value
-/// ([`arm_gives`] is [`Gives::Value`]): never where control leaves it, by a statement before
-/// its last expression or in an operand, nor where its type has no value.
-pub fn branches(tree: &Tree, typing: &Typing, e: ExprId) -> Vec<Branch> {
-    branches_where(tree, e, |body| {
-        arm_gives(tree, typing, body) == Gives::Value
-    })
-}
-
-/// The branches of `e` as [`branches`] gives them, a branch's value decided by control alone,
-/// for the checker's own readers, which run before its types are known: a branch gives its
-/// value where control reaches its end.
-pub(crate) fn branches_by_control(tree: &Tree, e: ExprId) -> Vec<Branch> {
-    branches_where(tree, e, |body| match body {
-        ArmBody::Expr(x) => expr_ends(tree, x),
-        ArmBody::Block(b) => block_ends(tree, b),
-    })
-}
-
-/// The branches of `e`, a branch's value given where `gives` says it gives one. The one place a
-/// block's last expression is read for its value.
-fn branches_where(tree: &Tree, e: ExprId, gives: impl Fn(ArmBody) -> bool) -> Vec<Branch> {
+/// `ArmBody::Expr`. The one place a branch's two facts are decided, by its syntax alone.
+pub fn branches(tree: &Tree, e: ExprId) -> Vec<Branch> {
     let branch = |body: ArmBody| Branch {
         body,
-        value: match (gives(body), body) {
-            (true, ArmBody::Expr(x)) => Some(x),
-            (true, ArmBody::Block(b)) => last_expression(tree, b),
-            (false, _) => None,
+        gives: arm_gives(tree, body),
+        last: match body {
+            ArmBody::Expr(x) => Last::Expr(x),
+            ArmBody::Block(b) => last(tree, b),
         },
     };
     match &tree.expr(e).kind {
         ExprKind::If {
             then, otherwise, ..
         } => std::iter::once(ArmBody::Block(*then))
-            .chain(otherwise.map(|o| match o {
-                Else::Block(b) => ArmBody::Block(b),
-                Else::If(i) => ArmBody::Expr(i),
-            }))
+            .chain(otherwise.map(else_body))
             .map(branch)
             .collect(),
         ExprKind::Match { arms, .. } => arms.iter().map(|a| branch(a.body)).collect(),
@@ -158,10 +211,32 @@ fn branches_where(tree: &Tree, e: ExprId, gives: impl Fn(ArmBody) -> bool) -> Ve
     }
 }
 
-/// The expression of the last statement of `b`, where that statement is an expression.
-fn last_expression(tree: &Tree, b: BlockId) -> Option<ExprId> {
-    match &tree.stmt(*tree.block(b).stmts.last()?).kind {
-        StmtKind::Expr(e) => Some(*e),
+/// The body of an `else`: its block, or the `if` of an `else if`.
+pub(crate) fn else_body(o: Else) -> ArmBody {
+    match o {
+        Else::Block(b) => ArmBody::Block(b),
+        Else::If(i) => ArmBody::Expr(i),
+    }
+}
+
+/// The type of the branch or the arm `body`, whose own is `ty`, as its `if` or `match` joins
+/// it: any type where it leaves itself, and `ty` otherwise, its operation's where control leaves
+/// it in an operand (item 6). The checker's one reading of what a branch gives.
+pub(crate) fn branch_ty(tree: &Tree, body: ArmBody, ty: Ty) -> Ty {
+    match arm_gives(tree, body) {
+        Gives::NoType => Ty::Any,
+        Gives::Value | Gives::InAnOperand => ty,
+    }
+}
+
+/// The last statement of `b`: its expression, or a statement that is none. The one place a
+/// block's last statement is read for its value or its type.
+pub(crate) fn last(tree: &Tree, b: BlockId) -> Last {
+    let Some(&s) = tree.block(b).stmts.last() else {
+        return Last::Statement;
+    };
+    match &tree.stmt(s).kind {
+        StmtKind::Expr(e) => Last::Expr(*e),
         StmtKind::Binding { .. }
         | StmtKind::Assign { .. }
         | StmtKind::While { .. }
@@ -169,7 +244,7 @@ fn last_expression(tree: &Tree, b: BlockId) -> Option<ExprId> {
         | StmtKind::Return(_)
         | StmtKind::Break
         | StmtKind::Continue
-        | StmtKind::Discard(_) => None,
+        | StmtKind::Discard(_) => Last::Statement,
     }
 }
 
@@ -280,7 +355,7 @@ pub(crate) fn expr_ends(tree: &Tree, e: ExprId) -> bool {
         } => {
             expr_ends(tree, *cond)
                 && match otherwise {
-                    Some(o) => block_ends(tree, *then) || else_ends(tree, *o),
+                    Some(o) => block_ends(tree, *then) || arm_ends(tree, else_body(*o)),
                     // Without `else`, the `if` ends whenever its condition is false.
                     None => true,
                 }
@@ -293,17 +368,10 @@ pub(crate) fn expr_ends(tree: &Tree, e: ExprId) -> bool {
 }
 
 /// Whether control can reach the end of an arm.
-pub(crate) fn arm_ends(tree: &Tree, body: ArmBody) -> bool {
+fn arm_ends(tree: &Tree, body: ArmBody) -> bool {
     match body {
         ArmBody::Expr(x) => expr_ends(tree, x),
         ArmBody::Block(b) => block_ends(tree, b),
-    }
-}
-
-pub(crate) fn else_ends(tree: &Tree, o: Else) -> bool {
-    match o {
-        Else::Block(b) => block_ends(tree, b),
-        Else::If(i) => expr_ends(tree, i),
     }
 }
 
@@ -311,7 +379,7 @@ pub(crate) fn else_ends(tree: &Tree, o: Else) -> bool {
 /// statement of it is `return`, `break` or `continue`, or holds a value that leaves. An operand
 /// that leaves does not: the branch then gives its operation's type, which its `if` or `match`
 /// shares, though control never reaches its end ([`block_ends`]).
-pub(crate) fn block_leaves(tree: &Tree, b: BlockId) -> bool {
+fn block_leaves(tree: &Tree, b: BlockId) -> bool {
     tree.block(b).stmts.iter().any(|&s| {
         let kind = &tree.stmt(s).kind;
         !goes_on(kind.control())
@@ -329,7 +397,7 @@ pub(crate) fn block_leaves(tree: &Tree, b: BlockId) -> bool {
 
 /// Whether the value `e` is itself one that leaves: `todo`, `unreachable`, or an `if` or a
 /// `match` whose every branch leaves.
-pub(crate) fn value_leaves(tree: &Tree, e: ExprId) -> bool {
+fn value_leaves(tree: &Tree, e: ExprId) -> bool {
     let kind = &tree.expr(e).kind;
     if !goes_on(kind.control()) {
         return true;
@@ -339,7 +407,7 @@ pub(crate) fn value_leaves(tree: &Tree, e: ExprId) -> bool {
             then,
             otherwise: Some(o),
             ..
-        } => block_leaves(tree, *then) && else_leaves(tree, *o),
+        } => block_leaves(tree, *then) && arm_leaves(tree, else_body(*o)),
         // Without `else`, an `if` gives no value, and runs on when its condition is false.
         ExprKind::If {
             otherwise: None, ..
@@ -365,66 +433,107 @@ pub(crate) fn value_leaves(tree: &Tree, e: ExprId) -> bool {
 }
 
 /// Whether an arm leaves, so that it has any type.
-pub(crate) fn arm_leaves(tree: &Tree, body: ArmBody) -> bool {
+fn arm_leaves(tree: &Tree, body: ArmBody) -> bool {
     match body {
         ArmBody::Expr(x) => value_leaves(tree, x),
         ArmBody::Block(b) => block_leaves(tree, b),
     }
 }
 
-pub(crate) fn else_leaves(tree: &Tree, o: Else) -> bool {
-    match o {
-        Else::Block(b) => block_leaves(tree, b),
-        Else::If(i) => value_leaves(tree, i),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mente_syntax::tree::Body;
 
-    /// What a branch gives, by item 6: a block that ends gives a value, one that leaves in an
-    /// operand none though it has a type, and one that leaves itself none and no type; an arm
-    /// that is an expression gives what the expression does.
+    /// What each branch gives, which expression gives its value (V), and what types it (T), by
+    /// item 6: a branch that ends gives its last expression's value and type; one that leaves in
+    /// an operand, or by a statement that leaves in an operand before its last expression, gives
+    /// no value but its last expression's type; one that leaves itself, `todo` or a `return`
+    /// before a dead last expression, gives neither; and one that ends in a statement gives Unit.
+    /// An array whose element leaves, `[todo("a")]`, leaves in an operand and keeps its type,
+    /// whatever its element type; and a name bound to a value of no type, which control never
+    /// reaches, gives its value as a name does, read from syntax and never from its type. The
+    /// interpreter once took the type of a branch that leaves in an operand from its (V), so
+    /// that `~(if c { 1 } else { x + todo("a") })` gave `-2` (the escape
+    /// `branch-type-read-from-whether-it-gives-a-value`).
     #[test]
-    fn test_each_branch_gives_what_item_6_says() {
-        let src = "module m\npub fn f(c: bool, x: u8) -> u8 = if c { x } else if x > 3 { x + todo(\"a\") } else { todo(\"b\") }\npub fn g(x: u8) -> u8 = match x {\n  0 => 1\n  1 => x + todo(\"a\")\n  _ => todo(\"b\")\n}\n";
-        let module = match crate::check_program(src) {
+    fn test_each_branch_gives_and_types_what_item_6_says() {
+        let src = "module m\n\
+            pub fn f(c: bool, x: u8) -> u8 = if c { x } else { x + todo(\"a\") }\n\
+            pub fn g(x: u8) -> u8 = match x {\n  0 => x\n  1 => x + todo(\"a\")\n  _ => todo(\"b\")\n}\n\
+            pub fn blocks(c: bool, d: bool, x: u8) -> u8 = if c {\n  _ = 0 + todo(\"a\")\n  x\n} else if d {\n  return 0\n  x\n} else {\n  todo(\"b\")\n}\n\
+            pub fn arrays(c: bool, d: bool, k: u8) -> u8 {\n  val a: [1]u8 = match k {\n    0 => [todo(\"a\")]\n    1 => if d { [todo(\"b\")] } else { [todo(\"c\"); 1] }\n    _ => [1]\n  }\n  val b: [2]u8 = if c { [todo(\"d\"); 2] } else { [2; 2] }\n  _ = b\n  a[0]\n}\n\
+            pub fn statements(c: bool, x: u8) -> u8 {\n  var y: u8 = x\n  if c {\n    y = 1\n  } else {\n    y = 2\n  }\n  y\n}\n\
+            pub fn unbound(c: bool, x: u8) -> u8 {\n  val y = todo(\"a\")\n  val z: u8 = match c {\n    true => y\n    false => x\n  }\n  if c { y } else { z }\n}\n";
+        let module = match crate::check_program_without_proofs(src) {
             Ok(m) => m,
             Err(d) => panic!("{:?}", d),
         };
-        let gives = |name: &str| -> Vec<Gives> {
+        let text = |tree: &Tree, e: ExprId| {
+            src[tree.expr(e).span.start..tree.expr(e).span.end].to_string()
+        };
+        // The facts of each branch of each `if` and `match` of the function `name`, the joins in
+        // the order they start, each expression written as its text.
+        let facts = |name: &str| -> Vec<Vec<(Gives, Option<String>, String)>> {
             let f = module.functions[module.index(name).unwrap()]
                 .as_ref()
                 .unwrap();
             let tree = &f.syntax.tree;
-            let Some(Body::Expr(e)) = f.syntax.body else {
-                panic!("{} has no expression body", name);
-            };
-            let mut out = Vec::new();
-            let mut at = e;
-            while let ExprKind::If {
-                then, otherwise, ..
-            } = &tree.expr(at).kind
-            {
-                out.push(arm_gives(tree, &f.typing, ArmBody::Block(*then)));
-                match otherwise {
-                    Some(Else::If(i)) => at = *i,
-                    Some(Else::Block(b)) => {
-                        out.push(arm_gives(tree, &f.typing, ArmBody::Block(*b)));
-                        break;
-                    }
-                    None => break,
-                }
-            }
-            if let ExprKind::Match { arms, .. } = &tree.expr(at).kind {
-                out.extend(arms.iter().map(|a| arm_gives(tree, &f.typing, a.body)));
-            }
-            out
+            let mut joins: Vec<ExprId> = (0..tree.exprs.len())
+                .map(|k| ExprId(k as u32))
+                .filter(|&e| {
+                    matches!(
+                        tree.expr(e).kind,
+                        ExprKind::If { .. } | ExprKind::Match { .. }
+                    )
+                })
+                .collect();
+            joins.sort_by_key(|&e| tree.expr(e).span.start);
+            joins
+                .into_iter()
+                .map(|e| {
+                    branches(tree, e)
+                        .iter()
+                        .map(|b| {
+                            let typed = match b.typed() {
+                                Typed::By(x) => format!("By({})", text(tree, x)),
+                                Typed::Unit => "Unit".to_string(),
+                                Typed::None => "None".to_string(),
+                            };
+                            (b.gives(), b.value().map(|x| text(tree, x)), typed)
+                        })
+                        .collect()
+                })
+                .collect()
         };
-        let want = [Gives::Value, Gives::InAnOperand, Gives::NoType];
-        assert_eq!(gives("f"), want);
-        assert_eq!(gives("g"), want);
+        let value = |x: &str| (Gives::Value, Some(x.to_string()), format!("By({})", x));
+        let operand = |x: &str| (Gives::InAnOperand, None, format!("By({})", x));
+        let none = || (Gives::NoType, None, "None".to_string());
+        let unit = || (Gives::Value, None, "Unit".to_string());
+        assert_eq!(facts("f"), [vec![value("x"), operand("x + todo(\"a\")")]]);
+        assert_eq!(
+            facts("g"),
+            [vec![value("x"), operand("x + todo(\"a\")"), none()]]
+        );
+        let else_if = "if d {\n  return 0\n  x\n} else {\n  todo(\"b\")\n}";
+        assert_eq!(
+            facts("blocks"),
+            [vec![operand("x"), none()], vec![none(), none()]],
+            "the `else if` leaves itself, as both its branches do: {}",
+            else_if
+        );
+        let inner = "if d { [todo(\"b\")] } else { [todo(\"c\"); 1] }";
+        assert_eq!(
+            facts("arrays"),
+            [
+                vec![operand("[todo(\"a\")]"), operand(inner), value("[1]")],
+                vec![operand("[todo(\"b\")]"), operand("[todo(\"c\"); 1]")],
+                vec![operand("[todo(\"d\"); 2]"), value("[2; 2]")],
+            ]
+        );
+        assert_eq!(facts("statements"), [vec![unit(), unit()]]);
+        assert_eq!(
+            facts("unbound"),
+            [vec![value("y"), value("x")], vec![value("y"), value("z")]]
+        );
     }
 }

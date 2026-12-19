@@ -1,0 +1,132 @@
+// expect: pass
+module conformance
+// A branch that leaves in an operand gives no value, yet keeps its operation's type, which the
+// other branches share (core-calculus.md, item 6): `x + todo("a")`, or a block whose statement
+// leaves in an operand before its last expression. So a literal in another branch takes that
+// type (item 5): `~1` beside a `u8` is 254, and `200` beside an `i8`, or `255 << 1` in a `u8`,
+// does not fit and traps. What types a branch is `mente_sema::ends::Branch::typed`, never
+// whether it gives a value; the interpreter once read one for the other, and gave -2, -201 and
+// 510 where MIR and native code gave 254 and trapped (the review of PR 272).
+
+pub fn operand(c: bool, x: u8) -> u16 {
+  val y: u16 = ~(if c { 1 } else { x + todo("a") })
+  y
+}
+
+pub fn arm(c: bool, x: u8) -> u16 {
+  val y: u16 = ~(match c {
+    true => 1
+    false => x + todo("a")
+  })
+  y
+}
+
+pub fn else_if(c: bool, d: bool, x: u8) -> u16 {
+  val y: u16 = ~(if c { 1 } else if d { x + todo("a") } else { 2 })
+  y
+}
+
+pub fn shifted(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 255 } else { x + todo("a") }) << 1
+  y
+}
+
+pub fn signed(c: bool, x: i8) -> i16 {
+  val y: i16 = ~(if c { 200 } else { x + todo("a") })
+  y
+}
+
+pub fn element(c: bool, x: u8) -> u16 {
+  val y: u16 = ~([if c { 1 } else { x + todo("a") }, 2][0])
+  y
+}
+
+// A block that leaves in an operand of a statement before its last expression types the
+// `if` by that expression, as one that ends does.
+pub fn tail(c: bool, x: u8) -> u8 = ~(if c { 1 } else {
+  _ = 0 + todo("a")
+  x
+})
+
+pub fn tail_arm(c: bool, x: u8) -> u16 {
+  val y: u16 = ~(match c {
+    true => 1
+    false => {
+      _ = x + todo("a")
+      x
+    }
+  })
+  y
+}
+
+pub fn tail_signed(c: bool, x: i8) -> i16 {
+  val y: i16 = ~(if c { 200 } else {
+    _ = 0 + todo("a")
+    x
+  })
+  y
+}
+
+pub fn tail_shifted(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 255 } else {
+    _ = 0 + todo("a")
+    x
+  }) << 1
+  y
+}
+
+pub fn nested(c: bool, d: bool, x: u8) -> u16 {
+  val y: u16 = ~(if c { if d { 1 } else { 2 } } else {
+    _ = [x, todo("a")]
+    x
+  })
+  y
+}
+
+// A literal its operand type cannot hold, beside a branch that leaves in an operand: the
+// shift traps as one beside a branch that gives `x` does.
+pub fn dead_shl(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 256 } else { x + todo("a") }) << 1
+  y
+}
+
+// Controls: operations on which the literal's type makes no difference, a comparison, which
+// is exact, and branches that give their value.
+pub fn dead_cmp(c: bool, x: u8) -> bool {
+  (if c { 256 } else { x + todo("a") }) > x
+}
+
+pub fn xor(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 255 } else {
+    _ = 0 + todo("a")
+    x
+  }) ^ 255
+  y
+}
+
+pub fn shr(c: bool, x: i8) -> i16 {
+  val y: i16 = (if c { 127 } else {
+    _ = 0 + todo("a")
+    x
+  }) >> 1
+  y
+}
+
+pub fn live(c: bool, x: u8) -> u16 {
+  val y: u16 = ~(if c { 1 } else { x })
+  y
+}
+
+pub fn live_signed(c: bool, x: i8) -> i16 {
+  val y: i16 = ~(if c { 200 } else { x })
+  y
+}
+
+pub fn live_shl(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 256 } else { x }) << 1
+  y
+}
+
+pub fn live_cmp(c: bool, x: u8) -> bool {
+  (if c { 256 } else { x }) > x
+}

@@ -2359,10 +2359,11 @@ fn test_the_scan_finds_each_reading_of_a_width() {
     );
 }
 
-/// The words of `core-calculus.md`, item 6, that `mente-sema/src/ends.rs` defines: whether
-/// control reaches the end of an expression or a block, whether a value leaves itself, and
-/// whether a type has a value.
-const ENDS_WORDS: [&str; 9] = [
+/// The words of `core-calculus.md`, item 6, that `mente-sema/src/ends.rs` defines, or once
+/// did: whether control reaches the end of an expression or a block, whether a value leaves
+/// itself, what a branch gives and the type its `if` or `match` joins for it, and whether a
+/// type has a value.
+const ENDS_WORDS: [&str; 11] = [
     "expr_ends",
     "block_ends",
     "arm_ends",
@@ -2371,14 +2372,23 @@ const ENDS_WORDS: [&str; 9] = [
     "value_leaves",
     "arm_leaves",
     "else_leaves",
+    "arm_gives",
+    "branch_ty",
     "has_no_value",
 ];
+
+/// The methods of a block's statements that read its last one: `stmts.last()` and
+/// `stmts.split_last()`.
+const LAST_METHODS: [&str; 2] = ["last", "split_last"];
 
 /// Each place `code`, a file's text, decides whether a value is given outside its tests: the
 /// function it is in, with what it reads. A word of [`ENDS_WORDS`] is read as a call or a
 /// definition, `expr_ends(` or `fn expr_ends(`, never as a method of the checker's tables,
 /// `typing.block_ends(b)`, which is the one public way to ask; `has_no_value` as any call. A
-/// type of no value is read as a match or a comparison on `Ty::Any` or `SemaTy::Any`.
+/// type of no value is read as a match or a comparison on `Ty::Any` or `SemaTy::Any`. A
+/// block's last statement is read in each spelling of it: a method of [`LAST_METHODS`] on
+/// `stmts`, the count `stmts.len()` compared or counted down from, as in `i + 1 == stmts.len()`
+/// or `stmts.len() - 1`, and `ends::last`, called as a bare `last(`.
 fn fact_reads(code: &str) -> Vec<(String, String)> {
     let b = without_tests(&code_only(code));
     let word_char = |c: char| c.is_alphanumeric() || c == '_';
@@ -2393,15 +2403,18 @@ fn fact_reads(code: &str) -> Vec<(String, String)> {
         let word: String = b[i..end].iter().collect();
         let before = b[..i].iter().rev().find(|c| !c.is_whitespace()).copied();
         let after = b[end..].iter().find(|c| !c.is_whitespace()).copied();
+        let on_stmts = before == Some('.') && after_stmts(&b, i);
         let read = match word.as_str() {
             "Any" => i >= 4 && b[i - 4..i] == ['T', 'y', ':', ':'],
-            "last" => after == Some('(') && before == Some('.') && after_stmts(&b, i),
+            "last" if before != Some('.') => after == Some('('),
+            w if LAST_METHODS.contains(&w) => after == Some('(') && on_stmts,
+            "len" => after == Some('(') && on_stmts && counted(&b, i, end),
             "has_no_value" => after == Some('('),
             w => ENDS_WORDS.contains(&w) && after == Some('(') && before != Some('.'),
         };
         if read {
-            let word = if word == "last" {
-                "stmts.last".to_string()
+            let word = if on_stmts {
+                format!("stmts.{}", word)
             } else {
                 word
             };
@@ -2410,6 +2423,20 @@ fn fact_reads(code: &str) -> Vec<(String, String)> {
         i = end;
     }
     out
+}
+
+/// Whether `stmts.len()`, whose `len` is `code[at..end]`, is compared, `i + 1 == stmts.len()`,
+/// or counted down from, `stmts.len() - 1`: a read of which statement is a block's last.
+fn counted(code: &[char], at: usize, end: usize) -> bool {
+    let compares = |c: char| matches!(c, '=' | '<' | '>');
+    let before = code[..at]
+        .iter()
+        .rev()
+        .filter(|c| !c.is_whitespace())
+        .nth(6)
+        .copied();
+    let mut after = code[end..].iter().filter(|c| !c.is_whitespace()).skip(2);
+    before.is_some_and(compares) || after.next().is_some_and(|&c| compares(c) || c == '-')
 }
 
 /// Whether the `.` before `code[at]` follows the word `stmts`, across white space: a read of a
@@ -2437,12 +2464,16 @@ fn after_stmts(code: &[char], at: usize) -> bool {
 /// vocabulary: every read of a word of [`ENDS_WORDS`] in `mente-sema` outside `ends.rs`, and,
 /// in `mente-codegen`, `mente-interp` and `mente-cli`, every read of those words and every
 /// match or comparison on a type of no value (`Any`), is listed here by its file, its function
-/// and how many times, with why. So is every read of a block's last statement, `stmts.last()`:
-/// which branches of an `if` or a `match` give a value, and which expression gives it, is
-/// `ends::branches` alone, and a reader that took a branch's last expression for its value
-/// where control never reaches it refused valid programs, five readers of it in the checker, the
-/// lowering and the interpreter (the review of PR 272). A new one fails until it is reviewed and
-/// listed.
+/// and how many times, with why. So is every read of a block's last statement, in each of its
+/// spellings, `stmts.last()`, `stmts.split_last()`, `i + 1 == stmts.len()` and `ends::last`:
+/// which branches of an `if` or a `match` give a value, and which expression gives it or types
+/// it, is `ends::branches` alone, through `Branch::value` and `Branch::typed`; a reader that
+/// took a branch's last expression for its value where control never reaches it refused valid
+/// programs, five readers of it in the checker, the lowering and the interpreter (the review of
+/// PR 272), and one that read a branch's type from whether it gives a value gave another result
+/// than the other paths (the escape `branch-type-read-from-whether-it-gives-a-value`). A new
+/// one fails until it is reviewed and listed. `Branch::body` is public, for the readers that walk
+/// a branch's statements, so a walk of one's own still compiles: this test is its tripwire.
 ///
 /// Held by review only: a copy that reads none of these, such as one matching on `todo`,
 /// `unreachable` and `return` to decide whether a value is given, of which the compiler's walks
@@ -2499,6 +2530,41 @@ fn test_every_reading_of_whether_a_value_is_given_is_listed() {
             "stmts.last",
             1,
             "where a suggested `guard` goes, a span",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "block",
+            "stmts.len",
+            1,
+            "Tier 1's walk of a block, its last statement evaluated as the block's value; a statement after which control never goes on empties the state, which stops the walk before a dead last expression",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "body_ends",
+            "stmts.len",
+            1,
+            "the states in which a body's last `if` ends, read only while the state is not empty, so never past a statement that leaves",
+        ),
+        (
+            "mente-sema/src/frames.rs",
+            "branch_block",
+            "stmts.len",
+            1,
+            "the stack bytes a block's value holds, counted from its last expression, which counts more where control never reaches it, on the safe side",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "body_here",
+            "stmts.len",
+            1,
+            "the lowering's walk of a block, its last statement lowered as the block's value; the walk stops at a statement that never ends, and `Lower::expr` checks that against `Typing::ends`",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "block_here",
+            "stmts.split_last",
+            1,
+            "the interpreter's walk of a block, its last statement run as the block's value in its context's kind; a statement that leaves stops the walk before it, and `Machine::eval_as` checks that against `Typing::ends`",
         ),
         (
             "mente-cli/src/smt_independent.rs",
@@ -2657,23 +2723,23 @@ fn test_every_reading_of_whether_a_value_is_given_is_listed() {
         (
             "mente-sema/src/check.rs",
             "if_expr",
-            "block_leaves",
-            1,
-            "a branch that leaves has any type",
-        ),
-        (
-            "mente-sema/src/check.rs",
-            "if_expr",
-            "else_leaves",
-            1,
-            "an else that leaves has any type",
+            "branch_ty",
+            2,
+            "the type each branch gives the join of its `if`, any type for one that leaves (item 6)",
         ),
         (
             "mente-sema/src/check.rs",
             "match_expr",
-            "arm_leaves",
+            "branch_ty",
             1,
-            "an arm that leaves has any type",
+            "the type each arm gives the join of its `match`, any type for one that leaves (item 6)",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "block",
+            "last",
+            1,
+            "a block's type, its last statement's where that is an expression, read through `ends::last`",
         ),
         (
             "mente-sema/src/check.rs",
@@ -2732,9 +2798,11 @@ fn test_every_reading_of_whether_a_value_is_given_is_listed() {
 }
 
 /// The scan finds a copy of the fact under another name that reads its words, as coverage's
-/// `gives_nothing` did, a match on a type of no value, as the lowering's `shape` did, and a read
-/// of a block's last statement across lines, as wide's `tail` did, and nothing in another
-/// `last`, a method of the checker's tables, a comment, a string or a test.
+/// `gives_nothing` did, a match on a type of no value, as the lowering's `shape` did, a read of
+/// a block's last statement across lines, as wide's `tail` did, by its index, as the checker's
+/// `block` and the literals' walk did, by `split_last`, as the interpreter's `block_here` does,
+/// and by `ends::last`; and nothing in another `last` or `split_last`, a count of statements
+/// that is not compared, a method of the checker's tables, a comment, a string or a test.
 #[test]
 fn test_the_scan_finds_each_reading_of_whether_a_value_is_given() {
     let src = "fn gives_nothing(tree: &Tree, e: ExprId) -> bool {\n    check::value_leaves(tree, e)\n}\n\
@@ -2745,6 +2813,10 @@ fn test_the_scan_finds_each_reading_of_whether_a_value_is_given() {
                fn other(w: Want, p: &dyn std::any::Any) -> bool { w == Want::Any }\n\
                // fn hidden() -> bool { value_leaves(tree, e) }\n\
                fn tail(b: BlockId) -> Option<ExprId> { tree.block(b)\n    .stmts\n    .last()?; xs.last(); stmts.len() }\n\
+               fn index(b: BlockId) { for (i, &s) in stmts.iter().enumerate() { f(i + 1 == stmts.len()) } }\n\
+               fn down(b: BlockId) { g(stmts[stmts.len() - 1], vec![0; tree.stmts.len()], stmts.len() as u32) }\n\
+               fn split(b: BlockId) { tree.block(b).stmts.split_last(); path.split_last(); }\n\
+               fn read_last(b: BlockId) -> Ty { ends::last(tree, b); branch_ty(tree, a, t) }\n\
                fn text() -> &'static str { \"expr_ends(tree, e)\" }\n\
                #[cfg(test)]\nmod tests {\n    fn t() -> bool { expr_ends(tree, e) }\n}\n";
     let found = fact_reads(src);
@@ -2762,6 +2834,11 @@ fn test_the_scan_finds_each_reading_of_whether_a_value_is_given() {
             ("ends", "expr_ends"),
             ("ends", "arm_leaves"),
             ("tail", "stmts.last"),
+            ("index", "stmts.len"),
+            ("down", "stmts.len"),
+            ("split", "stmts.split_last"),
+            ("read_last", "last"),
+            ("read_last", "branch_ty"),
         ]
     );
 }

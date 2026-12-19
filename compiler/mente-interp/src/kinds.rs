@@ -7,9 +7,12 @@
 //! literals among its operands, a suffixed literal's included, and derives the type of every
 //! operator, branch, arm and indexed element over them here, with a join of its own taken from
 //! the ranges of the types; so a slip in the checker's join, or in which operators make one
-//! expression, shows as a difference when the paths are compared. Which branches give a value,
-//! and which expression gives it, is read from the checker's one definition
-//! (`mente_sema::ends::branches`), as every path reads it.
+//! expression, shows as a difference when the paths are compared. What types each branch and
+//! arm, its last expression where it gives a value or leaves in an operand, so that it keeps its
+//! operation's type, and nothing where it leaves itself, is read from the checker's one
+//! definition (`mente_sema::ends::Branch::typed`, item 6), as every path reads it, and never
+//! from whether it gives a value: a branch such as `x + todo("a")` gives none, yet types its
+//! `if` (the escape `branch-type-read-from-whether-it-gives-a-value`).
 
 use mente_sema::ends;
 use mente_sema::types::{IntTy, Ty, INT_TYPES};
@@ -128,12 +131,17 @@ fn kind(f: &CheckedFn, e: ExprId, out: &mut [Option<Kind>]) -> Kind {
         ExprKind::If {
             otherwise: None, ..
         } => Kind::Other,
-        // The branches and the arms give each other their kinds, one that gives no value none.
-        ExprKind::If { .. } | ExprKind::Match { .. } => ends::branches(tree, &f.typing, e)
-            .iter()
-            .fold(Kind::Literal, |k, b| {
-                k.join(b.value.map_or(Kind::Literal, &mut of))
-            }),
+        // The branches and the arms give each other their kinds: the kind of the expression
+        // that types each, one that leaves in an operand included, and none of one that leaves.
+        ExprKind::If { .. } | ExprKind::Match { .. } => {
+            ends::branches(tree, e).iter().fold(Kind::Literal, |k, b| {
+                k.join(match b.typed() {
+                    ends::Typed::By(x) => of(x),
+                    ends::Typed::Unit => Kind::Other,
+                    ends::Typed::None => Kind::Literal,
+                })
+            })
+        }
         ExprKind::Int { .. }
         | ExprKind::Bool(_)
         | ExprKind::Name(_)
@@ -155,6 +163,41 @@ mod tests {
 
     fn t(name: &str) -> IntTy {
         IntTy::named(name).expect("a standard type")
+    }
+
+    /// The kind of the first `if` of the function `name` of `text`.
+    fn if_kind(text: &str, name: &str) -> Kind {
+        let module = match mente_sema::check_program_without_proofs(text) {
+            Ok(m) => m,
+            Err(d) => panic!("{:?}\n{}", d, text),
+        };
+        let Some(Some(f)) = module.index(name).map(|i| module.functions[i].as_ref()) else {
+            panic!("no function {}", name);
+        };
+        let tree = &f.syntax.tree;
+        let Some(e) = (0..tree.exprs.len())
+            .map(|k| ExprId(k as u32))
+            .find(|&e| matches!(tree.expr(e).kind, ExprKind::If { .. }))
+        else {
+            panic!("no if in {}", name);
+        };
+        kinds(f)[e.0 as usize]
+    }
+
+    /// A branch that leaves in an operand gives no value but types its `if` (item 6), so the
+    /// literal of the other branch takes its type: `~` of a `u8` `1` is 254 in every path. A
+    /// branch that leaves itself types nothing, so the `if` is of literals alone. The
+    /// interpreter once read the kind from whether a branch gives a value, and gave `-2`.
+    #[test]
+    fn test_a_branch_that_leaves_in_an_operand_types_its_if() {
+        let text = "module m\n\
+            pub fn simple(c: bool, x: u8) -> u16 {\n  val y: u16 = ~(if c { 1 } else { x + todo(\"a\") })\n  y\n}\n\
+            pub fn tail(c: bool, x: u8) -> u8 = ~(if c { 1 } else {\n  _ = 0 + todo(\"a\")\n  x\n})\n\
+            pub fn shl_ret(c: bool, x: u8) -> u16 {\n  val y: u16 = (if c { 255 } else {\n    return 0\n    x\n  }) << 1\n  y\n}\n";
+        let u8 = Kind::Typed(Some(t("u8")));
+        assert_eq!(if_kind(text, "simple"), u8);
+        assert_eq!(if_kind(text, "tail"), u8);
+        assert_eq!(if_kind(text, "shl_ret"), Kind::Literal);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mente_interp::{Event, Stop, Trap, TrapKind};
-use mente_sema::ends::{self, Gives};
+use mente_sema::ends::{self, Gives, Typed};
 use mente_sema::literals::From;
 use mente_sema::octagon::{INF, RELATIONAL_LIMIT};
 use mente_sema::tier1::Routing;
@@ -321,11 +321,15 @@ const CONDITIONS: &[&str] = &[
 /// `u128`, the edge E0222 holds them to (the review of PR 189 found lowering refusing arrays one
 /// bit past it, which the checker let through). And a branch or an arm of no type beside two that
 /// give values, through an `else if` too, which holds no integer of their hull (the final review
-/// of PR 189 found one dropping the whole hull, and MIR meeting the others in `i64`).
+/// of PR 189 found one dropping the whole hull, and MIR meeting the others in `i64`). And a
+/// branch of literals alone beside a branch that leaves in an operand, which alone types the
+/// join, under an operation that works in a type (item 6: the final review of PR 272 found the
+/// reference interpreter evaluating the literals in no type, where MIR took the leaving branch's).
 const ROWS: &[&str] = &[
     "row of one integer type beside rows of others",
     "branches of arrays meeting in a 128-bit machine type",
     "branch of no type beside two that give values",
+    "literals beside a branch that leaves in an operand, under an operation that works in a type",
 ];
 
 /// Where a bit operation, a shift or `~` over literals alone takes the type it works in
@@ -612,24 +616,13 @@ fn reached_values(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     let at = positions(tree, &f.syntax.body);
     for (k, e) in tree.exprs.iter().enumerate() {
         let id = ExprId(k as u32);
-        let branches: Vec<ArmBody> = match &e.kind {
+        // An `if` without `else` gives no value, whatever its one branch gives.
+        let gives: Vec<Gives> = match &e.kind {
             ExprKind::If {
-                then,
-                otherwise: Some(Else::Block(b)),
-                ..
-            } => vec![ArmBody::Block(*then), ArmBody::Block(*b)],
-            ExprKind::If {
-                then,
-                otherwise: Some(Else::If(i)),
-                ..
-            } => vec![ArmBody::Block(*then), ArmBody::Expr(*i)],
-            ExprKind::Match { arms, .. } => arms.iter().map(|a| a.body).collect(),
-            _ => Vec::new(),
+                otherwise: None, ..
+            } => Vec::new(),
+            _ => ends::branches(tree, id).iter().map(|b| b.gives()).collect(),
         };
-        let gives: Vec<Gives> = branches
-            .iter()
-            .map(|&b| ends::arm_gives(tree, typing, b))
-            .collect();
         if !gives.is_empty() && gives.iter().all(|&g| g == Gives::NoType) {
             if let Some(p) = at[k].filter(|p| LEAVING_POSITIONS.contains(p)) {
                 mark(&format!("value whose every branch leaves, as {}", p));
@@ -1912,7 +1905,10 @@ fn a_condition_changes_state(f: &FnSyntax) -> bool {
 /// `match` that gives arrays whose integers, by the checker's hull of them, need more than 64
 /// bits together; and an `if` or a `match` with a branch or an arm of no type beside two that
 /// give values, an `else if` and a branch that is itself an `if` or a `match` counted as more
-/// branches of the one join.
+/// branches of the one join; and an `if` or a `match`, standing as an operand of `~`, a shift
+/// or a bit operation, or as an element of an array literal indexed there, whose branches, read
+/// the same way, give literals of no type beside one that leaves in an operand, and nothing else
+/// that types it (`ends::Branch::typed`).
 fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     let tree = &f.syntax.tree;
     let ty = |e: ExprId| &f.typing.exprs[e.0 as usize];
@@ -1931,11 +1927,11 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         }
     }
     // How many branches of the join `e`, through the joins among them, are of no type, and how
-    // many give a value (`ends::branches`).
+    // many give a value (`ends::Branch`).
     fn count(f: &CheckedFn, e: ExprId, none: &mut usize, giving: &mut usize) {
         let tree = &f.syntax.tree;
-        for b in ends::branches(tree, &f.typing, e) {
-            match (ends::arm_gives(tree, &f.typing, b.body), b.value) {
+        for b in ends::branches(tree, e) {
+            match (b.gives(), b.value()) {
                 (Gives::NoType, _) => *none += 1,
                 (_, Some(t))
                     if matches!(
@@ -1958,6 +1954,65 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         count(f, ExprId(k as u32), &mut none, &mut giving);
         if none > 0 && giving >= 2 {
             seen.insert("branch of no type beside two that give values".to_string());
+        }
+    }
+    // Whether the branches of the join `e`, through the joins among them that give values, give
+    // a literal of no type, leave in an operand, and give a value typed by an expression of
+    // another kind.
+    fn types(f: &CheckedFn, e: ExprId, found: &mut [bool; 3]) {
+        let tree = &f.syntax.tree;
+        for b in ends::branches(tree, e) {
+            match (b.gives(), b.typed()) {
+                (Gives::InAnOperand, Typed::By(_)) => found[1] = true,
+                (Gives::Value, Typed::By(t)) => match tree.expr(t).kind {
+                    ExprKind::If { .. } | ExprKind::Match { .. } => types(f, t, found),
+                    ExprKind::Int { suffix: None, .. } => found[0] = true,
+                    _ => found[2] = true,
+                },
+                (Gives::Value | Gives::InAnOperand | Gives::NoType, _) => {}
+            }
+        }
+    }
+    for e in &tree.exprs {
+        let operands = match e.kind {
+            ExprKind::Unary {
+                op: UnaryOp::BitNot,
+                operand,
+            } => vec![operand],
+            ExprKind::Binary {
+                op:
+                    BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr,
+                lhs,
+                rhs,
+            } => vec![lhs, rhs],
+            _ => continue,
+        };
+        let joins = operands.into_iter().flat_map(|o| match &tree.expr(o).kind {
+            ExprKind::Index { base, .. } => match &tree.expr(*base).kind {
+                ExprKind::Array(items) => items.clone(),
+                _ => Vec::new(),
+            },
+            _ => vec![o],
+        });
+        for j in joins {
+            if !matches!(
+                tree.expr(j).kind,
+                ExprKind::If { .. } | ExprKind::Match { .. }
+            ) {
+                continue;
+            }
+            let mut found = [false; 3];
+            types(f, j, &mut found);
+            if found == [true, true, false] {
+                seen.insert(
+                    "literals beside a branch that leaves in an operand, under an operation that works in a type"
+                        .to_string(),
+                );
+            }
         }
     }
     // The integer type an array of integers holds, at its innermost depth.
@@ -2741,6 +2796,50 @@ fn test_a_branch_of_no_type_counts_beside_two_values_only() {
         "if c { x } else { unreachable(\"u\") }",
         "if c { x } else if d { 3 } else { 4 }",
         "match k {\n  0 => x\n  _ => todo(\"t\")\n}",
+    ] {
+        assert!(!reaches(body), "{}", body);
+    }
+}
+
+/// A join counts as "literals beside a branch that leaves in an operand, under an operation that
+/// works in a type" only under `~`, a shift or a bit operation, directly or as an element of an
+/// array literal indexed there, with a branch of literals alone, through an `else if` and a nested
+/// `if` of literals, beside one that leaves in an operand and nothing else that types it: not
+/// under `+`, not beside a branch that leaves before its last expression, which has no type, and
+/// not beside one that gives `x`.
+#[test]
+fn test_literals_beside_a_branch_that_leaves_in_an_operand_count_under_a_bit_operation_only() {
+    let row = "literals beside a branch that leaves in an operand, under an operation that works in a type";
+    let reaches = |body: &str| {
+        let source =
+            format!("module m\npub fn f(c: bool, d: bool, k: u8, x: u8) -> i32 {{\n{body}\n}}\n");
+        let module = mente_sema::check_program(&source).unwrap();
+        let mut seen = BTreeSet::new();
+        module
+            .functions
+            .iter()
+            .flatten()
+            .for_each(|f| reached_rows(f, &mut seen));
+        seen.contains(row)
+    };
+    for body in [
+        "  val y: i16 = ~(if c { 1 } else { x + todo(\"a\") })\n  y",
+        "  val y: u16 = (if c { x + todo(\"a\") } else { 200 }) << 1\n  y",
+        "  val y: u16 = (if c { 300 } else if d { 256 } else { x + todo(\"a\") }) ^ 255\n  y",
+        "  val y: u16 = (if c { if d { 300 } else { 256 } } else { x + todo(\"a\") }) & 255\n  y",
+        "  val y: u16 = (match c {\n    true => { 300 }\n    false => {\n      _ = 0 + todo(\"a\")\n      x\n    }\n  }) | 255\n  y",
+        "  val y: u16 = ([if c { 200 } else { x + todo(\"a\") }, 1][0]) << 1\n  y",
+    ] {
+        assert!(reaches(body), "{}", body);
+    }
+    for body in [
+        "  val y: u16 = if c { 200 } else { x + todo(\"a\") }\n  y",
+        "  val y: u16 = (if c { 200 } else { x + todo(\"a\") }) + 1\n  y",
+        "  val y: u16 = (if c { 300 } else { x }) ^ 255\n  y",
+        "  val y: u16 = (if c { x } else { x + todo(\"a\") }) ^ 255\n  y",
+        "  val y: u16 = (if c { 1 } else if d { x } else { x + todo(\"a\") }) ^ 255\n  y",
+        "  val y: i16 = ~(if c { 1 } else {\n    return 0\n    x\n  })\n  y",
+        "  val y: i16 = ~(if c { 1 } else { todo(\"a\") })\n  y",
     ] {
         assert!(!reaches(body), "{}", body);
     }

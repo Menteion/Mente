@@ -22,7 +22,7 @@ use mente_syntax::tree::{
 };
 use mente_syntax::Span;
 
-use crate::ends::{arm_leaves, block_ends, block_leaves, branches_by_control, else_leaves};
+use crate::ends::{self, block_ends, branch_ty, branches, Last};
 use crate::literals::{self, Taken};
 use crate::names::{closest, BindingId, BindingKind, Resolution};
 use crate::octagon::Exact;
@@ -1964,16 +1964,8 @@ impl Checker<'_> {
             return Ty::Unit;
         }
         // A branch that leaves has any type; one whose operand leaves keeps its own.
-        let then_ty = if block_leaves(self.tree, then) {
-            Ty::Any
-        } else {
-            then_ty
-        };
-        let else_ty = if else_leaves(self.tree, otherwise) {
-            Ty::Any
-        } else {
-            else_ty
-        };
+        let then_ty = branch_ty(self.tree, ArmBody::Block(then), then_ty);
+        let else_ty = branch_ty(self.tree, ends::else_body(otherwise), else_ty);
         then_ty.join(&else_ty).unwrap_or_else(|| {
             self.mismatch(
                 at,
@@ -1988,12 +1980,27 @@ impl Checker<'_> {
     }
 
     /// The type of a block: its last statement's when its value is used and that is an
-    /// expression, otherwise no value.
+    /// expression, otherwise no value. Which statement is last is `ends::last`'s.
     fn block(&mut self, b: BlockId, used: bool) -> Ty {
-        let stmts = &self.tree.block(b).stmts;
+        let tree = self.tree;
+        let value = match ends::last(tree, b) {
+            Last::Expr(x) if used => Some(x),
+            Last::Expr(_) | Last::Statement => None,
+        };
         let mut ty = Ty::Unit;
-        for (i, &s) in stmts.iter().enumerate() {
-            ty = self.stmt(s, used && i + 1 == stmts.len());
+        for &s in &tree.block(b).stmts {
+            let gives = match tree.stmt(s).kind {
+                StmtKind::Expr(e) => Some(e) == value,
+                StmtKind::Binding { .. }
+                | StmtKind::Assign { .. }
+                | StmtKind::While { .. }
+                | StmtKind::Guard { .. }
+                | StmtKind::Return(_)
+                | StmtKind::Break
+                | StmtKind::Continue
+                | StmtKind::Discard(_) => false,
+            };
+            ty = self.stmt(s, gives);
         }
         ty
     }
@@ -2497,11 +2504,7 @@ impl<'a> Checker<'a> {
                 (ArmBody::Block(b), used) => self.block(b, used),
             };
             // An arm that leaves has any type; one whose operand leaves keeps its own.
-            types.push(if arm_leaves(self.tree, arm.body) {
-                Ty::Any
-            } else {
-                t
-            });
+            types.push(branch_ty(self.tree, arm.body, t));
         }
         if !used {
             return Ty::Unit;
@@ -3667,10 +3670,10 @@ fn below_works_in_a_type(tree: &Tree, e: ExprId) -> bool {
             | BinaryOp::Gt
             | BinaryOp::Ge => vec![],
         },
-        // Each branch and arm that gives a value (`ends::branches_by_control`).
-        ExprKind::If { .. } | ExprKind::Match { .. } => branches_by_control(tree, e)
+        // Each branch and arm that gives a value (`ends::Branch::value`).
+        ExprKind::If { .. } | ExprKind::Match { .. } => branches(tree, e)
             .into_iter()
-            .filter_map(|b| b.value)
+            .filter_map(|b| b.value())
             .collect(),
         ExprKind::Index { base, .. } => vec![*base],
         ExprKind::Array(items) => items.clone(),

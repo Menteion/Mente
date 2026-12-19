@@ -7109,7 +7109,10 @@ const LEAVING_CHANCE: u64 = 30;
 /// operand that leaves, before a last expression its type cannot hold, beside one that gives a
 /// value, as a binding's initializer or a literal operand of a comparison: the checker's hull,
 /// its literal comparison and the lowering's join each once took that last expression for the
-/// branch's value and refused such a program (the second review of PR 272).
+/// branch's value and refused such a program (the second review of PR 272). And a branch of
+/// literals alone beside a typed branch that leaves, under an operation that works in a type,
+/// into a wider place: the reference interpreter once took a branch that leaves in an operand
+/// for one of no type, and evaluated the literals in none (the final review of PR 272).
 fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     let name = format!("f{}", k);
     // An operand that leaves: a `todo`, which traps, or an `if` that returns both ways, which
@@ -7162,7 +7165,7 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
         format!("{{\n    {}\n    {}\n  }}", stmt, last)
     };
     let signature = format!("pub fn {}(x: u8, c: bool, d: bool) -> u8", name);
-    let text = match rng.below(11) {
+    let text = match rng.below(12) {
         // Every branch or arm leaves in an operand, in each position.
         0 => format!("{} {{\n  val y: u8 = {}\n  y\n}}\n", signature, both(rng)),
         1 => format!(
@@ -7206,11 +7209,76 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
             signature,
             dead(rng)
         ),
-        _ => format!(
+        10 => format!(
             "{} {{\n  val b: bool = (if c {{ 1 }} else {}) == x\n  if b {{ 1 }} else {{ 0 }}\n}}\n",
             signature,
             dead(rng)
         ),
+        // A branch of literals alone beside a typed branch that leaves, in an operand or before
+        // its last expression, under an operation that works in a type, into a wider place:
+        // beside one that leaves in an operand the literals take its `u8`, beside one that leaves
+        // before its last expression they take no type (item 6). The literals stand at the edge
+        // of `u8` for the operation: `~` of a `u8` is `255 - l` and of literals alone `-l - 1`,
+        // past 127 a `u8` shifted left overflows, and past 255 a bit operation's operand does
+        // not fit a `u8`, where a right shift's result fits one again.
+        _ => {
+            let op = rng.below(7);
+            // As an operand itself, or as an element of an indexed array literal, which narrows
+            // it to the leaving branch's `u8`: there a literal past `u8` always traps, which the
+            // checker refuses (`E0508`).
+            let element = rng.chance(25);
+            let edge: &[u64] = match (op, element) {
+                (0 | 6, _) => &[0, 1, 127, 255],
+                (1, _) => &[128, 200, 255],
+                (_, true) => &[254, 255],
+                (_, false) => &[255, 256, 300],
+            };
+            let first = *rng.pick(edge);
+            let literals = if rng.chance(25) {
+                format!("if d {{ {} }} else {{ {} }}", first, rng.pick(edge))
+            } else {
+                first.to_string()
+            };
+            let typed = match rng.below(4) {
+                0 => format!("{{ x + {} }}", leave(rng)),
+                1 => format!("{{\n    _ = 0 + {}\n    x\n  }}", leave(rng)),
+                2 => format!("{{\n    return {}\n    x\n  }}", rng.below(256)),
+                _ => "{\n    _ = todo(\"not handled\")\n    x\n  }".to_string(),
+            };
+            let join = match rng.below(4) {
+                0 => format!("if c {{ {} }} else {}", literals, typed),
+                1 => format!("if c {} else {{ {} }}", typed, literals),
+                2 => format!(
+                    "if c {{ {} }} else if d {{ {} }} else {}",
+                    literals,
+                    rng.pick(edge),
+                    typed
+                ),
+                _ => format!(
+                    "match c {{\n    true => {{ {} }}\n    false => {}\n  }}",
+                    literals, typed
+                ),
+            };
+            let operand = if element {
+                format!("[{}, {}][0]", join, rng.below(3))
+            } else {
+                join
+            };
+            let (place, value) = match op {
+                0 => ("i16", format!("~({})", operand)),
+                1 => ("u16", format!("({}) << 1", operand)),
+                2 => ("u16", format!("({}) >> 1", operand)),
+                3 => ("u16", format!("({}) ^ 255", operand)),
+                4 => ("u16", format!("({}) & 255", operand)),
+                5 => ("u16", format!("({}) | 255", operand)),
+                _ => ("bool", format!("~({}) == {}", operand, 255 - first)),
+            };
+            let result = if op == 6 { "if y { 1 } else { 0 }" } else { "y" };
+            format!(
+                "pub fn {}(x: u8, c: bool, d: bool) -> i32 {{\n  val y: {} = {}\n  {}\n}}\n",
+                name, place, value, result
+            )
+        }
     };
     (name, text)
 }
@@ -10431,10 +10499,13 @@ pub fn f(xs: [4]u8, c: bool) -> i16
     /// element, an operand and the expression body; a join one branch reaches, of integers and of
     /// arrays; an array literal with an element that leaves so, and a repeat of one; each operand
     /// leaving by `todo` and by an `if` that returns, over `x` and over literals alone. The
-    /// lowering refused these where it decided by the type alone (the review of PR 272).
+    /// lowering refused these where it decided by the type alone (the review of PR 272). And a
+    /// branch of literals alone beside a typed branch that leaves, in an operand or before its
+    /// last expression, under each operation that works in a type, which the reference
+    /// interpreter once evaluated in no type (the final review of PR 272).
     #[test]
     fn test_values_that_leave_in_an_operand_are_generated() {
-        let texts: Vec<String> = (0..200)
+        let texts: Vec<String> = (0..600)
             .map(|s| {
                 let (name, text) = leaving_values(&mut Rng::new(s), 3);
                 assert_eq!(name, "f3");
@@ -10480,6 +10551,42 @@ pub fn f(xs: [4]u8, c: bool) -> i16
                 form
             );
         }
+        // A branch of literals alone beside a typed branch that leaves, the case that returns an
+        // `i32`: each operation, the `if`, the `else if` and the `match`, the literals first and
+        // last, a nested `if` of literals, an indexed element, and each branch that leaves.
+        let typed: Vec<&String> = texts.iter().filter(|t| t.contains(") -> i32 {")).collect();
+        for form in [
+            "  val y: i16 = ~(if c {",
+            "(match c {\n    true => {",
+            "  val y: bool = ~(",
+            ") << 1\n",
+            ") >> 1\n",
+            ") ^ 255\n",
+            ") & 255\n",
+            ") | 255\n",
+            "][0]",
+            "if c { if d {",
+            " else if d {",
+            " else { x + todo(\"not handled\") }",
+            " else { x + (if d { return ",
+            "\n    x\n  } else {",
+            "    _ = 0 + todo(\"not handled\")\n    x\n  }",
+            "    _ = 0 + (if d { return ",
+            "    _ = todo(\"not handled\")\n    x\n  }",
+        ] {
+            assert!(
+                typed.iter().any(|t| t.contains(form)),
+                "no generated text holds {:?}",
+                form
+            );
+        }
+        let returns = |t: &&String| {
+            let lines: Vec<&str> = t.lines().collect();
+            lines
+                .windows(2)
+                .any(|w| w[0].starts_with("    return ") && w[1] == "    x")
+        };
+        assert!(typed.iter().any(returns), "no branch returns before x");
     }
 
     #[test]

@@ -2277,11 +2277,11 @@ impl<'a> Lower<'a> {
     }
 
     /// The expressions whose values the branches of the `if` or the arms of the `match` `e`
-    /// give, as the one definition says (`ends::branches`): none of a branch that gives none.
+    /// give, as the one definition says (`ends::Branch::value`): none of a branch that gives none.
     fn branch_values(&self, e: ExprId) -> Vec<ExprId> {
-        ends::branches(self.tree(), &self.s.f.typing, e)
+        ends::branches(self.tree(), e)
             .into_iter()
-            .filter_map(|b| b.value)
+            .filter_map(|b| b.value())
             .collect()
     }
 
@@ -3023,9 +3023,9 @@ impl<'a> Lower<'a> {
         // The branches meet in the `if`'s shape: an integer in the machine type of its static
         // range, an array in the shape that holds every branch's (`shape`).
         let shape = self.shape(e)?;
-        let values: Vec<Option<ExprId>> = ends::branches(self.tree(), &self.s.f.typing, e)
+        let values: Vec<Option<ExprId>> = ends::branches(self.tree(), e)
             .iter()
-            .map(|b| b.value)
+            .map(|b| b.value())
             .collect();
         let value = |k: usize| values.get(k).copied().flatten();
         let join_ty = self.join_ty(&shape);
@@ -3109,9 +3109,9 @@ impl<'a> Lower<'a> {
             (v, _) => v,
         };
         let shape = self.shape(e)?;
-        let values: Vec<Option<ExprId>> = ends::branches(self.tree(), &self.s.f.typing, e)
+        let values: Vec<Option<ExprId>> = ends::branches(self.tree(), e)
             .iter()
-            .map(|b| b.value)
+            .map(|b| b.value())
             .collect();
         let join_ty = self.join_ty(&shape);
         let join = self.block(join_ty.as_slice());
