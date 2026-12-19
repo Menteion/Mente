@@ -3,7 +3,7 @@ id: clause-followups
 status: deferred
 trigger: when pull request 272 (fuzz-findings) has merged
 type: chore
-affectedFiles: [compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/names.rs, compiler/mente-sema/src/conditions.rs, compiler/mente-codegen/src/lower.rs, compiler/mente-cli/src/mir_run/coverage.rs, compiler/mente-syntax/src/tree.rs, compiler/mente-syntax/src/lib.rs, conformance/**, briefs/clause-followups.md, briefs/archive/clause-followups.md]
+affectedFiles: [compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/names.rs, compiler/mente-sema/src/conditions.rs, compiler/mente-codegen/src/lower.rs, compiler/mente-cli/src/mir_run/coverage.rs, compiler/mente-cli/src/mir_run/generate.rs, compiler/mente-syntax/src/tree.rs, compiler/mente-syntax/src/lib.rs, conformance/**, briefs/clause-followups.md, briefs/archive/clause-followups.md]
 protectedFiles: [spec/**, CLAUDE.md]
 ---
 
@@ -18,11 +18,17 @@ could accept.
 - **A function's measure of no value is refused at its calls (`E0507`).** Tier 1 proves a
   loop's `decreases` that reaches `todo` or `unreachable` on every path: the measure traps where
   it is evaluated (`core-calculus.md` item 9), and the loop never runs on with it. A function's
-  own `decreases`, written the same way, is reported `E0507` at each recursive call instead,
-  since the call's measure is read as a value that must fall. The two clauses then mean different
-  things for one form. Read a measure of no value alike in both: one function that says whether a
-  measure gives a value, read by the loop's check and the call's. Add a conformance program with
-  a trap in a function's `decreases`, called recursively, and the generator rule that reaches it.
+  own `decreases`, written the same way, is reported `E0507` at each call of the function from
+  another function instead ("the measure ... is negative at this call"), since that call's
+  measure is read as a value that must not be negative. Its recursive calls are not reported: the
+  measure on entry is no value, and the state after it is empty. So `pub fn r(n: u8) -> u8
+  decreases todo("m") { if n == 0 { 0 } else { r(n - 1) } }` alone passes `mn check`, and adding
+  `pub fn c(n: u8) -> u8 { r(n) }` gives one `E0507` at `c`'s call (`core-calculus.md`
+  says "at its calls"). The two clauses then mean different things for one form. Read a measure
+  of no value alike in both: one function that says whether a measure gives a value, read by the
+  loop's check and the call's. Add a conformance program with a trap in a function's
+  `decreases` that is called from another function, with its goldens, and the generator rule
+  that reaches it.
 - **The clause positions are listed in five places (T1 of the verification of 273).** `names.rs`,
   `conditions.rs`, Tier 1, the lowering and the coverage detector each name where a clause
   stands, and the detector does it with a wildcard (`a_clause_leaves` in `coverage.rs` matches
@@ -37,7 +43,7 @@ could accept.
 
 ## Invariants
 
-- [ ] A trap in a function's `decreases` and in a loop's is checked alike: the conformance program passes on all three paths, and no `E0507` is reported for it.
+- [ ] A trap in a function's `decreases` and in a loop's is checked alike: the conformance program, whose function with such a measure is called from another function, passes on all three paths with its goldens, and no `E0507` is reported for it (it is reported today, at that call).
 - [ ] Every reader of the clause positions reads the one helper, and no match over a statement kind that names a clause has a wildcard (a planted clause field fails to compile in each).
 - [ ] `Tree::loop_targets` matches every kind its `Loops` arm can meet with no wildcard.
 
