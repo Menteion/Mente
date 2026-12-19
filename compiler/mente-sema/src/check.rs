@@ -5874,12 +5874,13 @@ pub enum Light {
             "pub struct Sk {\n  k: u8[0..3]\n}\npub fn f(s: Sk) -> u8 = match s.k {\n  0 => 1\n  1 => 2\n  2 => 3\n}"
         )
         .is_empty());
-        // A scrutinee of integers no standard type holds together has no type to be narrowed
-        // into, and is `E0212`; its arms are still read over both `i128`'s and `u128`'s values,
-        // a negative literal included, and draw nothing more.
+        // A scrutinee over an `i128` and a `u128` operand, one each, is `E0222`
+        // (`core-calculus.md`, item 4), and `E0212` as well, since no standard type holds its
+        // integers to narrow it into; its arms are still read over both `i128`'s and `u128`'s
+        // values, a negative literal included, and draw nothing more.
         assert_eq!(
             codes("pub fn f(a: i128, b: u128) -> u8 = match a + b {\n  -1 => 1\n  _ => 2\n}"),
-            ["E0212"]
+            ["E0212", "E0222"]
         );
         // E0230's fix removes the line of an arm that stands alone on it, spaces after the arm
         // included, and only the arm where the line holds more; the module then checks.

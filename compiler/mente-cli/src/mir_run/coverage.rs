@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mente_interp::{Event, Stop, Trap, TrapKind};
 use mente_sema::check;
+use mente_sema::checked::{self, Check};
 use mente_sema::literals::From;
 use mente_sema::octagon::{INF, RELATIONAL_LIMIT};
 use mente_sema::tier1::Routing;
@@ -1362,7 +1363,7 @@ fn reached_shifts(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         };
         let wide_type = matches!(
             &f.typing.exprs[lhs.0 as usize],
-            Ty::Int(i) if Int::checked_at_operator([*i]).is_some()
+            Ty::Int(i) if i.operand_type().is_some_and(|t| t.machine_bits() == 128)
         );
         let kept_narrow = ranges[lhs.0 as usize].is_some_and(|i| narrow(i.lo) && narrow(i.hi));
         let far = matches!(
@@ -1463,17 +1464,14 @@ fn reached_expressions(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         // A right side of mixed types that a 128-bit type holds, beside a narrower place: its
         // operation is checked against that type at the right side's span, beside the right
         // side's own check (`docs/escapes/compound-check-hidden-by-its-right-side.md`).
-        if let (true, Some(_), Some(_)) = (
-            own.is_mixed(),
-            Int::checked_at_operator([own]),
-            at.operand_type(),
-        ) {
-            if Int::checked_at_operator([at]).is_none() {
+        let by = Performer::Stmt(StmtId(k as u32));
+        if let (true, Check::At(c)) = (own.is_mixed(), checked::at_operator(tree, &f.typing, by)) {
+            if at.operand_type().is_some_and(|t| t != c.against) {
                 seen.insert(
                     "compound assignment by a right side that mixes a 128-bit type with a narrower one"
                         .to_string(),
                 );
-                let own = CheckId::new(Performer::Stmt(StmtId(k as u32)), Role::Result, None);
+                let own = CheckId::new(by, Role::Result, None);
                 if f.obligations
                     .iter()
                     .any(|o| o.id.site() == own && !o.proven)

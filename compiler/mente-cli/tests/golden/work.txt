@@ -159,6 +159,8 @@ core-calculus/match_with_a_mut_call_in_a_loop_condition.mn 2697 3 - -
 core-calculus/match_with_mut_calls.mn 69851 18 156 178
 core-calculus/missing_mut_mark.mn 992 0 - -
 core-calculus/missing_result.mn 0 0 - -
+core-calculus/mixed_operand_a_narrower_type_holds.mn 9702 4 80 5
+core-calculus/mixed_operand_no_type_holds_beside_an_i128.mn 1912 0 26 0
 core-calculus/mut_argument_named_twice.mn 1245 1 - -
 core-calculus/mut_argument_of_val.mn 992 0 - -
 core-calculus/mut_fields_of_one_binding.mn 2941 3 - -
@@ -168,14 +170,27 @@ core-calculus/narrowing_in_a_routed_ensures_on_some_returns.mn 18045 12 211 16
 core-calculus/narrowing_refused_at_returns_on_either_side.mn 11782 6 - -
 core-calculus/narrowing_that_always_traps.mn 1892 1 - -
 core-calculus/narrowing_that_may_trap.mn 1922 1 17 3
+core-calculus/negated_loop_candidate_of_a_constant.mn 62671 9 92 518
+core-calculus/negated_loop_candidate_that_can_trap.mn 61896 4 - -
+core-calculus/negation_beside_a_128_bit_operand.mn 4620 1 64 0
+core-calculus/negation_of_an_operand_its_check_type_does_not_hold.mn 10702 4 165 0
+core-calculus/negation_of_an_operand_its_check_type_does_not_hold_placed.mn 14289 0 151 4
+core-calculus/negation_of_an_operand_its_check_type_does_not_hold_routed.mn 57840 8 246 10
+core-calculus/negation_of_an_operand_no_type_holds.mn 0 0 - -
 core-calculus/nested_row_that_always_traps.mn 2263 11 - -
 core-calculus/nested_rows_narrow_by_themselves.mn 4335 20 433 18
+core-calculus/one_i128_and_one_u128_operand.mn 0 0 - -
+core-calculus/one_i128_and_one_u128_operand_converted.mn 3789 0 47 6
+core-calculus/one_i128_and_one_u128_operand_each_operator.mn 0 0 - -
+core-calculus/one_i128_and_one_u128_operand_in_a_compound_assignment.mn 0 0 - -
+core-calculus/one_i128_and_one_u128_operand_taken_as_such.mn 0 0 - -
 core-calculus/one_type_needed_over_integers_no_type_holds.mn 634 0 - -
 core-calculus/operand_read_before_a_later_operand_changes_it.mn 16662 8 - -
 core-calculus/operand_that_leaves.mn 18957 11 107 19
 core-calculus/operands_beyond_128_bits.mn 0 0 - -
 core-calculus/operation_in_a_routed_ensures.mn 11292 4 - -
 core-calculus/operation_in_a_routed_ensures_on_some_returns.mn 41380 17 188 20
+core-calculus/operation_over_operands_its_check_type_does_not_hold.mn 21396 6 296 10
 core-calculus/operation_past_a_narrowing_that_traps_at_one_return.mn 47132 22 476 16
 core-calculus/operation_refused_past_a_narrowing_that_traps_at_one_return.mn 8049 5 - -
 core-calculus/operation_that_always_traps.mn 25239 9 - -
@@ -212,10 +227,10 @@ core-calculus/requires_not_proven_at_a_call.mn 6887 4 - -
 core-calculus/requires_walked_on_entry_alone.mn 4500 4 40 2
 core-calculus/return_from_an_expression_body.mn 13547 8 104 9
 core-calculus/shadowing.mn 0 0 - -
-core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn 62625 62 460 2
+core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn 62625 64 460 2
 core-calculus/signed_index_of_an_array_of_none.mn 1867 1 - -
 core-calculus/slots_of_branches_share_the_stack.mn 15203 13 259 26
-core-calculus/slots_review_arrays.mn 63576 71 489 1060
+core-calculus/slots_review_arrays.mn 63576 71 489 1060  # interp: arrays of 1024 elements, built, copied and converted element by element
 core-calculus/slots_review_fragments.mn 9144 21 144 18
 core-calculus/slots_review_generated_35.mn 13893417 519 2631 266  # tier1: a generated program of the review of pull request 183: 93 variables over 16-element arrays and nested loops, whose state Tier 1 copies at each check
 core-calculus/slots_review_generated_9.mn 87147 186 824 35

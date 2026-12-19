@@ -1,7 +1,9 @@
 //! Exact intermediates within 128 bits (`core-calculus.md` item 4, [`wide-intermediates`]).
 //!
 //! Integer arithmetic is exact, and a value is narrowed only where it lands. An operation with an
-//! `i128` or `u128` operand is narrowed at the operator into that type. Every other arithmetic
+//! `i128` or `u128` operand is narrowed at the operator into that type, as [`checked::at_operator`]
+//! says, and one with an `i128` operand and a `u128` operand, one each, is `E0222`, whose fixes
+//! bind either operand to the other's type first. Every other arithmetic
 //! operation has a static range, computed from its operands' ranges: a literal's is its value,
 //! `.len`'s the array's length, a name's its declared refinement's when both bounds are literals,
 //! an `if`'s the hull of its branches', and any other integer's its type's range. An operation
@@ -16,16 +18,18 @@
 
 use std::cmp::Ordering;
 
+use mente_syntax::checks::Performer;
 use mente_syntax::diagnostics::{line_col, Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
-    ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Else, ExprId, ExprKind, FnSyntax, StmtKind,
-    Tree, TypeKind, UnaryOp,
+    ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Else, ExprId, ExprKind, FnSyntax, StmtId,
+    StmtKind, Tree, TypeKind, UnaryOp,
 };
 use mente_syntax::Span;
 
 use crate::check::Typing;
 use crate::names::Resolution;
-use crate::types::{Int, IntTy, Ty};
+use crate::types::checked::{self, Check};
+use crate::types::{IntTy, Ty};
 
 /// An integer whose magnitude lies below 2^128.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,7 +228,7 @@ pub fn check(f: &FnSyntax, resolution: &Resolution, typing: &Typing, src: &str) 
     for i in 0..tree.exprs.len() {
         w.range(ExprId(i as u32));
     }
-    for s in &tree.stmts {
+    for (i, s) in tree.stmts.iter().enumerate() {
         if let StmtKind::Assign {
             place,
             op: AssignOp::Compound(op),
@@ -232,7 +236,8 @@ pub fn check(f: &FnSyntax, resolution: &Resolution, typing: &Typing, src: &str) 
         } = &s.kind
         {
             if let Some(op) = Arith::of(*op) {
-                w.operation(s.span, Some(op), *place, Some(*value), Some(*value));
+                let by = Performer::Stmt(StmtId(i as u32));
+                w.operation(by, s.span, Some(op), *place, Some(*value), Some(*value));
             }
         }
     }
@@ -357,9 +362,18 @@ impl Wide<'_> {
             ExprKind::Unary {
                 op: UnaryOp::Neg,
                 operand,
-            } => self.operation(span, None, *operand, None, Some(*operand)),
+            } => self.operation(
+                Performer::Expr(e),
+                span,
+                None,
+                *operand,
+                None,
+                Some(*operand),
+            ),
             ExprKind::Binary { op, lhs, rhs } => match Arith::of(*op) {
-                Some(op) => self.operation(span, Some(op), *lhs, Some(*rhs), None),
+                Some(op) => {
+                    self.operation(Performer::Expr(e), span, Some(op), *lhs, Some(*rhs), None)
+                }
                 // A comparison or a logical operator gives a `bool`, and a bit operation stays in
                 // its operands' one type, or in the one their literals take.
                 None => typed.or(taken),
@@ -724,24 +738,32 @@ impl Wide<'_> {
         }
     }
 
-    /// The range of an operation at `at` on `a` and `b`, or of `-a` when `op` is `None`; `E0222`
-    /// when it might leave both `i128` and `u128`. `bind` is the operand the fix binds, when the
-    /// operation is not a binary one, whose larger operand it binds.
+    /// The range of the operation `by`, at `at`, on `a` and `b`, or of `-a` when `op` is `None`;
+    /// `E0222` when it might leave both `i128` and `u128`, or when its operands are taken as
+    /// `i128` and `u128`, one each. `bind` is the operand the fix binds, when the operation is not
+    /// a binary one, whose larger operand it binds.
     fn operation(
         &mut self,
+        by: Performer,
         at: Span,
         op: Option<Arith>,
         a: ExprId,
         b: Option<ExprId>,
         bind: Option<ExprId>,
     ) -> Option<Range> {
-        // Checked at its operator against a 128-bit type, it lies within that type.
-        let operands = [Some(a), b].into_iter().flatten();
-        let wide = Int::checked_at_operator(
-            operands.filter_map(|o| self.typing.exprs[o.0 as usize].as_int()),
-        );
-        if let Some(t) = wide {
-            return Some(Range::of(t));
+        match checked::at_operator(self.tree, self.typing, by) {
+            // Checked at its operator against a 128-bit type, it lies within that type.
+            Check::At(checked) => return Some(Range::of(checked.against)),
+            Check::Refused(pair) => {
+                // A compound assignment's place is converted by no binding.
+                let compound = match by {
+                    Performer::Stmt(_) => true,
+                    Performer::Expr(_) | Performer::End => false,
+                };
+                self.report_pair(at, pair, compound);
+                return None;
+            }
+            Check::Not => {}
         }
         let ra = self.range(a)?;
         let (exact, larger, negative, operands) = match (op, b) {
@@ -812,6 +834,44 @@ impl Wide<'_> {
         let machine = if negative { "i128" } else { "u128" };
         self.report(at, bind.unwrap_or(larger), machine);
         None
+    }
+
+    /// `E0222` for the operation at `at` whose operands are taken as `i128` and `u128`, one each
+    /// (`pair`, in the order they stand): no type holds both, and a check against either would
+    /// depend on their order. Its fixes bind either operand to the other's type before the
+    /// statement, neither applied by default, since which one the author means only they know;
+    /// a compound assignment's place, which no binding converts, is bound by none.
+    fn report_pair(&mut self, at: Span, pair: [(ExprId, IntTy); 2], compound: bool) {
+        let src = self.src;
+        let text = |e: ExprId| {
+            let s = self.tree.expr(e).span;
+            src.get(s.start..s.end).unwrap_or("").to_string()
+        };
+        let [(first, first_ty), (second, second_ty)] = pair;
+        let message = format!(
+            "`{}` has an operand of `{}` and one of `{}`, which no one type holds, and the \
+             check of its result would depend on their order; convert one to the other's type \
+             first: bind `{}` to a `{}`, or `{}` to a `{}`",
+            src.get(at.start..at.end).unwrap_or(""),
+            first_ty.name,
+            second_ty.name,
+            text(second),
+            first_ty.name,
+            text(first),
+            second_ty.name,
+        );
+        let mut d = Diagnostic::error("E0222", at, message);
+        let binds = if compound {
+            vec![(second, first_ty)]
+        } else {
+            vec![(second, first_ty), (first, second_ty)]
+        };
+        for (operand, ty) in binds {
+            if let Some(fix) = self.binding(at, at, operand, ty.name) {
+                d.fixes.push(fix);
+            }
+        }
+        self.errors.push(d);
     }
 
     fn report(&mut self, at: Span, bind: ExprId, machine: &str) {
@@ -891,10 +951,19 @@ impl Wide<'_> {
     /// `E0222` at `at`, whose fix binds `bind` to `machine` before the statement that holds
     /// `place`.
     fn report_with(&mut self, at: Span, place: Span, bind: ExprId, machine: &str, message: String) {
+        let mut d = Diagnostic::error("E0222", at, message);
+        if let Some(fix) = self.binding(at, place, bind, machine) {
+            d.fixes.push(fix);
+        }
+        self.errors.push(d);
+    }
+
+    /// The fix of an `E0222` at `at` that binds `bind` to `machine` before the statement that
+    /// holds `place`; none where no binding can be written there.
+    fn binding(&mut self, at: Span, place: Span, bind: ExprId, machine: &str) -> Option<Fix> {
         let src = self.src;
         let text = |s: Span| src.get(s.start..s.end).unwrap_or("").to_string();
         let operand = self.tree.expr(bind).span;
-        let mut d = Diagnostic::error("E0222", at, message);
         let name = self.fresh(bind);
         let line = format!("val {}: {} = {}", name, machine, text(operand));
         // An arm of a `match` alone computes what it holds, so a binding for it goes into
@@ -912,15 +981,14 @@ impl Wide<'_> {
                 None => self.block_body(at, operand, &line, &name).map(|e| vec![e]),
             },
         };
-        if let Some(edits) = edits {
-            d.fixes.push(Fix {
-                message: format!("bind `{}` to `{}: {}` first", text(operand), name, machine),
-                applicability: Applicability::Suggestion,
-                edits,
-            });
-            self.given.push(name);
-        }
-        self.errors.push(d);
+        let edits = edits?;
+        let fix = Fix {
+            message: format!("bind `{}` to `{}: {}` first", text(operand), name, machine),
+            applicability: Applicability::Suggestion,
+            edits,
+        };
+        self.given.push(name);
+        Some(fix)
     }
 
     /// For an operation in a function's expression body, the edit that turns `= body` into a
@@ -1105,7 +1173,7 @@ pub(crate) fn line_before(src: &str, start: usize, line: &str) -> Option<Edit> {
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::apply_fix;
+    use mente_syntax::diagnostics::{apply_fix, Applicability};
 
     use super::{arithmetic, may_be_negative, Arith, Num, Range};
     use crate::check_source;
@@ -1626,6 +1694,78 @@ mod tests {
     fn test_128_bit_operands_are_checked_at_the_operator_instead() {
         assert!(codes("pub fn f(x: u128, y: u64) -> u128 = x * y * y").is_empty());
         assert!(codes("pub fn f(x: i128, y: i128) -> i128 = -(x * y) - x").is_empty());
+    }
+
+    /// An operation whose operands are taken as `i128` and `u128`, one each, is `E0222`, in
+    /// either order and by each operator (`core-calculus.md`, item 4, as Norman decided on
+    /// 2026-12-19): its message names the conversion, and its two fixes bind either operand to
+    /// the other's type, after which the module checks. A mix that `i128` holds counts as
+    /// `i128`, a suffixed literal as its type, and a compound assignment's place is converted by
+    /// no binding, so its one fix binds the right side. A mix that no type holds counts as
+    /// neither, and an unsuffixed literal takes the other operand's type.
+    #[test]
+    fn test_an_operation_over_one_i128_and_one_u128_operand_is_e0222() {
+        let sum = "pub fn f(a: i128, b: u128) -> i128 = a + b";
+        let text = module(sum);
+        let d = check_source(&text).unwrap_err();
+        assert_eq!(d.len(), 1, "{:?}", d);
+        assert_eq!(d[0].code, "E0222");
+        assert_eq!(
+            d[0].message,
+            "`a + b` has an operand of `i128` and one of `u128`, which no one type holds, and the check of its result would depend on their order; convert one to the other's type first: bind `b` to a `i128`, or `a` to a `u128`"
+        );
+        assert_eq!((d[0].primary.line, d[0].primary.col), (2, 38));
+        let fixes: Vec<&str> = d[0].fixes.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(fixes.len(), 2, "{:?}", fixes);
+        assert!(fixes[0].starts_with("bind `b` to `") && fixes[0].ends_with(": i128` first"));
+        assert!(fixes[1].starts_with("bind `a` to `") && fixes[1].ends_with(": u128` first"));
+        for fix in &d[0].fixes {
+            assert_eq!(fix.applicability, Applicability::Suggestion);
+            let after = apply_fix(&text, fix).unwrap();
+            assert!(check_source(&after).is_ok(), "{}", after);
+        }
+        for src in [
+            "pub fn f(a: i128, b: u128) -> u128 = b + a",
+            "pub fn f(a: i128, b: u128) -> i128 = a - b",
+            "pub fn f(a: i128, b: u128) -> i128 = a * b",
+            "pub fn f(a: i128, b: u128) -> i128 = a / b",
+            "pub fn f(a: i128, b: u128) -> i128 = a % b",
+            "pub fn f(x: u64, v: i8, b: u128) -> i128 = (x + v) + b",
+            "pub fn f(a: i128) -> i128 = a + 3_u128",
+            "pub fn f(a: i128) -> i128 = 3_u128 + a",
+            "pub fn f(a: i128, b: u128) -> i128 = -(a + b)",
+        ] {
+            assert_eq!(codes(src), ["E0222"], "{}", src);
+        }
+        for (src, bound) in [
+            (
+                "pub fn f(a: i128, b: u128) -> i128 {\n  var x: i128 = a\n  x += b\n  x\n}",
+                "i128",
+            ),
+            (
+                "pub fn f(a: i128, b: u128) -> u128 {\n  var x: u128 = b\n  x += a\n  x\n}",
+                "u128",
+            ),
+        ] {
+            let text = module(src);
+            let d = check_source(&text).unwrap_err();
+            assert_eq!(d.len(), 1, "{:?}", d);
+            assert_eq!(d[0].code, "E0222");
+            assert_eq!(d[0].fixes.len(), 1, "{:?}", d[0].fixes);
+            assert!(d[0].fixes[0]
+                .message
+                .ends_with(&format!(": {}` first", bound)));
+            let after = apply_fix(&text, &d[0].fixes[0]).unwrap();
+            assert!(check_source(&after).is_ok(), "{}", after);
+        }
+        for src in [
+            "pub fn f(a: i128) -> i128 = a + 3",
+            "pub fn f(b: u128) -> u128 = b + 3",
+            "pub fn f(v: i8, w: u128, a: i128) -> i128 = (v + w) + a",
+            "pub fn f(v: i8, w: u128, a: i128) -> i128 = a + (v + w)",
+        ] {
+            assert_eq!(codes(src), [] as [&str; 0], "{}", src);
+        }
     }
 
     #[test]

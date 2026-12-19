@@ -28,10 +28,11 @@ use mente_mir::cfg::{
     Op, Term, Ty,
 };
 use mente_mir::NodeId;
+use mente_sema::checked::{self, Check};
 use mente_sema::names::BindingKind;
 use mente_sema::structs::Structs;
 use mente_sema::tier1::{Obligation, ObligationKind};
-use mente_sema::types::{Int as SemaInt, IntTy as SemaIntTy, Ty as SemaTy};
+use mente_sema::types::{IntTy as SemaIntTy, Ty as SemaTy};
 use mente_sema::wide::{self, Interval};
 use mente_sema::{CheckedFn, CheckedModule};
 use mente_syntax::checks::{CheckId, Performer, Point, Role};
@@ -2991,14 +2992,16 @@ impl<'a> Lower<'a> {
             .ok_or_else(|| format!("{} of integers no standard type holds together", what))
     }
 
-    /// The 128-bit type an operation on `operands` is checked against at its operator, if any,
-    /// as Tier 1 reads it (`Int::checked_at_operator`).
-    fn checked_at_operator(&self, operands: &[ExprId]) -> Option<SemaIntTy> {
-        SemaInt::checked_at_operator(
-            operands
-                .iter()
-                .filter_map(|e| self.s.f.typing.exprs[e.0 as usize].as_int()),
-        )
+    /// The 128-bit type the operation `by` is checked against at its operator, if any, as Tier 1
+    /// reads it (`mente_sema::checked::at_operator`).
+    fn checked_at_operator(&self, by: Performer) -> Result<Option<SemaIntTy>, String> {
+        match checked::at_operator(self.tree(), &self.s.f.typing, by) {
+            Check::At(at) => Ok(Some(at.against)),
+            Check::Not => Ok(None),
+            Check::Refused(_) => Err(
+                "an operation over an `i128` and a `u128` operand, which `E0222` refuses".into(),
+            ),
+        }
     }
 
     /// The integer type of an expression, as the interpreter's operations take it.
@@ -3294,7 +3297,7 @@ impl<'a> Lower<'a> {
         // whose negation the operator checks, it never traps.
         if let ExprKind::Int { value, .. } = self.tree().expr(operand).kind {
             if self
-                .checked_at_operator(&[operand])
+                .checked_at_operator(Performer::Expr(e))?
                 .is_none_or(|w| w.signed)
             {
                 let n = Num::new(value != 0, value);
@@ -3306,7 +3309,7 @@ impl<'a> Lower<'a> {
         let Some((x, t)) = v.int_node("an operand of `-`")? else {
             return Ok(V::Never);
         };
-        if let Some(w) = self.checked_at_operator(&[operand]) {
+        if let Some(w) = self.checked_at_operator(Performer::Expr(e))? {
             // On an i128 or u128, checked at the operator.
             let w = mir(w);
             let x = self.cast(x, t, w);
@@ -3486,7 +3489,7 @@ impl<'a> Lower<'a> {
                     | BinaryOp::Shl
                     | BinaryOp::Shr => return Err(format!("an operation {:?} on integers", op)),
                 };
-                let wide = self.checked_at_operator(&[le, re]);
+                let wide = self.checked_at_operator(by)?;
                 let m = match wide {
                     Some(w) => mir(w),
                     None => self.op_type(&[li, ri, ctx])?,
@@ -3718,6 +3721,7 @@ impl<'a> Lower<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mente_sema::types::Int as SemaInt;
 
     const U16: SemaIntTy = mente_sema::types::INT_TYPES[2];
 

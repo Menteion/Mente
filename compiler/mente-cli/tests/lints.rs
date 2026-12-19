@@ -1997,8 +1997,9 @@ fn width_reads(code: &str) -> Vec<(String, String)> {
 }
 
 /// Whether an operation is checked at its operator against a 128-bit type (`core-calculus.md`,
-/// item 4) is one fact, defined once by `Int::checked_at_operator` in `mente-sema/src/types.rs`,
-/// and read by Tier 1, the static ranges of `wide.rs` and the lowering. A copy of it, or of any
+/// item 4) is one fact, defined once by `checked::at_operator` in
+/// `mente-sema/src/types/checked.rs`, and read by Tier 1, the static ranges of `wide.rs` and the
+/// lowering. A copy of it, or of any
 /// other fact of a type's width, is a reading of the width; so the width is closed twice:
 ///
 /// - by type: the width of the checker's `IntTy` is private to `types.rs`, and that of MIR's
@@ -2018,7 +2019,7 @@ fn width_reads(code: &str) -> Vec<(String, String)> {
 /// a copy that reads no width at all, such as one comparing a type's largest value, its name
 /// (`to_string`, `name`) or the type itself with a constant; and a near-copy through another
 /// question, such as operands searched by `Int::is_one_128_bit_type`, which differs from
-/// `Int::checked_at_operator` exactly on operands of mixed types.
+/// `checked::at_operator` exactly on operands of mixed types.
 #[test]
 fn test_every_reading_of_a_width_is_listed_with_its_question() {
     const LISTED: &[(&str, &str, &str, usize, &str)] = &[
@@ -2129,13 +2130,6 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
         ),
         (
             "mente-sema/src/types.rs",
-            "checked_at_operator",
-            "bits",
-            1,
-            "the one definition of the check at an operator",
-        ),
-        (
-            "mente-sema/src/types.rs",
             "holds",
             "bits",
             4,
@@ -2196,6 +2190,13 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
             "bits",
             1,
             "the bit that holds a value's sign",
+        ),
+        (
+            "mente-sema/src/types/checked.rs",
+            "against",
+            "bits",
+            1,
+            "the one definition of the check at an operator",
         ),
         (
             "mente-codegen/src/native.rs",
@@ -2329,7 +2330,7 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
     assert!(
         problems.is_empty(),
         "a reading of a width outside the list: ask the method named for the question instead \
-         (`Int::checked_at_operator` for the check at an operator), or list it with its reason:\n{}",
+         (`checked::at_operator` for the check at an operator), or list it with its reason:\n{}",
         problems.join("\n")
     );
 }

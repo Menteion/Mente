@@ -2896,13 +2896,17 @@ impl Gen {
     }
 
     /// `a op b` for an arithmetic `op`, with its operands' type, its static range and its
-    /// value; none when the range might leave 128 bits, which `E0222` rejects, and none when a
-    /// bit operation of literals alone inside was written in another type than the operands now
-    /// joined give its literals ([`Gen::joined_lit`]).
+    /// value; none when the range might leave 128 bits, or when one operand is taken as `i128`
+    /// and the other as `u128`, which `E0222` rejects (`core-calculus.md`, item 4), and none
+    /// when a bit operation of literals alone inside was written in another type than the
+    /// operands now joined give its literals ([`Gen::joined_lit`]).
     fn combined(op: Op, a: G, b: G) -> Option<G> {
         let cls = a.cls.join(b.cls);
         let lit = Self::joined_lit(cls, a.lit, b.lit)?;
-        let wide = a.cls.wide().or(b.cls.wide());
+        let wide = match (a.cls.wide(), b.cls.wide()) {
+            (Some(x), Some(y)) if x != y => return None,
+            (x, y) => x.or(y),
+        };
         let r = match wide {
             Some(t) => t.range(),
             // The operands meet the value in one machine type, so they must fit it with it.
@@ -5417,10 +5421,13 @@ impl Gen {
                             || v.cls.wide().is_some()
                             || arithmetic(op, place_range, v.r)
                                 .is_some_and(|r| r.hull(place_range).hull(v.r).fits());
+                        // A 128-bit place beside a value taken as the other 128-bit type is
+                        // `E0222` (`core-calculus.md`, item 4): the place counts as its type.
+                        let pair = t.bits == 128 && v.cls.wide().is_some_and(|w| w != *t);
                         // `p op= v` is one expression of the place and the value, whose type
                         // their literals take (`Gen::joined_lit`).
                         let typed = Self::joined_lit(Cls::One(*t).join(v.cls), None, v.lit);
-                        if !fits || typed.is_none() {
+                        if !fits || pair || typed.is_none() {
                             return Vec::new();
                         }
                         (compound(op), v.e)
@@ -9606,7 +9613,9 @@ mod tests {
                 );
                 // An operand whose operations the checker checks at the operator is one this
                 // reads as wide.
-                let at_operator = Checked::checked_at_operator([checked(joined)]).is_some();
+                let at_operator = checked(joined)
+                    .operand_type()
+                    .is_some_and(|t| t.machine_bits() == 128);
                 assert_eq!(joined.wide().is_some(), at_operator, "{:?} with {:?}", a, b);
                 wide += usize::from(at_operator && matches!(joined, Cls::Mixed(_)));
             }

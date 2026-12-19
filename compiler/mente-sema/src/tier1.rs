@@ -31,6 +31,7 @@ use mente_syntax::{Attr, Span};
 use crate::always_traps::Rule;
 use crate::bounds;
 use crate::check::Typing;
+use crate::checked::{self, AtOperator, Operands};
 use crate::literals;
 use crate::names::{BindingKind, Resolution};
 use crate::octagon::{Exact, Octagon, Steps, Term, BIG, INF, RELATIONAL_LIMIT};
@@ -5895,8 +5896,9 @@ impl<'a> Fx<'a> {
                 op: UnaryOp::Neg,
                 operand,
             } => {
-                let v = self.eval(st, *operand);
-                negate(&v)
+                let v = negate(&self.eval(st, *operand));
+                self.checked_result(st, (self.span(e), Performer::Expr(e)), &v);
+                v
             }
             ExprKind::Unary {
                 op: UnaryOp::BitNot,
@@ -6157,17 +6159,49 @@ impl<'a> Fx<'a> {
             | BinaryOp::Gt
             | BinaryOp::Ge => TOP,
         };
-        // An operation checked at its operator against a 128-bit type is narrowed into it
-        // (`core-calculus.md`, item 4).
-        let operands = [le, re].map(|e| self.typing.exprs[e.0 as usize].as_int());
-        match Int::checked_at_operator(operands.into_iter().flatten()) {
-            Some(t) => {
-                // Left to run time, as a shift's result is.
-                let _ = self.fits(st, &v, Some(t), (span, self.id(by, Role::Result)));
-                v
-            }
-            None => v,
-        }
+        self.checked_result(st, (span, by), &v);
+        v
+    }
+
+    /// The check of the result `v` that `by`, an operation, makes at its operator, where it
+    /// makes one (`core-calculus.md`, item 4, as [`checked::at_operator`] answers for every
+    /// reader): an obligation that `v` lies within its check type, reported at `span`, and left
+    /// to run time where it is not proven, as a shift's result is. The negation, the binary
+    /// operation and the compound assignment all record theirs here. An operand of one constant
+    /// value is judged exactly, as the lowering folds it: the intervals bound a value only
+    /// below 2^125, and a negation of `i128::MAX` cannot trap.
+    fn checked_result(&mut self, st: &Octagon, (span, by): (Span, Performer), v: &Val) {
+        let at: AtOperator = match checked::at_operator(self.tree, self.typing, by) {
+            checked::Check::At(at) => at,
+            checked::Check::Not => return,
+            // `wide::check` reports `E0222` on it, and Tier 1 runs only on a function with no
+            // error.
+            checked::Check::Refused(_) => panic!(
+                "internal error: in `{}`, Tier 1 met an operation over an `i128` and a `u128` operand, which `E0222` refuses (core-calculus.md, item 4)",
+                self.syntax.name
+            ),
+        };
+        let id = self.id(at.site.by, at.site.role);
+        // A negated literal is judged exactly (`checked::negated_literal`), as the lowering
+        // folds it: `-(170141183460469231731687303715884105727_i128)` fits, though that value
+        // lies beyond what the intervals bound.
+        let exact = match at.operands {
+            Operands::One(x) => checked::negated_literal(self.tree, x).map(|n| n.fits(at.against)),
+            Operands::Two(..) => None,
+        };
+        let Some(fits) = exact else {
+            let _ = self.fits(st, v, Some(at.against), (span, id));
+            return;
+        };
+        let o = Obligation {
+            kind: ObligationKind::Range,
+            span,
+            proven: st.is_empty() || fits,
+            detail: format!("into `{}`", at.against.name),
+            id,
+        };
+        let goal = Goal::Fits(v.clone(), Some(at.against));
+        self.record_check(o, |fx| vec![(st.copy(fx.steps), goal)]);
     }
 
     /// Whether every value of `l` is smaller in magnitude than every value of the divisor `r`,
@@ -6350,34 +6384,19 @@ impl<'a> Fx<'a> {
         // An operation checked at its operator against a 128-bit type (`core-calculus.md`,
         // item 4) gives a value that already lies within it, as any value of one 128-bit type
         // does; an operation of no such operand is computed exactly and narrowed here.
-        let int = |e: ExprId| self.typing.exprs[e.0 as usize].as_int();
-        let checked = match &self.tree.expr(scrutinee).kind {
-            ExprKind::Binary {
-                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem,
-                lhs,
-                rhs,
-            } => Int::checked_at_operator([*lhs, *rhs].into_iter().filter_map(int)).is_some(),
-            ExprKind::Unary {
-                op: UnaryOp::Neg,
-                operand,
-            } => Int::checked_at_operator(int(*operand)).is_some(),
-            ExprKind::Binary { .. }
-            | ExprKind::Unary { .. }
-            | ExprKind::Int { .. }
-            | ExprKind::Bool(_)
-            | ExprKind::Name(_)
-            | ExprKind::Todo(_)
-            | ExprKind::Unreachable(_)
-            | ExprKind::Index { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Call { .. }
-            | ExprKind::Construct { .. }
-            | ExprKind::Variant { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::If { .. }
-            | ExprKind::Array(_)
-            | ExprKind::Repeat { .. }
-            | ExprKind::Error => int(scrutinee).is_some_and(Int::is_one_128_bit_type),
+        // `checked::at_operator` alone says which operations are checked there.
+        let checked = match checked::at_operator(self.tree, self.typing, Performer::Expr(scrutinee))
+        {
+            checked::Check::At(_) => true,
+            checked::Check::Not => self.typing.exprs[scrutinee.0 as usize]
+                .as_int()
+                .is_some_and(Int::is_one_128_bit_type),
+            // `wide::check` reports `E0222` on it, and Tier 1 runs only on a function with no
+            // error.
+            checked::Check::Refused(_) => panic!(
+                "internal error: in `{}`, Tier 1 met a `match` on an operation over an `i128` and a `u128` operand, which `E0222` refuses (core-calculus.md, item 4)",
+                self.syntax.name
+            ),
         };
         let settled = st.is_empty() || stored || checked;
         let what = self.guarded(scrutinee);
@@ -9921,6 +9940,67 @@ mod tests {
         let leaves = "pub fn f(x: u8) -> u8 {\n  var i: u8 = 0\n  while i < 3 {\n    i = i + 1\n    guard (if x > 1 { break } else { break }) else {\n      return 7\n    }\n  }\n  val y: u8[0..1] = i\n  y\n}";
         assert_eq!(codes(leaves), ["E0502"]);
         assert_eq!(codes(&leaves.replace("u8[0..1]", "u8[0..4]")), NONE);
+    }
+
+    /// A loop candidate holding a negation that can trap is refuted, as one holding `0 - y` is
+    /// (`ghost-contracts-and-totality.md`, item 2, "Facts at a loop head"): a negation on an
+    /// `i128` operand is checked at its operator (`core-calculus.md`, item 4), and Tier 1 records
+    /// that check, which is not proven where the candidate is judged. A negation recorded nothing
+    /// before, which held, by its silence alone, that it never traps. A negation of a constant
+    /// whose check holds cannot trap, and its candidate is kept: Tier 1 judges the constant
+    /// exactly, `i128::MAX` beyond what its intervals bound.
+    #[test]
+    fn test_a_loop_candidate_holding_a_negation_that_can_trap_is_refuted() {
+        let g = "fn g(a: i128, b: i128) -> i128\n  requires a + b >= 0\n= a + b\n";
+        let looped = |cond: &str| {
+            format!(
+                "{}pub fn f(y: i128) -> i128 {{\n  var i: i128 = 0 - y\n  while {} <= i and i < 100\n    decreases 100 - i\n  {{\n    i = i + 1\n  }}\n  g(i, y)\n}}",
+                g, cond
+            )
+        };
+        assert_eq!(codes(&looped("0 - y")), ["E0504"]);
+        assert_eq!(codes(&looped("-(y)")), ["E0504"]);
+        assert_eq!(messages(&looped("-(y)")), messages(&looped("0 - y")));
+        // The negation's own check: left to run time where it can trap, as a binary operation's
+        // is, and proven where its operand's bounds hold it.
+        let negation = |param: &str| {
+            obligations(&format!("pub fn f(y: {}) -> i128 = -(y)", param))
+                .into_iter()
+                .filter(|(k, _, _)| *k == ObligationKind::Range)
+                .map(|(_, _, proven)| proven)
+                .collect::<Vec<bool>>()
+        };
+        assert!(negation("i128").contains(&false), "{:?}", negation("i128"));
+        assert!(negation("i128[0..10]").iter().all(|p| *p));
+        // The negation of a literal is judged exactly at its operator: `i128::MAX`'s is proven,
+        // though that value lies beyond what Tier 1's intervals bound, and `5_u128`'s is not.
+        let at_operator = |src: &str| {
+            report(src)
+                .obligations
+                .iter()
+                .filter(|o| o.kind == ObligationKind::Range && o.id.role == Role::Result)
+                .map(|o| o.proven)
+                .collect::<Vec<bool>>()
+        };
+        assert_eq!(
+            at_operator("pub fn f() -> i128 = -(170141183460469231731687303715884105727_i128)"),
+            [true]
+        );
+        assert_eq!(at_operator("pub fn g() -> u128 = -(5_u128)"), [false]);
+        // The negation of a constant is judged exactly: `i128::MAX`'s holds, `i128::MIN`'s does
+        // not, and a candidate holding the negation of a value that can be `i128::MIN` is
+        // refuted.
+        let kept = |negated: &str| {
+            format!(
+                "fn h(a: i128) -> i128\n  requires a >= 0\n= a\npub fn f(n: u8, m: i128) -> i128 {{\n  var i: i128 = 0\n  while (i >= 0 or -({}) > 0) and i < n\n    decreases n - i\n  {{\n    i = i + 1\n  }}\n  h(i)\n}}",
+                negated
+            )
+        };
+        assert_eq!(
+            codes(&kept("170141183460469231731687303715884105727_i128")),
+            NONE
+        );
+        assert_eq!(codes(&kept("m")), ["E0504"]);
     }
 
     /// A loop met again with the same entry state outside the recording pass leaves the state it
