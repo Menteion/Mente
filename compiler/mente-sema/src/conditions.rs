@@ -18,13 +18,20 @@
 //! the fix does so. A loop's condition runs every round, so its message shows the loop that
 //! keeps that, splitting a chain of `and` where the call stands. A clause has no fix: a contract
 //! states what holds without changing it.
+//!
+//! A contract clause also leaves only by a trap (`ghost-contracts-and-totality.md`, item 2,
+//! `clauses-leave-nothing`): every node of it whose kind leaves, a `return` or a `break` or a
+//! `continue` of a loop outside it today ([`Tree::leaves`]), is `E0237`, once for each clause,
+//! at its first leave, with no fix. A leave of a clause inside another clause that leaves the
+//! outer one too is reported for the outer one alone.
 
 use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
-    Arg, ArmBody, BinaryOp, BlockId, Body, ContractKind, Else, ExprId, ExprKind, FnSyntax, Payload,
-    StmtId, StmtKind, Tree,
+    Arg, ArmBody, BinaryOp, BlockId, Body, ContractKind, Else, ExprId, ExprKind, FnSyntax, Leave,
+    Payload, Site, StmtId, StmtKind, Tree,
 };
 use mente_syntax::Span;
+use std::collections::HashSet;
 
 use crate::check::Typing;
 use crate::names::Resolution;
@@ -37,7 +44,8 @@ pub(crate) fn decides(typing: &Typing, scrutinee: ExprId) -> bool {
     matches!(typing.exprs.get(scrutinee.0 as usize), Some(Ty::Bool))
 }
 
-/// Every condition of `f` that assigns or passes a place `mut`, each as `E0236`.
+/// Every condition of `f` that assigns or passes a place `mut`, each as `E0236`, and every
+/// contract clause that leaves other than by a trap, each as `E0237`.
 pub(crate) fn effects_in_conditions(
     f: &FnSyntax,
     resolution: &Resolution,
@@ -47,8 +55,11 @@ pub(crate) fn effects_in_conditions(
     let mut w = Walk {
         tree: &f.tree,
         typing,
+        targets: &resolution.targets,
         open: None,
         found: Vec::new(),
+        leaving: Vec::new(),
+        claimed: HashSet::new(),
     };
     for c in &f.contracts {
         let kw = match c.kind {
@@ -56,7 +67,7 @@ pub(crate) fn effects_in_conditions(
             ContractKind::Ensures => "ensures",
             ContractKind::Decreases => "decreases",
         };
-        w.within(Place::Clause(kw), c.expr, None);
+        w.clause(kw, c.expr);
     }
     match f.body {
         Some(Body::Block(b)) => w.block(b),
@@ -64,10 +75,38 @@ pub(crate) fn effects_in_conditions(
         None => {}
     }
     let mut given: Vec<String> = Vec::new();
+    let leaving = std::mem::take(&mut w.leaving);
     w.found
         .into_iter()
         .map(|open| report(&f.tree, resolution, src, open, &mut given))
+        .chain(leaving)
         .collect()
+}
+
+/// `E0237` for the clause `root`, of keyword `kw`, that the node `at` leaves.
+fn leaving(tree: &Tree, kw: &str, root: ExprId, (at, leave): (Site, Leave)) -> Diagnostic {
+    let what = match (at, leave) {
+        (Site::Stmt(_), Leave::Return) => "`return` leaves this function from inside",
+        (Site::Stmt(_), Leave::Break) => "`break` leaves a loop outside",
+        (Site::Stmt(_), Leave::Continue) => "`continue` leaves a loop outside",
+        (Site::Expr(_), Leave::Return) => "this expression leaves its function from inside",
+        (Site::Expr(_), Leave::Break | Leave::Continue) => "this expression leaves a loop outside",
+    };
+    // A `decreases` is an integer measure; every other clause is a `bool`.
+    let intent = if kw == "decreases" {
+        "State the measure as an integer over the values as they are, such as `if b { n } else { 0 }`"
+    } else {
+        "State the intent as a `bool` over the values as they are, such as `if b { cond } else { true }`"
+    };
+    Diagnostic::error(
+        "E0237",
+        tree.site_span(at),
+        format!(
+            "{} this `{}` clause, and a clause leaves only by a trap: it is the same fact whether a proof erases it or `@checked` runs it, and a leave would make the program do one thing where it runs and another where it is erased. {}, or trap with `unreachable(\"why\")` where the case cannot happen",
+            what, kw, intent
+        ),
+    )
+    .with_related(tree.expr(root).span, format!("the `{}` clause", kw))
 }
 
 /// Which condition a place is.
@@ -151,10 +190,16 @@ struct Open {
 struct Walk<'a> {
     tree: &'a Tree,
     typing: &'a Typing,
+    /// The loop each jump targets (`Resolution::targets`).
+    targets: &'a [Option<StmtId>],
     /// The outermost condition being walked.
     open: Option<Open>,
     /// Each condition with an effect.
     found: Vec<Open>,
+    /// `E0237` for each clause that leaves.
+    leaving: Vec<Diagnostic>,
+    /// Every leave of a clause walked so far, which no clause inside it reports again.
+    claimed: HashSet<Site>,
 }
 
 impl Walk<'_> {
@@ -186,10 +231,10 @@ impl Walk<'_> {
             } => {
                 self.within(Place::While, *cond, None);
                 for &e in invariants {
-                    self.within(Place::Clause("invariant"), e, None);
+                    self.clause("invariant", e);
                 }
                 for &e in decreases {
-                    self.within(Place::Clause("decreases"), e, None);
+                    self.clause("decreases", e);
                 }
                 self.block(*body);
             }
@@ -351,6 +396,21 @@ impl Walk<'_> {
                 self.found.push(open);
             }
         }
+    }
+
+    /// The contract clause `root` of keyword `kw`: a condition, which also leaves only by a
+    /// trap.
+    fn clause(&mut self, kw: &'static str, root: ExprId) {
+        let leaves = self.tree.leaves(root, self.targets);
+        let first = leaves
+            .iter()
+            .find(|(at, _)| !self.claimed.contains(at))
+            .copied();
+        self.claimed.extend(leaves.iter().map(|&(at, _)| at));
+        if let Some(leave) = first {
+            self.leaving.push(leaving(self.tree, kw, root, leave));
+        }
+        self.within(Place::Clause(kw), root, None);
     }
 
     fn effect(&mut self, effect: Effect) {
@@ -640,6 +700,148 @@ mod tests {
         assert_eq!(
             d.iter().map(|d| d.code).collect::<Vec<_>>(),
             ["E0236"],
+            "{}\n{:?}",
+            body,
+            d
+        );
+        let at = src[d[0].primary.start..d[0].primary.end].to_string();
+        (d[0].clone(), at)
+    }
+
+    /// A contract clause leaves only by a trap (`clauses-leave-nothing`, Norman, 2026-12-12): a
+    /// `return` in each kind of clause, and a `break` or a `continue` of a loop outside it, is
+    /// `E0237`, once for the clause, at its first leave, with no fix and no `E0208` beside it; a
+    /// trap, and a leave of a loop inside the clause, are not. `mn fuzz` met an `ensures` that
+    /// returns on 2026-12-11, which the lowering recursed on until its stack ran out.
+    #[test]
+    fn test_a_clause_that_leaves_is_e0237() {
+        let in_fn = |kw: &str, leave: &str| {
+            format!("@checked\npub fn f(b: bool, n: u8) -> u8\n  {} (if b {{\n    {}\n    true\n  }} else {{\n    true\n  }})\n{{\n  n\n}}", kw, leave)
+        };
+        let in_loop = |kw: &str, leave: &str| {
+            format!("@checked\npub fn f(b: bool, n: u8) -> u8 {{\n  var i: u8 = 0\n  while i < 3 {} (if b {{\n    {}\n    3\n  }} else {{\n    3 - i\n  }}) {{\n    i += 1\n  }}\n  i\n}}", kw, leave)
+        };
+        for leave in ["return 1", "break", "continue"] {
+            for (kw, body) in [
+                ("requires", in_fn("requires", leave)),
+                ("ensures", in_fn("ensures", leave)),
+                ("decreases", in_loop("decreases", leave)),
+            ] {
+                let src = module(&body);
+                let d = check_source(&src).err().unwrap_or_default();
+                assert_eq!(
+                    d.iter().map(|d| d.code).collect::<Vec<_>>(),
+                    ["E0237"],
+                    "{}\n{:?}",
+                    body,
+                    d
+                );
+                assert_eq!(
+                    &src[d[0].primary.start..d[0].primary.end],
+                    leave,
+                    "{}",
+                    body
+                );
+                assert!(
+                    d[0].message.contains(&format!("this `{}` clause", kw)),
+                    "{}",
+                    d[0].message
+                );
+                // A `decreases` is an integer measure, and its advice says so.
+                let intent = if kw == "decreases" {
+                    "State the measure as an integer over the values as they are, such as `if b { n } else { 0 }`"
+                } else {
+                    "State the intent as a `bool` over the values as they are, such as `if b { cond } else { true }`"
+                };
+                assert!(d[0].message.contains(intent), "{}", d[0].message);
+                assert!(d[0].fixes.is_empty(), "{}", body);
+            }
+        }
+        // An invariant, with the leave's own words.
+        let (d, at) = refused_as(
+            "pub fn f(b: bool) -> u8 {\n  var i: u8 = 0\n  while i < 3 invariant (if b {\n    continue\n  } else {\n    i <= 3\n  }) {\n    i += 1\n  }\n  i\n}",
+            "E0237",
+        );
+        assert_eq!(at, "continue");
+        assert!(
+            d.message
+                .starts_with("`continue` leaves a loop outside this `invariant` clause"),
+            "{}",
+            d.message
+        );
+        let (d, _) = refused_as(
+            "@checked\npub fn f(b: bool) -> u8\n  ensures (if b {\n    return 2\n  } else {\n    true\n  })\n= 1",
+            "E0237",
+        );
+        assert!(
+            d.message
+                .starts_with("`return` leaves this function from inside this `ensures` clause"),
+            "{}",
+            d.message
+        );
+        let (d, _) = refused_as(
+            "pub fn f(b: bool) -> u8 {\n  var i: u8 = 0\n  while i < 3 invariant (if b {\n    break\n  } else {\n    i <= 3\n  }) {\n    i += 1\n  }\n  i\n}",
+            "E0237",
+        );
+        assert!(
+            d.message
+                .starts_with("`break` leaves a loop outside this `invariant` clause"),
+            "{}",
+            d.message
+        );
+        // A clause of a loop inside another loop: its `break` would leave the outer loop, which
+        // no `E0208` catches.
+        let (_, at) = refused_as(
+            "pub fn f(b: bool) -> u8 {\n  var j: u8 = 0\n  while j < 2 {\n    var i: u8 = 0\n    while i < 3 invariant (if b {\n      break\n    } else {\n      i <= 3\n    }) {\n      i += 1\n    }\n    j += 1\n  }\n  j\n}",
+            "E0237",
+        );
+        assert_eq!(at, "break");
+        // Two leaves in one clause: one diagnostic, at the first.
+        let src = module(&in_fn("requires", "return 1\n    return 2"));
+        let d = check_source(&src).err().unwrap_or_default();
+        assert_eq!(d.iter().filter(|d| d.code == "E0237").count(), 1, "{:?}", d);
+        assert_eq!(&src[d[0].primary.start..d[0].primary.end], "return 1");
+        // A leave of a clause inside another clause that leaves the outer one too: one
+        // diagnostic, for the outer clause.
+        for leave in ["return 1", "break"] {
+            let nested = format!("@checked\npub fn f(b: bool, n: u8) -> u8\n  requires (if b {{\n    while b invariant (if b {{\n      {}\n      true\n    }} else {{\n      true\n    }}) {{\n    }}\n    true\n  }} else {{\n    true\n  }})\n{{\n  n\n}}", leave);
+            let (d, at) = refused_as(&nested, "E0237");
+            assert_eq!(at, leave);
+            assert!(
+                d.message.contains("this `requires` clause"),
+                "{}",
+                d.message
+            );
+        }
+        // One that leaves only the inner clause, to a loop of the outer one: reported for the
+        // inner clause.
+        let (d, at) = refused_as(
+            "@checked\npub fn f(b: bool, n: u8) -> u8\n  requires (if b {\n    while b {\n      while b invariant (if b {\n        break\n      } else {\n        true\n      }) {\n      }\n    }\n    true\n  } else {\n    true\n  })\n{\n  n\n}",
+            "E0237",
+        );
+        assert_eq!(at, "break");
+        assert!(
+            d.message.contains("this `invariant` clause"),
+            "{}",
+            d.message
+        );
+        // A trap leaves no clause, nor does a leave of a loop inside it.
+        for body in [
+            in_fn("ensures", "unreachable(\"no\")"),
+            in_fn("requires", "todo(\"later\")"),
+            "@checked\npub fn f(b: bool) -> u8 {\n  var i: u8 = 0\n  while i < 3 invariant (if b {\n    while b {\n      if i > 1 {\n        continue\n      }\n      break\n    }\n    i <= 3\n  } else {\n    i <= 3\n  }) {\n    i += 1\n  }\n  i\n}".to_string(),
+        ] {
+            assert_eq!(diagnostics(&body), Vec::<Diagnostic>::new(), "{}", body);
+        }
+    }
+
+    /// The one diagnostic of `body`, which must be of `code`, with the text at its span.
+    fn refused_as(body: &str, code: &str) -> (Diagnostic, String) {
+        let src = module(body);
+        let d = check_source(&src).err().unwrap_or_default();
+        assert_eq!(
+            d.iter().map(|d| d.code).collect::<Vec<_>>(),
+            [code],
             "{}\n{:?}",
             body,
             d

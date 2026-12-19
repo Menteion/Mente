@@ -33,8 +33,9 @@ enum Point {
 /// How control leaves a statement other than by its end.
 enum Exit {
     Return(Value, Span),
-    Break,
-    Continue,
+    /// A `break` or a `continue`, by its statement.
+    Break(StmtId),
+    Continue(StmtId),
     Stop(Stop),
 }
 
@@ -60,8 +61,12 @@ fn ended(outcome: Flow<(Value, Vec<Value>)>) -> Result<(Value, Vec<Value>), Stop
         Ok(v) => Ok(v),
         Err(e) => match *e {
             Exit::Stop(s) => Err(s),
-            // A checked body never lets `break` or `continue` leave it.
-            Exit::Return(..) | Exit::Break | Exit::Continue => Ok((Value::Unit, Vec::new())),
+            Exit::Return(..) => Ok((Value::Unit, Vec::new())),
+            // Every jump of a checked function targets a loop of it (`Resolution::targets`).
+            Exit::Break(_) | Exit::Continue(_) => Err(Stop::Broken(
+                "a `break` or a `continue` left its function, which targets no loop of it"
+                    .to_string(),
+            )),
         },
     }
 }
@@ -79,7 +84,7 @@ fn end_of(f: &CheckedFn, b: BlockId) -> Span {
 fn returned(e: Exit) -> Result<(Value, Span), Box<Exit>> {
     match e {
         Exit::Return(v, span) => Ok((v, span)),
-        other @ (Exit::Break | Exit::Continue | Exit::Stop(_)) => Err(Box::new(other)),
+        other @ (Exit::Break(_) | Exit::Continue(_) | Exit::Stop(_)) => Err(Box::new(other)),
     }
 }
 
@@ -711,8 +716,8 @@ impl<'m> Machine<'m> {
             } => unit(self.while_loop(frame, (s, *cond), invariants, decreases, *body)),
             StmtKind::Guard { cond, otherwise } => unit(self.guard(frame, *cond, *otherwise)),
             StmtKind::Return(value) => self.leave(frame, s, *value),
-            StmtKind::Break => Err(Box::new(Exit::Break)),
-            StmtKind::Continue => Err(Box::new(Exit::Continue)),
+            StmtKind::Break => Err(Box::new(Exit::Break(s))),
+            StmtKind::Continue => Err(Box::new(Exit::Continue(s))),
         }
     }
 
@@ -797,8 +802,15 @@ impl<'m> Machine<'m> {
             }
             if let Err(e) = self.block(frame, body, Kind::Literal) {
                 match *e {
-                    Exit::Continue => {}
-                    Exit::Break => return Ok(()),
+                    Exit::Break(j) | Exit::Continue(j)
+                        if frame.f.resolution.targets[j.0 as usize] != Some(s) =>
+                    {
+                        return broken(
+                            "a `break` or a `continue` reached a loop it does not target",
+                        );
+                    }
+                    Exit::Continue(_) => {}
+                    Exit::Break(_) => return Ok(()),
                     other @ (Exit::Return(..) | Exit::Stop(_)) => return Err(Box::new(other)),
                 }
             }

@@ -1,0 +1,22 @@
+// expect: E0237
+module conformance
+// A contract clause leaves only by a trap (ghost-contracts-and-totality.md, item 2,
+// clauses-leave-nothing): a `break` in the condition of a loop targets the loop around that loop
+// (Tree::loop_targets), and here no loop of the clause stands around it, so it leaves the clause.
+
+@checked
+pub fn f(b: bool, c: bool) -> u8
+  requires (if b {
+    while (if c {
+      break
+    } else {
+      false
+    }) {
+    }
+    true
+  } else {
+    true
+  })
+{
+  1
+}

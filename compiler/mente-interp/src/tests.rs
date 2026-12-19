@@ -2096,3 +2096,62 @@ fn test_a_tracer_sees_each_point_and_value_of_the_walk() {
     );
     assert!(seen.contains(&"0 `i + 1` = 1".to_string()), "{:?}", seen);
 }
+
+/// A jump goes to the loop the tree's one definition says it targets
+/// (`Resolution::targets`), which the interpreter checks where a loop takes it: a checked
+/// module whose targets are changed by hand, a jump given no loop or a loop other than its own,
+/// is a broken run, never one that runs on with the wrong loop or returns a made-up value from
+/// its function.
+#[test]
+fn test_a_jump_reaching_a_loop_it_does_not_target_is_a_broken_run() {
+    use mente_syntax::tree::{StmtId, StmtKind};
+    let src = "pub fn f(n: u8) -> u8 {\n  var i: u8 = 0\n  while i < n {\n    var j: u8 = 0\n    while j < n {\n      j += 1\n      if j > 1 {\n        break\n      }\n    }\n    i += 1\n  }\n  i\n}";
+    assert_eq!(run(src, "f(3)"), "3");
+    let outermost = |m: &CheckedModule| -> StmtId {
+        let tree = &m.functions[0].as_ref().expect("a function").syntax.tree;
+        (0..tree.stmts.len() as u32)
+            .map(StmtId)
+            .filter(|&s| matches!(tree.stmt(s).kind, StmtKind::While { .. }))
+            .min_by_key(|&s| tree.stmt(s).span.start)
+            .expect("a loop")
+    };
+    for wrong in [None, Some(0)] {
+        let mut m = module(src);
+        let outer = outermost(&m);
+        let f = m.functions[0].as_mut().expect("a function");
+        for t in f.resolution.targets.iter_mut().filter(|t| t.is_some()) {
+            *t = wrong.map(|_: usize| outer);
+        }
+        let got = call(
+            &m,
+            "f",
+            vec![Value::Int(Int::from_u128(3))],
+            Limits::default(),
+        );
+        assert!(
+            matches!(&got, Err(Stop::Broken(why)) if why.contains("a loop it does not target")),
+            "{:?}: {:?}",
+            wrong,
+            got
+        );
+    }
+    // A jump made of a statement of the function's own body, outside every loop.
+    let mut m = module("pub fn g(n: u8) -> u8 {\n  _ = n\n  n\n}");
+    let f = m.functions[0].as_mut().expect("a function");
+    for s in f.syntax.tree.stmts.iter_mut() {
+        if matches!(s.kind, StmtKind::Discard(_)) {
+            s.kind = StmtKind::Break;
+        }
+    }
+    let got = call(
+        &m,
+        "g",
+        vec![Value::Int(Int::from_u128(3))],
+        Limits::default(),
+    );
+    assert!(
+        matches!(&got, Err(Stop::Broken(why)) if why.contains("left its function")),
+        "{:?}",
+        got
+    );
+}

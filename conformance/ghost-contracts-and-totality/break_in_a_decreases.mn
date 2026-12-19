@@ -1,0 +1,16 @@
+// expect: E0237
+module conformance
+// A contract clause leaves only by a trap (ghost-contracts-and-totality.md, item 2,
+// clauses-leave-nothing; Norman, 2026-12-12): a `break` there leaves a loop outside the clause.
+
+pub fn f(b: bool) -> u8 {
+  var i: u8 = 0
+  while i < 3 decreases (if b {
+    break
+  } else {
+    3 - i
+  }) {
+    i += 1
+  }
+  i
+}

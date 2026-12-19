@@ -2516,14 +2516,22 @@ enum Site {
 #[derive(Debug, Default)]
 #[cfg_attr(test, derive(PartialEq))]
 struct Frame {
+    /// The loop the frame is of, which each `break` and `continue` finds by the loop it targets
+    /// (`Resolution::targets`).
+    at: Option<StmtId>,
     breaks: Vec<Octagon>,
     continues: Vec<Octagon>,
 }
 
 impl Frame {
     fn copy(&self, steps: &mut Steps) -> Frame {
-        let Frame { breaks, continues } = self;
+        let Frame {
+            at,
+            breaks,
+            continues,
+        } = self;
         Frame {
+            at: *at,
             breaks: breaks.iter().map(|s| s.copy(steps)).collect(),
             continues: continues.iter().map(|s| s.copy(steps)).collect(),
         }
@@ -2706,9 +2714,10 @@ struct Fx<'a> {
     planted: Option<(Check, usize)>,
     /// How many states have reached the planted check so far.
     plant_seen: usize,
-    /// Whether a routed `ensures` is being walked at a return ([`Self::ensures`]): a `return`
-    /// inside it ends the clause's path and walks nothing more, and a diagnostic raised there
-    /// offers no `guard`.
+    /// Whether a routed `ensures` is being walked at a return ([`Self::ensures`]), where a
+    /// diagnostic offers no `guard`. Such a clause holds no `return` or other leave: the
+    /// checker refuses one (`E0237`) before Tier 1 runs, and walking one at each return would
+    /// never end.
     clause: bool,
     /// The obligations decided unproven so far, recorded or not: a loop's candidate holds only
     /// where evaluating it adds none ([`Fx::refute_cand`]).
@@ -5438,11 +5447,6 @@ impl<'a> Fx<'a> {
                 self.block(&mut o, *otherwise, None);
                 self.assume(st, &c, true);
             }
-            // Inside a routed `ensures` walked at a return, a `return` ends the clause's path and
-            // walks nothing more: walking the `ensures` again at it would never end, and main
-            // walks nothing of the clause. A `break` or a `continue` there leaves no loop outside
-            // the clause, which the checker refuses (`E0208`).
-            StmtKind::Return(_) if self.clause => st.set_empty(),
             StmtKind::Return(value) => {
                 let span = value.map_or(tree.stmt(s).span, |e| self.span(e));
                 let place = format!("the result of `{}`", self.syntax.name);
@@ -5456,7 +5460,10 @@ impl<'a> Fx<'a> {
             }
             StmtKind::Break | StmtKind::Continue => {
                 let snapshot = st.copy(self.steps);
-                if let Some(f) = self.loops.last_mut() {
+                let target = self.resolution.targets[s.0 as usize];
+                // Every frame is of a loop, so a jump that targets none finds none.
+                let frame = self.loops.iter_mut().rev().find(|f| f.at == target);
+                if let Some(f) = frame {
                     if tree.stmt(s).kind == StmtKind::Break {
                         f.breaks.push(snapshot);
                     } else {
@@ -7672,7 +7679,10 @@ impl<'a> Fx<'a> {
             }
         }
         self.head_of = header;
-        self.loops.push(Frame::default());
+        self.loops.push(Frame {
+            at: Some(s),
+            ..Frame::default()
+        });
         let mut ends = self.body_ends(b, body);
         self.tracks.truncate(outer);
         let frame = self.loops.pop().unwrap_or_default();
@@ -8150,7 +8160,14 @@ impl<'a> Fx<'a> {
         invariants: &[ExprId],
         body: BlockId,
     ) -> LoopOutcome {
-        let stand_ins = self.loops.iter().map(|_| Frame::default()).collect();
+        let stand_ins = self
+            .loops
+            .iter()
+            .map(|f| Frame {
+                at: f.at,
+                ..Frame::default()
+            })
+            .collect();
         let frames = std::mem::replace(&mut self.loops, stand_ins);
         let outer = std::mem::replace(&mut self.unproven, 0);
         let mut exit = st.copy(self.steps);
@@ -12610,18 +12627,18 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
         );
     }
 
-    /// A `return` inside a routed `ensures`, which Tier 1 walks at each return, ends the clause's
-    /// path there and walks nothing more, as main walks nothing of the clause: walking the
-    /// `ensures` again at it would never end (the final pass of pull request 229 found `mn check`
-    /// overflowing its stack).
+    /// A `return` inside a routed `ensures`, which Tier 1 walks at each return, would walk the
+    /// `ensures` again at it without end (the final pass of pull request 229 found `mn check`
+    /// overflowing its stack). Such a clause is refused (`E0237`) before Tier 1 walks it, so the
+    /// check ends with that one error, and Tier 1 has no arm of its own for it.
     #[test]
-    fn test_a_return_inside_a_routed_ensures_ends_its_path() {
+    fn test_a_return_inside_a_routed_ensures_is_refused_before_tier1() {
         for early in ["7", "2"] {
             let src = format!(
                 "@checked\npub fn f(a: u8) -> u8\n  ensures (if result > 3 {{\n    return {}\n  }} else {{ result <= 3 }})\n{{\n  a\n}}",
                 early
             );
-            assert_eq!(codes(&src), Vec::<&str>::new(), "{}", src);
+            assert_eq!(codes(&src), ["E0237"], "{}", src);
         }
     }
 

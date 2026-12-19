@@ -215,7 +215,7 @@ core-calculus/shadowing.mn 0 0 - -
 core-calculus/shift_right_past_the_width_a_value_is_kept_in.mn 62625 62 460 2
 core-calculus/signed_index_of_an_array_of_none.mn 1867 1 - -
 core-calculus/slots_of_branches_share_the_stack.mn 15203 13 259 26
-core-calculus/slots_review_arrays.mn 63576 71 489 1060  # interp: a loop of as many rounds as its argument, up to 255
+core-calculus/slots_review_arrays.mn 63576 71 489 1060
 core-calculus/slots_review_fragments.mn 9144 21 144 18
 core-calculus/slots_review_generated_35.mn 13893417 519 2631 266  # tier1: a generated program of the review of pull request 183: 93 variables over 16-element arrays and nested loops, whose state Tier 1 copies at each check
 core-calculus/slots_review_generated_9.mn 87147 186 824 35
@@ -265,11 +265,20 @@ core-calculus/wrong_type.mn 0 0 - -
 diagnostics/function_before_struct.mn 0 0 - -
 diagnostics/layout_after_a_function.mn 0 0 - -
 diagnostics/names_and_types_in_source_order.mn 0 0 - -
+ghost-contracts-and-totality/break_in_a_decreases.mn 0 0 - -
+ghost-contracts-and-totality/break_in_a_loop_condition_in_a_requires.mn 0 0 - -
+ghost-contracts-and-totality/break_in_a_requires.mn 0 0 - -
+ghost-contracts-and-totality/break_in_an_ensures.mn 0 0 - -
+ghost-contracts-and-totality/break_in_an_invariant.mn 0 0 - -
 ghost-contracts-and-totality/clause_outside_the_fragment.mn 4632 3 - -
 ghost-contracts-and-totality/clause_routed_by_checked.mn 12906 6 78 0
 ghost-contracts-and-totality/compound_remainder_by_a_site_value.mn 53610 27 167 31
 ghost-contracts-and-totality/compound_remainder_in_a_branch.mn 11123 6 65 8
 ghost-contracts-and-totality/compound_remainder_proves_only_what_holds.mn 13724 5 - -
+ghost-contracts-and-totality/continue_in_a_decreases.mn 0 0 - -
+ghost-contracts-and-totality/continue_in_a_requires.mn 0 0 - -
+ghost-contracts-and-totality/continue_in_an_ensures.mn 0 0 - -
+ghost-contracts-and-totality/continue_in_an_invariant.mn 0 0 - -
 ghost-contracts-and-totality/decreases_negative_at_a_call.mn 12191 7 - -
 ghost-contracts-and-totality/decreases_not_smaller.mn 21372 4 - -
 ghost-contracts-and-totality/decreases_proven.mn 208168 33 296 8709  # interp: Euclid's loop over the extremes of u32
@@ -302,6 +311,10 @@ ghost-contracts-and-totality/loop_condition_that_assigns_what_a_conjunct_read.mn
 ghost-contracts-and-totality/loop_condition_that_resets_its_measure.mn 0 0 - -
 ghost-contracts-and-totality/loop_facts_from_its_text.mn 42514 10 73 246
 ghost-contracts-and-totality/loop_met_again_breaks_from_an_inner_condition.mn 266897 8 150 28
+ghost-contracts-and-totality/return_in_a_decreases.mn 0 0 - -
+ghost-contracts-and-totality/return_in_a_requires.mn 0 0 - -
+ghost-contracts-and-totality/return_in_an_ensures.mn 0 0 - -
+ghost-contracts-and-totality/return_in_an_invariant.mn 0 0 - -
 ghost-contracts-and-totality/routed_clauses_called_inside.mn 29432 13 212 8
 ghost-contracts-and-totality/routed_clauses_holding_blocks.mn 46943 15 181 1563  # interp: two loops of as many rounds as their u8 argument, up to 255
 ghost-contracts-and-totality/stale_fact_in_a_guard.mn 475935 39 420 65
@@ -309,6 +322,7 @@ ghost-contracts-and-totality/total_while_without_decreases.mn 4199 1 - -
 ghost-contracts-and-totality/total_with_decreases_in_the_signature.mn 7574 1 16 1000004  # interp: a countdown from its argument's extreme runs to the interpreter's step limit
 ghost-contracts-and-totality/total_with_decreases_on_the_loop.mn 17230 5 44 1000005  # interp: a countdown from its argument's extreme runs to the interpreter's step limit
 ghost-contracts-and-totality/total_without_a_loop.mn 995 1 7 0
+ghost-contracts-and-totality/trap_or_inner_loop_leave_in_a_clause.mn 35768 5 115 71
 grammar/arm_holding_an_assignment.mn 0 0 - -
 grammar/assignment_to_a_sum.mn 0 0 - -
 grammar/binary_digit_out_of_base.mn 0 0 - -
