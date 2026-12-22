@@ -17,7 +17,6 @@ use mente_interp::{call, parse_call, Limits, Stop, TrapKind};
 use mente_sema::{check_program, CheckedModule};
 use mente_syntax::diagnostics::{apply_fix, Diagnostic};
 
-#[path = "wide_fixes/generated.rs"]
 mod generated;
 
 /// What each call gives in the program as written: a value as the interpreter prints it, or

@@ -143,7 +143,7 @@ impl T {
         bits & self.mask()
     }
 
-    fn from_bits(self, bits: u128) -> Int {
+    fn value_of(self, bits: u128) -> Int {
         let bits = bits & self.mask();
         if self.signed && bits >> (self.bits - 1) == 1 {
             Int::new(true, (self.mask() - bits) + 1)
@@ -547,7 +547,7 @@ impl Run {
             E::Not(x) => {
                 let t = kind(x).or(whole).works_in()?;
                 let v = t.narrow(self.start(x, whole)?)?;
-                Ok(t.from_bits(!t.bits_of(v)))
+                Ok(t.value_of(!t.bits_of(v)))
             }
             E::Bin(op, l, r) => self.bin(*op, l, r, whole),
             E::If(c, l, r) => {
@@ -610,7 +610,7 @@ impl Run {
                 let a = self.start(l, own)?;
                 let b = self.start(r, own)?;
                 let (a, b) = (t.bits_of(t.narrow(a)?), t.bits_of(t.narrow(b)?));
-                Ok(t.from_bits(match op {
+                Ok(t.value_of(match op {
                     Op::And => a & b,
                     Op::Or => a | b,
                     _ => a ^ b,
@@ -671,7 +671,8 @@ impl Run {
                 t.narrow(v)?;
             }
             Some(S::Guard(c)) => {
-                if !self.holds(c)? {
+                let held = self.holds(c)?;
+                if !held {
                     return Err(Stop::Return(Int::of(3)));
                 }
             }

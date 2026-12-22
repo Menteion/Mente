@@ -28,7 +28,7 @@ Item 4 of [`diagnostics.md`](../spec/diagnostics.md) promises that a `machine-ap
 
 One `Implemented` claim of item 4 is false on `main` today: "Every suggestion a check offers is tested to repair its module". `E0126`'s fix for `(a + b) as i64` and the guard for `bump(mut b) + take(b)` leave a module that does not check. The test behind the claim, `test_suggested_fixes_repair_the_module` in `compiler/mente-sema/src/lib.rs`, applies the fixes of a list written by hand, of layouts, bit fields and one signature, and nothing holds that list to the codes that offer a suggestion.
 
-The instrument is `compiler/mente-interp/tests/wide_fixes.rs`, which does it for `E0222`: it applies each fix offered, runs the program it leaves, and compares the result with a value worked out by hand from the text. It is widened to every code, the `machine-applicable` fixes first, since item 4 already promises those.
+The instrument is `compiler/mente-interp/tests/wide_fixes/main.rs`, which does it for `E0222`: it applies each fix offered, runs the program it leaves, and compares the result with a value worked out by hand from the text. It is widened to every code, the `machine-applicable` fixes first, since item 4 already promises those.
 
 The round starts with a design page, reviewed before any code, which settles the two questions below.
 
@@ -48,7 +48,7 @@ The guard's place follows from the first answer: where the check is reached only
 ## Invariants
 
 - [ ] No fix becomes `machine-applicable` in this round.
-- [ ] The tests of `wide_fixes.rs` still pass, with their shapes and values as they are.
+- [ ] The tests of `wide_fixes` still pass, with their shapes and values as they are.
 - [ ] `node tools/quick.mjs` passes before the push.
 
 ## Acceptance Criteria
