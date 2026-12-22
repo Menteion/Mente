@@ -10,3 +10,6 @@ The fix of a chained comparison (`E0113`) writes its middle operand twice. In
 `a < bump(mut b) < d` that ran the call twice, on the right of an `and`, where a write is an error of
 its own (`E0236`), so the fix repaired nothing. It is now offered only where the middle neither
 calls, nor assigns, nor leaves.
+
+What stands around the chain is a record of its own,
+[`chain-split-under-a-not`](chain-split-under-a-not.md).

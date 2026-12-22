@@ -11,5 +11,9 @@ operation goes with its operands, and one of them may never reach the trap:
 `(if x > 3 { return 1 } else { x }) / 0` gives 1 for an `x` of 4, and trapped once the fix had
 replaced it. A call that writes, or that may never end, was dropped alike.
 
-The fix is now offered only where `effects::of` finds that what goes writes nothing, cannot leave
-and always ends.
+A first mend asked only what goes, and not what a run does between it and the check. In
+`xs[9] = if c { return 1 } else { 0 }` the index is checked after the value, so `unreachable` in its
+place trapped where `f(true)` had given 1; the review of the pull request found it.
+
+The fix is now offered only where `guard::between`, the walk each `guard` asks too, finds that
+nothing from the operand that goes to the check writes, leaves or may never end.

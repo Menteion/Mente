@@ -15,3 +15,10 @@ block. Some had a search of the text for the closing parenthesis, each its own.
 
 The parser now keeps each expression's written extent, its parentheses included, in
 `Expr.written`, every such fix reads it, and the searches are gone.
+
+The first form of that change broke one fix that was right: the suffix `E0233` gives a literal took
+its text from the written extent and its span from the bare one, so `(300)` became `((300)_u16)`,
+which does not parse. The review of the pull request found it. The suffix goes inside the
+parentheses, so both now come from the bare literal, and
+`test_every_fix_keeps_what_the_program_means` holds the literal in parentheses alone, under a
+minus and in a branch.

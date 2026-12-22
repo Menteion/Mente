@@ -593,7 +593,8 @@ pub enum Step {
     /// The value this place holds is read, its indexes checked.
     Reads(ExprId),
     /// The value of this operand lands where the node takes it: it is narrowed into the type
-    /// and the refinement of that place.
+    /// and the refinement of that place, the refinement of an array literal's element aside,
+    /// which waits for the outermost literal ([`Tree::lands_with`]).
     Lands(ExprId),
     /// The node does what its kind does with the values so far: an operator is computed, an
     /// index checked, a function called, a name read, a binding declared, control left.
@@ -1019,6 +1020,37 @@ impl Tree {
             },
         }
         out
+    }
+
+    /// The expression whose landing checks the refinement the value of `e` enters
+    /// (`core-calculus.md`, item 4): `e` itself, or, where `e` is an element of an array
+    /// literal, the outermost literal it stands in, since an element enters its place's plain
+    /// type in its own turn, and its refinement only once the last element of the whole is in.
+    /// [`Step::Lands`] of an element is the first of the two alone.
+    pub fn lands_with(&self, e: ExprId) -> ExprId {
+        let holders = self.holders();
+        let mut at = e;
+        while let Some(Holder::Expr(h)) = holders.exprs[at.0 as usize] {
+            match &self.expr(h).kind {
+                ExprKind::Array(_) | ExprKind::Repeat { .. } => at = h,
+                ExprKind::Int { .. }
+                | ExprKind::Bool(_)
+                | ExprKind::Name(_)
+                | ExprKind::Todo(_)
+                | ExprKind::Unreachable(_)
+                | ExprKind::Unary { .. }
+                | ExprKind::Binary { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Construct { .. }
+                | ExprKind::Variant { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Error => break,
+            }
+        }
+        at
     }
 
     /// The root of the place `p`, and the indexes written in it, in the order they are

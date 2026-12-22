@@ -71,7 +71,9 @@ fn test_a_value_nobody_reads_still_runs_where_it_does_something() {
         ("val x: bool = sub(a, b)", runs.to_string(), "_ = sub(a, b)"),
         (
             "val x = a / b",
-            format!("{runs}, and no longer check that it fits its type"),
+            format!(
+                "{runs}, and no longer check that what it computes fits the type it is computed in"
+            ),
             "_ = a / b",
         ),
         (
@@ -96,6 +98,99 @@ fn test_a_value_nobody_reads_still_runs_where_it_does_something() {
     ] {
         repairs("E0218", &f(line), &says, &f(fixed));
     }
+}
+
+/// Which values land with a check that may fail, form by form: a value from elsewhere in an
+/// integer type or in an array of them, what an operation computes, and a literal under a
+/// refinement; the same in each place a branch or an element gives the value from.
+#[test]
+fn test_a_fix_names_the_check_a_dropped_value_loses() {
+    let f = |line: &str| {
+        format!(
+            "pub fn f(a: u8, c: bool, p: Pair, xs: [2]u8, bs: [2]bool) -> u8 {{\n  {line}\n  a\n}}\n"
+        )
+    };
+    let none = "";
+    let u8s = ", and no longer check that it fits `u8`";
+    let few = ", and no longer check that it fits `u8[0..=9]`";
+    let pair = ", and no longer check that it fits `[2]u8`";
+    let exact = ", and no longer check that what it computes fits the type it is computed in";
+    for (line, loses) in [
+        ("val x: u8[0..=9] = 3", few),
+        ("val x: u8 = 3", none),
+        ("val x: [2]u8 = [3, 4]", none),
+        ("val x: [2]u8 = [3, a]", pair),
+        ("val x: [2]u8 = [3; 2]", none),
+        ("val x: [2]u8 = [a; 2]", pair),
+        ("val x: [2]u8 = xs", pair),
+        ("val x: [2]bool = [c, true]", none),
+        ("val x: bool = bs[0]", none),
+        ("val x: bool = c", none),
+        ("val x: bool = not c", none),
+        ("val x: bool = c and a > 1", none),
+        ("val x: Pair = p", none),
+        ("val x: u8 = p.a", u8s),
+        ("val x = p.a", none),
+        ("val x = a + 1", exact),
+        ("val x = ~a", exact),
+        ("val x = [1, a & 1]", exact),
+        ("val x: u8 = if c { 1 } else { 2 }", none),
+        ("val x: u8 = if c { a } else { 2 }", u8s),
+        ("val x: u8 = if c { 1 } else { a }", u8s),
+        ("val x: u8 = if c { 1 } else if a > 1 { a } else { 2 }", u8s),
+        ("val x: u8 = if c { return a } else { 2 }", none),
+        (
+            "val x: u8 = match c {\n    true => 1\n    false => 2\n  }",
+            none,
+        ),
+        (
+            "val x: u8 = match c {\n    true => 1\n    false => a\n  }",
+            u8s,
+        ),
+        (
+            "val x: u8 = match c {\n    true => { a }\n    false => 2\n  }",
+            u8s,
+        ),
+    ] {
+        let (_, d) = refused("E0218", &f(line));
+        let fix = d.fixes.first().unwrap_or_else(|| panic!("no fix: {d:?}"));
+        let rest = fix.message.strip_prefix("remove `x`").or_else(|| {
+            fix.message
+                .strip_prefix("discard the value, which still runs")
+        });
+        assert_eq!(rest, Some(loses), "{line}");
+    }
+}
+
+/// A call that gives nothing leaves nothing to discard: its fix keeps the call alone, with the
+/// parentheses around it.
+#[test]
+fn test_a_call_without_a_value_stands_alone() {
+    let set = "fn set(mut x: u8) {\n  x = 3\n}\n";
+    for call in ["set(mut a)", "(set(mut a))"] {
+        let f = |line: &str| format!("{set}pub fn f(mut a: u8) -> u8 {{\n  {line}\n  a\n}}\n");
+        repairs(
+            "E0218",
+            &f(&format!("val x = {call}")),
+            "keep the call alone, which gives no value",
+            &f(call),
+        );
+    }
+}
+
+/// An argument given by name to a `mut` parameter is written as one given by position is, so
+/// the call is refused, and no `var` it changes is said never to be assigned.
+#[test]
+fn test_a_named_mut_argument_counts_as_a_write() {
+    let codes = |call: &str| -> Vec<&str> {
+        let body = format!("pub fn f() -> u8 {{\n  var x: u8 = 1\n  _ = {call}\n  x\n}}\n");
+        let found = check_source(&format!("{HEAD}{body}")).err();
+        found.iter().flatten().map(|d| d.code).collect()
+    };
+    assert!(codes("bump(n: x)").contains(&"E0227"));
+    assert!(!codes("bump(n: x)").contains(&"E0219"));
+    // Only the parameter that is `mut` makes a write of its argument.
+    assert!(codes("half(n: x)").contains(&"E0219"));
 }
 
 /// Removing only the declaration of a `var` leaves its assignments, which then name nothing.
@@ -226,6 +321,18 @@ fn test_a_fix_takes_an_expression_with_its_parentheses() {
             "if ((256) > (a & 7)) { y = 1 }",
             "write `255 >= (a & 7)`, which says the same over `u8`",
             "if (255 >= (a & 7)) { y = 1 }",
+        ),
+        (
+            "E0233",
+            "if a + b < (300) { y = 1 }",
+            "state the literal's type, `(300_u16)`, so that it is compared exactly",
+            "if a + b < (300_u16) { y = 1 }",
+        ),
+        (
+            "E0233",
+            "if a - b < -(1) { y = 1 }",
+            "state the literal's type, `-(1_i8)`, so that it is compared exactly",
+            "if a - b < -(1_i8) { y = 1 }",
         ),
     ] {
         repairs(code, &f(line), says, &f(fixed));

@@ -18,6 +18,12 @@ to there over the order of evaluation, which `Tree::evaluated` defines once for 
 offered only where every run that passes it reaches the check and nothing between leaves or writes
 what it reads; otherwise the message says why there is none.
 
+The first form of the walk missed when a refinement is checked. In
+`val e: [2]u8[0..5] = [x, if c { return 7 } else { 1 }]` the refinement of `x` is checked once the
+whole literal is in, after the element that may leave, and the `guard x < 5` offered stopped a run
+that gives 7; the review of the pull request found it. `Tree::lands_with` now says once where a
+refinement is checked, and every producer of a `guard` or an `unreachable` asks the one walk.
+
 The guards, strongest first: that structure, whose matches have no wildcard; the comparison of
 `Tree::evaluated` with the reference interpreter's trace, over the conformance programs and
 generated ones; and the test named above, which applies every fix offered for each program, runs

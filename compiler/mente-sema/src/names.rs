@@ -192,7 +192,7 @@ struct Resolver<'a> {
     errors: Vec<Diagnostic>,
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
     fn binding(&self, id: BindingId) -> &Binding {
         &self.resolution.bindings[id.0 as usize]
     }
@@ -462,8 +462,7 @@ impl Resolver<'_> {
                     };
                     self.unknown(callee, name_span, "function", candidates);
                 }
-                let callee = self.resolution.calls[e.0 as usize]
-                    .and_then(|i| self.signatures.get(i)?.as_ref());
+                let callee = self.signature(e);
                 for (i, a) in args.iter().enumerate() {
                     let taken = callee
                         .and_then(|s| s.params.get(i))
@@ -497,8 +496,17 @@ impl Resolver<'_> {
                     };
                     self.unknown(name, name_span, "struct", candidates);
                 }
+                // A parameter named by its name takes its argument as one named by its place does.
+                let callee = self.signature(e);
                 for f in fields {
-                    self.expr(tree, f.value);
+                    let taken = callee
+                        .and_then(|s| s.params.iter().find(|p| p.name == f.name))
+                        .is_some_and(|p| p.is_mut);
+                    if taken {
+                        self.place(tree, f.value, true);
+                    } else {
+                        self.expr(tree, f.value);
+                    }
                 }
             }
             ExprKind::Variant {
@@ -716,6 +724,13 @@ impl Resolver<'_> {
         None
     }
 
+    /// The signature of the function the call `e` names, where there is one.
+    fn signature(&self, e: ExprId) -> Option<&'a Signature> {
+        self.signatures
+            .get(self.resolution.calls[e.0 as usize]?)?
+            .as_ref()
+    }
+
     /// A place a statement assigns or a call changes: its root binding is written, and read
     /// too when the call copies it in.
     fn place(&mut self, tree: &Tree, e: ExprId, read: bool) {
@@ -847,13 +862,26 @@ impl Resolver<'_> {
         if assigned {
             return error("remove it and every assignment to it");
         }
+        // A call that gives nothing has no value to discard, and stands as a statement.
+        if self.signature(*init).is_some_and(|s| s.result.is_none()) {
+            return error("keep its call alone, which gives no value").with_fix(
+                Applicability::Suggestion,
+                "keep the call alone, which gives no value",
+                Span {
+                    end: tree.expr(*init).written.start,
+                    ..stmt.span
+                },
+                "",
+            );
+        }
         let unchecked = match ty {
-            _ if !narrows(tree, *ty, *init) => String::new(),
+            _ if !may_miss(tree, *ty, *init) => String::new(),
             Some(t) => format!(
                 ", and no longer check that it fits `{}`",
                 tree.render_type(*t)
             ),
-            None => ", and no longer check that it fits its type".to_string(),
+            None => ", and no longer check that what it computes fits the type it is computed in"
+                .to_string(),
         };
         if effects::of(tree, Body::Expr(*init), &self.resolution.targets).is_silent() {
             return error("remove it").with_fix(
@@ -966,12 +994,50 @@ impl Resolver<'_> {
     }
 }
 
-/// Whether a value bound with the type `ty`, or with none, may be checked where it lands: any but
-/// a literal that lands in an integer type, or in an array of one, and, with no type written, an
-/// operation, whose value is checked in its operands' type.
-fn narrows(tree: &Tree, ty: Option<TypeId>, init: ExprId) -> bool {
-    let operates = match &tree.expr(init).kind {
-        ExprKind::Int { .. } | ExprKind::Bool(_) => return false,
+/// Whether a check where the value `e` lands, in a binding of the type `ty` or of none written,
+/// may fail: one of a refinement, of an operation, whose exact value may leave its type, or of a
+/// value that comes from elsewhere into an integer type or an array. The checker refuses
+/// a literal outside its type, so it is checked against a refinement alone,
+/// and what gives no value lands nowhere.
+fn may_miss(tree: &Tree, ty: Option<TypeId>, e: ExprId) -> bool {
+    let kind = ty.map(|t| &tree.ty(t).kind);
+    let block = |b: BlockId| match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) {
+        Some(StmtKind::Expr(x)) => may_miss(tree, ty, *x),
+        Some(
+            StmtKind::Binding { .. }
+            | StmtKind::Assign { .. }
+            | StmtKind::While { .. }
+            | StmtKind::Guard { .. }
+            | StmtKind::Return(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Discard(_),
+        )
+        | None => false,
+    };
+    let element = match kind {
+        Some(TypeKind::Array { elem, .. }) => Some(*elem),
+        Some(
+            TypeKind::Int { .. }
+            | TypeKind::Bool
+            | TypeKind::Named(_)
+            | TypeKind::Enum(_)
+            | TypeKind::Error,
+        )
+        | None => None,
+    };
+    match &tree.expr(e).kind {
+        ExprKind::Int { .. } => match kind {
+            Some(TypeKind::Int { refinement, .. }) => refinement.is_some(),
+            Some(
+                TypeKind::Array { .. }
+                | TypeKind::Bool
+                | TypeKind::Named(_)
+                | TypeKind::Enum(_)
+                | TypeKind::Error,
+            )
+            | None => false,
+        },
         ExprKind::Unary { op, .. } => match op {
             UnaryOp::Neg | UnaryOp::BitNot => true,
             UnaryOp::Not => false,
@@ -996,24 +1062,34 @@ fn narrows(tree: &Tree, ty: Option<TypeId>, init: ExprId) -> bool {
             | BinaryOp::Gt
             | BinaryOp::Ge => false,
         },
-        ExprKind::Match { .. }
-        | ExprKind::Array(_)
-        | ExprKind::Repeat { .. }
-        | ExprKind::If { .. } => true,
+        ExprKind::Array(items) => items.iter().any(|x| may_miss(tree, element, *x)),
+        ExprKind::Repeat { value, .. } => may_miss(tree, element, *value),
+        ExprKind::Match { arms, .. } => arms.iter().any(|a| match a.body {
+            ArmBody::Expr(x) => may_miss(tree, ty, x),
+            ArmBody::Block(b) => block(b),
+        }),
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            block(*then)
+                || match otherwise {
+                    Some(Else::Block(b)) => block(*b),
+                    Some(Else::If(x)) => may_miss(tree, ty, *x),
+                    None => false,
+                }
+        }
         ExprKind::Name(_)
-        | ExprKind::Todo(_)
-        | ExprKind::Unreachable(_)
         | ExprKind::Index { .. }
         | ExprKind::Field { .. }
         | ExprKind::Call { .. }
         | ExprKind::Construct { .. }
-        | ExprKind::Variant { .. }
-        | ExprKind::Error => false,
-    };
-    ty.map_or(operates, |t| match &tree.ty(t).kind {
-        TypeKind::Int { .. } | TypeKind::Array { .. } => true,
-        TypeKind::Bool | TypeKind::Named(_) | TypeKind::Enum(_) | TypeKind::Error => false,
-    })
+        | ExprKind::Variant { .. } => match kind {
+            Some(TypeKind::Int { .. } | TypeKind::Array { .. }) => true,
+            Some(TypeKind::Bool | TypeKind::Named(_) | TypeKind::Enum(_) | TypeKind::Error)
+            | None => false,
+        },
+        ExprKind::Bool(_) | ExprKind::Todo(_) | ExprKind::Unreachable(_) | ExprKind::Error => false,
+    }
 }
 
 /// The candidate closest to `name`, within two edits and not more than a third of its length.

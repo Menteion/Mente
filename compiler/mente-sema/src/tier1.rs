@@ -23,8 +23,8 @@ use std::sync::Arc;
 use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Contract, ContractKind, Else,
-    ExprId, ExprKind, FnSyntax, Holder, Param, PatternKind, Payload, Refinement, StmtId, StmtKind,
-    Tree, TypeId, TypeKind, UnaryOp,
+    ExprId, ExprKind, FnSyntax, Holder, Param, PatternKind, Payload, Refinement, Site as Node,
+    StmtId, StmtKind, Tree, TypeId, TypeKind, UnaryOp,
 };
 use mente_syntax::{Attr, Span};
 
@@ -730,6 +730,8 @@ struct Trap {
     rule: Rule,
     whole: ExprId,
     reason: &'static str,
+    /// When the check runs.
+    when: Moment,
 }
 
 /// Where Tier 1's walk writes its diagnostics and decides each `E0508`, in a module of its own
@@ -1449,6 +1451,9 @@ struct Refine {
     /// The bounds as a `guard` writes them, and the type as written.
     lo_text: String,
     hi_text: String,
+    /// The argument each bound's text repeats, where it is one of the call the shape is for.
+    lo_of: Option<ExprId>,
+    hi_of: Option<ExprId>,
     text: String,
     /// The integer type and refinement a `var` can be declared with to meet this one, when
     /// both bounds are literals.
@@ -1576,6 +1581,8 @@ fn type_refine(t: IntTy) -> Refine {
         inclusive: true,
         lo_text: bound_text(&lo),
         hi_text: bound_text(&hi),
+        lo_of: None,
+        hi_of: None,
         text: t.name.to_string(),
         declared: None,
         lo_lit: bound_exact(&lo),
@@ -1884,16 +1891,18 @@ fn paren((text, p): (String, u8), min: u8) -> String {
     }
 }
 
-type Subst<'s> = &'s dyn Fn(ExprId, &str) -> Option<(String, u8)>;
+type Subst<'s> = &'s mut dyn FnMut(ExprId, &str) -> Option<(String, u8)>;
 
 /// A value as a `guard` writes it.
 struct Guarded {
     text: String,
-    /// How tightly `text` binds.
-    prec: u8,
+    /// `text` as the condition holds it, and how tightly that binds: the number, for a value of
+    /// literals alone, whose operators would work in another type beside another operand
+    /// ([`number`]).
+    held: (String, u8),
     /// The type a literal compared with it takes (`core-calculus.md`, item 5).
     ty: IntTy,
-    /// The expressions of this function `text` repeats.
+    /// The expressions of this function `held` repeats.
     repeats: Vec<ExprId>,
     /// When the value is checked.
     when: Moment,
@@ -1909,10 +1918,46 @@ enum Offer {
 /// A condition that states a failed check in this function's terms.
 struct Stated {
     cond: String,
-    /// The expressions of this function `cond` repeats whole.
+    /// The expressions of this function `cond` repeats whole, whose values the check takes from
+    /// where each is evaluated.
     repeats: Vec<ExprId>,
+    /// The bindings of this function `cond` names beside them, which the check reads itself.
+    reads: Vec<usize>,
     /// When the check runs, among the steps after the `guard`.
     when: Moment,
+}
+
+/// What a clause reads of a value of this function, as a `guard` there writes it.
+struct Reading {
+    text: (String, u8),
+    /// Whether Tier 1 follows the value `text` reads.
+    followed: bool,
+    /// The expression `text` repeats: none where it is a number.
+    repeats: Option<ExprId>,
+}
+
+/// What a `guard` repeats and what it reads itself, gathered as its clause is written
+/// ([`Stated`]).
+#[derive(Default)]
+struct Sources {
+    repeats: Vec<ExprId>,
+    reads: Vec<usize>,
+}
+
+/// `v`, the value of literals alone, as a `guard` writes it beside operands of any types: as it
+/// is where every integer type holds it, and with a type of its own elsewhere, so that the
+/// operands around it change neither (`core-calculus.md`, item 5). With it, how tightly it
+/// binds, and the type a literal beside it takes.
+fn number(v: literals::Exact) -> (String, u8, IntTy) {
+    let c = Exact::new(v.negative, v.magnitude);
+    let binds = if v.negative { 11 } else { 12 };
+    let own = std::iter::once(&I64)
+        .chain(&INT_TYPES)
+        .find(|t| exact_in(c, **t));
+    match own.filter(|_| !INT_TYPES.iter().all(|t| exact_in(c, *t))) {
+        Some(t) => (format!("{}_{}", c, t.name), binds, *t),
+        None => (c.to_string(), binds, I64),
+    }
 }
 
 /// The type a literal compared with an operand of type `t` takes: the operand's, or `i64`
@@ -1934,7 +1979,6 @@ fn no_subst(_: ExprId, _: &str) -> Option<(String, u8)> {
 fn print(tree: &Tree, e: ExprId, subst: Subst) -> (String, u8) {
     let kind = &tree.expr(e).kind;
     let p = prec(kind);
-    let at = |e: ExprId, min: u8| paren(print(tree, e, subst), min);
     let text = match kind {
         ExprKind::Int { value, suffix } => match suffix {
             Some(s) => format!("{}_{}", value, s),
@@ -1946,46 +1990,65 @@ fn print(tree: &Tree, e: ExprId, subst: Subst) -> (String, u8) {
         // An operand may be written whole in another function's terms ([`retyped`]).
         ExprKind::Unary { op, operand } => match (subst(e, ""), op) {
             (Some(t), _) => return t,
-            (None, UnaryOp::Not) => format!("not {}", at(*operand, 3)),
-            (None, UnaryOp::Neg) => format!("-{}", at(*operand, 12)),
-            (None, UnaryOp::BitNot) => format!("~{}", at(*operand, 12)),
+            (None, UnaryOp::Not) => format!("not {}", part(tree, (*operand, 3), subst)),
+            (None, UnaryOp::Neg) => format!("-{}", part(tree, (*operand, 12), subst)),
+            (None, UnaryOp::BitNot) => format!("~{}", part(tree, (*operand, 12), subst)),
         },
         ExprKind::Binary { op, lhs, rhs } => match subst(e, "") {
             Some(t) => return t,
             None => {
                 let left = if p == 4 { p + 1 } else { p };
-                format!("{} {} {}", at(*lhs, left), op.symbol(), at(*rhs, p + 1))
+                format!(
+                    "{} {} {}",
+                    part(tree, (*lhs, left), subst),
+                    op.symbol(),
+                    part(tree, (*rhs, p + 1), subst)
+                )
             }
         },
-        ExprKind::Index { base, index } => format!("{}[{}]", at(*base, 12), at(*index, 0)),
+        ExprKind::Index { base, index } => format!(
+            "{}[{}]",
+            part(tree, (*base, 12), subst),
+            part(tree, (*index, 0), subst)
+        ),
         ExprKind::Field { base, name } => match subst(e, "") {
             // A field path may be replaced whole.
             Some(t) => return t,
-            None => format!("{}.{}", at(*base, 12), name),
+            None => format!("{}.{}", part(tree, (*base, 12), subst), name),
         },
         ExprKind::Call { callee, args } => {
             let args: Vec<String> = args
                 .iter()
-                .map(|a| format!("{}{}", if a.is_mut { "mut " } else { "" }, at(a.value, 0)))
+                .map(|a| {
+                    format!(
+                        "{}{}",
+                        if a.is_mut { "mut " } else { "" },
+                        part(tree, (a.value, 0), subst)
+                    )
+                })
                 .collect();
             format!("{}({})", callee, args.join(", "))
         }
         ExprKind::Construct { name, fields } => {
             let fields: Vec<String> = fields
                 .iter()
-                .map(|f| format!("{}: {}", f.name, at(f.value, 0)))
+                .map(|f| format!("{}: {}", f.name, part(tree, (f.value, 0), subst)))
                 .collect();
             format!("{}({})", name, fields.join(", "))
         }
         ExprKind::Array(items) => {
-            let items: Vec<String> = items.iter().map(|i| at(*i, 0)).collect();
+            let items: Vec<String> = items.iter().map(|i| part(tree, (*i, 0), subst)).collect();
             format!("[{}]", items.join(", "))
         }
-        ExprKind::Repeat { value, count } => format!("[{}; {}]", at(*value, 0), count),
+        ExprKind::Repeat { value, count } => {
+            format!("[{}; {}]", part(tree, (*value, 0), subst), count)
+        }
         ExprKind::Todo(r) => format!("todo({:?})", r),
         ExprKind::Unreachable(r) => format!("unreachable({:?})", r),
-        ExprKind::If { cond, .. } => format!("if {} {{ ... }}", at(*cond, 0)),
-        ExprKind::Match { scrutinee, .. } => format!("match {} {{ ... }}", at(*scrutinee, 0)),
+        ExprKind::If { cond, .. } => format!("if {} {{ ... }}", part(tree, (*cond, 0), subst)),
+        ExprKind::Match { scrutinee, .. } => {
+            format!("match {} {{ ... }}", part(tree, (*scrutinee, 0), subst))
+        }
         ExprKind::Variant {
             enum_name,
             name,
@@ -1996,14 +2059,20 @@ fn print(tree: &Tree, e: ExprId, subst: Subst) -> (String, u8) {
             Payload::Named(fields) => {
                 let fields: Vec<String> = fields
                     .iter()
-                    .map(|f| format!("{}: {}", f.name, at(f.value, 0)))
+                    .map(|f| format!("{}: {}", f.name, part(tree, (f.value, 0), subst)))
                     .collect();
                 format!("{}.{}({})", enum_name, name, fields.join(", "))
             }
             Payload::Positional(args) => {
                 let args: Vec<String> = args
                     .iter()
-                    .map(|a| format!("{}{}", if a.is_mut { "mut " } else { "" }, at(a.value, 0)))
+                    .map(|a| {
+                        format!(
+                            "{}{}",
+                            if a.is_mut { "mut " } else { "" },
+                            part(tree, (a.value, 0), subst)
+                        )
+                    })
                     .collect();
                 format!("{}.{}({})", enum_name, name, args.join(", "))
             }
@@ -2011,6 +2080,11 @@ fn print(tree: &Tree, e: ExprId, subst: Subst) -> (String, u8) {
         ExprKind::Error => "_".to_string(),
     };
     (text, p)
+}
+
+/// [`print`] of a part of an expression, in parentheses where it binds looser than `min`.
+fn part(tree: &Tree, (e, min): (ExprId, u8), subst: Subst) -> String {
+    paren(print(tree, e, subst), min)
 }
 
 /// Why a check in a clause is offered no `guard`.
@@ -2292,14 +2366,21 @@ fn retyped_into(
                     };
                     let fits = operand_int(tree, other, leaf)
                         .is_some_and(|t| v.fits(compared_type(&Ty::Int(t))));
-                    let suffix = place
-                        .filter(|t| v.fits(*t))
-                        .or_else(|| INT_TYPES.iter().copied().find(|t| v.fits(*t)));
+                    // One that comes in as a parameter is written as its value, which its text,
+                    // `~3` say, might not have beside `other`; the clause's own stays.
+                    let suffix = if fits {
+                        place.map(|_| String::new())
+                    } else {
+                        place
+                            .filter(|t| v.fits(*t))
+                            .or_else(|| INT_TYPES.iter().copied().find(|t| v.fits(*t)))
+                            .map(|t| format!("_{}", t.name))
+                    };
                     // A negated literal binds as a unary operator does, a plain one as a primary
                     // expression ([`prec`]).
-                    if let (false, Some(t)) = (fits, suffix) {
+                    if let Some(suffix) = suffix {
                         let sign = if v.negative { "-" } else { "" };
-                        let text = format!("{}{}_{}", sign, v.magnitude, t.name);
+                        let text = format!("{}{}{}", sign, v.magnitude, suffix);
                         out.push((side, (text, if v.negative { 11 } else { 12 })));
                     }
                 }
@@ -3494,6 +3575,8 @@ impl<'a> Fx<'a> {
                         inclusive: r.inclusive,
                         lo_text: bound_text(&r.lo),
                         hi_text: bound_text(&r.hi),
+                        lo_of: None,
+                        hi_of: None,
                         text: tree.render_type(t),
                         declared: literal_refinement(name, r),
                         lo_lit: bound_exact(&r.lo),
@@ -3535,10 +3618,12 @@ impl<'a> Fx<'a> {
             Bound::Name(n) => param(n).and_then(|k| site.ins[k]).map_or(TOP, var_val),
             Bound::Len(n) => param(n).and_then(len).map_or(TOP, int_literal),
         };
+        let passed = |b: &Bound| match b {
+            Bound::Name(n) => param(n).and_then(|k| args.get(k)).map(|a| a.value),
+            Bound::Len(_) | Bound::Int { .. } => None,
+        };
         let text = |b: &Bound| match b {
-            Bound::Name(n) => param(n)
-                .and_then(|k| args.get(k))
-                .map_or(n.clone(), |a| paren(self.own_text(a.value), OPERAND)),
+            Bound::Name(n) => passed(b).map_or(n.clone(), |a| paren(self.own_text(a), OPERAND)),
             Bound::Len(n) => param(n)
                 .and_then(len)
                 .map_or(bound_text(b), |l| l.to_string()),
@@ -3565,6 +3650,8 @@ impl<'a> Fx<'a> {
                         inclusive: r.inclusive,
                         lo_text: text(&r.lo),
                         hi_text: text(&r.hi),
+                        lo_of: passed(&r.lo),
+                        hi_of: passed(&r.hi),
                         text: tree.render_type(t),
                         declared: literal_refinement(name, r),
                         lo_lit: exact(&r.lo),
@@ -3610,6 +3697,8 @@ impl<'a> Fx<'a> {
                         inclusive: r.inclusive,
                         lo_text: bound_text(&r.lo),
                         hi_text: bound_text(&r.hi),
+                        lo_of: None,
+                        hi_of: None,
                         text: tree.render_type(t),
                         declared: literal_refinement(name, r),
                         lo_lit: bound_exact(&r.lo),
@@ -3679,9 +3768,17 @@ impl<'a> Fx<'a> {
 
     /// The caller's text, at a call with `args`, for `e`, a parameter of `callee` or a field
     /// path of one in its clause: the argument's text, or, for a field path, the field's value
-    /// in a struct literal or the path of the argument.
-    fn arg_text(&self, callee: Callee<'_>, args: &[Arg], e: ExprId) -> Option<(String, u8)> {
-        self.arg_reading(callee, args, e).map(|(text, _)| text)
+    /// in a struct literal or the path of the argument. What it repeats goes into `from`.
+    fn arg_text(
+        &self,
+        callee: Callee<'_>,
+        args: &[Arg],
+        e: ExprId,
+        from: &mut Sources,
+    ) -> Option<(String, u8)> {
+        let read = self.arg_reading(callee, args, e)?;
+        from.repeats.extend(read.repeats);
+        Some(read.text)
     }
 
     /// Whether Tier 1 follows every value `e`, a clause of `callee` in the Tier-1 fragment,
@@ -3692,18 +3789,13 @@ impl<'a> Fx<'a> {
         let read = |e: ExprId| {
             let (root, names) = chain_of(tree, e)?;
             let k = callee.params().iter().position(|p| p.name == *root)?;
-            Some(self.reading(args.get(k)?.value, &names).1)
+            Some(self.reading(args.get(k)?.value, &names).followed)
         };
         fragment_followed(tree, e, &read)
     }
 
-    /// [`Self::arg_text`], and whether Tier 1 follows the value that text reads.
-    fn arg_reading(
-        &self,
-        callee: Callee<'_>,
-        args: &[Arg],
-        e: ExprId,
-    ) -> Option<((String, u8), bool)> {
+    /// What [`Self::arg_text`] reads.
+    fn arg_reading(&self, callee: Callee<'_>, args: &[Arg], e: ExprId) -> Option<Reading> {
         let (root, names) = chain_of(callee.tree(), e)?;
         let k = callee.params().iter().position(|p| p.name == *root)?;
         Some(self.reading(args.get(k)?.value, &names))
@@ -3751,10 +3843,11 @@ impl<'a> Fx<'a> {
         self.typing.exprs[at.0 as usize].as_int()
     }
 
-    /// The text, in this function, of field path `names` of `at`, an expression of it, and
-    /// whether Tier 1 follows the value that text reads: a struct literal's field is its value,
-    /// and the rest of the path is read from `at` as it is.
-    fn reading(&self, mut at: ExprId, names: &[String]) -> ((String, u8), bool) {
+    /// How a `guard` in this function reads field path `names` of `at`, an expression of it: a
+    /// struct literal's field is its value, and the rest of the path is read from `at` as it is.
+    /// The length of an array that is no path is written as its number, and so is a value of
+    /// literals alone ([`number`]).
+    fn reading(&self, mut at: ExprId, names: &[String]) -> Reading {
         for (i, name) in names.iter().enumerate() {
             if let ExprKind::Construct { fields, .. } = &self.tree.expr(at).kind {
                 if let Some(f) = fields.iter().find(|f| f.name == *name) {
@@ -3763,21 +3856,44 @@ impl<'a> Fx<'a> {
                 }
             }
             let rest = &names[i..];
-            let text = format!("{}.{}", paren(self.own_text(at), 12), rest.join("."));
-            // A path Tier 1 follows, or an array's only field, `.len`, which is a constant.
-            let followed = field_chain(self.tree, self.resolution, at).is_some_and(|(r, pre)| {
+            let chain = field_chain(self.tree, self.resolution, at);
+            // An array's only field is `.len`, which is a constant.
+            let array = match &self.typing.exprs[at.0 as usize] {
+                Ty::Array(n, _) => Some(*n),
+                Ty::Int(_) | Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
+            };
+            if let (None, Some(n)) = (&chain, array) {
+                return Reading {
+                    text: (n.to_string(), 12),
+                    followed: true,
+                    repeats: None,
+                };
+            }
+            // A path Tier 1 follows, or an array's length.
+            let followed = chain.is_some_and(|(r, pre)| {
                 let mut full = pre;
                 full.extend(rest.iter().cloned());
                 self.paths[r].iter().any(|p| p.names == full)
-            }) || matches!(self.typing.exprs[at.0 as usize], Ty::Array(..));
-            return ((text, 12), followed);
+            }) || array.is_some();
+            let text = format!("{}.{}", paren(self.own_text(at), 12), rest.join("."));
+            return Reading {
+                text: (text, 12),
+                followed,
+                repeats: Some(at),
+            };
         }
-        (self.own_text(at), self.followed(at))
+        let number = self.literals_alone(at).map(number);
+        Reading {
+            repeats: number.is_none().then_some(at),
+            // A number within the octagon's reach is a constant.
+            followed: self.literal_value(at).is_some() || self.followed(at),
+            text: number.map_or_else(|| self.own_text(at), |(text, binds, _)| (text, binds)),
+        }
     }
 
     /// For a field path of `result` in this function's clause, or `result` itself: its text
-    /// for a returned `value`, and whether Tier 1 follows what that text reads.
-    fn result_reading(&self, e: ExprId, value: ExprId) -> Option<((String, u8), bool)> {
+    /// for a returned `value`, and what it reads.
+    fn result_reading(&self, e: ExprId, value: ExprId) -> Option<Reading> {
         let (b, names) = field_chain(self.tree, self.resolution, e)?;
         (self.resolution.bindings[b].kind == BindingKind::Result)
             .then(|| self.reading(value, &names))
@@ -3924,24 +4040,37 @@ impl<'a> Fx<'a> {
     }
 
     /// The value of `e` when it is an expression of literals alone of one value, as the checker
-    /// computes it in the type its literals take (`literals::value`), within the octagon's reach.
-    fn literal_value(&self, e: ExprId) -> Option<Val> {
+    /// computes it in the type its literals take (`literals::value`).
+    fn literals_alone(&self, e: ExprId) -> Option<literals::Exact> {
         if self.typing.exprs[e.0 as usize] != Ty::Int(Int::LITERAL) {
             return None;
         }
-        let v = literals::value(self.tree, &self.typing.literals, e)?;
+        literals::value(self.tree, &self.typing.literals, e)
+    }
+
+    /// [`Self::literals_alone`], within the octagon's reach.
+    fn literal_value(&self, e: ExprId) -> Option<Val> {
+        let v = self.literals_alone(e)?;
         let far = Exact::new(v.negative, v.magnitude).is_far();
         (!far).then(|| bound_int(v.negative, v.magnitude))
     }
 
     /// `e` as a `guard` writes it, for a check at `when`.
     fn guarded(&self, e: ExprId, when: Moment) -> Guarded {
-        let (text, prec) = self.own_text(e);
+        let own = self.own_text(e);
+        let text = own.0.clone();
+        let (held, ty, repeats) = match self.literals_alone(e).map(number) {
+            Some((text, binds, ty)) => ((text, binds), ty, Vec::new()),
+            None => {
+                let ty = compared_type(&self.typing.exprs[e.0 as usize]);
+                (own, ty, vec![e])
+            }
+        };
         Guarded {
             text,
-            prec,
-            ty: compared_type(&self.typing.exprs[e.0 as usize]),
-            repeats: vec![e],
+            held,
+            ty,
+            repeats,
             when,
         }
     }
@@ -3952,7 +4081,7 @@ impl<'a> Fx<'a> {
     fn own_text(&self, e: ExprId) -> (String, u8) {
         match self.one_line(e) {
             Some(text) => (text.to_string(), prec(&self.tree.expr(e).kind)),
-            None => print(self.tree, e, &no_subst),
+            None => print(self.tree, e, &mut no_subst),
         }
     }
 
@@ -4138,12 +4267,17 @@ impl<'a> Fx<'a> {
 
     /// A `guard` stating clause `cond`, checked at `when`, where Tier 1 follows every value it
     /// reads, so that the guard narrows what the clause reads; otherwise none, and why.
-    fn clause_guard(cond: String, followed: bool, at: &str, when: Moment) -> Offer {
+    fn clause_guard(
+        cond: String,
+        followed: bool,
+        at: &str,
+        (when, from): (Moment, Sources),
+    ) -> Offer {
         if followed {
-            // Such a clause reads bindings, sums of them and constants alone.
             return Offer::Guard(Stated {
                 cond,
-                repeats: Vec::new(),
+                repeats: from.repeats,
+                reads: from.reads,
                 when,
             });
         }
@@ -4191,7 +4325,7 @@ impl<'a> Fx<'a> {
                 let value = self.src.get(at.start..at.end)?;
                 Some(arm_block(self.tree, self.src, x, line, value))
             }
-            Anchor::Nowhere => None,
+            Anchor::Operand(_) | Anchor::Nowhere => None,
         }
     }
 
@@ -4247,7 +4381,8 @@ impl<'a> Fx<'a> {
 
     /// Why a `guard` at `anchor` that says `stated` would not stand for the check it states: it
     /// would do again what the check's value did, some run would pass it and never reach the
-    /// check, or what it reads would change before the check ([`guard::between`]).
+    /// check, or what it reads would change before the check reads it: a value it repeats,
+    /// before that value is taken ([`guard::between`]).
     fn misplaced(&self, stated: &Stated, anchor: Anchor) -> Option<String> {
         // What a routed `ensures` evaluates at a return reads `result`, no binding of the body.
         if self.clause {
@@ -4283,20 +4418,23 @@ impl<'a> Fx<'a> {
             }
         }
         let some = |only: String| {
-            Some(format!(
+            format!(
                 "it is checked only {}, so a `guard` before it would stop a run that is right, and none is offered",
                 only
-            ))
+            )
         };
-        let between = match guard::between(self.tree, targets, anchor, stated.when) {
+        let way = |when| {
+            guard::between(self.tree, targets, anchor, when).map_err(|apart| match apart {
+                Apart::Where(c) => some(format!("where `{}` holds", self.own_text(c).0)),
+                Apart::Unless(c) => some(format!("where `{}` does not hold", self.own_text(c).0)),
+                Apart::Round => some("where this loop runs a round".to_string()),
+                Apart::Path => some("on some paths".to_string()),
+                Apart::Clause => IN_A_CLAUSE.to_string(),
+            })
+        };
+        let between = match way(stated.when) {
             Ok(between) => between,
-            Err(Apart::Where(c)) => return some(format!("where `{}` holds", self.own_text(c).0)),
-            Err(Apart::Unless(c)) => {
-                return some(format!("where `{}` does not hold", self.own_text(c).0))
-            }
-            Err(Apart::Round) => return some("where this loop runs a round".to_string()),
-            Err(Apart::Path) => return some("on some paths".to_string()),
-            Err(Apart::Clause) => return Some(IN_A_CLAUSE.to_string()),
+            Err(why) => return Some(why),
         };
         if between.leaves {
             return Some(
@@ -4304,14 +4442,25 @@ impl<'a> Fx<'a> {
                     .to_string(),
             );
         }
-        let read = self.names_of(&stated.cond);
-        let changed = |p: &&ExprId| {
-            let root = self.tree.place(**p).0;
-            self.resolution.names[root.0 as usize].is_some_and(|b| read.contains(&(b.0 as usize)))
+        let changed = |read: &[usize], writes: &[ExprId]| {
+            writes.iter().copied().find(|p| {
+                let root = self.tree.place(*p).0;
+                self.resolution.names[root.0 as usize]
+                    .is_some_and(|b| read.contains(&(b.0 as usize)))
+            })
         };
-        if let Some(&p) = between.writes.iter().find(changed) {
+        let mut early = changed(&stated.reads, &between.writes);
+        for &e in &stated.repeats {
+            let before = match way(Moment::Has(e)) {
+                Ok(before) => before,
+                Err(why) => return Some(why),
+            };
+            let read = self.names_of(&self.own_text(e).0);
+            early = early.or_else(|| changed(&read, &before.writes));
+        }
+        if let Some(p) = early {
             return Some(format!(
-                "{} changes `{}` before this check, so a `guard` would read it too early, and none is offered",
+                "{} changes `{}` before this check reads it, so a `guard` would read it too early, and none is offered",
                 self.writer(p),
                 self.root_name(p)
             ));
@@ -4323,7 +4472,7 @@ impl<'a> Fx<'a> {
             Anchor::Before(s) if self.head_of == Some(s) => {
                 let mut changed = Vec::new();
                 self.changed_stmt(s, &mut changed);
-                read.iter().any(|b| changed.contains(b)).then(|| {
+                self.names_of(&stated.cond).iter().any(|b| changed.contains(b)).then(|| {
                     "this loop changes what it reads, so a `guard` before the loop would not hold at a later round, and none is offered"
                         .to_string()
                 })
@@ -4332,6 +4481,7 @@ impl<'a> Fx<'a> {
             | Anchor::After(_)
             | Anchor::Body(_)
             | Anchor::Arm(_)
+            | Anchor::Operand(_)
             | Anchor::Nowhere => None,
         }
     }
@@ -4365,7 +4515,7 @@ impl<'a> Fx<'a> {
 
     /// The name of the binding the place `p` is a part of.
     fn root_name(&self, p: ExprId) -> String {
-        print(self.tree, self.tree.place(p).0, &no_subst).0
+        print(self.tree, self.tree.place(p).0, &mut no_subst).0
     }
 
     /// What Tier 1 holds at the head of the innermost loop the walk stands in, the note a
@@ -4435,7 +4585,7 @@ impl<'a> Fx<'a> {
             let Some(why) = self.outside(e) else {
                 continue;
             };
-            let clause = print(self.tree, e, &no_subst).0;
+            let clause = print(self.tree, e, &mut no_subst).0;
             if self.routing.prove {
                 let of = if kw == "invariant" { "in" } else { "of" };
                 let text = format!("{} {} {} {}", kw, clause, of, name);
@@ -4740,8 +4890,9 @@ impl<'a> Fx<'a> {
     /// and `trap.rule` what the operation needs of it, which the message names beside what Tier
     /// 1 proves of it. Where the trap is meant, `unreachable` in the place of `trap.whole` says
     /// so and checks, which the diagnostic offers as its suggestion; otherwise the operand is to
-    /// change. It is offered only where the expression that goes does nothing before the trap
-    /// but compute: one that writes, leaves or never ends would not reach it.
+    /// change. It is offered only where a run does nothing from the place of the expression that
+    /// goes to the check but compute ([`guard::between`]): one that writes, leaves or never ends
+    /// there would not reach it, or would have done more.
     ///
     /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
     fn operation_wording(&self, trap: Trap) -> Wording {
@@ -4752,8 +4903,9 @@ impl<'a> Fx<'a> {
         // A compound assignment's operation is its right side alone, which the suggestion writes
         // `unreachable` in place of.
         let whole = self.span(trap.whole);
-        let gone = effects::of(self.tree, Body::Expr(trap.whole), &self.resolution.targets);
-        let reaches = gone.writes.is_empty() && !gone.leaves && !gone.endless;
+        let targets = &self.resolution.targets;
+        let gone = guard::between(self.tree, targets, Anchor::Operand(trap.whole), trap.when);
+        let reaches = gone.is_ok_and(|g| g.writes.is_empty() && !g.leaves && !g.endless);
         let place = if (whole.start, whole.end) == (trap.operand.start, trap.operand.end) {
             format!("in place of `{}`", text)
         } else {
@@ -5056,7 +5208,9 @@ impl<'a> Fx<'a> {
                 .find(|b| self.resolution.bindings[*b].name == w.text)
         });
         let offer = what.map(|w| {
-            let x = paren((w.text, w.prec), OPERAND);
+            let x = paren(w.held, OPERAND);
+            let mut repeats = w.repeats;
+            let mut reads = Vec::new();
             // A literal bound takes the type of `x`, the other operand, and one outside it would
             // be an error (`E0233`): it states its own type, the place's, which a value that
             // has entered the place's plain type fits too, or else the smallest standard type
@@ -5065,35 +5219,39 @@ impl<'a> Fx<'a> {
                 .declared
                 .as_ref()
                 .and_then(|(name, _)| INT_TYPES.iter().find(|t| t.name == name.as_str()));
-            // The suffixed bound is written as its value, which an argument's text, `~3` or
-            // `100 + 200`, might not say once suffixed.
-            let bound = |lit: Option<Exact>, text: &str| {
-                let lit = lit.filter(|c| !exact_in(*c, w.ty));
-                let suffix = lit.and_then(|c| {
-                    place
-                        .filter(|t| exact_in(c, **t))
-                        .or_else(|| INT_TYPES.iter().find(|t| exact_in(c, **t)))
-                });
-                match lit.zip(suffix) {
-                    Some((c, t)) => format!("{}_{}", c, t.name),
-                    None => text.to_string(),
-                }
+            // It is written as its value, which an argument's text, `~3` or `100 + 200`, might not
+            // say beside `x`.
+            let mut bound = |lit: Option<Exact>, text: &str, of: Option<ExprId>| {
+                let Some(c) = lit else {
+                    match of {
+                        Some(e) => repeats.push(e),
+                        None => reads.extend(self.names_of(text)),
+                    }
+                    return text.to_string();
+                };
+                let suffix = place
+                    .into_iter()
+                    .chain(&INT_TYPES)
+                    .find(|t| exact_in(c, **t))
+                    .filter(|_| !exact_in(c, w.ty));
+                suffix.map_or(c.to_string(), |t| format!("{}_{}", c, t.name))
             };
             let mut parts = Vec::new();
             if fail_low.is_some() {
-                parts.push(format!("{} >= {}", x, bound(r.lo_lit, &r.lo_text)));
+                parts.push(format!("{} >= {}", x, bound(r.lo_lit, &r.lo_text, r.lo_of)));
             }
             if fail_high.is_some() {
                 parts.push(format!(
                     "{} {} {}",
                     x,
                     high_op.symbol(),
-                    bound(r.hi_lit, &r.hi_text)
+                    bound(r.hi_lit, &r.hi_text, r.hi_of)
                 ));
             }
             Offer::Guard(Stated {
                 cond: parts.join(" and "),
-                repeats: w.repeats,
+                repeats,
+                reads,
                 when: w.when,
             })
         });
@@ -5111,16 +5269,18 @@ impl<'a> Fx<'a> {
 
     /// The check of the index `i`, at `span`, into an array of `len`: a run-time check unless
     /// Tier 1 proves it within the array, and `E0508` where it proves it outside wherever the
-    /// index is reached, which marks the state for the refusals alone (`refusal::mark`). `whole`
-    /// is the expression the suggestion writes `unreachable` in place of. `id` is the check's; only an index's
-    /// first check (`Role::Index`) may be refused, so that one index is refused once.
+    /// index is reached, which marks the state for the refusals alone (`refusal::mark`). `of`
+    /// is the element, or the place that is written, whose index it is ([`Self::index_trap`]).
+    /// `id` is the check's; only an index's first check (`Role::Index`) may be refused, so that
+    /// one index is refused once.
     fn index_check(
         &mut self,
         st: &mut Octagon,
         i: &Val,
         len: u128,
-        (span, whole, id): (Span, ExprId, CheckId),
+        (index, of, id): (ExprId, ExprId, CheckId),
     ) {
+        let span = self.span(index);
         let (lo, hi) = interval(st, i);
         let n = i128::try_from(len).unwrap_or(INF);
         let o = Obligation {
@@ -5138,13 +5298,41 @@ impl<'a> Fx<'a> {
         }
         let found = verdict(st, (lo, hi), Needs::Within(0, n - 1));
         self.settle(st, id, found, |fx| {
+            let (whole, when) = fx.index_trap(index, of);
             fx.operation_wording(Trap {
                 operand: span,
                 rule: Rule::Index(len),
                 whole,
                 reason: "indexes past its array",
+                when,
             })
         });
+    }
+
+    /// What `unreachable` takes the place of where `index`, an index of `of`, is refused, and
+    /// when it is checked: the element that is read, once its index has its value, or, in a place
+    /// that is written, which takes no `unreachable`, the index alone, whose check waits for
+    /// every index of the place and for what the write waits for.
+    fn index_trap(&self, index: ExprId, of: ExprId) -> (ExprId, Moment) {
+        let holders = self.tree.holders();
+        let mut place = of;
+        loop {
+            let site = match holders.exprs[place.0 as usize] {
+                Some(Holder::Expr(h)) => Node::Expr(h),
+                Some(Holder::Stmt(s)) => Node::Stmt(s),
+                None => break,
+            };
+            let written = mente_syntax::tree::Step::Indexes(place);
+            if self.tree.evaluated(site).contains(&written) {
+                return (index, Moment::Reaches(place));
+            }
+            match site {
+                // The element is the start of a longer place.
+                Node::Expr(h) if self.tree.place(h).0 == self.tree.place(place).0 => place = h,
+                Node::Expr(_) | Node::Stmt(_) => break,
+            }
+        }
+        (of, Moment::Acts(Node::Expr(of)))
     }
 
     /// The function's `ensures`, at a return of `v` or at the end of its body. Each in the Tier-1
@@ -5237,7 +5425,7 @@ impl<'a> Fx<'a> {
             let Some(failing) = failing else {
                 continue;
             };
-            let clause = print(self.tree, c.expr, &no_subst).0;
+            let clause = print(self.tree, c.expr, &mut no_subst).0;
             // `result`, and a field path of it, read the returned value.
             let read = |id: ExprId| value.and_then(|v| self.result_reading(id, v));
             // A literal the returned value's type would not hold states its own.
@@ -5266,12 +5454,24 @@ impl<'a> Fx<'a> {
                 Some((x, place))
             };
             let retyped = retyped(self.tree, c.expr, &leaf, &literal);
-            let subst =
-                |id: ExprId, _: &str| retyped_text(&retyped, id).or_else(|| read(id).map(|r| r.0));
-            let here = print(self.tree, c.expr, &subst).0;
+            let mut from = Sources::default();
+            let mut subst = |id: ExprId, _: &str| {
+                retyped_text(&retyped, id).or_else(|| match read(id) {
+                    Some(r) => {
+                        from.repeats.extend(r.repeats);
+                        Some(r.text)
+                    }
+                    None => {
+                        let own = field_chain(self.tree, self.resolution, id);
+                        from.reads.extend(own.map(|(b, _)| b));
+                        None
+                    }
+                })
+            };
+            let here = print(self.tree, c.expr, &mut subst).0;
             let followed = fragment_followed(self.tree, c.expr, &|id| {
                 read(id)
-                    .map(|r| r.1)
+                    .map(|r| r.followed)
                     .or_else(|| chain_of(self.tree, id).map(|_| self.followed(id)))
             });
             let (valuation, _) = self.valuation(&failing, &extra, &[]);
@@ -5281,8 +5481,8 @@ impl<'a> Fx<'a> {
                 &format!("which violates {}", what),
                 &format!("{} fails", what),
             );
-            let offer =
-                Fx::clause_guard(here, followed, at, value.map_or(Moment::Now, Moment::Lands));
+            let when = value.map_or(Moment::Now, Moment::Lands);
+            let offer = Fx::clause_guard(here, followed, at, (when, from));
             self.emit(st, E0505, span, message, offer, anchor);
         }
         self.point = outer;
@@ -5591,16 +5791,15 @@ impl<'a> Fx<'a> {
     fn index_checks(
         &mut self,
         st: &mut Octagon,
-        root: Option<usize>,
+        (place, root): (ExprId, Option<usize>),
         steps: &[Step],
         (indexes, again): (&[(usize, ExprId, Val)], bool),
     ) {
         for (k, i, iv) in indexes {
             if let Shape::Array(n, _) = self.place_shape(root, &steps[..*k]) {
-                let at = self.span(*i);
-                self.index_check(st, iv, n, (at, *i, self.id_of(*i, Role::Index)));
+                self.index_check(st, iv, n, (*i, place, self.id_of(*i, Role::Index)));
                 if again {
-                    self.index_check(st, iv, n, (at, *i, self.id_of(*i, Role::IndexAgain)));
+                    self.index_check(st, iv, n, (*i, place, self.id_of(*i, Role::IndexAgain)));
                 }
             }
         }
@@ -5629,7 +5828,7 @@ impl<'a> Fx<'a> {
             }
         }
         match op {
-            AssignOp::Compound(_) => self.index_checks(st, root, &steps, (&indexes, true)),
+            AssignOp::Compound(_) => self.index_checks(st, (place, root), &steps, (&indexes, true)),
             AssignOp::Set => self.read_before(st, value, indexes.iter_mut().map(|(_, _, v)| v)),
         }
         let shape = self.place_shape(root, &steps);
@@ -5642,7 +5841,7 @@ impl<'a> Fx<'a> {
         let v = match op {
             AssignOp::Set => {
                 let v = self.eval_into(st, value, &shape, &place_name);
-                self.index_checks(st, root, &steps, (&indexes, false));
+                self.index_checks(st, (place, root), &steps, (&indexes, false));
                 v
             }
             AssignOp::Compound(bop) => {
@@ -5684,8 +5883,8 @@ impl<'a> Fx<'a> {
                     (self.span(value), Performer::Stmt(s), Role::Refines),
                     &place_name,
                     Ok(Guarded {
+                        held: (what.clone(), p),
                         text: what,
-                        prec: p,
                         ty: compared_type(&ty),
                         repeats: vec![place, value],
                         when: Moment::Lands(value),
@@ -5783,12 +5982,7 @@ impl<'a> Fx<'a> {
         shape: &Shape,
         place: &str,
     ) {
-        // An element of a literal that lands whole is checked once the whole literal is in.
-        let when = match by {
-            Performer::Expr(whole) => Moment::Lands(whole),
-            Performer::Stmt(_) | Performer::End => Moment::Lands(e),
-        };
-        let what = self.guarded(e, when);
+        let what = self.guarded(e, Moment::Lands(e));
         let at = (self.span(e), by, Role::Refines);
         self.narrow(st, v, shape, at, place, Ok(what));
     }
@@ -6031,7 +6225,7 @@ impl<'a> Fx<'a> {
                 let b = self.eval(st, *base);
                 let i = self.eval(st, *index);
                 if let Ty::Array(n, _) = &typing.exprs[base.0 as usize] {
-                    let at = (tree.expr(*index).span, e, self.id_of(*index, Role::Index));
+                    let at = (*index, e, self.id_of(*index, Role::Index));
                     self.index_check(st, &i, *n, at);
                 }
                 let each = match b {
@@ -6125,10 +6319,12 @@ impl<'a> Fx<'a> {
         let lt = int_of(&self.typing.exprs[le.0 as usize]);
         let rt = int_of(&self.typing.exprs[re.0 as usize]);
         let rspan = self.span(re);
-        // What an `unreachable` replaces: a compound assignment keeps its place and operator.
-        let gone = match by {
-            Performer::Expr(e) => e,
-            Performer::Stmt(_) | Performer::End => re,
+        // What an `unreachable` replaces, and when its operation runs: a compound assignment
+        // keeps its place and operator.
+        let (gone, when) = match by {
+            Performer::Expr(e) => (e, Moment::Acts(Node::Expr(e))),
+            Performer::Stmt(s) => (re, Moment::Acts(Node::Stmt(s))),
+            Performer::End => (re, Moment::Has(re)),
         };
         let v = match op {
             BinaryOp::Shl | BinaryOp::Shr => {
@@ -6157,6 +6353,7 @@ impl<'a> Fx<'a> {
                             rule: Rule::Shift(t),
                             whole: gone,
                             reason: "shifts past the width",
+                            when,
                         })
                     });
                 }
@@ -6203,6 +6400,7 @@ impl<'a> Fx<'a> {
                         rule,
                         whole: gone,
                         reason,
+                        when,
                     })
                 });
                 // A divisor of no value but 0 leaves the quotient and the remainder none
@@ -7189,7 +7387,7 @@ impl<'a> Fx<'a> {
             };
             let extra = self.call_named(callee, &site);
             let (valuation, _) = self.valuation(&failing, &extra, &[]);
-            let text = print(ctree, clause.expr, &no_subst).0;
+            let text = print(ctree, clause.expr, &mut no_subst).0;
             // A literal an argument's type would not hold states its own.
             let leaf = |id: ExprId| {
                 let (root, names) = chain_of(ctree, id)?;
@@ -7212,10 +7410,11 @@ impl<'a> Fx<'a> {
                 Some((x, int_of(&Ty::of(ctree, params[k].ty))))
             };
             let retyped = retyped(ctree, clause.expr, &leaf, &literal);
-            let subst = |id: ExprId, _: &str| {
-                retyped_text(&retyped, id).or_else(|| self.arg_text(callee, args, id))
+            let mut from = Sources::default();
+            let mut subst = |id: ExprId, _: &str| {
+                retyped_text(&retyped, id).or_else(|| self.arg_text(callee, args, id, &mut from))
             };
-            let at_call = print(ctree, clause.expr, &subst).0;
+            let at_call = print(ctree, clause.expr, &mut subst).0;
             let what = format!("`requires {}` of `{}`", text, cname);
             let message = Fx::cannot_rule_out(
                 &valuation,
@@ -7223,7 +7422,8 @@ impl<'a> Fx<'a> {
                 &format!("this call violates {}", what),
             );
             let followed = self.clause_followed(callee, args, clause.expr);
-            let offer = Fx::clause_guard(at_call, followed, "at this call", Moment::Acts(e));
+            let when = Moment::Acts(Node::Expr(e));
+            let offer = Fx::clause_guard(at_call, followed, "at this call", (when, from));
             let anchor = self.anchor();
             self.emit(st, E0504, span, message, offer, anchor);
         }
@@ -7903,6 +8103,7 @@ impl<'a> Fx<'a> {
             Offer::Guard(Stated {
                 cond: format!("{} >= 0", paren(text, OPERAND)),
                 repeats: Vec::new(),
+                reads: Vec::new(),
                 when: Moment::Now,
             })
         } else {
@@ -8136,7 +8337,7 @@ impl<'a> Fx<'a> {
                 continue;
             }
             let v = self.callee_val(st, c, site, clause.expr, false);
-            let text = print(callee.tree(), clause.expr, &no_subst).0;
+            let text = print(callee.tree(), clause.expr, &mut no_subst).0;
             let what = format!("the measure `{}` of `{}`", text, callee.name());
             let never_negative = cmp(Rel::Ge, v.clone(), lin(Vec::new(), 0));
             let failing = self.refute(st, &never_negative);
@@ -8162,13 +8363,15 @@ impl<'a> Fx<'a> {
                         what
                     ),
                 );
-                let subst = |id: ExprId, _: &str| self.arg_text(callee, args, id);
-                let at_call = print(callee.tree(), clause.expr, &subst);
+                let mut from = Sources::default();
+                let mut subst = |id: ExprId, _: &str| self.arg_text(callee, args, id, &mut from);
+                let at_call = print(callee.tree(), clause.expr, &mut subst);
                 let offer = if self.clause_followed(callee, args, clause.expr) {
                     Offer::Guard(Stated {
                         cond: format!("{} >= 0", paren(at_call, OPERAND)),
-                        repeats: Vec::new(),
-                        when: Moment::Acts(e),
+                        repeats: from.repeats,
+                        reads: Vec::new(),
+                        when: Moment::Acts(Node::Expr(e)),
                     })
                 } else {
                     Offer::Not(format!(
@@ -8535,6 +8738,7 @@ impl<'a> Fx<'a> {
             let offer = Offer::Guard(Stated {
                 cond: text,
                 repeats: Vec::new(),
+                reads: Vec::new(),
                 when: Moment::Now,
             });
             self.emit(&state, E0506, span, message, offer, anchor);
@@ -8875,7 +9079,7 @@ mod tests {
             format!("; it is checked only {}, so a `guard` before it would stop a run that is right, and none is offered", only)
         };
         let early = |who: &str, x: &str| {
-            format!("; {} changes `{}` before this check, so a `guard` would read it too early, and none is offered", who, x)
+            format!("; {} changes `{}` before this check reads it, so a `guard` would read it too early, and none is offered", who, x)
         };
         let leaves = "; the code before it may leave without reaching it, so a `guard` before that would stop a run that is right, and none is offered";
         for (f, why) in [
@@ -8893,6 +9097,8 @@ mod tests {
             // What runs before the check may leave: a value lands once every argument is in.
             ("pub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = first(x, if c {\n    return 1\n  } else {\n    0\n  })\n  y\n}", leaves.to_string()),
             ("pub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = (if c {\n    return 1\n  } else {\n    0\n  }) + low(x)\n  y\n}", leaves.to_string()),
+            // An element lands once the outermost literal around it is in.
+            ("pub fn f(c: bool, x: u8) -> u8 {\n  val e: [2][1]u8[0..5] = [[x], if c { return 7 } else { [1] }]\n  e[0][0]\n}", leaves.to_string()),
         ] {
             let d = diagnostics(&format!("{decls}{f}"));
             assert_eq!(d.len(), 1, "{}: {:?}", f, d);
@@ -12163,7 +12369,7 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
                 .remove(0)
                 .syntax
                 .unwrap();
-            assert_eq!(print(&f.tree, f.contracts[0].expr, &no_subst).0, clause);
+            assert_eq!(print(&f.tree, f.contracts[0].expr, &mut no_subst).0, clause);
         }
         let text = module("pub fn f()\n  requires (if a { 1 } else { 2 }) == 1\n{\n}");
         let m = mente_syntax::parse_module(&text).unwrap();
@@ -12172,7 +12378,7 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             .syntax
             .unwrap();
         assert_eq!(
-            print(&f.tree, f.contracts[0].expr, &no_subst).0,
+            print(&f.tree, f.contracts[0].expr, &mut no_subst).0,
             "(if a { ... }) == 1"
         );
     }

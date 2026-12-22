@@ -10,7 +10,7 @@
 //! mistake yields one diagnostic. A construct of a later milestone is reported as such
 //! (`E0109`), naming the milestone that brings it.
 
-use crate::diagnostics::{Applicability, Diagnostic};
+use crate::diagnostics::{Applicability, Diagnostic, Edit, Fix};
 use crate::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, Block, BlockId, Body, Bound, Contract, ContractKind,
     Else, EnumSyntax, ExprId, ExprKind, FieldInit, FieldSyntax, FnSyntax, Heights, Node, Param,
@@ -1834,7 +1834,7 @@ impl Parser {
                 break;
             }
             if let Some((op, word)) = self.c_logical() {
-                let lbp = if op == BinaryOp::And { 2 } else { 1 };
+                let lbp = if op == BinaryOp::And { AND_BP } else { 1 };
                 if lbp < min_bp || !self.nests(lhs, self.span()) {
                     break;
                 }
@@ -1884,7 +1884,9 @@ impl Parser {
             if is_comparison(op) && !self.recovering && !self.ends_here() {
                 if let Some((next, _)) = infix(self.peek()) {
                     if is_comparison(next) {
-                        self.chained(rhs, self.span_from(from));
+                        // An operand of `not`, or of `and`, whose fix is grouped.
+                        let group = (min_bp > AND_BP).then_some(start);
+                        self.chained((rhs, self.span_from(from)), group, lbp);
                     }
                 }
             }
@@ -2014,21 +2016,57 @@ impl Parser {
     }
 
     /// `a < b < c`: comparisons do not chain (`E0113`). `written` is where the middle one
-    /// stands, its parentheses included.
-    fn chained(&mut self, middle: ExprId, written: Span) {
+    /// stands, its parentheses included, and `lbp` how tightly a comparison binds. `group` is
+    /// where a chain starts that is an operand of what binds tighter than the `and` of the fix,
+    /// `not` say, which would take the first comparison alone: its fix puts the whole chain in
+    /// parentheses, and so reads on to its end.
+    fn chained(&mut self, (middle, written): (ExprId, Span), group: Option<Span>, lbp: u8) {
         let mut d = Diagnostic::error("E0113", self.span(), "");
         if self.repeats(middle) {
-            let text = self.text_of(written);
-            d.message = format!("comparisons do not chain; write `... {text} and {text} ...`");
-            d = d.with_fix(
-                Applicability::Suggestion,
-                format!("compare `{text}` twice, joined by `and`"),
-                Span {
+            let text = self.text_of(written).to_string();
+            let mut edits = vec![Edit {
+                span: Span {
                     start: written.end,
                     ..written
                 },
-                format!(" and {text}"),
-            );
+                replacement: format!(" and {text}"),
+            }];
+            let mut shown = format!("... {text} and {text} ...");
+            if let Some(start) = group {
+                while !self.recovering
+                    && !self.ends_here()
+                    && infix(self.peek()).is_some_and(|(op, _)| is_comparison(op))
+                {
+                    self.bump();
+                    self.operand(lbp + 1);
+                }
+                let end = self.span_from(start).end;
+                edits.insert(
+                    0,
+                    Edit {
+                        span: Span {
+                            end: start.start,
+                            ..start
+                        },
+                        replacement: String::from("("),
+                    },
+                );
+                edits.push(Edit {
+                    span: Span {
+                        start: end,
+                        end,
+                        ..written
+                    },
+                    replacement: String::from(")"),
+                });
+                shown = format!("({shown})");
+            }
+            d.message = format!("comparisons do not chain; write `{shown}`");
+            d.fixes.push(Fix {
+                message: format!("compare `{text}` twice, joined by `and`"),
+                applicability: Applicability::Suggestion,
+                edits,
+            });
         } else {
             d.message = String::from(
                 "comparisons do not chain; bind the middle one to a `val` first, and compare the name twice, joined by `and`",
@@ -2850,6 +2888,9 @@ enum Arguments {
     Positional(Vec<Arg>),
 }
 
+/// The binding power of `and`.
+const AND_BP: u8 = 2;
+
 /// The binding power `not` parses its operand at: below the comparisons, above `and`, so
 /// `not a == b` is `not (a == b)` and `not a and b` is `(not a) and b`.
 const NOT_OPERAND_BP: u8 = 3;
@@ -2862,7 +2903,7 @@ const UNARY_OPERAND_BP: u8 = 11;
 fn infix(kind: &TokenKind) -> Option<(BinaryOp, u8)> {
     Some(match kind {
         TokenKind::Or => (BinaryOp::Or, 1),
-        TokenKind::And => (BinaryOp::And, 2),
+        TokenKind::And => (BinaryOp::And, AND_BP),
         TokenKind::EqEq => (BinaryOp::Eq, 4),
         TokenKind::NotEq => (BinaryOp::Ne, 4),
         TokenKind::Lt => (BinaryOp::Lt, 4),
@@ -3554,8 +3595,24 @@ _ == b"
             apply_fix(src, &errs[0].fixes[0]).unwrap(),
             "fn f() = a < b and b < c"
         );
+        // Under what binds tighter than the `and` written, the chain goes in parentheses.
+        let src = "fn f() = not a < b < c or d";
+        let (_, errs) = parse(src);
+        assert_eq!(
+            errs[0].message,
+            "comparisons do not chain; write `(... b and b ...)`"
+        );
         // The middle keeps its parentheses, and stays as it is after what changes nothing.
         for (body, after) in [
+            ("not a < b < c", "not (a < b and b < c)"),
+            ("not a < b < c or d", "not (a < b and b < c) or d"),
+            ("not a < b < c and d", "not (a < b and b < c) and d"),
+            ("not (a < b < c)", "not (a < b and b < c)"),
+            ("not (a) < b < (c) and d", "not ((a) < b and b < (c)) and d"),
+            ("d and a < b < c or e", "d and (a < b and b < c) or e"),
+            ("a < b < c and d", "a < b and b < c and d"),
+            ("d or a < b < c", "d or a < b and b < c"),
+            ("not a < b < c < d", "not (a < b and b < c < d)"),
             ("a < (b + c) < d", "a < (b + c) and (b + c) < d"),
             (
                 "a < (if b { c } else { d }) < e",

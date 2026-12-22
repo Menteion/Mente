@@ -746,8 +746,11 @@ impl Checker<'_> {
             .find(|u| v.fits(**u))
             .filter(|_| !kept && !many);
         if let (None, Some(written), Some(holder)) = (&d.fixes.first(), written, holder) {
-            let replacement = format!("{}_{}", text(written), holder.name);
-            let shown = text(lit).replacen(&text(written), &replacement, 1);
+            // The suffix joins the digits, inside any parentheses around them.
+            let digits = self.span(written);
+            let bare = self.src.get(digits.start..digits.end).unwrap_or("");
+            let replacement = format!("{}_{}", bare, holder.name);
+            let shown = text(lit).replacen(bare, &replacement, 1);
             d.fixes.push(Fix {
                 message: format!(
                     "state the literal's type, `{}`, so that it is compared exactly",
@@ -755,7 +758,7 @@ impl Checker<'_> {
                 ),
                 applicability: Applicability::Suggestion,
                 edits: vec![Edit {
-                    span: self.span(written),
+                    span: digits,
                     replacement,
                 }],
             });

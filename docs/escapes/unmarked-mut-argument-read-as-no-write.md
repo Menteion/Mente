@@ -10,4 +10,5 @@ A `var` whose only write is as the argument of a `mut` parameter, passed without
 refused twice: once for the mark (`E0214`), and once as a `var` that nothing assigns (`E0219`),
 whose fix makes it a `val`. Both fixes together left a `val` passed as `mut` (`E0206`). An unmarked
 argument for a `mut` parameter means what the marked one means (`core-calculus.md`, item 7), so it
-now counts as a write, and `E0214` stands alone.
+now counts as a write, and `E0214` stands alone. An argument given by name, which `E0227` refuses,
+counts alike.

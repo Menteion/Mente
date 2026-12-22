@@ -1,7 +1,11 @@
-//! Where a `guard` that states a failed check may stand: only where every run that passes the
-//! `guard`'s place goes on to the check, unless a step between traps, and nothing between them
-//! changes what the check reads. A `guard` elsewhere would stop a run that is right, or let one
-//! that is wrong go on (`ghost-contracts-and-totality.md`, item 1).
+//! What a run does from the place where a fix writes something that can stop it to the check
+//! the fix is for. A `guard` that states a failed check may stand only where every run that
+//! passes its place goes on to the check, unless a step between traps, and nothing between them
+//! changes what the check reads; an `unreachable` in the place of an operand, only where nothing
+//! between leaves, writes or never ends. Elsewhere either would stop a run that is right, or let
+//! one that is wrong go on (`ghost-contracts-and-totality.md`, item 1; `diagnostics.md`, item
+//! 4). Every producer of such a fix asks this one walk, and says only where its text goes and
+//! when the check runs.
 //!
 //! What stands between comes from the one order of evaluation ([`Tree::evaluated`]) and the one
 //! account of what a step does ([`effects`]). A way from the check to the place that this module
@@ -13,7 +17,7 @@ use mente_syntax::tree::{
 
 use crate::effects::{self, Effects};
 
-/// Where a `guard` goes.
+/// Where the text of a fix goes: a `guard`, or an `unreachable`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Anchor {
     /// On its own line before the statement.
@@ -24,17 +28,23 @@ pub(crate) enum Anchor {
     Body(ExprId),
     /// At the start of a `match` arm written as an expression, turned into a block.
     Arm(ExprId),
+    /// In the place of an expression, an operand of what checks it: a `guard` goes nowhere here.
+    Operand(ExprId),
     Nowhere,
 }
 
-/// When a check runs, among the steps of the code its `guard` would stand before.
+/// When a check runs, or a value is read, among the steps of the code the fix would stand in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Moment {
-    /// Once the value of this expression lands where what holds it takes it.
+    /// Once this expression has its value.
+    Has(ExprId),
+    /// Once the value of this expression lands, its refinement entered ([`Tree::lands_with`]).
     Lands(ExprId),
-    /// Once the operands of this expression are in.
-    Acts(ExprId),
-    /// Where the `guard` stands, with nothing between them.
+    /// Once the operands of this node are in.
+    Acts(Site),
+    /// Once the indexes of this place, which is written, are checked.
+    Reaches(ExprId),
+    /// Where the fix stands, with nothing between them.
     Now,
 }
 
@@ -53,8 +63,8 @@ pub(crate) enum Apart {
     Path,
 }
 
-/// What a run does from the place `anchor` to the check at `when`, the steps the check itself
-/// waits for included, or why some run never gets there. `targets` is the tree's
+/// What a run does from the place `anchor` to `when`, the steps the check itself waits for and
+/// the operand `anchor` names included, or why some run never gets there. `targets` is the tree's
 /// [`Tree::loop_targets`].
 pub(crate) fn between(
     tree: &Tree,
@@ -62,71 +72,99 @@ pub(crate) fn between(
     anchor: Anchor,
     when: Moment,
 ) -> Result<Effects, Apart> {
+    let holders = tree.holders();
+    let held = |e: ExprId| match holders.exprs[e.0 as usize] {
+        Some(Holder::Expr(h)) => Ok(Site::Expr(h)),
+        Some(Holder::Stmt(s)) => Ok(Site::Stmt(s)),
+        None => Err(Apart::Clause),
+    };
     let mut out = Effects::default();
-    let (start, mut landing) = match when {
+    let mut from = match when {
         Moment::Now => return Ok(out),
-        Moment::Lands(e) => {
-            add(&mut out, effects::of(tree, Body::Expr(e), targets));
-            (e, true)
-        }
-        Moment::Acts(e) => {
-            for step in tree.evaluated(Site::Expr(e)) {
-                if step == Step::Acts {
-                    break;
-                }
-                add(&mut out, does(tree, targets, step));
-            }
-            (e, false)
+        Moment::Has(e) => From::Value(e),
+        Moment::Lands(e) => From::Landed(tree.lands_with(e)),
+        Moment::Acts(site) => From::Node(site, before(tree, site, |s| s == Step::Acts)?),
+        Moment::Reaches(p) => {
+            let site = held(p)?;
+            let checks = |s| s == Step::Reads(p) || s == Step::Writes(p);
+            From::Node(site, before(tree, site, checks)?)
         }
     };
-    let holders = tree.holders();
-    let mut at = start;
+    match from {
+        From::Value(e) | From::Landed(e) => {
+            add(&mut out, effects::of(tree, Body::Expr(e), targets));
+        }
+        From::Node(..) => {}
+    }
     loop {
-        if anchor == Anchor::Body(at) || anchor == Anchor::Arm(at) {
+        let (site, steps) = match from {
+            From::Node(site, steps) => (site, steps),
+            From::Value(e) | From::Landed(e)
+                if anchor == Anchor::Body(e) || anchor == Anchor::Arm(e) =>
+            {
+                return Ok(out)
+            }
+            From::Value(e) if anchor == Anchor::Operand(e) => return Ok(out),
+            From::Value(e) => {
+                let site = held(e)?;
+                (site, evaluating(tree, site, e)?)
+            }
+            From::Landed(e) => {
+                let site = held(e)?;
+                let lands = before(tree, site, |s| s == Step::Lands(e));
+                (site, lands.or_else(|_| evaluating(tree, site, e))?)
+            }
+        };
+        // What a node does before the operand the fix takes the place of is not on the way.
+        let mut here = Effects::default();
+        let mut reached = false;
+        for (operand, does) in steps.iter().flat_map(|s| does(tree, targets, *s)) {
+            if operand.is_some_and(|e| anchor == Anchor::Operand(e)) {
+                here = Effects::default();
+                reached = true;
+            }
+            add(&mut here, does);
+        }
+        add(&mut out, here);
+        if reached {
             return Ok(out);
         }
-        let holder = holders.exprs[at.0 as usize].ok_or(Apart::Clause)?;
-        let site = match holder {
-            Holder::Expr(e) => Site::Expr(e),
-            Holder::Stmt(s) => Site::Stmt(s),
+        from = match site {
+            Site::Expr(e) => From::Value(e),
+            Site::Stmt(s) if anchor == Anchor::Before(s) => return Ok(out),
+            Site::Stmt(_) => return Err(Apart::Path),
         };
-        let steps = tree.evaluated(site);
-        // Where the check is in `at`, what holds it has not yet gone past evaluating it; where
-        // the value of `at` lands, it has.
-        let lands = steps.iter().position(|s| landing && *s == Step::Lands(at));
-        let reached = lands.or_else(|| steps.iter().position(|s| evaluates(*s, at)));
-        let reached = reached.ok_or(Apart::Path)?;
-        match steps[reached] {
-            Step::Region(_) => always(tree, site, at)?,
-            Step::Operand(_)
-            | Step::Indexes(_)
-            | Step::Reads(_)
-            | Step::Lands(_)
-            | Step::Acts
-            | Step::Writes(_) => {}
-        }
-        for &step in &steps[..reached] {
-            add(&mut out, does(tree, targets, step));
-        }
-        landing = false;
-        match holder {
-            Holder::Expr(e) => at = e,
-            Holder::Stmt(s) if anchor == Anchor::Before(s) => return Ok(out),
-            Holder::Stmt(_) => return Err(Apart::Path),
-        }
     }
 }
 
-/// Whether `step` evaluates `at`, an operand, a place or a region of the node it is a step of.
-fn evaluates(step: Step, at: ExprId) -> bool {
-    match step {
-        Step::Operand(e) | Step::Indexes(e) | Step::Region(Body::Expr(e)) => e == at,
-        Step::Region(Body::Block(_))
-        | Step::Reads(_)
-        | Step::Lands(_)
-        | Step::Acts
-        | Step::Writes(_) => false,
+/// Where the walk of [`between`] stands, on its way out from the check.
+enum From {
+    /// In this node, once these steps of it are done.
+    Node(Site, Vec<Step>),
+    /// At this expression, which has its value.
+    Value(ExprId),
+    /// At this expression, whose value has landed.
+    Landed(ExprId),
+}
+
+/// The steps of `site` before the first that `is` holds of.
+fn before(tree: &Tree, site: Site, is: impl Fn(Step) -> bool) -> Result<Vec<Step>, Apart> {
+    let mut steps = tree.evaluated(site);
+    let at = steps.iter().position(|s| is(*s)).ok_or(Apart::Path)?;
+    steps.truncate(at);
+    Ok(steps)
+}
+
+/// The steps of `site` before the one that evaluates `at`, an operand, a place or a region of
+/// it, or why some run that reaches `site` evaluates no `at`.
+fn evaluating(tree: &Tree, site: Site, at: ExprId) -> Result<Vec<Step>, Apart> {
+    let region = |s| s == Step::Region(Body::Expr(at));
+    if let Ok(steps) = before(tree, site, region) {
+        return always(tree, site, at).map(|()| steps);
     }
+    before(tree, site, |s| {
+        s == Step::Operand(at) || s == Step::Indexes(at)
+    })
 }
 
 /// Whether every run that reaches `site` evaluates its region `at`, or why not: a loop reads
@@ -188,33 +226,30 @@ fn always(tree: &Tree, site: Site, at: ExprId) -> Result<(), Apart> {
     }
 }
 
-/// What a step before the check does.
-fn does(tree: &Tree, targets: &[Option<StmtId>], step: Step) -> Effects {
-    let of = |e: ExprId| effects::of(tree, Body::Expr(e), targets);
+/// What a step before the check does, part by part, each with the operand it evaluates where it
+/// evaluates one.
+fn does(tree: &Tree, targets: &[Option<StmtId>], step: Step) -> Vec<(Option<ExprId>, Effects)> {
+    let of = |e: ExprId| (Some(e), effects::of(tree, Body::Expr(e), targets));
     match step {
-        Step::Operand(e) => of(e),
-        Step::Region(part) => effects::of(tree, part, targets),
-        Step::Indexes(p) => {
+        Step::Operand(e) => vec![of(e)],
+        Step::Region(part) => vec![(None, effects::of(tree, part, targets))],
+        Step::Indexes(p) => tree.place(p).1.into_iter().map(of).collect(),
+        Step::Writes(p) => {
             let mut out = Effects::default();
-            for i in tree.place(p).1 {
-                add(&mut out, of(i));
-            }
-            out
+            out.writes.push(p);
+            vec![(None, out)]
         }
-        Step::Writes(p) => Effects {
-            writes: vec![p],
-            ..Effects::default()
-        },
         // These give a value or trap, and change nothing.
-        Step::Reads(_) | Step::Lands(_) | Step::Acts => Effects::default(),
+        Step::Reads(_) | Step::Lands(_) | Step::Acts => Vec::new(),
     }
 }
 
-/// Adds to `out` what changes a place or leaves; a trap between a `guard` and its check stops
-/// the run either way.
+/// Adds to `out` what changes a place, leaves or may never end; a trap between a fix and its
+/// check stops the run either way.
 fn add(out: &mut Effects, more: Effects) {
     out.writes.extend(more.writes);
     out.leaves |= more.leaves;
+    out.endless |= more.endless;
 }
 
 #[cfg(test)]
@@ -249,7 +284,7 @@ mod tests {
     fn test_a_guard_before_one_statement_states_no_check_of_another() {
         let (tree, stmts) = parsed("_ = x\n_ = f(x)");
         let targets = tree.loop_targets();
-        let when = Moment::Acts(discarded(&tree, stmts[1]));
+        let when = Moment::Acts(Site::Expr(discarded(&tree, stmts[1])));
         let at = |anchor| between(&tree, &targets, anchor, when);
         assert_eq!(at(Anchor::Before(stmts[1])), Ok(Effects::default()));
         assert_eq!(at(Anchor::Before(stmts[0])), Err(Apart::Path));
@@ -266,7 +301,7 @@ mod tests {
             &tree,
             &tree.loop_targets(),
             Anchor::Before(stmts[0]),
-            Moment::Acts(e),
+            Moment::Acts(Site::Expr(e)),
         );
         let ExprKind::Variant { payload, .. } = &tree.expr(e).kind else {
             panic!()
@@ -275,5 +310,63 @@ mod tests {
             panic!()
         };
         assert_eq!(out.map(|o| o.writes), Ok(vec![args[0].value]));
+    }
+
+    /// An `unreachable` in the place of an operand skips what the node does from that operand
+    /// on, up to its own step, and nothing it did before it.
+    #[test]
+    fn test_what_a_node_does_before_an_operand_is_not_skipped_with_it() {
+        let (tree, stmts) = parsed("_ = (if x == 0 { return 1 } else { 2 }) / x");
+        let e = discarded(&tree, stmts[0]);
+        let ExprKind::Binary { lhs, rhs, .. } = tree.expr(e).kind else {
+            panic!()
+        };
+        let leaves = |anchor| {
+            let when = Moment::Acts(Site::Expr(e));
+            between(&tree, &tree.loop_targets(), anchor, when).map(|o| o.leaves)
+        };
+        assert_eq!(leaves(Anchor::Operand(e)), Ok(true));
+        assert_eq!(leaves(Anchor::Operand(lhs)), Ok(true));
+        assert_eq!(leaves(Anchor::Operand(rhs)), Ok(false));
+        assert_eq!(leaves(Anchor::Nowhere), Err(Apart::Path));
+    }
+
+    /// An element has its value before the next is evaluated, and its refinement is entered only
+    /// once the whole literal is in, so what a later element does stands before that check alone.
+    #[test]
+    fn test_an_element_lands_after_the_whole_literal_is_in() {
+        let (tree, stmts) = parsed("_ = [[x], if x == 0 { return 1 } else { [2] }]");
+        let e = discarded(&tree, stmts[0]);
+        let ExprKind::Array(rows) = &tree.expr(e).kind else {
+            panic!()
+        };
+        let ExprKind::Array(first) = &tree.expr(rows[0]).kind else {
+            panic!()
+        };
+        let leaves = |when| {
+            let anchor = Anchor::Before(stmts[0]);
+            between(&tree, &tree.loop_targets(), anchor, when).map(|o| o.leaves)
+        };
+        assert_eq!(leaves(Moment::Has(first[0])), Ok(false));
+        assert_eq!(leaves(Moment::Lands(first[0])), Ok(true));
+        assert_eq!(leaves(Moment::Now), Ok(false));
+    }
+
+    /// A place that is written is checked once every index of it and the value are in.
+    #[test]
+    fn test_a_written_place_is_reached_after_its_indexes_and_the_value() {
+        for (body, want) in [
+            ("ys[x][if x == 0 { return 1 } else { 0 }] = 2", Ok(true)),
+            ("ys[x][0] = if x == 0 { return 1 } else { 2 }", Ok(true)),
+            ("ys[x][0] = 2", Ok(false)),
+        ] {
+            let (tree, stmts) = parsed(body);
+            let StmtKind::Assign { place, .. } = tree.stmt(stmts[0]).kind else {
+                panic!()
+            };
+            let anchor = Anchor::Before(stmts[0]);
+            let out = between(&tree, &tree.loop_targets(), anchor, Moment::Reaches(place));
+            assert_eq!(out.map(|o| o.leaves), want, "{}", body);
+        }
     }
 }

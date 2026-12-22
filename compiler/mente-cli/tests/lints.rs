@@ -1568,13 +1568,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-sema/src/tier1.rs",
-        "reading",
-        "matches!",
-        "matches!(self.typing.exprs[at.0 as usize], Ty::Array(..))",
-        "`.len` is read as a constant on an array only, its one field",
-    ),
-    (
-        "mente-sema/src/tier1.rs",
         "refined_var_fix",
         "let-else",
         "let TypeKind::Int { name: declared, refinement: None, } = &tree.ty(t).kind",
@@ -2496,6 +2489,13 @@ fn test_every_reading_of_whether_a_value_is_given_is_listed() {
             "stmts.last",
             2,
             "where a fix's edit goes, and whether an arm's last statement assigns the place the fix rewrites",
+        ),
+        (
+            "mente-sema/src/names.rs",
+            "may_miss",
+            "stmts.last",
+            1,
+            "whether a check stands where a binding's value lands, read before types are known, for the wording of a fix that drops it; a last expression control never reaches is taken for a value, which only names a check the program never runs",
         ),
         (
             "mente-sema/src/wide/hoist.rs",
