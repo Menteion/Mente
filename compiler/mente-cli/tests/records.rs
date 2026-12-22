@@ -1000,7 +1000,7 @@ fn test_the_spec_layout_refuses_each_way_a_spec_breaks_it() {
 /// every tool; this list is what refuses one (the review of pull request 242).
 const AGENTS: &[(&str, &str, &str)] = &[
     ("reviewer", "opus", REVIEWER_TOOLS),
-    ("reviewer-final", "fable", REVIEWER_TOOLS),
+    ("reviewer-final", "opus", REVIEWER_TOOLS),
 ];
 
 /// The tools of both reviewers, by name, in this order.
@@ -1100,7 +1100,7 @@ fn test_every_agent_is_one_the_allowlist_pins() {
 }
 
 /// Each slip the allowlist exists to refuse is refused, planted into the real files: a key spelled
-/// wrong (`modle:`, `tool:`), a model spelled wrong (`fabel`), a tool the list does not hold, a key
+/// wrong (`modle:`, `tool:`), a model spelled wrong (`opsu`), a tool the list does not hold, a key
 /// it does not know, an agent it does not name, and a reviewer-final whose rules differ by a byte.
 #[test]
 fn test_each_slip_of_an_agent_is_refused() {
@@ -1113,9 +1113,9 @@ fn test_each_slip_of_an_agent_is_refused() {
         last.replacen(from, to, 1)
     };
     for (from, to) in [
-        ("\nmodel: fable\n", "\nmodle: fable\n"),
-        ("\nmodel: fable\n", "\nmodel: fabel\n"),
-        ("\nmodel: fable\n", "\nmodel: opus\n"),
+        ("\nmodel: opus\n", "\nmodle: opus\n"),
+        ("\nmodel: opus\n", "\nmodel: opsu\n"),
+        ("\nmodel: opus\n", "\nmodel: fable\n"),
         ("\ntools: ", "\ntool: "),
         (", Skill\n", ", Skill, Agent\n"),
         ("\ntools: ", "\neffort: high\ntools: "),
