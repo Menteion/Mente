@@ -5,7 +5,7 @@
 # no new privileges before the command runs. benchmark/harness/lock-sudo.sh installs a root-owned
 # copy of it at /usr/local/sbin/mente-sandbox, one of the two commands sudo still runs for the
 # runner's user once a job is set up, beside a secret step's root half (docs/design-review.md,
-# untrusted-test-isolation). So it takes nothing from its caller that would let the caller act as
+# untrusted-test-isolation). So it takes nothing from its caller that lets the caller act as
 # root:
 #   - the caller is the one sudo names (SUDO_UID, SUDO_GID), never root, and the home whose
 #     credential directories it masks is that user's in the password database; the command runs
@@ -369,4 +369,4 @@ done
 wait -- "$timer" 2> /dev/null
 timer=""
 if [ "$stopped" = true ]; then exit 137; fi
-exit "$status"
+exit -- "$status"

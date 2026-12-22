@@ -23,10 +23,11 @@ What each expanded between is now expanded before. `step-root.sh`'s earlier hand
 stood over every check it makes before it starts anything, where the same bug could lose the signal;
 it is gone, and the kernel's default ends the script there, as in `sandbox-root.sh`.
 
-The class is held by the policy (`policy/handler-region.mjs`). Its first form looked for the spellings
-of a substitution, and the review of the pull request wrote thirteen scripts it passed. Now each line
-of the repository's shell that holds the word `trap` is listed, and what runs under a handler, the
-functions it calls included, is read by a small grammar that holds no substitution, neither written
-nor in a value that bash reads as text; what the grammar does not read is refused. A harness test
-holds the rule to bash's own word, over scripts written at random. The file says what review alone
-holds, such as shell text inside another language.
+The class is held by the policy (`policy/handler-region.mjs`). Its first form looked for the
+spellings of a substitution, and the review of the pull request wrote thirteen scripts it passed.
+Now each line of the repository's shell that holds the word `trap`, a comment aside, is listed, and
+what runs under a handler, the functions it calls included, is read by a small grammar that holds no
+substitution, neither written nor in a value that bash reads as text; what the grammar does not read
+is refused. The region has to end the script, or the handler, whatever value it meets. A harness
+test holds the rule to bash's own word, over scripts written at random. The file says what review
+alone holds, such as shell text inside another language.

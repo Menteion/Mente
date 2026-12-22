@@ -3049,6 +3049,27 @@ test("no script the policy's handler rule passes expands a substitution under a 
       (s) => ({ line: ":", after: `t=trap; $t h TERM\nx=${s}` }),
       (s) => ({ line: ":", after: `trap \\\nh TERM\nx=${s}` }),
       (s) => ({ line: ":", after: `builtin trap h TERM\nx=${s}` }),
+      // A line that starts with "#" and is no comment, for the text is still open there.
+      (s) => ({ line: ":", after: sh(`: @{y:-\`\n# \`}; trap h TERM\nx=${s}`) }),
+      (s) => ({ line: ":", after: `y=a\\\n#b; trap h TERM\nx=${s}` }),
+      (s, n) => ({ line: n, define: `${n}() {\n  :\n}\ny=a\\\n#b; ${n} () {\n  x=${s}\n}\n` }),
+      (s, n) => ({ line: n, define: sh(`${n}() {\n  :\n}\n: @{y:-\`\n# \`}; ${n} () { x=${s}; }\n`) }),
+      // A break of a loop around the region, which leaves the region before its end.
+      (s) => ({ line: "break", define: "while :; do\n", after: `break\ndone\nx=${s}` }),
+      (s) => ({ line: "if true; then\n  break\nfi", define: "while :; do\n", after: `break\ndone\nx=${s}` }),
+      (s, n) => ({ line: n, define: `${n}() {\n  break\n}\nwhile :; do\n`, after: `break\ndone\nx=${s}` }),
+    ];
+    // Scripts in the shape of wrap in test-sandbox.sh, whose function sets the handler and ends the
+    // script: with an exit whose value does not end it, --help before bash 5.3 and any that is no
+    // number from there on, and with an EXIT trap wherever one may stand.
+    const inWrap = (above: string, end: string, other = ":") => `h() {\n  :\n}\nother() {\n  ${other}\n}\nwrap() {\n  ${above}\n  trap h TERM\n  :\n  ${end}\n}\nother\nwrap\n`;
+    const WHOLE: ReadonlyArray<(s: string) => { script: string; traps: string[] }> = [
+      (s) => ({ script: `${inWrap(":", 'x=--help\n  exit "$x"')}x=${s}`, traps: [] }),
+      (s) => ({ script: `${inWrap(":", 'x=--help\n  exit -- "$x"')}x=${s}`, traps: [] }),
+      (s) => ({ script: inWrap(`trap 'x=${s}' EXIT`, "exit 0"), traps: [`trap 'x=${s}' EXIT`] }),
+      (s) => ({ script: inWrap(":", "exit 0", `trap 'x=${s}' EXIT`), traps: [`trap 'x=${s}' EXIT`] }),
+      (s) => ({ script: `${inWrap(":", 'x=--help\n  exit -- "$x"\n  exit 2')}x=${s}`, traps: [] }),
+      () => ({ script: inWrap("trap 'x=1' EXIT", 'exit -- "$?"\n  exit 2'), traps: ["trap 'x=1' EXIT"] }),
     ];
     const word = (): string => sh(pick(['"$x"', '"$y"', '"$z"', '"$1"', '"@{2:-}"', '"@{l[0]:-}"', '"@{m[1]}"', '"a $x"', '"@{x##*) }"', '"@{y#* }"', '"@{z%% *}"', '"$?"', "''", "a.b", "7"]));
     const name = (): string => pick(["x", "y", "z", "l", "m", "a", "b"]);
@@ -3099,9 +3120,9 @@ test("no script the policy's handler rule passes expands a substitution under a 
       }
     };
     const TRAPS = ["trap h TERM", "trap '' TERM INT HUP"];
-    const passes = (script: string): boolean => {
+    const passes = (script: string, traps = TRAPS): boolean => {
       const found = trapLines(script).filter((l: string) => l !== "trap '' INT");
-      return JSON.stringify(found) === JSON.stringify(TRAPS) && regionProblems(script, { traps: [...TRAPS, "trap '' INT"], reading: { script: readingLines(script).filter((l: string) => l === "set +e") } }).length === 0;
+      return JSON.stringify([...found].sort()) === JSON.stringify([...traps].sort()) && regionProblems(script, { traps: [...traps, "trap '' INT"], reading: { script: readingLines(script).filter((l: string) => l === "set +e") } }).length === 0;
     };
     const bin = join(dir, "bin");
     const work = join(dir, "work");
@@ -3124,9 +3145,9 @@ test("no script the policy's handler rule passes expands a substitution under a 
     const FUNCTIONS = () => `fna() {\n  local a=${word()} b=$?\n  ${pick(ROWS.slice(0, 7))()}\n  return ${word()}\n}\nfnb() { ${name()}=${word()}; }\n`;
     const seen = { marked: 0, passed: 0, passedToTheEnd: 0, markedWithNoSpelling: 0 };
     const holes: string[] = [];
-    const look = (script: string, value?: string): void => {
+    const look = (script: string, value?: string, traps = TRAPS): void => {
       const { marked, ended } = run(script, value);
-      const passed = passes(script);
+      const passed = passes(script, traps);
       if (marked) seen.marked++;
       if (passed) seen.passed++;
       if (passed && ended) seen.passedToTheEnd++;
@@ -3136,6 +3157,12 @@ test("no script the policy's handler rule passes expands a substitution under a 
     for (const value of PAYLOADS) {
       for (const line of HOSTILE) look(frame("", line), value);
       for (const body of HOSTILE_BODIES) look(frame(`fnc() {\n  ${body}\n}\n`, "fnc"), value);
+    }
+    for (const s of SUBS) {
+      for (const whole of WHOLE) {
+        const { script, traps } = whole(s);
+        look(script, undefined, ["trap h TERM", ...traps]);
+      }
     }
     for (let i = 0; i < 1400; i++) {
       const lines: string[] = [];

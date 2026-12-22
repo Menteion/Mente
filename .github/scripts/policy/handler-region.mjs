@@ -9,15 +9,27 @@
 // only arguments that bash compares or prints, never ones it reads as an option, an expression or a
 // subscript. A new row, or a new form of one, comes with the reason it meets that.
 //
-// Outside a region a grammar would have to read all of bash, and nothing there runs under the
-// handler: it can only change what the region's own words mean. Bash has a closed set of builtins
-// and variables that do, READING, and each line that holds one is listed.
+// The region ends where its text says so and nowhere else: break stands only inside a loop of its own
+// text, and a region in a function ends with a line that ignores its signals or with exit and a number
+// written out. exit and return take "--" before a value, so that none is an option; with a value that
+// is no number bash 5.2 ends all the same, and bash 5.3 goes on to the next line.
 //
-// Review alone holds: outside a region, a word the text does not show (t=tr; "${t}ap", $'\x74rap',
-// local $o); shell text inside other languages; an EXIT trap another function than the region's
-// sets; what the caller's environment hands to test-sandbox.sh (functions, SHELLOPTS=xtrace with a
-// PS4, BASH_ENV; sudo clears it for the root halves); and that a substitution is the only thing a
-// handler breaks, which is measured on one bash and not proven.
+// Outside a region a grammar would have to read all of bash, and nothing there runs under the
+// handler: it can only change what the region's own words mean, or set a trap. So the rule reads
+// there the words of READING and the word trap, and the names defined as functions, on each line but
+// a comment, with what it goes on into. A line that holds one is listed, and the body of a listed
+// EXIT trap, wherever it stands, is read as the region is. Three more of bash's builtins and
+// variables change how it reads a text, and no line of theirs is listed: unset -f and BASH_COMPAT, at
+// 4.3 and 3.2, were run and changed nothing that matters, and hash can only name another program.
+//
+// It claims no more than that. What is left is held by the code owner's pins of the scripts, whole,
+// and by review: outside a region, a word the text does not show (t=tr; "${t}ap", $'\x74rap',
+// tr{a,}p, a dot after an empty variable), and a lone dot after a bracket, a comma or a backtick on a
+// line that starts with "#" inside open text; shell text inside other languages; the canary's EXIT
+// trap in test-sandbox.sh, whose text names its values when it is set; what the caller's environment
+// hands to test-sandbox.sh (functions, SHELLOPTS=xtrace with a PS4, BASH_ENV; sudo clears it for the
+// root halves); and that a substitution is the only thing a handler breaks, which is measured on one
+// bash and not proven.
 
 const NAME = "[a-z][a-z0-9_]*";
 const EXPANSION = /^\$(?:[A-Za-z_]\w*|[1-9$?!]|\{(?:[A-Za-z_]\w*|[1-9])(?:\[[0-9]+\])?(?::-|##\*\) |#\* |%% \*)?\})/;
@@ -84,8 +96,9 @@ const named = (t) => t !== undefined && t.kind === "plain" && new RegExp(`^${NAM
 const nothing = (args) => args.length === 0;
 /// Another program reads the arguments, in a process without the handler.
 const program = (args) => args.every((t) => one(t) || t.kind === "arguments");
-/// One argument, compared with a number's digits; any other is only printed.
-const number = (args) => args.length === 1 && one(args[0]);
+/// A number, or after "--" one value, which is then no option, --help among them: it is compared with a
+/// number's digits, and any other is only printed.
+const status = (args) => (args.length === 1 && args[0].kind === "plain" && /^[0-9]+$/.test(args[0].text)) || (args.length === 2 && is(args[0], "--") && one(args[1]));
 /// Each command of the grammar and the arguments it takes, its redirections aside.
 const COMMANDS = {
   // "[" counts two or three arguments, each exactly one, and takes the operator from the text. It
@@ -104,11 +117,11 @@ const COMMANDS = {
   },
   // The same; the signal is written.
   kill: (a) => a.length === 3 && a[0].kind === "plain" && /^-(?:0|[A-Z]+)$/.test(a[0].text) && is(a[1], "--") && one(a[2]),
-  exit: number,
-  return: number,
+  exit: status,
+  return: status,
   // One argument that starts with a letter, so that it is no option, is printed.
   echo: (a) => a.length === 0 || (a.length === 1 && a[0].kind === "quoted" && /^"[A-Za-z]/.test(a[0].text)),
-  // These take no value.
+  // These take no value. A break also needs a loop of its own text (readText).
   true: nothing,
   ":": nothing,
   break: nothing,
@@ -263,6 +276,7 @@ function readText(text, { signals, traps, functions, inFunction }) {
     while (j < all.length && !operator(all[j])) args.push(all[j++]);
     if (Object.hasOwn(COMMANDS, word)) {
       if (!COMMANDS[word](args)) refuse(`${word} with other arguments than the table's: ${line}`);
+      if (word === "break" && !stack.includes("do")) refuse(`break outside a loop of its own text: ${line}`);
       if (word === "return" && !inFunction) refuse(`return in the region itself: ${line}`);
     } else if (functions.has(word)) {
       if (!args.every(one)) refuse(`${word} with other arguments than words: ${line}`);
@@ -274,48 +288,67 @@ function readText(text, { signals, traps, functions, inFunction }) {
 
 /// A shell text with no quote and no backslash, so that none hides a word.
 const bare = (text) => text.replace(/["'\\]/g, "");
+/// The code of each line of a text: all of it, unless it is a comment. A line is a comment when it
+/// starts with "#" and the code above it does not end in a backslash; of one, the code is what stands
+/// from the first quote or closing bracket on. What bash keeps open across a line's end closes with
+/// one of those, so that in open text, where "#" starts no comment, no command stands before it. A
+/// here-document closes on a line of its own. That code keeps its "#" before it.
+function codeOf(text) {
+  const out = [];
+  for (const line of text.split("\n")) {
+    const comment = /^[ \t]*#/.test(line) && !(out.at(-1) ?? "").endsWith("\\");
+    const closes = line.search(/["'`)}\]]/);
+    out.push(!comment ? line : closes < 0 ? "" : `#${line.slice(closes)}`);
+  }
+  return out;
+}
+/// Each match of `pattern` in a text, by the line it starts on: the line is read with what it goes on
+/// into after a backslash. Each line is read so, one that another goes on into too: where bash does
+/// not join the two, after a comment or in single quotes, the second stands as it is.
+function* matches(text, pattern) {
+  const code = codeOf(text);
+  const physical = text.split("\n");
+  for (let i = 0; i < code.length; i++) {
+    const own = bare(code[i]);
+    let onward = own;
+    let line = physical[i];
+    for (let k = i; code[k].endsWith("\\") && k + 1 < code.length; k++) {
+      onward += bare(code[k + 1]);
+      line = line.slice(0, -1) + physical[k + 1];
+    }
+    for (const m of onward.matchAll(pattern)) {
+      if (m.index < own.length) yield { name: m[1], line: (m.index + m[0].length > own.length ? line : physical[i]).trim(), at: i };
+    }
+  }
+}
 /// The words that change how bash reads a text, a name's attributes, or run text a file does not
 /// show: of bash 5.2's builtins, by `enable -a`, and of its variables.
 const READING = [
   /(?<![\w-])(?:eval|source|alias|shopt|enable|function|declare|typeset|readonly|let|coproc|mapfile|readarray|fc|PS4|BASH_ALIASES|POSIXLY_CORRECT)(?![\w-])/g,
-  /(?<![\w-])(?:local|export)\s+[-+]/g,
-  /(?:^|[\s;&|({!])\.(?=\s|$)/g,
-  // set and a plain word sets only $1 and on.
-  /(?<![\w-])set(?![\w-])(?!\s+\w)/g,
+  // Only a name after it sets no attribute: anything else may be, or hide, an option. "$/", which
+  // step-root.sh's perl makes local, is no expansion in bash.
+  /(?<![\w./-])(?:local|export)(?![\w./-])(?!\s+(?:[A-Za-z_]|\$\/))/g,
+  // set and a plain word sets only $1 and on. A redirection may stand before an option.
+  /(?<![\w-])set(?![\w-])(?!\s+[A-Za-z_])/g,
+  // A lone dot, wherever a command may start, a case pattern and a brace expansion included. "(.*)", of a
+  // regular expression, would in bash source a directory at most.
+  /(?:^|[\s;&|({!])\.(?![\w./]|\*\))/g,
+  // The same after a closing bracket, a comma or a backtick, where in a comment a sentence ends.
+  /(?<=^(?!#).*[,)`])\.(?![\w./]|$)/g,
 ];
 const TRAP = [/(?<![\w-])trap(?![\w-])/g];
-/// The lines of a text that hold one of `patterns`, trimmed, by the text as it stands and with its
-/// continued lines joined. A comment line counts only where a quote stands before the word, which it
-/// may close.
-export function linesWith(text, patterns) {
-  const count = (line) => {
-    const s = bare(line);
-    const from = /^\s*#/.test(line) ? line.search(/["']/) : 0;
-    if (from < 0) return 0;
-    return patterns.reduce((n, p) => n + [...s.matchAll(p)].filter((m) => m.index + m[0].length > from).length, 0);
-  };
-  const physical = text.split("\n");
-  const out = physical.filter((l) => count(l) > 0).map((l) => l.trim());
-  for (const commentsJoin of [false, true]) {
-    for (let i = 0; i < physical.length; i++) {
-      const parts = [physical[i]];
-      if (!commentsJoin && /^\s*#/.test(parts[0])) continue;
-      while (/(?:^|[^\\])(?:\\\\)*\\$/.test(parts.at(-1)) && i + 1 < physical.length) parts.push(physical[++i]);
-      if (parts.length === 1) continue;
-      const joined = parts.map((p, k) => (k < parts.length - 1 ? p.slice(0, -1) : p)).join("");
-      if (count(joined) > parts.reduce((n, p) => n + count(p), 0) && !out.includes(joined.trim())) out.push(joined.trim());
-    }
-  }
-  return out;
+/// The lines of a text whose code holds one of `patterns`, trimmed, each once: a word that goes on
+/// into the next line gives the two joined.
+function linesWith(text, patterns) {
+  const found = patterns.flatMap((p) => [...matches(text, p)].map(({ line, at }) => [at, line]));
+  const once = new Map(found.map(([at, line]) => [`${at} ${line}`, [at, line]]));
+  return [...once.values()].sort(([a], [b]) => a - b).map(([, line]) => line);
 }
 export const trapLines = (text) => linesWith(text, TRAP);
 export const readingLines = (text) => linesWith(text, READING);
 
 /// The names a text defines as functions, in any spacing, once for each definition.
-function definitions(text) {
-  const code = text.split("\n").filter((l) => !/^\s*#/.test(l) || /["']/.test(l)).join("\n").replace(/\\\n/g, "");
-  return [...bare(code).matchAll(/([^\s;&|(){}<>`$]+|[{}])[ \t]*\([ \t]*\)/g)].map((m) => m[1]);
-}
+const definitions = (text) => [...matches(text, /([^\s;&|(){}<>`$]+|[{}])[ \t]*\([ \t]*\)/g)].map((m) => m.name);
 
 /// The functions of a text that stand in the one form the rule reads, each with its body: on one line
 /// that ends in "; }", or up to the first line that starts with "}", which then holds nothing else.
@@ -365,14 +398,14 @@ export function regionProblems(script, { traps, library = {}, reading = {} }) {
       for (const c of calls) if (!seen.has(c)) seen.add(c) && queue.push(c);
     };
     for (const [l] of sets) reach(readText(trapForm(l.trim()).body, { ...context, traps: [], inFunction: false }));
-    // An EXIT trap the script set before runs under the handler too.
-    for (const l of all.slice(0, first[1])) {
-      if (!/^trap(?: |$)/.test(l)) continue;
+    // An EXIT trap runs under the handler too, wherever in the script it is set.
+    for (const l of trapLines(script).filter((l) => traps.includes(l))) {
       const form = trapForm(l) ?? refuse(`a trap line of another form: ${l}`);
       if (form.kind === "exit") reach(readText(form.body, { ...context, traps: [], inFunction: false }));
     }
     const region = readText(all.slice(from, close).join("\n"), { ...context, inFunction: false });
-    if (!region.ended && !/^exit (?:"[^"]*"|[0-9]+)$/.test(region.last)) refuse("the region ends with neither a line that ignores its signals nor exit");
+    // Nothing follows a region that runs to the script's own end.
+    if (!region.ended && close < all.length && !/^exit [0-9]+$/.test(region.last)) refuse("the region ends with neither a line that ignores its signals nor exit and a number");
     reach(region);
     while (queue.length > 0) {
       const name = queue.pop();

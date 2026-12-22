@@ -53,6 +53,9 @@ const READING_LINES = {
     "if [ \"${in_sandbox[$route]:-}\" != closed ]; then problem \"the sandbox let the probe reach $route: ${in_sandbox[$route]:-not reported}\"; fi",
     "if [ \"${in_sandbox[$route]:-}\" != closed ]; then problem \"the sandbox let the probe reach $route: ${in_sandbox[$route]:-not reported}\"; fi",
     "set -- /proc/[0-9]*",
+    "echo \"Through the one program and through the shell, a command sees the same sandbox: $(printf '%s\\n' \"$through_one\" | /usr/bin/grep -c .) lines of mounts, ids, capabilities, signals, descriptors, standard input, directory, processes, limits and environment.\"",
+    "said=\"The sandbox has added an estimated $(seconds \"$added\") s to the $(seconds \"$total\") s since setup: $((share / 10)).$((share % 10))% of the time without it, and $((tenths / 10)).$((tenths % 10)) minutes, against a bound for the whole job of more than 10% and more than 2 minutes together.\"",
+    "echo \"A process started and ended in the sandbox costs $((serial / 1000)).$(printf '%03d' $((serial % 1000))) ms more than as the runner's user when it is started alone, the median of 20, and $((parallel / 1000)).$(printf '%03d' $((parallel % 1000))) ms when $cores are started at once, the median of seven rounds.\"",
   ],
   "benchmark/harness/sandbox-root.sh": [
     "set -euo pipefail",
@@ -412,6 +415,23 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   // In a script that sets no handler the job table is not at risk, and jobs is free.
   assert.deepEqual(trapLines('jobs>"$RUNNER_TEMP/x"'), []);
   assert.deepEqual(readingLines("the set a half takes\nset a b\nset -e\nset \"$x\"\nlocal x=1\nlocal -n x\n. ./a\necho a.b\ntyp\\\neset x"), ["set -e", 'set "$x"', "local -n x", ". ./a", "typeset x"]);
+  // What the rule reads outside a region, by the verification of ac5ec06d. V1: one definition says
+  // which lines are comments, for the listed words and for the functions' names; a line that starts
+  // with "#" where text is still open, or that the line above goes on into, is none. And no option
+  // of local and export hides behind a redirection, a brace or an unquoted value, nor the dot behind
+  // a bracket.
+  for (const [text, line] of [
+    ["x=a\\\n#b; trap h TERM", "#b; trap h TERM"],
+    [": ${y:-`\n# `}; trap h TERM", "# `}; trap h TERM"],
+    ["x=(a\n# b\n); trap h TERM", "); trap h TERM"],
+  ]) assert.deepEqual(trapLines(text), [line], text);
+  for (const line of ["local 2> /dev/null -i s", "local {-i,s}", "local $o s", "local$IFS-i${IFS}s", "export -n s", 'case a in a). "$D/lib.sh" ;; esac', '{.,"$D/lib.sh"}', '.$IFS"$D/lib.sh"', '{,.} "$D/lib.sh"', '.< /dev/null "$D/lib.sh"', "set 2> /dev/null -k"]) {
+    assert.deepEqual(readingLines(line), [line], line);
+  }
+  assert.deepEqual(readingLines("# a file's name (b). A list, c. d\nlocal a=1 b\nexport A\n[[ a =~ ^b\\.c$ ]]\necho \"a ${b}.\""), []);
+  for (const define of ["x=a\\\n#b; note () {\n  :\n}\n", ": ${y:-`\n# `}; note () { :; }\n"]) {
+    assert.notDeepEqual(problemsOf(STEP, plant(STEP, "note", `note() {\n  :\n}\n${define}`)), [], `step-root.sh passes with two functions of one name, the second by ${define}`);
+  }
   // Each row of the table beside what it refuses, the values of the review's D1 among them. Every
   // line that changes how bash reads a text is listed here, so that the grammar alone refuses.
   const small = (line, body = ":") => {
@@ -420,7 +440,7 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   };
   for (const line of [
     "", "# $(d) it's", "a=b", 'a="$x"', "a=$?", "a=$!", "a=()", 'a="${b[1]:-}"', 'a="${b##*) }"', "true", ":", "set +e", "f", 'f "$x" y', "trap '' INT", "trap f EXIT",
-    'wait -- "$a"', 'wait -n -p e -- "$a" "$b"', 'kill -0 -- "$a"', 'kill -TERM -- "$a" 2> /dev/null || true', 'exit "$a"', "echo", 'echo "a $b" >&2', 'pkill -KILL -P "$a"', 'sleep 1 \\\n  2 > /dev/null 2>&1 &',
+    'wait -- "$a"', 'wait -n -p e -- "$a" "$b"', 'kill -0 -- "$a"', 'kill -TERM -- "$a" 2> /dev/null || true', 'exit -- "$a"', "exit 3", "echo", 'echo "a $b" >&2', 'pkill -KILL -P "$a"', 'sleep 1 \\\n  2 > /dev/null 2>&1 &',
     'read -r a < "$b"', 'read -r -a a <<< "$b"', "IFS= read -r -d '' a < \"$b\"", '{ read -r a < "$b"; } 2> /dev/null', '[ -n "$a" ] || true', '[ "$a" -le 3 ] && ! f', '[[ "$a" != Z* ]] || f', '[[ "$a" =~ ^[0-9]+$ ]]',
     'if [ -e "$a" ]; then f; fi', 'while [ -z "$a" ]; do\n  break\ndone', 'for a in "${b[@]}"; do\n  f\ndone',
   ]) assert.deepEqual(small(line), [], `the grammar refuses ${line}`);
@@ -428,12 +448,29 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     'a="$(d)"', "a=`d`", 'f "`d`"', "read -r a < <(d)", "f > >(d)", "f <<E\n$(d)\nE", 'a="${ d; }"', 'a="${b:-$(d)}"', 'a="${b[$i]}"', 'a="${!b}"', 'a="${b:$i}"', 'a="${b@P}"', "a=$((b))", "((b))", 'a="$[b]"',
     'wait "$a"', 'wait -n -p a -- ', 'wait -n -p "$a" -- "$b"', 'wait -- "${a[@]}"', "[ -n $a ]", '[ -n "${a[@]}" ]', '[ -n "$@" ]', "[ -n {x,-a} ]", '[ -v "$a" ]', '[ "$a" ]', '[ "$a" "$b" "$c" ]', '[ -n "$a" -a -n "$b" ]',
     '[[ "$a" -le 3 ]]', '[[ "$a" =~ $b ]]', '[[ "$a" != "$b" ]]', '[[ -v "$a" ]]', "local a=b", "read -r RANDOM", "read a", 'read -r "$a"', "for RANDOM in \"${b[@]}\"; do\n  f\ndone", 'for a in "$b"; do\n  f\ndone', "RANDOM=a", "a+=b",
-    'kill "$a"', 'kill -s "$b" -- "$a"', "kill -l", 'echo "$a"', "echo -e a", "exit", 'exit "$a" "$b"', "set -x", "set +e -x", "$a", '"f"', "\\f", "f; $a", 'f "$@"', 'f "a"b', "f a*", "f ~", "f a=b", "f | f", "(f)", "f & f",
+    'kill "$a"', 'kill -s "$b" -- "$a"', "kill -l", 'echo "$a"', "echo -e a", "exit", 'exit "$a"', "exit a", "exit --", "exit -- 3 4", 'exit "$a" "$b"', "break", "if f; then break; fi", 'while [ -z "$a" ]; do\n  f\ndone\nbreak', "set -x", "set +e -x", "$a", '"f"', "\\f", "f; $a", 'f "$@"', 'f "a"b', "f a*", "f ~", "f a=b", "f | f", "(f)", "f & f",
     "if f; then", "if f\nthen\n  f\nfi", "fi", "}", "f &&", "f &&\nf", "trap f TERM", "trap f INT", "trap '' TERM", "eval f", "source f", ". f", "jobs", "printf a", "return 0", "a='b'", "f\tb", "f \\\\", "f # it's", "x=1 f", "case a in\nesac", "unset a", "test a", "time f",
   ]) assert.notDeepEqual(small(line), [], `the grammar passes ${line}`);
-  for (const body of ["return 0", 'local a="$1"\n  local b=$?\n  a=()\n  return "$a"', "trap '' TERM INT\n  a=\"$(d)\""]) assert.deepEqual(small("f", body), [], `the grammar refuses the function ${body}`);
-  for (const body of ['a="$(d)"', "local a=b a=c", "local a=()", "a=()\n  local a=b", "if true; then\n    local a=b\n  fi", "local $o", 'local "a=b"', "local -n a=b", "if true; then\n    trap '' TERM INT\n  fi\n  a=\"$(d)\""]) {
+  for (const body of ["return 0", 'local a="$1"\n  local b=$?\n  a=()\n  return -- "$a"', "trap '' TERM INT\n  a=\"$(d)\""]) assert.deepEqual(small("f", body), [], `the grammar refuses the function ${body}`);
+  for (const body of ['a="$(d)"', "local a=b a=c", "local a=()", "a=()\n  local a=b", "if true; then\n    local a=b\n  fi", "local $o", 'local "a=b"', "local -n a=b", "if true; then\n    trap '' TERM INT\n  fi\n  a=\"$(d)\"", "break", 'return "$a"']) {
     assert.notDeepEqual(small("f", body), [], `the grammar passes the function ${body}`);
+  }
+  // V2 and V3 in the shape of wrap, whose function sets the handler: the region has to end the script
+  // in every bash, whatever value an exit is handed, and an EXIT trap may stand in any function.
+  const wrapped = (exit, { elsewhere = ":", end = "exit 0" } = {}) => {
+    const text = `other() {\n  ${elsewhere}\n}\nwrap() {\n  ${exit}\n  trap 'x=1' TERM\n  :\n  ${end}\n}\nother\nwrap\n`;
+    return regionProblems(text, { traps: trapLines(text), reading: { script: readingLines(text) } });
+  };
+  const around = (line) => {
+    const text = `while :; do\ntrap h TERM\n${line}\ntrap '' TERM\nbreak\ndone\nx="$(d)"\n`;
+    return regionProblems(`h() { :; }\n${text}`, { traps: trapLines(text), reading: {} });
+  };
+  assert.deepEqual(around(":"), [], "the rule refuses a loop around the region");
+  assert.notDeepEqual(around("break"), [], "the rule passes a break that leaves a loop around the region");
+  const unread = `trap 'rm -f "$(cat x)"' EXIT`;
+  for (const [exit, more] of [[":"], ["trap 'x=2' EXIT"], [":", { elsewhere: "trap 'x=2' EXIT" }], [":", { end: 'exit -- "$x"\n  exit 2' }]]) assert.deepEqual(wrapped(exit, more), [], `the rule refuses wrap with ${exit} and ${JSON.stringify(more)}`);
+  for (const [exit, more] of [[unread], [`if true; then ${unread}; fi`], [`trap \\\n    'x="$(d)"' EXIT`], [":", { elsewhere: unread }], [":", { end: 'exit "$x"' }], [":", { end: 'exit "$x"\n  exit 2' }], [":", { end: 'exit -- "$x"' }], [":", { end: ":" }]]) {
+    assert.notDeepEqual(wrapped(exit, more), [], `the rule passes wrap with ${exit} and ${JSON.stringify(more)}`);
   }
 });
 

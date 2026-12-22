@@ -255,8 +255,10 @@ wrap() {
     status=0
     wait -- "$child" || status=$?
   done
-  if [ -n "$signal" ]; then exit "$signal"; fi
-  exit "$status"
+  if [ -n "$signal" ]; then exit -- "$signal"; fi
+  exit -- "$status"
+  # Bash 5.3 goes on after an exit whose value is no number (policy/handler-region.mjs).
+  exit 2
 }
 
 # The shell route's subcommands end here: bash reads no further.

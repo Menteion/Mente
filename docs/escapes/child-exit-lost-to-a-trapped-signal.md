@@ -23,12 +23,13 @@ nothing is given back early. The wait that comes before `sandbox-root.sh` gives 
 back stands where the signals are ignored, so that none cuts it short.
 
 The class is a shell that sets a trap on a signal and learns of a child's end from its own memory.
-Three scripts set such a trap: the two root halves, and `test-sandbox.sh`, which already looks for the
-process in /proc. The policy holds the list closed, and no command that lists the job table may run
-under a handler (`policy/handler-region.mjs`). `sandbox-root.sh` still asks the table one thing there,
-by `wait -n`: whether the run or its time limit ended first; a wrong answer stops the run, and the
-kernel's word alone ends the loop. A trap set by a script inside another file, such as a test's own
-shell text, is held by review only.
+Three scripts set such a trap: the two root halves, and `test-sandbox.sh`, which already looks for
+the process in /proc. The policy holds the list closed, and no command that lists the job table may
+run under a handler (`policy/handler-region.mjs`). `sandbox-root.sh` still asks bash two things
+there: by `wait -n`, whether the run or its time limit ended first, where a wrong answer stops the
+run; and by `wait -- "$ns"`, the run's status, which is lost only with a signal that already makes
+the script end with 137. The kernel's word alone ends the loop. A trap set by a script inside
+another file, such as a test's own shell text, is held by review only.
 
 13z now runs each case in a directory of its own, shows a root half left with its children and its
 watcher, twice, one second apart, and counts a directory it cannot remove as one failure.
