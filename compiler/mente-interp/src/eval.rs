@@ -101,6 +101,11 @@ fn broken<T>(what: &str) -> Flow<T> {
     Err(stopped(Stop::Broken(what.to_string())))
 }
 
+/// An operation on an `i128` and a `u128` operand, which the checker refuses (`E0222`,
+/// `core-calculus.md`, item 4) and no run reaches.
+pub(crate) const PAIR: &str =
+    "an operation on an `i128` and a `u128` operand, which the checker refuses (`E0222`)";
+
 /// The integer type a static type names: its one type, or the type that holds a mix. Read from
 /// the checker's facts alone, never from `Int::operand_type`, which the paths this interpreter
 /// checks share (`check-identity`).
@@ -1870,7 +1875,13 @@ impl<'m> Machine<'m> {
             }
         };
         // An operation on 128-bit operands may leave 128 bits, so it is narrowed into their
-        // type (`core-calculus.md`, item 4).
+        // type (`core-calculus.md`, item 4). One on an `i128` and a `u128` operand, whichever
+        // stands first, the checker refuses (`E0222`): no value is its own.
+        if let (Some(l), Some(r)) = (lt, rt) {
+            if width(l) == 128 && width(r) == 128 && l != r {
+                return broken(PAIR);
+            }
+        }
         let wide = [lt, rt].into_iter().flatten().find(|&t| width(t) == 128);
         match (result, wide) {
             (Some(v), Some(t)) => fit(v, t, span).map(Value::Int),

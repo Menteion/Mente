@@ -1,0 +1,10 @@
+// expect: E0222 E0222
+module conformance
+// An operation whose operands are an `i128` and a `u128`, one each, is an error, whichever stands
+// first (core-calculus.md, item 4): no type holds both, and a check against either would depend
+// on the order of the operands. The message names the binding of either operand to the other's
+// type, and offers both as fixes.
+
+pub fn k(a: i128, b: u128) -> i128 = a + b
+
+pub fn k_swapped(a: i128, b: u128) -> i128 = b + a

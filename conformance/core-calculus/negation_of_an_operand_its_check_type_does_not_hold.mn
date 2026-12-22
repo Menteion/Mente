@@ -1,0 +1,26 @@
+// expect: pass
+module conformance
+// A negation checked at its operator takes its operand's exact value, held in the machine type
+// the operand's static range gives it, and checks only its result (core-calculus.md, item 4):
+// an operand of mixed integer types that `i128` holds may lie outside `i128`, and is never
+// narrowed into it. Lowering once narrowed it, so MIR assumed a value it did not have and native
+// code wrapped, or trapped where the result fits.
+
+// The largest operand, `u64::MAX` squared plus `q`, far beyond `i128`: a trap, of the negation.
+pub fn square(x: u64, q: i64[3..6]) -> i128 = -(x * x + q)
+
+// Operands from 2^127 - 5 to 2^127 + 4, every one of them reached: below 2^127 the result fits,
+// at `i128::MAX` it is `-i128::MAX`, at 2^127 it is `i128`'s smallest value, and above it traps.
+pub fn edge(x: u64[0..8], q: i64[3..6]) -> i128 = -(170141183460469231731687303715884105727 - x + q)
+
+// The same, with the literal on the right of the inner operation.
+pub fn edge_right(x: u64[0..8], q: i64[3..6]) -> i128 = -(q + (170141183460469231731687303715884105727 - x))
+
+// An operand of 0, and of values beside it on both sides.
+pub fn zero(x: u64[0..4], q: i64[-3..=0]) -> i128 = -(x + q)
+
+// An unsigned operand beside a narrow signed one: `x + v` lies within `i128`, and `x * x + w`,
+// whose `w` is never negative, does not.
+pub fn narrow_signed(x: u64, v: i8) -> i128 = -(x + v)
+
+pub fn narrow_signed_beyond(x: u64, w: i8[0..=127]) -> i128 = -(x * x + w)

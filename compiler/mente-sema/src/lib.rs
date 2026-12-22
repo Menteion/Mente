@@ -33,6 +33,7 @@ use mente_syntax::{parse_module, FnDecl, ItemDecl, ModuleFile, ParamMode, Span, 
 
 use layout::{element_type, layout_attr};
 pub use layout::{verify_bitstruct_layout, verify_explicit_struct_layout, LayoutNum};
+pub use types::checked;
 
 #[derive(Clone, Debug)]
 pub struct LayoutProof {

@@ -188,11 +188,29 @@ fi
 # its watcher. It prints, of
 # each root half, whether its run still writes once the root halves have had fifteen seconds to end
 # (alive or ended); then whether every entry under the halves' grants is the caller's again,
-# whether any step's ledger is left, and whether any root half of the shell's is left.
+# whether a step's ledger made since this began is left, and whether any root half of the shell's is
+# left. Each call has a directory of its own, orphan.<random>, which its caller removes, and tells
+# its ledgers from an earlier call's by their tags, so that what one call leaves behind fails that
+# call alone. A root half left is shown on standard error, with its children and its watcher, twice,
+# one second apart: its state, and whether its CPU time rises, say whether it waits or loops.
+half_look='my %h = map { $_ => 1 } @ARGV; opendir(my $d, "/proc") or die "no /proc: $!\n"; for my $p (sort { $a <=> $b } grep { /\A[0-9]+\z/ } readdir $d) { my ($s, $l) = map { my $t; if (open(my $f, "<", "/proc/$p/$_")) { local $/; $t = <$f> } defined $t ? $t : "" } qw(stat cmdline); my @a = split /\0/, $l; $s =~ s/\A.*\) //s; my @f = split / /, $s; next unless @f > 12 && ($h{$p} || $h{$f[1]} || (@a > 3 && $h{$a[-1]})); (my $line = join " ", @a) =~ s/\s+/ /g; printf "  pid %s parent %s group %s session %s state %s ticks %s+%s: %.160s\n", $p, @f[1, 2, 3, 0, 11, 12], $line }'
+show_halves() {
+  local look
+  local -a halves=()
+  for look in 1 2; do
+    mapfile -t halves < <(/usr/bin/pgrep -f -- "--write $1/" || true)
+    echo "a root half left, look $look:"
+    /usr/bin/perl -e "$half_look" -- "${halves[@]}" || true
+    if [ "$look" = 1 ]; then /usr/bin/sleep 1; fi
+  done >&2
+}
 orphan() {
-  local entry="$1" n="$2" last="${3:-started}" how="${4:-shell}" d="$runs/orphan" i n1 n2 out="" me
+  local entry="$1" n="$2" last="${3:-started}" how="${4:-shell}" d i n1 n2 out="" me before=" " left=no-ledger
   me="$(/usr/bin/id -u)"
-  /usr/bin/rm -rf -- "$d"
+  # The sandbox's run uid passes through it, so not mktemp's mode.
+  d="$(/usr/bin/mktemp -d "$runs/orphan.XXXXXX")"
+  /usr/bin/chmod 0755 -- "$d"
+  for i in $(/usr/bin/ls -A -- "$ledgers"); do before+="${i##*.} "; done
   for i in $(/usr/bin/seq "$n"); do /usr/bin/mkdir -p -- "$d/$i/run"; done
   /usr/bin/setsid -w /usr/bin/bash --noprofile --norc -c '
     entry="$1" d="$2" n="$3" last="$4" how="$5"
@@ -254,8 +272,16 @@ orphan() {
     done
   fi
   if [ -z "$(/usr/bin/find "$d" ! -user "$me" -printf . 2> /dev/null)" ]; then out+="given "; else out+="not-given "; fi
-  if [ -z "$(/usr/bin/ls -A -- "$ledgers")" ]; then out+="no-ledger "; else out+="ledger-left "; fi
-  if /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then out+="half-left"; else out+="no-half"; fi
+  for i in $(/usr/bin/ls -A -- "$ledgers"); do
+    case "$before" in *" ${i##*.} "*) ;; *) left=ledger-left ;; esac
+  done
+  out+="$left "
+  if /usr/bin/pgrep -f -- "--write $d/" > /dev/null; then
+    out+="half-left"
+    show_halves "$d"
+  else
+    out+="no-half"
+  fi
   echo "$out"
 }
 if [ "${1:-}" = --orphan ]; then
@@ -592,7 +618,8 @@ is "13z, two root halves whose shell's whole process group, every sudo with it, 
 # lock-sudo.sh shows the control before it locks sudo: a copy whose watcher sends no SIGCONT
 # leaves the run alive.
 is "13z, a root half stopped through its sudo, its shell then killed: the stop, its run, the grant, the ledgers, the root half" "stopped ended given no-ledger no-half" "$(orphan "$step" 1 started stopped)"
-/usr/bin/rm -rf -- "$runs/orphan"
+# A directory that stays, a file of a run uid's in it, fails this check and skips nothing after it.
+is "13z, the directories of these cases" removed "$(/usr/bin/rm -rf -- "$runs"/orphan.* 2> /dev/null && echo removed || echo left)"
 # A line that names no caller, a live process that is not one of its ancestors, or an ancestor not
 # the runner's user's, starts nothing; the control, its own shell, starts.
 /usr/bin/sleep 60 < /dev/null > /dev/null 2>&1 &

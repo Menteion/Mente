@@ -167,6 +167,7 @@ benchmark/**
 # own: they only add runs, and nodeLineProblems holds harness.yml's lines equal to the derived
 # ones, so a change to a derived line already forces a change to harness.yml, which the harness
 # watches above.
+.github/scripts/policy/handler-region.mjs
 .github/scripts/policy/secrets.mjs
 .github/scripts/policy/starters.mjs
 .github/scripts/lib/tool-env.mjs

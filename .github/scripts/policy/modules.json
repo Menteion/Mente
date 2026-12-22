@@ -17,6 +17,7 @@
   ],
   "libraries": [
     ".github/scripts/policy/gate-shell.mjs",
+    ".github/scripts/policy/handler-region.mjs",
     ".github/scripts/policy/js.mjs",
     ".github/scripts/policy/pins.mjs",
     ".github/scripts/policy/repo.mjs",

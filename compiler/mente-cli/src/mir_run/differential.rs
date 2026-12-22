@@ -922,7 +922,10 @@ fn env_or(name: &str, default: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use mente_interp::{Int, Value};
+    use mente_interp::{Int, TrapKind, Value};
+    use mente_sema::checked::{self, Check};
+    use mente_syntax::checks::Performer;
+    use mente_syntax::tree::{AssignOp, BinaryOp, ExprId, ExprKind, StmtId, StmtKind, UnaryOp};
 
     use super::*;
 
@@ -1306,17 +1309,42 @@ mod tests {
         );
     }
 
+    /// The parts of the sweep below, one test each, so that each stays within a test's time.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Part {
+        Alone,
+        Left,
+        Right,
+    }
+
+    impl Part {
+        /// The part that holds the programs of `place`: every kind of place has one.
+        fn of(place: &coverage::OperandPlace) -> Part {
+            match place {
+                coverage::OperandPlace::Under(_) | coverage::OperandPlace::Assigned(_) => {
+                    Part::Alone
+                }
+                coverage::OperandPlace::Left(_) => Part::Left,
+                coverage::OperandPlace::Right(_) => Part::Right,
+            }
+        }
+    }
+
     /// An operand of no type, a `todo`, an `unreachable` or an `if` that leaves both ways, under
     /// every operator, on each side of a binary one and as the value of every compound assignment,
     /// beside a variable, a literal and another operand of no type: the operator has nothing to
     /// work on and no type to work in, so the four paths trap alike where the operand does. The
-    /// places are the grammar's (`coverage::operand_places`), and each program holds the operand in
-    /// the place it is named for. The lowering refused `~todo("")`, whose type it asked for before it lowered the operand
-    /// (the nightly fuzz run of 2026-12-22).
-    #[test]
-    fn test_an_operand_of_no_type_ends_the_call_under_every_operator() {
+    /// places are the grammar's (`coverage::operand_places`), and each program holds the operand
+    /// in the place it is named for. The lowering refused `~todo("")`, whose type it asked for
+    /// before it lowered the operand (the nightly fuzz run of 2026-12-22).
+    fn ends_the_call(part: Part) {
         let mut problems = Vec::new();
-        for (place, src, functions) in coverage::operand_programs() {
+        let programs: Vec<_> = coverage::operand_programs()
+            .into_iter()
+            .filter(|(place, _, _)| Part::of(place) == part)
+            .collect();
+        assert!(!programs.is_empty(), "{:?} holds no program", part);
+        for (place, src, functions) in programs {
             let dir = scratch("operands");
             let outcome = compare_source(&src, 0, FEW, Some(&dir));
             fs::remove_dir_all(&dir).ok();
@@ -1340,6 +1368,21 @@ mod tests {
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn test_an_operand_of_no_type_ends_the_call_alone_under_an_operator() {
+        ends_the_call(Part::Alone);
+    }
+
+    #[test]
+    fn test_an_operand_of_no_type_ends_the_call_on_the_left_of_an_operator() {
+        ends_the_call(Part::Left);
+    }
+
+    #[test]
+    fn test_an_operand_of_no_type_ends_the_call_on_the_right_of_an_operator() {
+        ends_the_call(Part::Right);
     }
 
     /// The tracer only observes: the reference interpreter's traced run, whose outcome the other
@@ -1428,6 +1471,622 @@ mod tests {
             "{}",
             f.detail
         );
+    }
+
+    /// The variants `listed`, once `named` has named each: `named` matches with no wildcard, so a
+    /// variant the enum gains does not compile until it is named there, beside the list.
+    fn every<T: Copy, const N: usize>(listed: [T; N], named: fn(T)) -> [T; N] {
+        listed.iter().copied().for_each(named);
+        listed
+    }
+
+    /// Where the operand of an operation checked at its operator lies, against the type the
+    /// operation is checked against (`core-calculus.md`, item 4). The lowering once took an
+    /// operand by its type alone, and native code wrapped where the operand left that type
+    /// (`docs/escapes/negation-operand-cast-by-its-type.md`).
+    #[derive(Clone, Copy, Debug)]
+    enum Placement {
+        /// Within the type, as a mix of narrower types.
+        Within,
+        /// Exactly the type's largest value.
+        AtMax,
+        /// Beyond the type's largest value: 2^127, 2^127 + 1 and `u64::MAX` squared plus 3, and
+        /// `u128::MAX` as a mix no type holds.
+        AboveMax,
+        /// Exactly the type's least value.
+        AtMin,
+        /// Below the type's least value: -2^127 - 1, which leaves `u128` too, so that no
+        /// operation takes it.
+        BelowMin,
+        /// A negative operand of a signed type beside an unsigned check type.
+        SignedBesideUnsigned,
+        /// An operand of a narrower static type whose exact range reaches past 2^127.
+        NarrowNear,
+    }
+
+    /// Where `E0222` refuses an operand, by the type that holds its static range.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Refused {
+        /// Nowhere: it is taken as the type it is checked against.
+        Nowhere,
+        /// Under a negation: it is taken as no 128-bit type, as a narrower type's or a mix no
+        /// type holds, so its negation is computed exactly, and leaves both types. Beside a
+        /// 128-bit operand the operation is checked against that operand's type.
+        UnderNegation,
+        /// Everywhere: neither `i128` nor `u128` holds it.
+        Everywhere,
+    }
+
+    /// An operand at a placement: the type of the operation's other operand and of its result,
+    /// the operand's parameters, its text, the arguments of each call, and where it is refused.
+    struct Operand {
+        ty: &'static str,
+        params: &'static str,
+        text: &'static str,
+        args: &'static [&'static str],
+        refused: Refused,
+    }
+
+    const I128_MAX: &str = "170141183460469231731687303715884105727";
+
+    /// The operands written at each placement.
+    fn operands(p: Placement) -> &'static [Operand] {
+        // From 2^127 - 5 to 2^127 + 4, and from -2^127 to -2^127 + 4: the literal is
+        // `i128::MAX`, and a mix of a `u64` and an `i64` is taken as an `i128`.
+        const ABOVE: &str = "170141183460469231731687303715884105727 - x + q";
+        const BELOW: &str = "q - 170141183460469231731687303715884105727 - x";
+        const NEAR_MAX: &str = "x: u64[0..8], q: i64[3..6]";
+        match p {
+            Placement::Within => &[
+                Operand {
+                    ty: "i128",
+                    params: "x: u64, q: i64",
+                    text: "x + q",
+                    args: &["18446744073709551615, 9223372036854775807"],
+                    refused: Refused::Nowhere,
+                },
+                Operand {
+                    ty: "u128",
+                    params: "x: u8, w: i8",
+                    text: "x + w",
+                    args: &["5, 3"],
+                    refused: Refused::Nowhere,
+                },
+                Operand {
+                    ty: "u128",
+                    params: "w: u128, x: u8",
+                    text: "w - x",
+                    args: &["6, 5"],
+                    refused: Refused::Nowhere,
+                },
+            ],
+            Placement::AtMax => &[
+                Operand {
+                    ty: "i128",
+                    params: NEAR_MAX,
+                    text: ABOVE,
+                    args: &["3, 3"],
+                    refused: Refused::Nowhere,
+                },
+                Operand {
+                    ty: "u128",
+                    params: "w: u128, x: u8",
+                    text: "w - x",
+                    args: &["340282366920938463463374607431768211455, 0"],
+                    refused: Refused::Nowhere,
+                },
+            ],
+            Placement::AboveMax => &[
+                Operand {
+                    ty: "i128",
+                    params: NEAR_MAX,
+                    text: ABOVE,
+                    args: &["3, 4", "3, 5"],
+                    refused: Refused::Nowhere,
+                },
+                Operand {
+                    ty: "i128",
+                    params: "x: u64, q: i64[3..6]",
+                    text: "x * x + q",
+                    args: &["18446744073709551615, 3"],
+                    refused: Refused::Nowhere,
+                },
+                Operand {
+                    ty: "i128",
+                    params: "w: u128, v: i8",
+                    text: "w + v",
+                    args: &["340282366920938463463374607431768211452, 3"],
+                    refused: Refused::UnderNegation,
+                },
+            ],
+            Placement::AtMin => &[
+                Operand {
+                    ty: "i128",
+                    params: "q: i64[0..=3], x: u64[0..2]",
+                    text: BELOW,
+                    args: &["0, 1"],
+                    refused: Refused::Nowhere,
+                },
+                Operand {
+                    ty: "u128",
+                    params: "x: u8, w: i8",
+                    text: "x + w",
+                    args: &["5, -5"],
+                    refused: Refused::Nowhere,
+                },
+            ],
+            Placement::BelowMin => &[Operand {
+                ty: "i128",
+                // Down to -2^127 - 1.
+                params: "q: i64[0..=3], x: u64[0..3]",
+                text: BELOW,
+                args: &["0, 2"],
+                refused: Refused::Everywhere,
+            }],
+            Placement::SignedBesideUnsigned => &[Operand {
+                ty: "u128",
+                params: "x: u8, w: i8",
+                text: "x + w",
+                args: &["0, -128", "3, -5"],
+                refused: Refused::Nowhere,
+            }],
+            // The largest `x` whose square is at most 2^127, and the next.
+            Placement::NarrowNear => &[
+                Operand {
+                    ty: "i128",
+                    params: "x: u64",
+                    text: "x * x",
+                    args: &["13043817825332782212", "13043817825332782213"],
+                    refused: Refused::UnderNegation,
+                },
+                Operand {
+                    ty: "i128",
+                    params: "x: u64, q: i64[0..1]",
+                    text: "x * x + q",
+                    args: &["13043817825332782212, 0", "13043817825332782213, 0"],
+                    refused: Refused::Nowhere,
+                },
+                Operand {
+                    ty: "u128",
+                    params: "x: u64",
+                    text: "x * x",
+                    args: &["18446744073709551615"],
+                    refused: Refused::UnderNegation,
+                },
+            ],
+        }
+    }
+
+    /// The other operand's values: 0, 1 and each type's ends, and -1 for a signed one.
+    fn others(ty: &str) -> &'static [&'static str] {
+        match ty {
+            "i128" => &[
+                "0",
+                "1",
+                "-1",
+                I128_MAX,
+                "-170141183460469231731687303715884105728",
+            ],
+            "i64" => &[
+                "0",
+                "1",
+                "-1",
+                "9223372036854775807",
+                "-9223372036854775808",
+            ],
+            _ => &["0", "1", "340282366920938463463374607431768211455"],
+        }
+    }
+
+    /// An operation of the language that may be checked at its operator.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Operator {
+        Unary(UnaryOp),
+        Binary(BinaryOp),
+        Assign(AssignOp),
+    }
+
+    /// How `op` is written before its operand, or between its two.
+    fn spelling(op: Operator) -> String {
+        match op {
+            Operator::Unary(UnaryOp::Neg) => "-".into(),
+            Operator::Unary(UnaryOp::BitNot) => "~".into(),
+            Operator::Unary(UnaryOp::Not) => "not ".into(),
+            Operator::Binary(op) => op.symbol().into(),
+            Operator::Assign(AssignOp::Set) => "=".into(),
+            Operator::Assign(AssignOp::Compound(op)) => format!("{}=", op.symbol()),
+        }
+    }
+
+    /// Every operator `checked::at_operator` checks at its operator, of operands of a 128-bit
+    /// type: each operation of the language, of either type, is checked, and asked of at every
+    /// node. An operator the language gains that is checked there joins the list by itself.
+    fn checked_operators() -> Vec<Operator> {
+        let unaries = every(
+            [UnaryOp::Neg, UnaryOp::BitNot, UnaryOp::Not],
+            |op| match op {
+                UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::Not => {}
+            },
+        );
+        let binaries = every(
+            [
+                BinaryOp::Or,
+                BinaryOp::And,
+                BinaryOp::Eq,
+                BinaryOp::Ne,
+                BinaryOp::Lt,
+                BinaryOp::Le,
+                BinaryOp::Gt,
+                BinaryOp::Ge,
+                BinaryOp::BitOr,
+                BinaryOp::BitXor,
+                BinaryOp::BitAnd,
+                BinaryOp::Shl,
+                BinaryOp::Shr,
+                BinaryOp::Add,
+                BinaryOp::Sub,
+                BinaryOp::Mul,
+                BinaryOp::Div,
+                BinaryOp::Rem,
+            ],
+            |op| match op {
+                BinaryOp::Or
+                | BinaryOp::And
+                | BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::BitAnd
+                | BinaryOp::Shl
+                | BinaryOp::Shr
+                | BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem => {}
+            },
+        );
+        let assigns = std::iter::once(AssignOp::Set).chain(binaries.map(AssignOp::Compound));
+        let mut probes = Vec::new();
+        for ty in ["i128", "u128"] {
+            for op in unaries {
+                let s = spelling(Operator::Unary(op));
+                probes.push(format!("pub fn f(a: {ty}) {{\n  _ = {s}a\n}}"));
+            }
+            for op in binaries {
+                let s = spelling(Operator::Binary(op));
+                probes.push(format!("pub fn f(a: {ty}, b: {ty}) {{\n  _ = a {s} b\n}}"));
+            }
+            for op in assigns.clone() {
+                let s = spelling(Operator::Assign(op));
+                probes.push(format!(
+                    "pub fn f(a: {ty}, b: {ty}) -> {ty} {{\n  var y: {ty} = a\n  y {s} b\n  y\n}}"
+                ));
+            }
+        }
+        let mut found = Vec::new();
+        for probe in probes {
+            // An operation the language refuses on these operands is checked nowhere.
+            let Ok(m) = mente_sema::check_program(&format!("module m\n{}\n", probe)) else {
+                continue;
+            };
+            for f in m.functions.iter().flatten() {
+                let tree = &f.syntax.tree;
+                let at = |by| matches!(checked::at_operator(tree, &f.typing, by), Check::At(_));
+                for (k, e) in tree.exprs.iter().enumerate() {
+                    let op = match &e.kind {
+                        ExprKind::Unary { op, .. } => Operator::Unary(*op),
+                        ExprKind::Binary { op, .. } => Operator::Binary(*op),
+                        _ => continue,
+                    };
+                    if at(Performer::Expr(ExprId(k as u32))) && !found.contains(&op) {
+                        found.push(op);
+                    }
+                }
+                for (k, s) in tree.stmts.iter().enumerate() {
+                    let StmtKind::Assign { op, .. } = &s.kind else {
+                        continue;
+                    };
+                    let op = Operator::Assign(*op);
+                    if at(Performer::Stmt(StmtId(k as u32))) && !found.contains(&op) {
+                        found.push(op);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// A function around one operation on an operand of a placement: its text after its name; the
+    /// type of the other operand, its first parameter `a`, if it has one; and whether a 128-bit
+    /// operand stands beside the operand of the placement.
+    struct Form {
+        text: String,
+        other: Option<&'static str>,
+        beside: bool,
+    }
+
+    /// The functions an operation stands in.
+    struct Forms {
+        /// Its result lands in the type it is checked against, which shows its value; the place
+        /// narrows it too, so a missing check at the operator does not show.
+        landing: Vec<Form>,
+        /// No place narrows its result into that type, so that a value outside it traps there only
+        /// by the check at the operator.
+        bare: Vec<Form>,
+    }
+
+    /// The functions `op` stands in on the operand `o`: the one place that writes them, for
+    /// every operator both kinds. A comparison takes the bare result of a unary or a binary
+    /// operator. A compound assignment's always lands in its place, so the bare one's place is an
+    /// `i64`, into which a value outside the 128-bit type is another trap, or none.
+    fn forms(op: Operator, o: &Operand) -> Forms {
+        let (ty, params, x, s) = (o.ty, o.params, o.text, spelling(op));
+        let form = |text: String, other: Option<&'static str>| Form {
+            text,
+            other,
+            beside: other.is_some_and(|t| t == ty),
+        };
+        let assigned = |place: &'static str| {
+            let text = format!(
+                "(a: {place}, {params}) -> {place} {{\n  var y: {place} = a\n  y {s} {x}\n  y\n}}"
+            );
+            form(text, Some(place))
+        };
+        match op {
+            Operator::Unary(_) => Forms {
+                landing: vec![form(format!("({params}) -> {ty} = {s}({x})"), None)],
+                bare: vec![form(format!("({params}) -> bool = ({s}({x})) < 0"), None)],
+            },
+            Operator::Binary(_) => {
+                let both = [format!("a {s} ({x})"), format!("({x}) {s} a")];
+                let each = |to: &str, value: &dyn Fn(&str) -> String| {
+                    both.iter()
+                        .map(|e| {
+                            form(
+                                format!("(a: {ty}, {params}) -> {to} = {}", value(e)),
+                                Some(ty),
+                            )
+                        })
+                        .collect()
+                };
+                Forms {
+                    landing: each(ty, &|e| e.to_string()),
+                    bare: each("bool", &|e| format!("({e}) < 0")),
+                }
+            }
+            Operator::Assign(_) => Forms {
+                landing: vec![assigned(ty)],
+                bare: vec![assigned("i64")],
+            },
+        }
+    }
+
+    /// A call of a placement's function: its text, the operator it runs, the type the operator
+    /// is checked against, and whether no place narrows its result into that type.
+    struct PlacedCall {
+        text: String,
+        op: Operator,
+        ty: &'static str,
+        bare: bool,
+    }
+
+    /// The module that holds every function of `operators` on the operands of `placements`, its
+    /// calls, and how many functions `E0222` refused, each checked alone and left out.
+    fn placed(
+        operators: &[Operator],
+        placements: &[Placement],
+    ) -> (String, Vec<PlacedCall>, usize) {
+        let mut src = String::from("module m\n");
+        let mut calls = Vec::new();
+        let mut refusals = 0;
+        for o in placements.iter().flat_map(|&p| operands(p)) {
+            for &op in operators {
+                let Forms { landing, bare } = forms(op, o);
+                assert!(!landing.is_empty() && !bare.is_empty(), "{op:?}");
+                let landing = landing.into_iter().map(|f| (f, false));
+                for (form, bare) in landing.chain(bare.into_iter().map(|f| (f, true))) {
+                    let name = format!("f{}", src.lines().count());
+                    let function = format!("pub fn {name}{}\n", form.text);
+                    let refused = match o.refused {
+                        Refused::Nowhere => false,
+                        // Beside a narrower operand it is not checked against `o.ty` at all.
+                        Refused::UnderNegation if !form.beside && form.other.is_some() => continue,
+                        Refused::UnderNegation => !form.beside,
+                        Refused::Everywhere => true,
+                    };
+                    if refused {
+                        // No operation of any type takes it.
+                        let codes = mente_sema::check_program(&format!("module m\n{function}"))
+                            .err()
+                            .map(|d| d.iter().map(|d| d.code.to_string()).collect::<Vec<_>>());
+                        assert_eq!(codes, Some(vec!["E0222".to_string()]), "{function}");
+                        refusals += 1;
+                        continue;
+                    }
+                    src.push_str(&function);
+                    let firsts: Vec<String> = match form.other {
+                        Some(ty) => others(ty).iter().map(|a| format!("{a}, ")).collect(),
+                        None => vec![String::new()],
+                    };
+                    for a in &firsts {
+                        for args in o.args {
+                            calls.push(PlacedCall {
+                                text: format!("{name}({a}{args})"),
+                                op,
+                                ty: o.ty,
+                                bare,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        (src, calls, refusals)
+    }
+
+    /// Every placement.
+    fn placements() -> Vec<Placement> {
+        every(
+            [
+                Placement::Within,
+                Placement::AtMax,
+                Placement::AboveMax,
+                Placement::AtMin,
+                Placement::BelowMin,
+                Placement::SignedBesideUnsigned,
+                Placement::NarrowNear,
+            ],
+            |p| match p {
+                Placement::Within
+                | Placement::AtMax
+                | Placement::AboveMax
+                | Placement::AtMin
+                | Placement::BelowMin
+                | Placement::SignedBesideUnsigned
+                | Placement::NarrowNear => {}
+            },
+        )
+        .to_vec()
+    }
+
+    /// The parts the placements' test is split into, so that none holds most of its time limit
+    /// (`.config/nextest.toml`): native code runs each call in a process of its own.
+    const PLACEMENT_PARTS: usize = 5;
+
+    /// The part of the placements' test that runs `p`, by the calls its operands cost.
+    fn placement_part(p: Placement) -> usize {
+        match p {
+            Placement::Within => 0,
+            Placement::AtMax | Placement::SignedBesideUnsigned => 1,
+            Placement::AboveMax => 2,
+            Placement::AtMin | Placement::BelowMin => 3,
+            Placement::NarrowNear => 4,
+        }
+    }
+
+    /// Every operator checked at its operator takes its operand at every placement of part `k`
+    /// of [`Placement`] exactly, and checks only its result (`core-calculus.md`, item 4): each
+    /// call prints on MIR, with every check and without the checks Tier 1 proved, and as native
+    /// code, the value or the trap the reference interpreter prints, and an operand no operation
+    /// takes there is refused with `E0222`. Each operator stands both where its result lands in
+    /// the type and where no place narrows it into the type ([`forms`]). The operators come from
+    /// `checked::at_operator` itself, so an operator checked there that the language gains is run
+    /// here too, on either side of a binary operator and as a compound assignment's value
+    /// (`docs/escapes/negation-operand-cast-by-its-type.md`).
+    fn placements_agree(k: usize) {
+        let operators = checked_operators();
+        let arithmetic = [
+            BinaryOp::Add,
+            BinaryOp::Sub,
+            BinaryOp::Mul,
+            BinaryOp::Div,
+            BinaryOp::Rem,
+        ];
+        let least = std::iter::once(Operator::Unary(UnaryOp::Neg))
+            .chain(arithmetic.map(Operator::Binary))
+            .chain(arithmetic.map(|op| Operator::Assign(AssignOp::Compound(op))));
+        for op in least {
+            assert!(
+                operators.contains(&op),
+                "{:?} is not checked: {:?}",
+                op,
+                operators
+            );
+        }
+        let all = placements();
+        assert!(all.iter().all(|&p| placement_part(p) < PLACEMENT_PARTS));
+        let placements: Vec<Placement> = all
+            .into_iter()
+            .filter(|&p| placement_part(p) == k)
+            .collect();
+        let (src, calls, refusals) = placed(&operators, &placements);
+        let refusing = placements
+            .iter()
+            .flat_map(|&p| operands(p))
+            .any(|o| o.refused != Refused::Nowhere);
+        assert_eq!(refusals > 0, refusing, "{refusals} refused");
+        let proved = mente_sema::check_program(&src).unwrap_or_else(|d| panic!("{d:?}\n{src}"));
+        let kept = mente_sema::check_program_without_proofs(&src).unwrap();
+        let calls: Vec<CallArgs> = calls
+            .iter()
+            .map(|c| mente_interp::parse_call_modes(&c.text).expect("a call"))
+            .collect();
+        let dir = scratch("placements");
+        let out = compare_module(
+            &proved,
+            &kept,
+            &calls,
+            references(&proved, &calls),
+            Some(&dir),
+        );
+        fs::remove_dir_all(&dir).ok();
+        assert!(out.findings.is_empty(), "{:#?}", out.findings);
+        assert_eq!(out.calls, calls.len() as u64);
+        assert!(
+            0 < out.traps && out.traps < out.calls,
+            "{} of {}",
+            out.traps,
+            out.calls
+        );
+    }
+
+    #[test]
+    fn test_every_checked_operator_takes_every_operand_placement_as_the_interpreter_does_part_1_of_5(
+    ) {
+        placements_agree(0);
+    }
+
+    #[test]
+    fn test_every_checked_operator_takes_every_operand_placement_as_the_interpreter_does_part_2_of_5(
+    ) {
+        placements_agree(1);
+    }
+
+    #[test]
+    fn test_every_checked_operator_takes_every_operand_placement_as_the_interpreter_does_part_3_of_5(
+    ) {
+        placements_agree(2);
+    }
+
+    #[test]
+    fn test_every_checked_operator_takes_every_operand_placement_as_the_interpreter_does_part_4_of_5(
+    ) {
+        placements_agree(3);
+    }
+
+    #[test]
+    fn test_every_checked_operator_takes_every_operand_placement_as_the_interpreter_does_part_5_of_5(
+    ) {
+        placements_agree(4);
+    }
+
+    /// A check at the operator that is missing shows in the placements' test: each operator has a
+    /// call that traps for its value outside the type it is checked against and into which no place
+    /// narrows it, so that the call gives a value, or another trap, without the check. The landing
+    /// functions alone passed with no check of a negation in the interpreter (the review of pull
+    /// request 282).
+    #[test]
+    fn test_every_checked_operator_has_a_call_only_its_own_check_traps() {
+        let operators = checked_operators();
+        let (src, calls, _) = placed(&operators, &placements());
+        let module = mente_sema::check_program(&src).unwrap();
+        for op in operators {
+            let traps = calls.iter().filter(|c| c.bare && c.op == op).any(|c| {
+                let (name, args) = mente_interp::parse_call(&c.text).unwrap();
+                match mente_interp::call(&module, &name, args, Limits::default()) {
+                    Err(Stop::Trap(t)) => {
+                        matches!(t.kind, TrapKind::Narrowing { into, .. } if into == c.ty)
+                    }
+                    Ok(_) | Err(_) => false,
+                }
+            });
+            assert!(traps, "{op:?}: no call tells whether it is checked");
+        }
     }
 
     /// A reference interpreter that reaches a state the checks rule out is the finding, not
@@ -1659,7 +2318,7 @@ mod tests {
     /// no run counts it, fails here.
     #[test]
     fn test_each_floor_of_a_trap_is_its_derivation() {
-        use mente_interp::{Int, TrapKind};
+        use mente_interp::Int;
         let quarter_below = |programs: u64, of: u64| programs * 100 * 3 / (of * 4);
         assert_eq!(
             TRAP_FLOORS,

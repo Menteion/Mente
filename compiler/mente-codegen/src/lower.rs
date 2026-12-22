@@ -28,11 +28,12 @@ use mente_mir::cfg::{
     Op, Term, Ty,
 };
 use mente_mir::NodeId;
+use mente_sema::checked::{self, AtOperator, Check};
 use mente_sema::ends::{self, Gives};
 use mente_sema::names::BindingKind;
 use mente_sema::structs::Structs;
 use mente_sema::tier1::{Obligation, ObligationKind};
-use mente_sema::types::{Int as SemaInt, IntTy as SemaIntTy, Ty as SemaTy};
+use mente_sema::types::{IntTy as SemaIntTy, Ty as SemaTy};
 use mente_sema::wide::{self, Interval};
 use mente_sema::{CheckedFn, CheckedModule};
 use mente_syntax::checks::{CheckId, Performer, Point, Role};
@@ -429,6 +430,44 @@ fn machine(lo: Num, hi: Num) -> Option<IntTy> {
     .find(|t| t.holds(lo) && t.holds(hi))
 }
 
+/// Whether `t` holds every value of the static range `r`.
+fn holds(t: IntTy, r: Interval) -> bool {
+    t.holds(Num::new(r.lo.0, r.lo.1)) && t.holds(Num::new(r.hi.0, r.hi.1))
+}
+
+/// What holds that a value fits the type a cast takes it into, where that type does not hold
+/// the value's own (`Lower::cast`). There is no other support: the checker's types alone,
+/// which a cast once took as one, let a negation's operand of machine type `u128` be cast into
+/// the `i128` it was checked against, under an assumption MIR held false (`core-calculus.md`,
+/// item 4).
+#[derive(Clone, Copy, Debug)]
+enum Support {
+    /// None: the target type holds the value's type.
+    Common,
+    /// A guard or an assumption before the cast, which states that the value fits
+    /// (`cfg::Fact`): a check that traps where it does not, a proof of Tier 1, or a branch
+    /// that leaves only such values.
+    Fact,
+    /// The static range `wide.rs` gives the value, or the value it is part of, which must lie
+    /// within the target type: the cast assumes the value fits where nothing states it yet.
+    Hull(Option<Interval>),
+}
+
+/// How an array literal keeps its integers (`Lower::keep`).
+#[derive(Clone, Copy, Debug)]
+enum Keep {
+    /// Each narrowed into the literal's element type.
+    Narrowed,
+    /// Exact, in the machine type that holds the literal's static range, given here.
+    Exact(Option<Interval>),
+}
+
+/// Whether a branch of an `if` or a `match` reached the join (`Lower::meet`): one that leaves
+/// does not. A type of its own, so that the lint refuses a caller that drops the answer after
+/// `?`, as it would not a `bool`'s.
+#[must_use]
+struct Reached(bool);
+
 /// A lowered value.
 #[derive(Clone, Copy, Debug)]
 enum V {
@@ -489,8 +528,8 @@ mod operand {
     /// choose the type an operator works in (`Lower::worked_in`, `Lower::binary`) take these
     /// alone, so neither can choose one for an operand that leaves, such as a `todo`, which has
     /// none (`core-calculus.md`, item 6). The questions they are made of still take a bare
-    /// expression, and that no arm asks one before it lowers its operands is held by the sweep
-    /// `test_an_operand_of_no_type_ends_the_call_under_every_operator` in mente-cli.
+    /// expression, and that no arm asks one before it lowers its operands is held by the sweep of
+    /// every operator, the tests `test_an_operand_of_no_type_ends_the_call_*` in mente-cli.
     #[derive(Clone, Copy, Debug)]
     pub(super) struct Given {
         node: NodeId,
@@ -1365,7 +1404,13 @@ impl<'a> Lower<'a> {
             self.inst(Op::Store, Ty::Unit, &[seen, yes]);
             for (v, s) in now.iter().zip(&slots) {
                 if let Some((n, t)) = v.int_node("a measure")? {
-                    let w = self.cast(n, t, MEASURE);
+                    // `measure` checked the value is not negative, unless Tier 1 proved it is
+                    // not: so it fits the `u128` it is kept in.
+                    let n = match t.signed {
+                        true => self.assume(n, t, Fact::Within(MEASURE.min(), MEASURE.max())),
+                        false => n,
+                    };
+                    let w = self.cast(n, t, MEASURE, Support::Fact)?;
                     self.inst(Op::Store, Ty::Unit, &[*s, w]);
                 }
             }
@@ -1725,7 +1770,7 @@ impl<'a> Lower<'a> {
                 (span, id),
             )
         };
-        let index = self.cast(i, t, USIZE);
+        let index = self.cast(i, t, USIZE, Support::Fact)?;
         Ok(self.elem_addr(base, index, elem))
     }
 
@@ -1845,7 +1890,7 @@ impl<'a> Lower<'a> {
     ) -> Result<V, String> {
         Ok(match (v, from, to) {
             (V::Int(n, t), _, Shape::Int(into)) => {
-                V::Int(self.narrow_int(n, t, *into, span, id), mir(*into))
+                V::Int(self.narrow_int(n, t, *into, span, id)?, mir(*into))
             }
             (V::Mem(a), Shape::Array(_, fe), Shape::Array(len, te)) => {
                 // Elements of the same type stay where they are; of another type, they are
@@ -1878,18 +1923,18 @@ impl<'a> Lower<'a> {
         to: SemaIntTy,
         span: Span,
         id: Option<CheckId>,
-    ) -> NodeId {
+    ) -> Result<NodeId, String> {
         let into = mir(to);
         let proven = self.proven(ObligationKind::Range, id);
         let (lo, hi) = (into.min(), into.max());
         if from == into || (into.holds(from.min()) && into.holds(from.max())) {
-            return self.cast(n, from, into);
+            return self.cast(n, from, into, Support::Common);
         }
         // Narrowing: the cast takes the value a guard lets through, or one Tier 1 proved fits,
         // which a constant's own value may already say.
         if proven {
             let n = self.assume(n, from, Fact::Within(lo, hi));
-            return self.cast(n, from, into);
+            return self.cast(n, from, into, Support::Fact);
         }
         let mut parts = Vec::new();
         // A bound needs a check where the source type reaches past it.
@@ -1904,39 +1949,54 @@ impl<'a> Lower<'a> {
         let first = parts
             .first()
             .copied()
-            .ok_or("a narrowing with no bound to check");
-        let n = match first {
-            Ok(first) => {
-                let ok = parts[1..].iter().fold(first, |a, b| {
-                    self.inst(Op::Bits(BitOp::And), Ty::Bool, &[a, *b])
-                });
-                let after = format!(" does not fit in `{}`", to.name);
-                self.guard(
-                    ok,
-                    ("narrowing", &["", &after]),
-                    &[n],
-                    (n, from),
-                    Fact::Within(lo, hi),
-                    (span, id),
-                )
-            }
-            Err(_) => n,
-        };
-        self.cast(n, from, into)
+            .ok_or("a narrowing with no bound to check")?;
+        let ok = parts[1..].iter().fold(first, |a, b| {
+            self.inst(Op::Bits(BitOp::And), Ty::Bool, &[a, *b])
+        });
+        let after = format!(" does not fit in `{}`", to.name);
+        let n = self.guard(
+            ok,
+            ("narrowing", &["", &after]),
+            &[n],
+            (n, from),
+            Fact::Within(lo, hi),
+            (span, id),
+        );
+        self.cast(n, from, into, Support::Fact)
     }
 
-    /// `n` of type `from` in type `to`. A cast that narrows takes a value of which a guard or
-    /// an assumption holds that it fits (`cfg::Fact`): where none does yet, the value's static
-    /// range, which the checker's types give, fits `to`, and this assumes it.
-    fn cast(&mut self, n: NodeId, from: IntTy, to: IntTy) -> NodeId {
+    /// `n` of type `from` in type `to`. Where `to` does not hold `from`, the cast takes a value
+    /// that `support` holds fits `to`, and refuses any other ([`Support`]): one of which a guard
+    /// or an assumption states it already (`cfg::Fact`), or one whose static range lies within
+    /// `to`, which it assumes where nothing states it yet.
+    fn cast(
+        &mut self,
+        n: NodeId,
+        from: IntTy,
+        to: IntTy,
+        support: Support,
+    ) -> Result<NodeId, String> {
         if from == to {
-            return n;
+            return Ok(n);
         }
         let fits = Fact::Within(to.min(), to.max());
-        let held = (to.holds(from.min()) && to.holds(from.max()))
-            || self.b.fact(n).is_some_and(|f| f.implies(fits));
-        let n = if held { n } else { self.assume(n, from, fits) };
-        self.inst(Op::Cast, Ty::Int(to), &[n])
+        let held = to.holds(from.min()) && to.holds(from.max());
+        let stated = self.b.fact(n).is_some_and(|f| f.implies(fits));
+        let n = match (held, support) {
+            (true, Support::Common | Support::Fact | Support::Hull(_)) => n,
+            (false, Support::Fact) if stated => n,
+            (false, Support::Hull(Some(r))) if holds(to, r) => match stated {
+                true => n,
+                false => self.assume(n, from, fits),
+            },
+            (false, Support::Common | Support::Fact | Support::Hull(_)) => {
+                return Err(format!(
+                    "a cast from `{from}` into `{to}` whose support, {support:?}, does not hold \
+                     that the value fits"
+                ))
+            }
+        };
+        Ok(self.inst(Op::Cast, Ty::Int(to), &[n]))
     }
 
     /// Checks a value of `shape` against the refinements of the declared type `d`, elementwise
@@ -2143,8 +2203,8 @@ impl<'a> Lower<'a> {
         (b, tb): (NodeId, IntTy),
     ) -> Result<NodeId, String> {
         if let Some(c) = ta.common(tb) {
-            let a = self.cast(a, ta, c);
-            let b = self.cast(b, tb, c);
+            let a = self.cast(a, ta, c, Support::Common)?;
+            let b = self.cast(b, tb, c, Support::Common)?;
             return Ok(self.inst(Op::Cmp(op), Ty::Bool, &[a, b]));
         }
         // A u128 against a signed type: a negative value is below every u128, and any other
@@ -2176,7 +2236,9 @@ impl<'a> Lower<'a> {
         let r = self.bool(holds);
         self.jump(join, vec![r]);
         self.switch(cast);
-        let s = self.cast(s, ss, su);
+        // The branch leaves here only a value that is not negative, which the `u128` holds.
+        let s = self.assume(s, ss, Fact::Within(su.min(), su.max()));
+        let s = self.cast(s, ss, su, Support::Fact)?;
         let (x, y) = if swapped { (s, u) } else { (u, s) };
         let r = self.inst(Op::Cmp(op), Ty::Bool, &[x, y]);
         self.jump(join, vec![r]);
@@ -2329,8 +2391,15 @@ impl<'a> Lower<'a> {
 
     /// The value `v` of the branch whose last expression is `tail`, in `to`, the shape of the
     /// `if` or the `match` it belongs to: an array of another shape is kept in it element by
-    /// element, without a check, since `to` holds every integer of every branch (`shape`).
-    fn joining(&mut self, v: V, tail: Option<ExprId>, to: &Shape) -> Result<V, String> {
+    /// element, without a check, since `to` holds every integer of every branch (`shape`), all
+    /// of which lie in `hull`, the join's static range.
+    fn joining(
+        &mut self,
+        v: V,
+        tail: Option<ExprId>,
+        to: &Shape,
+        hull: Option<Interval>,
+    ) -> Result<V, String> {
         let Some(x) = tail else {
             return Ok(v);
         };
@@ -2340,7 +2409,7 @@ impl<'a> Lower<'a> {
                 if from == *to {
                     return Ok(v);
                 }
-                self.kept_exact(v, &from, to)
+                self.kept_exact(v, &from, to, hull)
             }
             V::Int(..) | V::Bool(_) | V::Unit | V::Never => Ok(v),
         }
@@ -2384,13 +2453,13 @@ impl<'a> Lower<'a> {
         &mut self,
         items: &[ExprId],
         shape: &Shape,
-        exact: bool,
+        keep: Keep,
         span: Span,
     ) -> Result<V, String> {
         let (_, elem) = shape.as_array("an array literal")?;
         let slot = self.slot(shape);
         for (k, &item) in items.iter().enumerate() {
-            let v = self.literal_element(item, elem, exact, span)?;
+            let v = self.literal_element(item, elem, keep, span)?;
             if v.never() {
                 return Ok(V::Never);
             }
@@ -2406,11 +2475,11 @@ impl<'a> Lower<'a> {
         &mut self,
         value: ExprId,
         shape: &Shape,
-        exact: bool,
+        keep: Keep,
         span: Span,
     ) -> Result<V, String> {
         let (len, elem) = shape.as_array("an array literal")?;
-        let v = self.literal_element(value, elem, exact, span)?;
+        let v = self.literal_element(value, elem, keep, span)?;
         if v.never() {
             return Ok(V::Never);
         }
@@ -2435,26 +2504,39 @@ impl<'a> Lower<'a> {
         &mut self,
         item: ExprId,
         elem: &Shape,
-        exact: bool,
+        keep: Keep,
         span: Span,
     ) -> Result<V, String> {
         let tree = self.tree();
         let nested = tree.expr(item).kind.is_array_literal();
+        let exact = match keep {
+            Keep::Exact(_) => true,
+            Keep::Narrowed => false,
+        };
         if exact && nested && self.exact(item) && matches!(elem, Shape::Array(..)) {
             if let ExprKind::Array(items) = &tree.expr(item).kind {
-                return self.array_literal(items, elem, true, span);
+                return self.array_literal(items, elem, keep, span);
             }
             if let ExprKind::Repeat { value, .. } = &tree.expr(item).kind {
-                return self.repeat_literal(*value, elem, true, span);
+                return self.repeat_literal(*value, elem, keep, span);
             }
         }
         let v = self.expr(item)?;
         let from = self.shape(item)?;
         let id = self.id_of(item, Role::Lands);
-        Ok(match exact {
-            true => self.kept_exact(v, &from, elem)?,
-            false => self.narrow(v, &from, elem, span, id)?,
+        Ok(match keep {
+            Keep::Exact(hull) => self.kept_exact(v, &from, elem, hull)?,
+            Keep::Narrowed => self.narrow(v, &from, elem, span, id)?,
         })
+    }
+
+    /// How the array literal `e` keeps its integers: exact, within its static range, where they
+    /// are of no one type, and otherwise narrowed into its element type (`exact`).
+    fn keep(&self, e: ExprId) -> Keep {
+        match self.exact(e) {
+            true => Keep::Exact(self.interval(e)),
+            false => Keep::Narrowed,
+        }
     }
 
     /// A value of shape `from` kept in `to`, a machine shape that holds it, elementwise for an
@@ -2463,12 +2545,19 @@ impl<'a> Lower<'a> {
     /// integers exact, or of an `if` or a `match` whose branches give arrays of different
     /// shapes; an array among them that is no literal counts with its element type's range, and
     /// every value that reaches here lies within its own, a nested literal's after its own
-    /// narrowing too.
-    fn kept_exact(&mut self, v: V, from: &Shape, to: &Shape) -> Result<V, String> {
+    /// narrowing too. `hull` is that range, which every integer of the value lies in, and the
+    /// cast takes as its support.
+    fn kept_exact(
+        &mut self,
+        v: V,
+        from: &Shape,
+        to: &Shape,
+        hull: Option<Interval>,
+    ) -> Result<V, String> {
         Ok(match (v, from, to) {
             (V::Int(n, t), _, Shape::Int(into)) => {
                 let into = mir(*into);
-                V::Int(self.cast(n, t, into), into)
+                V::Int(self.cast(n, t, into, Support::Hull(hull))?, into)
             }
             (V::Mem(a), Shape::Array(_, fe), Shape::Array(len, te)) => {
                 if fe == te {
@@ -2480,7 +2569,7 @@ impl<'a> Lower<'a> {
                     let src = l.elem_addr(a, i, &fe);
                     let dst = l.elem_addr(slot, i, &te);
                     let x = l.load(src, &fe);
-                    let x = l.kept_exact(x, &fe, &te)?;
+                    let x = l.kept_exact(x, &fe, &te, hull)?;
                     l.store_shaped(dst, x, &te);
                     Ok(())
                 })?;
@@ -2572,7 +2661,7 @@ impl<'a> Lower<'a> {
                     };
                     let t = self.worked_in(&[x], "`~`")?;
                     let (x, from) = x.int();
-                    let x = self.narrow_int(x, from, t, tree.expr(*operand).span, None);
+                    let x = self.narrow_int(x, from, t, tree.expr(*operand).span, None)?;
                     V::Int(self.inst(Op::Not, Ty::Int(mir(t)), &[x]), mir(t))
                 }
             },
@@ -2793,16 +2882,16 @@ impl<'a> Lower<'a> {
                     return self.leaves_first(items);
                 }
                 let shape = self.shape(e)?;
-                let exact = self.exact(e);
-                self.array_literal(items, &shape, exact, span)?
+                let keep = self.keep(e);
+                self.array_literal(items, &shape, keep, span)?
             }
             ExprKind::Repeat { value, .. } => {
                 if self.s.f.typing.gives_no_value(e) {
                     return self.leaves_first(&[*value]);
                 }
                 let shape = self.shape(e)?;
-                let exact = self.exact(e);
-                self.repeat_literal(*value, &shape, exact, span)?
+                let keep = self.keep(e);
+                self.repeat_literal(*value, &shape, keep, span)?
             }
             ExprKind::If {
                 cond,
@@ -3018,14 +3107,16 @@ impl<'a> Lower<'a> {
             .ok_or_else(|| format!("{} of integers no standard type holds together", what))
     }
 
-    /// The 128-bit type an operation on `operands` is checked against at its operator, if any,
-    /// as Tier 1 reads it (`Int::checked_at_operator`).
-    fn checked_at_operator(&self, operands: &[ExprId]) -> Option<SemaIntTy> {
-        SemaInt::checked_at_operator(
-            operands
-                .iter()
-                .filter_map(|e| self.s.f.typing.exprs[e.0 as usize].as_int()),
-        )
+    /// The operation `by` as it is checked at its operator, if it is, as Tier 1 reads it
+    /// (`mente_sema::checked::at_operator`).
+    fn at_operator(&self, by: Performer) -> Result<Option<AtOperator>, String> {
+        match checked::at_operator(self.tree(), &self.s.f.typing, by) {
+            Check::At(at) => Ok(Some(at)),
+            Check::Not => Ok(None),
+            Check::Refused(_) => Err(
+                "an operation over an `i128` and a `u128` operand, which `E0222` refuses".into(),
+            ),
+        }
     }
 
     /// The integer type of an expression, as the interpreter's operations take it.
@@ -3087,16 +3178,17 @@ impl<'a> Lower<'a> {
         });
         self.switch(yes);
         let v = self.body(then)?;
-        let v = self.joining(v, value(0), &shape)?;
-        let mut reached = self.meet(v, join, join_ty);
+        let hull = self.interval(e);
+        let v = self.joining(v, value(0), &shape, hull)?;
+        let mut reached = self.meet(v, join, join_ty, hull)?.0;
         self.switch(no);
         let v = match otherwise {
             Some(Else::Block(b)) => self.body(b)?,
             Some(Else::If(i)) => self.expr(i)?,
             None => V::Unit,
         };
-        let v = self.joining(v, value(1), &shape)?;
-        reached |= self.meet(v, join, join_ty);
+        let v = self.joining(v, value(1), &shape, hull)?;
+        reached |= self.meet(v, join, join_ty, hull)?.0;
         self.switch(join);
         // Nothing reaches the end of an `if` whose every branch leaves where it runs: one of
         // no type, and one of a type whose branches leave in an operand, as `not todo("r")`
@@ -3142,7 +3234,7 @@ impl<'a> Lower<'a> {
                 };
                 let at = self.tree().expr(scrutinee).span;
                 let id = self.id_of(scrutinee, Role::Lands);
-                V::Int(self.narrow_int(x, t, to, at, id), mir(to))
+                V::Int(self.narrow_int(x, t, to, at, id)?, mir(to))
             }
             s @ (V::Bool(_) | V::Mem(_) | V::Unit | V::Never) => s,
         };
@@ -3229,8 +3321,9 @@ impl<'a> Lower<'a> {
                 ArmBody::Expr(x) => self.expr(x)?,
                 ArmBody::Block(b) => self.body(b)?,
             };
-            let v = self.joining(v, values.get(k).copied().flatten(), &shape)?;
-            reached |= self.meet(v, join, join_ty);
+            let hull = self.interval(e);
+            let v = self.joining(v, values.get(k).copied().flatten(), &shape, hull)?;
+            reached |= self.meet(v, join, join_ty, hull)?.0;
             match next {
                 Some(next) => self.switch(next),
                 None => break,
@@ -3299,31 +3392,37 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Jumps from a branch of an `if` to `join` with its value. Whether it did: a branch
-    /// that leaves reaches no `join`.
-    #[must_use]
-    fn meet(&mut self, v: V, join: BlockId, ty: Option<Ty>) -> bool {
+    /// Jumps from a branch of an `if` or a `match` to `join` with its value, an integer in the
+    /// machine type of `hull`, the join's static range, which holds every branch's.
+    fn meet(
+        &mut self,
+        v: V,
+        join: BlockId,
+        ty: Option<Ty>,
+        hull: Option<Interval>,
+    ) -> Result<Reached, String> {
         let args = match (v, ty) {
-            (V::Never, _) => return false,
-            (V::Int(n, t), Some(Ty::Int(to))) => vec![self.cast(n, t, to)],
+            (V::Never, _) => return Ok(Reached(false)),
+            (V::Int(n, t), Some(Ty::Int(to))) => vec![self.cast(n, t, to, Support::Hull(hull))?],
             (V::Bool(n) | V::Mem(n), Some(_)) => vec![n],
             _ => vec![],
         };
         self.jump(join, args);
-        true
+        Ok(Reached(true))
     }
 
+    /// The negation `e` of `operand`. Checked at its operator, it is the checked `0 - operand`,
+    /// whose operand keeps its exact value (`checked_operation`); otherwise it is computed
+    /// exactly, in the machine type of its static range.
     fn negate(&mut self, e: ExprId, operand: ExprId, span: Span) -> Result<V, String> {
-        // A literal's negation is a constant. `-170141183460469231731687303715884105728` is
-        // `i128`'s smallest value, though its literal lies outside `i128` (`core-calculus.md`
-        // item 5) and no operation could hold both; and on a literal of any type but `u128`,
-        // whose negation the operator checks, it never traps.
-        if let ExprKind::Int { value, .. } = self.tree().expr(operand).kind {
-            if self
-                .checked_at_operator(&[operand])
-                .is_none_or(|w| w.signed)
-            {
-                let n = Num::new(value != 0, value);
+        let at = self.at_operator(Performer::Expr(e))?;
+        // A literal's negation that fits the type it is checked against, or that is not checked,
+        // is a constant: `-170141183460469231731687303715884105728` is `i128`'s smallest value,
+        // though its literal lies outside `i128` (`core-calculus.md` item 5). Tier 1 reads the
+        // same value (`checked::negated_literal`).
+        if let Some(n) = checked::negated_literal(self.tree(), operand) {
+            if at.is_none_or(|at| n.fits(at.against)) {
+                let n = Num::new(n.negative, n.magnitude);
                 let m = machine(n, n).ok_or("a literal beyond 128 bits")?;
                 return Ok(V::Int(self.int(m, n), m));
             }
@@ -3332,27 +3431,80 @@ impl<'a> Lower<'a> {
             return Ok(V::Never);
         };
         let (x, t) = x.int();
-        if let Some(w) = self.checked_at_operator(&[operand]) {
-            // On an i128 or u128, checked at the operator.
-            let w = mir(w);
-            let x = self.cast(x, t, w);
-            let after = format!(
-                " does not fit in `{}`",
-                self.int_of(operand).map_or("", |t| t.name)
-            );
-            self.at(span);
-            let site = self.b.trap_site("narrowing", &["", &after]);
-            return Ok(V::Int(
-                self.inst(Op::Neg { trap: Some(site) }, Ty::Int(w), &[x]),
-                w,
-            ));
+        self.at(span);
+        if let Some(at) = at {
+            let m = mir(at.against);
+            let zero = self.int(m, Num::ZERO);
+            return self.checked_operation(at, ArithOp::Sub, [(zero, m), (x, t)], span);
         }
         let m = self.op_type(&[self.interval(operand), self.interval(e)])?;
-        let x = self.cast(x, t, m);
+        let x = self.cast(x, t, m, Support::Hull(self.interval(operand)))?;
+        Ok(V::Int(self.inst(Op::Neg, Ty::Int(m), &[x]), m))
+    }
+
+    /// The operation `at` of `arith` over `a` and `b`, checked at its operator
+    /// (`core-calculus.md`, item 4): each operand keeps its exact value, cast into the type the
+    /// result is checked against only where that type holds the operand's own, and only the
+    /// result is checked, unless Tier 1 proves it fits; always where an operand keeps a type of
+    /// its own, an `i32` beside a `u128`, since the operation then computes its exact result
+    /// first. A negation is the checked `0 - e`, whose zero is of the type checked against.
+    fn checked_operation(
+        &mut self,
+        at: AtOperator,
+        arith: ArithOp,
+        [(a, ta), (b, tb)]: [(NodeId, IntTy); 2],
+        span: Span,
+    ) -> Result<V, String> {
+        let m = mir(at.against);
+        let keeps = |t: IntTy| !(m.holds(t.min()) && m.holds(t.max()));
+        let mixed = keeps(ta) || keeps(tb);
+        let x = match keeps(ta) {
+            true => a,
+            false => self.cast(a, ta, m, Support::Common)?,
+        };
+        let (y, ty) = match keeps(tb) {
+            true => (b, tb),
+            false => (self.cast(b, tb, m, Support::Common)?, m),
+        };
+        let y = self.divisor(arith, (y, ty), self.id(at.site.by, Role::Divisor), span);
+        let result = self.id(at.site.by, Role::Result);
+        let trap = (mixed || !self.proven(ObligationKind::Range, result)).then(|| {
+            let after = format!(" does not fit in `{}`", at.against.name);
+            let check = result.map(CheckId::encode);
+            self.b.check_site("narrowing", &["", &after], check)
+        });
         Ok(V::Int(
-            self.inst(Op::Neg { trap: None }, Ty::Int(m), &[x]),
+            self.inst(Op::Arith { op: arith, trap }, Ty::Int(m), &[x, y]),
             m,
         ))
+    }
+
+    /// The right operand `y` of `arith`: a division's divisor, as a guard lets it through or
+    /// as Tier 1 proved its check `id`, that it is not zero; any other's, as it is.
+    fn divisor(
+        &mut self,
+        arith: ArithOp,
+        (y, ty): (NodeId, IntTy),
+        id: Option<CheckId>,
+        span: Span,
+    ) -> NodeId {
+        match arith {
+            ArithOp::Div | ArithOp::Rem => {}
+            ArithOp::Add | ArithOp::Sub | ArithOp::Mul => return y,
+        }
+        if self.proven(ObligationKind::Divisor, id) {
+            return self.assume(y, ty, Fact::NonZero);
+        }
+        let zero = self.int(ty, Num::ZERO);
+        let ok = self.inst(Op::Cmp(CmpOp::Ne), Ty::Bool, &[y, zero]);
+        self.guard(
+            ok,
+            ("division-by-zero", &["division by zero"]),
+            &[],
+            (y, ty),
+            Fact::NonZero,
+            (span, id),
+        )
     }
 
     /// The machine type of an exact operation: the narrowest that holds its operands' and its
@@ -3425,7 +3577,7 @@ impl<'a> Lower<'a> {
                         (span, amount),
                     )
                 };
-                let k = self.cast(b, tb, USIZE);
+                let k = self.cast(b, tb, USIZE, Support::Fact)?;
                 let result = self.id(by, Role::Result);
                 if op == BinaryOp::Shl {
                     let after = format!(" does not fit in `{}`", t.name);
@@ -3437,14 +3589,14 @@ impl<'a> Lower<'a> {
                     ))
                 } else {
                     let s = self.inst(Op::Shr, Ty::Int(ta), &[a, k]);
-                    Ok(V::Int(self.narrow_int(s, ta, t, span, result), w))
+                    Ok(V::Int(self.narrow_int(s, ta, t, span, result)?, w))
                 }
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 let t = self.worked_in(&[l, r], "a bit operation")?;
                 let (ls, rs) = (tree.expr(le).span, tree.expr(re).span);
-                let x = self.narrow_int(a, ta, t, ls, self.id_of(le, Role::Lands));
-                let y = self.narrow_int(b, tb, t, rs, self.id_of(re, Role::Lands));
+                let x = self.narrow_int(a, ta, t, ls, self.id_of(le, Role::Lands))?;
+                let y = self.narrow_int(b, tb, t, rs, self.id_of(re, Role::Lands))?;
                 let bit = match op {
                     BinaryOp::BitAnd => BitOp::And,
                     BinaryOp::BitOr => BitOp::Or,
@@ -3505,55 +3657,24 @@ impl<'a> Lower<'a> {
                     | BinaryOp::Shl
                     | BinaryOp::Shr => return Err(format!("an operation {:?} on integers", op)),
                 };
-                let wide = self.checked_at_operator(&[le, re]);
-                let m = match wide {
-                    Some(w) => mir(w),
-                    None => self.op_type(&[li, ri, ctx])?,
-                };
-                // An operand whose type the operation's does not hold, an `i32` beside a `u128`,
-                // keeps its own: only a checked operation, which computes its exact result
-                // first, takes operands of other types.
-                let keeps =
-                    |t: IntTy| wide.is_some() && !(m.min() <= t.min() && t.max() <= m.max());
-                let mixed = keeps(ta) || keeps(tb);
-                let x = if keeps(ta) { a } else { self.cast(a, ta, m) };
-                let (y, ty) = if keeps(tb) {
-                    (b, tb)
-                } else {
-                    (self.cast(b, tb, m), m)
-                };
-                let divides = matches!(arith, ArithOp::Div | ArithOp::Rem);
-                let divisor = self.id(by, Role::Divisor);
-                // A division takes the divisor a guard lets through, or one Tier 1 proved is not
-                // zero.
-                let y = match (divides, self.proven(ObligationKind::Divisor, divisor)) {
-                    (false, _) => y,
-                    (true, true) => self.assume(y, ty, Fact::NonZero),
-                    (true, false) => {
-                        let zero = self.int(ty, Num::ZERO);
-                        let ok = self.inst(Op::Cmp(CmpOp::Ne), Ty::Bool, &[y, zero]);
-                        self.guard(
-                            ok,
-                            ("division-by-zero", &["division by zero"]),
-                            &[],
-                            (y, ty),
-                            Fact::NonZero,
-                            (span, divisor),
-                        )
-                    }
-                };
-                // An operation on a 128-bit operand is checked unless Tier 1 proves its result
-                // fits, and always when its operands have other types.
-                let result = self.id(by, Role::Result);
-                let trap = wide
-                    .filter(|_| mixed || !self.proven(ObligationKind::Range, result))
-                    .map(|w| {
-                        let after = format!(" does not fit in `{}`", w.name);
-                        let check = result.map(CheckId::encode);
-                        self.b.check_site("narrowing", &["", &after], check)
-                    });
+                if let Some(at) = self.at_operator(by)? {
+                    return self.checked_operation(at, arith, [(a, ta), (b, tb)], span);
+                }
+                // Computed exactly, in the machine type that holds its operands' and its
+                // result's static ranges, so no operand or result is checked.
+                let m = self.op_type(&[li, ri, ctx])?;
+                let x = self.cast(a, ta, m, Support::Hull(li))?;
+                let y = self.cast(b, tb, m, Support::Hull(ri))?;
+                let y = self.divisor(arith, (y, m), self.id(by, Role::Divisor), span);
                 Ok(V::Int(
-                    self.inst(Op::Arith { op: arith, trap }, Ty::Int(m), &[x, y]),
+                    self.inst(
+                        Op::Arith {
+                            op: arith,
+                            trap: None,
+                        },
+                        Ty::Int(m),
+                        &[x, y],
+                    ),
                     m,
                 ))
             }
@@ -3737,6 +3858,7 @@ impl<'a> Lower<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mente_sema::types::Int as SemaInt;
 
     const U16: SemaIntTy = mente_sema::types::INT_TYPES[2];
 
@@ -3802,6 +3924,75 @@ mod tests {
         assert!(refused.contains("no one type"), "{refused}");
         let literal = Shape::of(&SemaTy::Int(SemaInt::LITERAL), &shapes);
         assert_eq!(literal, Ok(Shape::Int(mente_sema::types::I64)));
+    }
+
+    /// A cast into a type that does not hold the value's takes only a value its support holds
+    /// fits (`Support`): a guard's or an assumption's fact, or a static range within the target,
+    /// which it assumes. The checker's types alone are no support: a checked negation's operand
+    /// of machine type `u128` was once cast into the `i128` it is checked against, under an
+    /// assumption MIR held false (`core-calculus.md`, item 4).
+    #[test]
+    fn test_a_cast_that_narrows_needs_its_support() {
+        let m = mente_sema::check_program_without_proofs(
+            "module m
+pub fn f() -> u8 = 0
+",
+        )
+        .unwrap();
+        let shapes = Shapes::of(&m.structs).unwrap();
+        let sigs = signatures(&m, &shapes).unwrap();
+        let mut l = Lower::new(&m, &sigs, &shapes, Mems::default(), 0, false).unwrap();
+        let (i64t, u8t, u16t) = (
+            IntTy::new(64, true),
+            IntTy::new(8, false),
+            IntTy::new(16, false),
+        );
+        let entry = l.block(&[Ty::Int(i64t), Ty::Int(u8t)]);
+        l.switch(entry);
+        let [x, y] = l.b.params(entry)[..] else {
+            panic!("two parameters")
+        };
+        let range = |lo: i128, hi: i128| {
+            Some(Interval {
+                lo: (lo < 0, lo.unsigned_abs()),
+                hi: (hi < 0, hi.unsigned_abs()),
+            })
+        };
+        let fits_u8 = Fact::Within(u8t.min(), u8t.max());
+        // Into a type that holds the value's, or its own, any support will do.
+        assert_eq!(l.cast(x, i64t, i64t, Support::Common), Ok(x));
+        for support in [Support::Common, Support::Fact, Support::Hull(None)] {
+            let widened = l.cast(y, u8t, u16t, support).unwrap();
+            assert_eq!(l.b.fact(widened), None, "{support:?}");
+        }
+        // Narrowing, with no support, or one that does not hold the value fits.
+        for support in [
+            Support::Common,
+            Support::Fact,
+            Support::Hull(None),
+            Support::Hull(range(0, 256)),
+            Support::Hull(range(-1, 255)),
+        ] {
+            let refused = l.cast(x, i64t, u8t, support).unwrap_err();
+            assert!(refused.contains("from `i64` into `u8`"), "{refused}");
+        }
+        let wider = l.assume(x, i64t, Fact::Within(u8t.min(), u16t.max()));
+        assert!(l.cast(wider, i64t, u8t, Support::Fact).is_err());
+        // A guard's or an assumption's fact, which the cast reads.
+        let fits = l.assume(x, i64t, fits_u8);
+        let cast = l.cast(fits, i64t, u8t, Support::Fact).unwrap();
+        assert_eq!(l.b.fact(cast), Some(fits_u8));
+        // A static range within the target, which the cast assumes.
+        let cast = l.cast(x, i64t, u8t, Support::Hull(range(0, 255))).unwrap();
+        assert_eq!(l.b.fact(cast), Some(fits_u8));
+        let narrower = l.assume(x, i64t, Fact::Within(Num::ZERO, Num::new(false, 7)));
+        let cast = l
+            .cast(narrower, i64t, u8t, Support::Hull(range(0, 255)))
+            .unwrap();
+        assert_eq!(
+            l.b.fact(cast),
+            Some(Fact::Within(Num::ZERO, Num::new(false, 7)))
+        );
     }
 
     /// Lowering and verifying take time that grows with the function, not with its square: a body
@@ -5136,37 +5327,54 @@ pub fn passes(mut r: R) -> u8 = set(mut r)
 
     /// The kinds of the checks in the lowered function `name`, sorted: each `Check`'s trap kind,
     /// and `checked` for an operation that traps by itself.
-    /// A literal's negation is a constant in MIR, on a literal without a suffix and with one of
-    /// every type but `u128`, whose negation is an instruction the operator checks.
+    /// A literal's negation is a constant in MIR where it fits the type it is checked against,
+    /// or is not checked: on a literal without a suffix and with one of every type, `i128`'s
+    /// smallest value and `-0_u128` included (`checked::negated_literal`). `-5_u128` does not
+    /// fit, and keeps its check, the checked `0 - 5`, which Tier 1 proves always traps.
     #[test]
-    fn test_a_literals_negation_is_a_constant_but_on_u128() {
+    fn test_a_literals_negation_is_a_constant_where_it_fits() {
         let src = "module m
 pub fn bare(x: u8) -> i16 = x + -5
 pub fn on_u8(x: u8) -> i16 = x + -5_u8
 pub fn on_u64(x: u64) -> i128 = x + -5_u64
 pub fn on_i8(x: i8) -> i16 = x + -5_i8
 pub fn on_i128(x: i128) -> i128 = x + -5_i128
+pub fn least() -> i128 = -170141183460469231731687303715884105728
 pub fn on_u128() -> u128 = -0_u128
+pub fn five() -> u128 = -5_u128
 ";
-        let lowered = lower(&mente_sema::check_program(src).unwrap()).unwrap();
-        let negations = |name: &str| {
+        let lowered = lower(&mente_sema::check_program_without_proofs(src).unwrap()).unwrap();
+        // The negations and the checked subtractions of function `name`.
+        let operations = |name: &str| {
             let f = lowered.module.functions.iter().find(|f| f.name == name);
-            f.unwrap()
-                .ops
-                .iter()
-                .filter(|op| matches!(op, Op::Neg { .. }))
-                .count()
+            let ops = &f.unwrap().ops;
+            let negations = ops.iter().filter(|op| matches!(op, Op::Neg));
+            let checked = ops.iter().filter(|op| {
+                matches!(
+                    op,
+                    Op::Arith {
+                        op: ArithOp::Sub,
+                        trap: Some(_)
+                    }
+                )
+            });
+            (negations.count(), checked.count())
         };
         for (name, n) in [
-            ("bare", 0),
-            ("on_u8", 0),
-            ("on_u64", 0),
-            ("on_i8", 0),
-            ("on_i128", 0),
-            ("on_u128", 1),
+            ("bare", (0, 0)),
+            ("on_u8", (0, 0)),
+            ("on_u64", (0, 0)),
+            ("on_i8", (0, 0)),
+            ("on_i128", (0, 0)),
+            ("least", (0, 0)),
+            ("on_u128", (0, 0)),
+            ("five", (0, 1)),
         ] {
-            assert_eq!(negations(name), n, "{}", name);
+            assert_eq!(operations(name), n, "{}", name);
         }
+        let refused = mente_sema::check_program(src).unwrap_err();
+        let codes: Vec<_> = refused.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["E0508"]);
     }
 
     fn checks(lowered: &Lowered, name: &str) -> Vec<String> {
@@ -5183,14 +5391,12 @@ pub fn on_u128() -> u128 = -0_u128
                 Op::Check { trap } | Op::Guard { trap, .. } => {
                     Some(f.traps[trap.0 as usize].kind.clone())
                 }
-                Op::Arith { trap: Some(_), .. } | Op::Neg { trap: Some(_) } | Op::Shl { .. } => {
-                    Some("checked".to_string())
-                }
+                Op::Arith { trap: Some(_), .. } | Op::Shl { .. } => Some("checked".to_string()),
                 Op::Param
                 | Op::Int(_)
                 | Op::Bool(_)
                 | Op::Arith { trap: None, .. }
-                | Op::Neg { trap: None }
+                | Op::Neg
                 | Op::Bits(_)
                 | Op::Not
                 | Op::Shr

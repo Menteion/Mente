@@ -1,0 +1,30 @@
+// expect: E0504 E0504
+module conformance
+// A loop condition is a candidate fact at the loop's head only where its evaluation cannot trap
+// (ghost-contracts-and-totality.md, "Facts at a loop head"). `-(y)` traps at `i128`'s smallest
+// value, as `0 - y` does, so neither candidate holds, and the call's `requires` is not proven
+// after either loop: the same verdict, with the same valuation, for both spellings.
+
+fn g(a: i128, b: i128) -> i128
+  requires a + b >= 0
+= a + b
+
+pub fn negated(y: i128) -> i128 {
+  var i: i128 = 0 - y
+  while -(y) <= i and i < 100
+    decreases 100 - i
+  {
+    i = i + 1
+  }
+  g(i, y)
+}
+
+pub fn subtracted(y: i128) -> i128 {
+  var i: i128 = 0 - y
+  while 0 - y <= i and i < 100
+    decreases 100 - i
+  {
+    i = i + 1
+  }
+  g(i, y)
+}

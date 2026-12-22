@@ -52,7 +52,7 @@ fn slot_bytes(op: &Op) -> Option<u32> {
         | Op::Int(_)
         | Op::Bool(_)
         | Op::Arith { .. }
-        | Op::Neg { .. }
+        | Op::Neg
         | Op::Bits(_)
         | Op::Not
         | Op::Shl { .. }

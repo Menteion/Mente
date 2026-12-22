@@ -9,11 +9,13 @@
 use mente_syntax::diagnostics::{Applicability, Diagnostic};
 use mente_syntax::tree::{Bound, Tree, TypeId, TypeKind};
 
+pub mod checked;
+
 /// A standard integer type. `usize` is 64 bits wide and unsigned, and a type of its own.
 ///
 /// Its width is private to this file: a reader outside it asks the method named for its
 /// question (the amounts a shift takes, the bytes a value fills, the bits it is kept in, or
-/// whether an operation is checked at its operator, [`Int::checked_at_operator`]), so that no
+/// whether an operation is checked at its operator, [`checked::at_operator`]), so that no
 /// reader writes a copy of one of those facts from the width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntTy {
@@ -119,6 +121,9 @@ const I128_LEAST_MAGNITUDE: u128 = 1 << 127;
 
 /// The type an expression of literals alone takes.
 pub const I64: IntTy = int("i64", true, 64);
+/// The types a fix of `E0222` binds an operand to.
+pub const I128: IntTy = int("i128", true, 128);
+pub const U128: IntTy = int("u128", false, 128);
 /// The type of `a.len`.
 pub const USIZE: IntTy = int("usize", false, 64);
 
@@ -242,7 +247,7 @@ impl Int {
     /// alone or operands of different types, even where an operation on them is checked
     /// against a type. It answers what a value is kept in and whether it narrows where it
     /// lands; what an operation is checked against at its operator, and so what its value
-    /// lies within, is [`Int::operand_type`] and [`Int::checked_at_operator`].
+    /// lies within, is [`Int::operand_type`] and [`checked::at_operator`].
     pub fn type_of_its_own(self) -> Option<IntTy> {
         match self.0 {
             Repr::One(t) => Some(t),
@@ -282,27 +287,14 @@ impl Int {
     /// The type an operation takes an operand of these types as (item 4): its one type, or the
     /// smallest standard type that holds them all, so that `y -= x + w` for a `u16` `x` and a
     /// `u128` `w` is an operation with a `u128` operand, checked against `u128`. Literals alone,
-    /// and types no standard type holds together, give none. Tier 1 and the lowering to MIR
-    /// both read it, so that a check Tier 1 records is the one MIR keeps or leaves out.
+    /// and types no standard type holds together, give none. [`checked::at_operator`] reads it
+    /// for Tier 1, the static ranges and the lowering to MIR alike, so that a check Tier 1
+    /// records is the one MIR keeps or leaves out.
     pub fn operand_type(self) -> Option<IntTy> {
         match self.0 {
             Repr::One(t) | Repr::Mixed(Some(t)) => Some(t),
             Repr::Literal | Repr::Mixed(None) => None,
         }
-    }
-
-    /// The 128-bit type an operation on operands of the types `operands` is checked against at
-    /// its operator, where it is one (item 4): the type it takes an operand as, where that is an
-    /// `i128` or a `u128`, as for `x - w` with a `u16` `x` and a `u128` `w`. An operation of no
-    /// such operand is computed exactly and narrowed where it lands, though only a 128-bit type
-    /// holds its operands together, as `b * b + a` with a `u64` `b` and an `i8` `a`: so it is
-    /// the operands' types that tell, and the operation's own type does not. The value of an
-    /// operation checked so already lies within the type: the lowering makes the check by this,
-    /// and Tier 1 proves nothing more of a `match` that reads it.
-    pub fn checked_at_operator(operands: impl IntoIterator<Item = Int>) -> Option<IntTy> {
-        operands
-            .into_iter()
-            .find_map(|i| i.operand_type().filter(|t| t.bits == 128))
     }
 
     /// The smallest standard type that holds these values, `i64` for literals alone; none for
@@ -339,7 +331,7 @@ impl Ty {
     }
 
     /// The integer types of an integer, and none of any other type: what an operand gives
-    /// [`Int::checked_at_operator`]. The one reading of a type as an integer's: no reader
+    /// [`checked::at_operator`]. The one reading of a type as an integer's: no reader
     /// writes its own match for it.
     pub fn as_int(&self) -> Option<Int> {
         match self {
@@ -541,35 +533,6 @@ mod tests {
         );
         assert_eq!(one("u128").join(one("i8")), Int::mixed(None));
         assert_eq!(Int::mixed(None).join(one("u8")), Int::mixed(None));
-    }
-
-    /// An operation is checked at its operator against a 128-bit type where its operands are of
-    /// that one type or only that type holds them together, whatever type of its own they have
-    /// or lack; not where no type holds them, nor of literals alone.
-    #[test]
-    fn test_an_operation_is_checked_at_its_operator_against_its_128_bit_operand_type() {
-        let one = |n: &str| Int::one(t(n));
-        let at =
-            |operands: &[Int]| Int::checked_at_operator(operands.iter().copied()).map(|t| t.name);
-        // `x - w`, and `-w`, of a `u128` `w`, whichever side it stands on.
-        assert_eq!(at(&[one("u16"), one("u128")]), Some("u128"));
-        assert_eq!(at(&[one("u128"), one("u16")]), Some("u128"));
-        assert_eq!(at(&[one("u128")]), Some("u128"));
-        assert_eq!(at(&[one("i16"), one("i128")]), Some("i128"));
-        // An operand of mixed types that only a 128-bit type holds: `(x - w) + 1`.
-        let of_two = one("u16").join(one("u128"));
-        assert_eq!(of_two.type_of_its_own(), None);
-        assert_eq!(at(&[of_two, Int::LITERAL]), Some("u128"));
-        // `b * b + a`: no operand of 128 bits, though only an `i128` holds them together.
-        assert_eq!(at(&[one("u64"), one("i8")]), None);
-        assert_eq!(
-            one("u64").join(one("i8")).operand_type().map(|t| t.name),
-            Some("i128")
-        );
-        assert_eq!(at(&[one("u64"), one("i64")]), None);
-        assert_eq!(at(&[Int::mixed(None), one("u8")]), None);
-        assert_eq!(at(&[Int::LITERAL, Int::LITERAL]), None);
-        assert_eq!(at(&[]), None);
     }
 
     #[test]
