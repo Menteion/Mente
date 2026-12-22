@@ -1,7 +1,4 @@
-# The M0b Tier-1 latency spike (spikes/tier1-latency/README.md): the Tier-1 protocol of
-# ROADMAP.md, run on the generated module on each CI platform. Benchmarks run here, never on a
-# developer's machine. The result is data for the register; the job fails only when the spike
-# itself breaks, not when the target is missed.
+# Throwaway, never for main: the sandbox's root half under a trace, and the trials of B1's page.
 name: Tier-1 latency spike
 
 on:
@@ -20,18 +17,31 @@ concurrency:
 
 jobs:
   measure:
-    name: Measure (${{ matrix.name }})
+    name: Give back (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: x86-64 Linux
+          - name: main 1
+            kind: main
             os: ubuntu-24.04
-          - name: x86-64 Windows
+          - name: main 2
+            kind: main
+            os: ubuntu-24.04
+          - name: fixed 1
+            kind: fixed
+            os: ubuntu-24.04
+          - name: fixed 2
+            kind: fixed
+            os: ubuntu-24.04
+          - name: GITHUB_ENV
+            kind: runner-files
+            os: ubuntu-24.04
+          - name: Windows
+            kind: windows
             os: windows-2025
-          - name: AArch64 Linux
-            os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -39,21 +49,78 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
-      - name: Record the machine
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: The root halves main has
+        if: matrix.kind == 'main'
+        run: git checkout fb0c6498f1adb7d5e1ea3fbd667b7307157f0305 -- benchmark/harness
+      - name: A trace of the sandbox's root half
+        if: matrix.kind == 'main' || matrix.kind == 'fixed'
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          else
-            lscpu | grep -E '^(Model name|CPU\(s\)|Architecture)'; uname -sr
-          fi
-          nproc
-      - name: Build
-        run: cargo build --release --locked -p spike-tier1-latency
-      - name: Run the protocol
-        env:
-          PLATFORM: ${{ matrix.name }}
+          sed -i '0,/^PATH=/s||exec 7> "/var/tmp/trace.$$"; BASH_XTRACEFD=7; PS4='"'"'+$EPOCHREALTIME $BASHPID $LINENO '"'"'; set -x\nPATH=|' benchmark/harness/sandbox-root.sh
+          sed -n 54,60p benchmark/harness/sandbox-root.sh
+      - name: Take root from the runner's user, but for the two root halves
+        if: matrix.kind == 'main' || matrix.kind == 'fixed'
+        run: bash benchmark/harness/lock-sudo.sh
+      - name: The sandbox's own root half, in a loop
+        if: matrix.kind == 'main' || matrix.kind == 'fixed'
+        run: bash spikes/tier1-latency/giveback.sh 900
+      - name: The toolchain and the sandbox, as ci.yml sets them up
+        if: matrix.kind == 'runner-files'
         run: |
-          cargo run --release --locked -p spike-tier1-latency -- measure | tee result.txt
-          { echo "### $PLATFORM"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          rustup toolchain install
+          /usr/bin/bash .github/scripts/test-sandbox.sh setup
+          /usr/bin/bash .github/scripts/test-sandbox.sh check
+      - name: The attack from inside the sandbox
+        if: matrix.kind == 'runner-files'
+        run: |
+          . .github/scripts/test-sandbox-env.sh
+          ls -lan "$(dirname "$GITHUB_ENV")"
+          $CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER /usr/bin/bash spikes/tier1-latency/attack.sh SANDBOXED "$GITHUB_ENV" "$GITHUB_PATH"
+          echo "the files after it:"
+          cat "$GITHUB_ENV" "$GITHUB_PATH"
+          ls -lan "$(dirname "$GITHUB_ENV")"
+      - name: What reached this step from the sandbox
+        if: ${{ !cancelled() && matrix.kind == 'runner-files' }}
+        run: |
+          env | grep -E '^(SANDBOXED|CONTROL)_' || echo "no name of the attack"
+          case ":$PATH:" in *:/SANDBOXED:*) echo "its PATH entry reached this step" ;; *) echo "no PATH entry of the attack" ;; esac
+      - name: A workflow command printed inside the sandbox
+        if: matrix.kind == 'runner-files'
+        continue-on-error: true
+        run: |
+          . .github/scripts/test-sandbox-env.sh
+          $CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER /usr/bin/bash -c 'echo "::notice::printed inside the sandbox"; echo "::set-env name=SANDBOXED_COMMAND::1"; echo "::add-path::/SANDBOXED"'
+      - name: What reached this step from the command
+        if: ${{ !cancelled() && matrix.kind == 'runner-files' }}
+        run: |
+          env | grep -E '^(SANDBOXED|CONTROL)_' || echo "no name of the attack"
+          case ":$PATH:" in *:/SANDBOXED:*) echo "its PATH entry reached this step" ;; *) echo "no PATH entry of the attack" ;; esac
+      - name: The control, the attack as the runner's user, and a library for the loader
+        if: ${{ !cancelled() && matrix.kind == 'runner-files' }}
+        run: |
+          /usr/bin/bash spikes/tier1-latency/attack.sh CONTROL "$GITHUB_ENV" "$GITHUB_PATH"
+          printf '%s\n' '#include <stdio.h>' '#include <unistd.h>' '__attribute__((constructor)) static void f(void) { char b[64] = {0}; FILE *c = fopen("/proc/self/comm", "r"); if (c) { fgets(b, 63, c); fclose(c); } fprintf(stderr, "preloaded into pid %d, %s", getpid(), b); }' > "$RUNNER_TEMP/p.c"
+          cc -shared -fPIC -o "$RUNNER_TEMP/p.so" "$RUNNER_TEMP/p.c"
+          echo "LD_PRELOAD=$RUNNER_TEMP/p.so" >> "$GITHUB_ENV"
+      - name: The next step, in a bash the runner starts, then the gate shell
+        if: ${{ !cancelled() && matrix.kind == 'runner-files' }}
+        run: |
+          printf 'PATH=/usr/bin:/bin\nHOME=/home/runner\nCI=true\n' > .github/tool-env/spike-tier1.measure.Linux-X64.env
+          echo 'env | cut -c1-120 | grep -v "^GITHUB_\|^RUNNER_"' > "$RUNNER_TEMP/line"
+          echo "now the gate shell"
+          /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh "$RUNNER_TEMP/line"
+      - name: Short names
+        if: matrix.kind == 'windows'
+        run: |
+          /c/Windows/System32/fsutil.exe 8dot3name query C: || true
+          /c/Windows/System32/fsutil.exe 8dot3name query D: || true
+          MSYS2_ARG_CONV_EXCL='*' /c/Windows/System32/cmd.exe /d /c "dir /x C:\\ & dir /x C:\\PROGRA~1" | grep -i "progra\|nodejs\|git" || true
+      - name: What the tools need
+        if: matrix.kind == 'windows'
+        run: |
+          rustup toolchain install
+          bash spikes/tier1-latency/win.sh
