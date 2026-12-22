@@ -30,14 +30,8 @@ group() {
 }
 mapfile -d '' -t all < <(env -0 | grep -zv '^!')
 measure whole "${all[@]}"
+group cache PSModuleAnalysisCachePath
+group own-modules PSModulePath
+measure system-only "${least[@]}" 'PSModulePath=C:\Windows\System32\WindowsPowerShell\v1.0\Modules'
 measure least "${least[@]}"
-group logon LOGONSERVER USERDOMAIN USERDOMAIN_ROAMINGPROFILE USERNAME COMPUTERNAME
-group processor NUMBER_OF_PROCESSORS PROCESSOR_ARCHITECTURE PROCESSOR_IDENTIFIER PROCESSOR_LEVEL PROCESSOR_REVISION OS
-group profile USERPROFILE LOCALAPPDATA APPDATA HOMEDRIVE HOMEPATH PUBLIC ALLUSERSPROFILE ProgramData
-group programs PROGRAMFILES 'ProgramFiles(x86)' ProgramW6432 COMMONPROGRAMFILES
-group powershell PSModuleAnalysisCachePath PSModulePath
-measure whole-path "${least[@]}" "PATH=$PATH"
-measure whole-but-path "${all[@]}" "${least[0]}"
-measure whole-again "${all[@]}"
-measure least-again "${least[@]}"
 exit 0

@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: spike-tier1-fourth-${{ github.ref }}
+  group: spike-tier1-fifth-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,6 +27,11 @@ jobs:
             kind: times
             depth: 0
             gate-shell: bash
+          - name: windows debuggers
+            os: windows-2025
+            kind: debuggers
+            depth: 0
+            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -49,5 +54,34 @@ jobs:
         run: |
           bash spikes/tier1-latency/show-trial.sh
       - name: Times
+        if: ${{ matrix.kind == 'times' }}
         run: |
           bash spikes/tier1-latency/env-times.sh
+      - name: Toolchain 1
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        run: |
+          node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: Toolchain 2
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        run: |
+          rustup toolchain install
+      - name: Toolchain 3
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        run: |
+          node .github/scripts/build-time-code.mjs
+      - name: Build mn
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        run: |
+          cargo build --locked --bin mn
+      - name: Debuggers
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        run: |
+          bash compiler/mente-cli/tests/debuggers/check.sh target/debug/mn
+      - name: Step fs
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        run: |
+          node --test benchmark/harness/step-fs.test.ts
+      - name: Push tests
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        run: |
+          node --test tools/push.test.mjs

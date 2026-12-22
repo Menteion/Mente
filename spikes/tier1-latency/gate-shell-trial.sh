@@ -22,6 +22,7 @@ case "$RUNNER_OS" in
     add NODEFAULTCURRENTDIRECTORYINEXEPATH 1
     add COMSPEC 'C:\Windows\System32\cmd.exe'
     add PATHEXT '.COM;.EXE;.BAT;.CMD'
+    add PSMODULEPATH 'C:\Windows\System32\WindowsPowerShell\v1.0\Modules'
     # A name bash cannot set, so env sets it: a constant, never a value of the step's.
     trial_env=('ProgramFiles(x86)=C:\Program Files (x86)')
     ;;
