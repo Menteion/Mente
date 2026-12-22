@@ -1,3 +1,4 @@
+# Throwaway, never for main: shellcheck over the shell files, once.
 # The M0b Tier-1 latency spike (spikes/tier1-latency/README.md): the Tier-1 protocol of
 # ROADMAP.md, run on the generated module on each CI platform. Benchmarks run here, never on a
 # developer's machine. The result is data for the register; the job fails only when the spike
@@ -27,10 +28,6 @@ jobs:
         include:
           - name: x86-64 Linux
             os: ubuntu-24.04
-          - name: x86-64 Windows
-            os: windows-2025
-          - name: AArch64 Linux
-            os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -39,21 +36,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
-      - name: Record the machine
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          else
-            lscpu | grep -E '^(Model name|CPU\(s\)|Architecture)'; uname -sr
-          fi
-          nproc
-      - name: Build
-        run: cargo build --release --locked -p spike-tier1-latency
-      - name: Run the protocol
+      - name: Install actionlint and shellcheck, pinned and checksummed
+        # From their releases, as the SMT job installs Z3; neither is a build dependency.
         env:
-          PLATFORM: ${{ matrix.name }}
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          SHELLCHECK_VERSION: "0.11.0"
+          SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
         run: |
-          cargo run --release --locked -p spike-tier1-latency -- measure | tee result.txt
-          { echo "### $PLATFORM"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          bin="$RUNNER_TEMP/lint"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$bin" actionlint
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/shellcheck.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          install "$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" "$bin/shellcheck"
+          "$bin/actionlint" -version
+          "$bin/shellcheck" --version
+      - run: bash .github/scripts/lint-sh.sh
