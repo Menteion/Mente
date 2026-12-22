@@ -1,0 +1,12 @@
+// expect: E0222 E0222 E0222
+module conformance
+// An operand is taken as `i128` or `u128` by its type, a mix's by the type that holds it, and a
+// suffixed literal's by its suffix (core-calculus.md, item 4): each of these operations has one
+// operand taken as `i128` and one as `u128`, and is an error.
+
+// `x + v` is a mix that `i128` holds.
+pub fn mix_beside_u128(x: u64, v: i8, b: u128) -> u128 = (x + v) + b
+
+pub fn suffixed_second(a: i128) -> i128 = a + 3_u128
+
+pub fn suffixed_first(a: i128) -> i128 = 3_u128 + a

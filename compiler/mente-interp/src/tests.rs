@@ -1720,6 +1720,49 @@ fn test_no_type_is_chosen_for_a_literal_beside_integers_no_type_holds() {
     );
 }
 
+/// An operation on an `i128` and a `u128` operand, on either side, which the checker refuses
+/// (`E0222`, `core-calculus.md`, item 4), is no value of the interpreter's: given one, typed so
+/// by hand, it reports a state the checks rule out, and never narrows into the type it meets
+/// first.
+#[test]
+fn test_an_operation_on_an_i128_and_a_u128_operand_has_no_value() {
+    use mente_syntax::tree::{ExprId, ExprKind};
+    let mut m = module(
+        "pub fn f(a: i128, c: i128) -> i128 = a + c
+pub fn g(a: i128, c: i128) -> i128 = c * a
+pub fn u(b: u128) -> u128 = b",
+    );
+    // The type of `u`'s `b`, given to each `c`.
+    let wide = {
+        let u = m.functions[2].as_ref().expect("a function");
+        let at = (0..u.syntax.tree.exprs.len())
+            .find(|&i| matches!(u.syntax.tree.expr(ExprId(i as u32)).kind, ExprKind::Name(_)))
+            .expect("a name");
+        u.typing.exprs[at].clone()
+    };
+    for k in 0..2 {
+        let f = m.functions[k].as_mut().expect("a function");
+        let tree = &f.syntax.tree;
+        for i in 0..tree.exprs.len() {
+            if matches!(&tree.expr(ExprId(i as u32)).kind, ExprKind::Name(n) if n == "c") {
+                f.typing.exprs[i] = wide.clone();
+            }
+        }
+    }
+    for name in ["f", "g"] {
+        let got = call(
+            &m,
+            name,
+            vec![Value::Int(Int::from_u128(1)), Value::Int(Int::from_u128(2))],
+            Limits::default(),
+        );
+        assert!(
+            matches!(&got, Err(Stop::Broken(why)) if why == crate::eval::PAIR),
+            "{name}: {got:?}"
+        );
+    }
+}
+
 /// Calls on one shared thread give what a call on a thread of its own gives, its value, the
 /// final values of its parameters, its trap and every integer it shows its observer, one call
 /// after another on the same thread, a trap and a recursion of the interpreted program included.

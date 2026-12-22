@@ -1,0 +1,9 @@
+// expect: pass
+module conformance
+// A mix that no type holds, `v + w` for an `i8` `v` and a `u128` `w`, counts as neither `i128`
+// nor `u128` (core-calculus.md, item 4): beside an `i128` `a`, in either order, the operation is
+// checked against `i128`, and its operand `v + w` against `u128` at its own operator.
+
+pub fn mix_first(v: i8, w: u128, a: i128) -> i128 = (v + w) + a
+
+pub fn mix_second(v: i8, w: u128, a: i128) -> i128 = a + (v + w)

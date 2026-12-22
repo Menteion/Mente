@@ -1,0 +1,28 @@
+// expect: pass
+module conformance
+// A `match`'s integer scrutinee enters its own type (core-calculus.md, item 4). One of literals
+// alone has the type they take, which is `i64` where nothing around them has one (item 5), and is
+// narrowed into it as any other is: a literal, a sum over an `if` whose branches are literals,
+// and one the scrutinee's arithmetic takes past `i64` and back.
+pub fn lone() -> i64 = match 3 {
+  3 => 1
+  _ => 2
+}
+
+pub fn summed(c: bool) -> i64 = match (if c { 1 } else { 2 }) + 1 {
+  2 => 10
+  3 => 20
+  _ => 30
+}
+
+pub fn past_and_back(c: bool) -> i64 = match (if c { 9223372036854775807 } else { 1 }) + 1 - 1 {
+  9223372036854775807 => 1
+  1 => 2
+  _ => 3
+}
+
+pub fn negated(c: bool) -> i64 = match -(if c { 1 } else { 2 }) {
+  -1 => 1
+  -2 => 2
+  _ => 3
+}

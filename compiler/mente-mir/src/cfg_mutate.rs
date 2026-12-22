@@ -415,13 +415,7 @@ fn inst_changes(f: &cfg::Function, v: NodeId) -> Vec<Candidate> {
             }
             out
         }
-        Op::Neg { trap } => {
-            let mut out = vec![(Family::Identity, "neg>id", Change::Bypass)];
-            if trap.is_some() {
-                out.push((Family::Trap, "unchecked", op(Op::Neg { trap: None })));
-            }
-            out
-        }
+        Op::Neg => vec![(Family::Identity, "neg>id", Change::Bypass)],
         Op::Bits(b) => {
             let to = |c: BitOp| op(Op::Bits(c));
             match b {
@@ -527,7 +521,7 @@ fn counted(f: &cfg::Function, v: NodeId) -> Option<FuncId> {
         | Op::Int(_)
         | Op::Bool(_)
         | Op::Arith { .. }
-        | Op::Neg { .. }
+        | Op::Neg
         | Op::Bits(_)
         | Op::Not
         | Op::Shl { .. }
@@ -554,7 +548,7 @@ fn called(f: &cfg::Function, v: NodeId) -> Option<FuncId> {
         | Op::Int(_)
         | Op::Bool(_)
         | Op::Arith { .. }
-        | Op::Neg { .. }
+        | Op::Neg
         | Op::Bits(_)
         | Op::Not
         | Op::Shl { .. }
@@ -1343,7 +1337,7 @@ mod tests {
                 &[last, y],
             );
         }
-        let neg = b.inst(Op::Neg { trap: None }, Ty::Int(I64), &[last]);
+        let neg = b.inst(Op::Neg, Ty::Int(I64), &[last]);
         let anded = b.inst(Op::Bits(BitOp::And), Ty::Int(I64), &[neg, shl]);
         let ored = b.inst(Op::Bits(BitOp::Or), Ty::Int(I64), &[anded, x]);
         let xored = b.inst(Op::Bits(BitOp::Xor), Ty::Int(I64), &[ored, x]);
@@ -1543,7 +1537,7 @@ mod tests {
         // `fn n(x: i64) -> i64 { val y = -x; if y < 0 { y } else { y + 1 } }`
         let mut b = Builder::new("n", &[Ty::Int(I64)], Some(Ty::Int(I64)));
         let x = b.params(BlockId(0))[0];
-        let y = b.inst(Op::Neg { trap: None }, Ty::Int(I64), &[x]);
+        let y = b.inst(Op::Neg, Ty::Int(I64), &[x]);
         let zero = b.int(I64, Num::ZERO);
         b.at(5, 9);
         let below = b.inst(Op::Cmp(CmpOp::Lt), Ty::Bool, &[y, zero]);

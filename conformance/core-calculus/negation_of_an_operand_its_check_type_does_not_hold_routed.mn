@@ -1,0 +1,42 @@
+// expect: pass
+module conformance
+// A negation whose operand `i128` does not hold, on each route a value takes: a `guard`, a loop's
+// condition, a `match`'s scrutinee, an argument and a checked contract. Each traps where the
+// negation's value leaves `i128`, and the trap is the negation's, a narrowing, on every path
+// alike, never the `requires` or the `ensures` around it (core-calculus.md, item 4).
+
+pub fn guarded(x: u64, q: i64[3..6], y: i128) -> i128 {
+  guard -(x * x + q) < y else {
+    return 7
+  }
+  1
+}
+
+pub fn looped(x: u64, q: i64[3..6], y: i128) -> i128 {
+  var n: i128 = 0
+  while -(x * x + q) < y and n < 1
+    decreases 1 - n
+  {
+    n = n + 1
+  }
+  n
+}
+
+pub fn scrutinee(x: u64, q: i64[3..6]) -> i128 = match -(x * x + q) {
+  0 => 1
+  _ => 2
+}
+
+fn same(v: i128) -> i128 = v
+
+pub fn argument(x: u64, q: i64[3..6]) -> i128 = same(-(x * x + q))
+
+@checked
+pub fn required(x: u64, q: i64[3..6], y: i128) -> i128
+  requires -(x * x + q) < y
+= 1
+
+@checked
+pub fn ensured(x: u64, q: i64[3..6]) -> i128
+  ensures result > -(x * x + q)
+= 0

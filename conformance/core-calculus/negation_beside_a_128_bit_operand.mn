@@ -1,0 +1,22 @@
+// expect: pass
+module conformance
+// Negations of a 128-bit operand, and of a mix that a 128-bit type holds, each checked against
+// that type at its operator (core-calculus.md, item 4), and negated literals at the edges.
+
+// A `u128`'s negation fits only at 0.
+pub fn of_u128(w: u128) -> u128 = -(w)
+
+pub fn of_mix_held_by_u128(x: u8, w: u128) -> u128 = -(x + w)
+
+// An `i128`'s negation traps at its smallest value alone.
+pub fn of_i128(y: i128) -> i128 = -(y)
+
+// A literal's negation reaches `i128`'s smallest value, and 0's is 0.
+pub fn plus_smallest(y: i128) -> i128 = y + -170141183460469231731687303715884105728
+
+pub fn minus_smallest(y: i128) -> i128 = y - -170141183460469231731687303715884105728
+
+pub fn plus_negated_zero(w: u128) -> u128 = w + -(0)
+
+// The negation of `i128::MAX`, a literal of a 128-bit type, is a constant that fits.
+pub fn negated_largest(y: i128) -> i128 = y + -(170141183460469231731687303715884105727_i128)

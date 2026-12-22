@@ -1,0 +1,22 @@
+// expect: pass
+module conformance
+// A loop candidate holding the negation of a constant whose check holds, here `i128::MAX`'s, is
+// kept: that negation cannot trap, so the candidate holds at the loop's head wherever it holds
+// on entry and is kept by the body (ghost-contracts-and-totality.md, "Facts at a loop head").
+// Tier 1 judges the constant exactly, as lowering's fold does, even where its magnitude is
+// beyond what its intervals bound. The candidate's fact, `i >= 0`, its second disjunct being
+// false, proves the call's `requires` after the loop; were the candidate refuted, nothing would.
+
+fn g(a: i128) -> i128
+  requires a >= 0
+= a
+
+pub fn bounded(n: u8) -> i128 {
+  var i: i128 = 0
+  while (i >= 0 or -(170141183460469231731687303715884105727_i128) > 0) and i < n
+    decreases n - i
+  {
+    i = i + 1
+  }
+  g(i)
+}
