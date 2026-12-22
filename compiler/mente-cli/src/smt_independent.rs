@@ -3704,13 +3704,18 @@ pub fn outer(x: u8) -> u8 = inner(x)
 
     /// The first site of each check names it as `name_of` names the check's obligation, so a
     /// check with no site is exported under the name a site would give it and compared with its
-    /// base by that name: over the corpus, and over the clauses of a loop and a call's measure,
-    /// read among its callee's `decreases` alone.
+    /// base by that name: over the corpus, over every operator with an operand of no type in each
+    /// place, whose dead narrowing names no type on either side, and over the clauses of a loop
+    /// and a call's measure, read among its callee's `decreases` alone.
     #[test]
     fn test_a_check_is_named_by_its_site_as_by_its_obligation() {
         let clauses = "module m\npub fn count(n: u8) -> u8 {\n  var i: u8 = 0\n  while i < n invariant i <= n decreases n - i {\n    i += 1\n  }\n  i\n}\nfn down(n: u32) -> u32\n  requires n < 100\n  decreases n\n{\n  if n == 0 {\n    return 0\n  }\n  down(n - 1)\n}\npub fn start(n: u32[0..=50]) -> u32 = down(n)\n";
         let mut sources = corpus();
         sources.push(("clauses".to_string(), clauses.to_string()));
+        for (place, src, _) in crate::mir_run::coverage::operand_programs() {
+            assert!(mente_sema::check_program(&src).is_ok(), "{}", src);
+            sources.push((place.row(), src));
+        }
         let (mut wrong, mut named, mut clause) = (Vec::new(), 0, 0);
         for (file, src) in sources {
             let Ok(checked) = mente_sema::check_program(&src) else {

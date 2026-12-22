@@ -61,7 +61,11 @@ fn ended(outcome: Flow<(Value, Vec<Value>)>) -> Result<(Value, Vec<Value>), Stop
         Ok(v) => Ok(v),
         Err(e) => match *e {
             Exit::Stop(s) => Err(s),
-            Exit::Return(..) => Ok((Value::Unit, Vec::new())),
+            // The body gives every `return` of it as the function's result (`Machine::body`), so
+            // one that comes here left a contract clause, which the checker refuses (`E0237`).
+            Exit::Return(..) => Err(Stop::Broken(
+                "a `return` left a contract clause, which the checker refuses".to_string(),
+            )),
             // Every jump of a checked function targets a loop of it (`Resolution::targets`).
             Exit::Break(_) | Exit::Continue(_) => Err(Stop::Broken(
                 "a `break` or a `continue` left its function, which targets no loop of it"
@@ -1160,7 +1164,17 @@ impl<'m> Machine<'m> {
         ctx: Kind,
         member: bool,
     ) -> Flow<Value> {
-        self.checked(|m| m.eval_here(frame, e, ctx, member))
+        let v = self.checked(|m| m.eval_here(frame, e, ctx, member))?;
+        // The checker's verdict on whether control reaches the end of `e` (`mente_sema::ends`),
+        // which the lowering reads too: a value where it says control never comes is a state
+        // the checks rule out, the interpreter's fault or the checker's, never run on. Every
+        // expression is evaluated through here, so no construct decides the fact unseen.
+        if !frame.f.typing.ends(e) {
+            return broken(
+                "a value where the checker says control never reaches the end of its expression",
+            );
+        }
+        Ok(v)
     }
 
     /// [`Machine::eval_as`], on this segment.

@@ -31,8 +31,8 @@ use mente_interp::{Limits, Stop};
 use mente_sema::tier1::ObligationKind;
 use mente_sema::CheckedModule;
 
-use super::containment;
 use super::generate::{self, CallPlan, Mode};
+use super::{containment, coverage};
 use super::{native_within, reference_within, run_lowered, CallArgs, Printed};
 
 /// The reference interpreter's limits in a comparison, and in the coverage test's runs of the
@@ -1204,12 +1204,13 @@ mod tests {
             let Some(m) = &c.module else {
                 continue;
             };
-            let Some((name, at, _)) = c.program.functions.last() else {
+            // The recursion's entry, which a program may hold before the functions that end it.
+            let Some((name, _, _)) = c.program.functions.iter().find(|(_, at, kind)| {
+                *kind == generate::Written::Deep
+                    && c.program.text[at.clone()].contains("(4294967295)")
+            }) else {
                 continue;
             };
-            if !c.program.text[at.clone()].contains("(4294967295)") {
-                continue;
-            }
             let reference = reference_within(m, name, Vec::new(), STEPS);
             let mir = match lower::lower(m) {
                 Ok(l) => run_lowered(&l, name, Vec::new()),
@@ -1224,7 +1225,7 @@ mod tests {
             assert_eq!(reference, mir, "seed {}", seed);
             deep += 1;
         }
-        assert!(deep > 0, "no program of seeds 0 to 8 ends in a recursion");
+        assert!(deep > 0, "no program of seeds 0 to 8 holds a recursion");
     }
 
     /// Every conformance program that must pass of part `k`, with generated arguments for its
@@ -1306,6 +1307,42 @@ mod tests {
             "{:?}",
             parts.iter().map(Vec::len).collect::<Vec<_>>()
         );
+    }
+
+    /// An operand of no type, a `todo`, an `unreachable` or an `if` that leaves both ways, under
+    /// every operator, on each side of a binary one and as the value of every compound assignment,
+    /// beside a variable, a literal and another operand of no type: the operator has nothing to
+    /// work on and no type to work in, so the four paths trap alike where the operand does. The
+    /// places are the grammar's (`coverage::operand_places`), and each program holds the operand in
+    /// the place it is named for. The lowering refused `~todo("")`, whose type it asked for before it lowered the operand
+    /// (the nightly fuzz run of 2026-12-22).
+    #[test]
+    fn test_an_operand_of_no_type_ends_the_call_under_every_operator() {
+        let mut problems = Vec::new();
+        for (place, src, functions) in coverage::operand_programs() {
+            let dir = scratch("operands");
+            let outcome = compare_source(&src, 0, FEW, Some(&dir));
+            fs::remove_dir_all(&dir).ok();
+            let held = mente_sema::check_program(&src).is_ok_and(|m| {
+                m.functions.iter().flatten().all(|f| {
+                    let mut seen = std::collections::BTreeSet::new();
+                    coverage::reached_operands(f, &mut seen);
+                    seen.contains(&place.row())
+                })
+            });
+            // Every call ends at the operand, but where `and` or `or` never evaluates its right one.
+            let always = !matches!(place, coverage::OperandPlace::Right("and" | "or"));
+            let alike = outcome.as_ref().is_ok_and(|o| {
+                o.findings.is_empty()
+                    && o.trapped.keys().eq(["todo", "unreachable"])
+                    && o.calls == 2 * functions as u64
+                    && (o.traps == o.calls) == always
+            });
+            if !held || !alike {
+                problems.push(format!("{}: {:?}\n{}", place.row(), outcome, src));
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
     /// The tracer only observes: the reference interpreter's traced run, whose outcome the other

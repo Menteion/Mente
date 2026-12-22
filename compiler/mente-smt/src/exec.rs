@@ -89,17 +89,14 @@ struct Step {
 }
 
 /// The places of an operator's check: the whole operation, and its left and right operands,
-/// each with its expression; what performs the operation, its expression or a compound
-/// assignment; and whether a shift works in a type its left operand gives, its own, the one
-/// that holds its operands or the one its literals take, which Tier 1 then names in the tag of
-/// the shift's narrowing, as it names the type it narrows the result into.
+/// each with its expression; and what performs the operation, its expression or a compound
+/// assignment.
 #[derive(Clone, Copy, Debug)]
 struct Places {
     whole: Span,
     left: (Span, ExprId),
     right: (Span, ExprId),
     by: Performer,
-    typed: bool,
 }
 
 /// What the encoding lacks where an operation has an `i128` and a `u128` operand, which the
@@ -1538,7 +1535,7 @@ impl<'m> Exec<'m> {
                 let lt = plain.int();
                 let rt = self.shape(value).int();
                 let work = match bop {
-                    BinaryOp::Shl | BinaryOp::Shr => lt.unwrap_or(I64),
+                    BinaryOp::Shl | BinaryOp::Shr => lt,
                     BinaryOp::Or
                     | BinaryOp::And
                     | BinaryOp::Eq
@@ -1554,7 +1551,7 @@ impl<'m> Exec<'m> {
                     | BinaryOp::Sub
                     | BinaryOp::Mul
                     | BinaryOp::Div
-                    | BinaryOp::Rem => lt.or(rt).unwrap_or(I64),
+                    | BinaryOp::Rem => lt.or(rt),
                 };
                 // The statement performs its operation and its landing, and checks its place's
                 // indexes again where it stores.
@@ -1563,7 +1560,6 @@ impl<'m> Exec<'m> {
                     left: (tree.expr(place).span, place),
                     right: (at_value, value),
                     by: Performer::Stmt(s),
-                    typed: true,
                 };
                 let new = self.arith(bop, current, r, (lt, rt), work, places);
                 let src = Src {
@@ -1934,9 +1930,9 @@ impl<'m> Exec<'m> {
                 let r = self.int(&r);
                 let lt = self.shape(lhs).int();
                 let rt = self.shape(rhs).int();
-                let taken = self.literal(e).or(self.literal(lhs));
+                let taken = self.literal(lhs);
                 let work = match op {
-                    BinaryOp::Shl | BinaryOp::Shr => lt.or(taken).unwrap_or(I64),
+                    BinaryOp::Shl | BinaryOp::Shr => lt.or(taken),
                     BinaryOp::Or
                     | BinaryOp::And
                     | BinaryOp::Eq
@@ -1952,14 +1948,13 @@ impl<'m> Exec<'m> {
                     | BinaryOp::Sub
                     | BinaryOp::Mul
                     | BinaryOp::Div
-                    | BinaryOp::Rem => lt.or(rt).or(taken).unwrap_or(I64),
+                    | BinaryOp::Rem => lt.or(rt).or(taken),
                 };
                 let places = Places {
                     whole: self.span(e),
                     left: (self.span(lhs), lhs),
                     right: (self.span(rhs), rhs),
                     by: Performer::Expr(e),
-                    typed: lt.or(taken).is_some(),
                 };
                 V::Int(self.arith(op, l, r, (lt, rt), work, places))
             }
@@ -2017,17 +2012,21 @@ impl<'m> Exec<'m> {
     }
 
     /// An arithmetic, bit or shift operation on `l` and `r`, of the types `lt` and `rt` where
-    /// they have one; `work` is the type a bit operation or a shift works in otherwise, the one
-    /// its literals take.
+    /// they have one; `work` is the type a bit operation or a shift works in, one of those or the
+    /// one its left operand's literals take, and its narrowings are named by it, as Tier 1 names
+    /// them. Where nothing gives it one, control leaves in the operand that would, so no run
+    /// reaches the operation: its narrowings name no type, and are encoded in `i64`.
     fn arith(
         &mut self,
         op: BinaryOp,
         l: T,
         r: T,
         (lt, rt): (Option<IntType>, Option<IntType>),
-        work: IntType,
+        work: Option<IntType>,
         at: Places,
     ) -> T {
+        let tag = work.map_or(Tag::None, |t| Tag::Into(t.name));
+        let work = work.unwrap_or(I64);
         let whole = self.here(at.whole, at.whole, self.id(at.by, Role::Result));
         let v = match op {
             BinaryOp::Shl | BinaryOp::Shr => {
@@ -2040,23 +2039,17 @@ impl<'m> Exec<'m> {
                 self.check(ok, Kind::Shift, Tag::None, at_amount, "shift-amount");
                 let v = self.shifted(op == BinaryOp::Shl, l, r, work.bits);
                 let ok = self.in_range(v, work);
-                let tag = if at.typed {
-                    Tag::Into(work.name)
-                } else {
-                    Tag::None
-                };
                 self.check(ok, Kind::Range, tag, whole, "narrowing");
                 return v;
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
-                let t = lt.or(rt).unwrap_or(work);
-                let ok = self.in_range(l, t);
+                let ok = self.in_range(l, work);
                 let at_left = self.here(at.left.0, at.left.0, self.id_of(at.left.1, Role::Lands));
-                self.check(ok, Kind::Range, Tag::Into(t.name), at_left, "narrowing");
-                let ok = self.in_range(r, t);
+                self.check(ok, Kind::Range, tag, at_left, "narrowing");
+                let ok = self.in_range(r, work);
                 let at_right =
                     self.here(at.right.0, at.right.0, self.id_of(at.right.1, Role::Lands));
-                self.check(ok, Kind::Range, Tag::Into(t.name), at_right, "narrowing");
+                self.check(ok, Kind::Range, tag, at_right, "narrowing");
                 let b = match op {
                     BinaryOp::BitAnd => Bits::And,
                     BinaryOp::BitOr => Bits::Or,
@@ -2077,8 +2070,8 @@ impl<'m> Exec<'m> {
                     | BinaryOp::Div
                     | BinaryOp::Rem => Bits::Xor,
                 };
-                let u = self.t.bits(b, t.bits, vec![l, r]);
-                return self.signed(u, t);
+                let u = self.t.bits(b, work.bits, vec![l, r]);
+                return self.signed(u, work);
             }
             BinaryOp::Div | BinaryOp::Rem => {
                 let zero = self.t.int(0);

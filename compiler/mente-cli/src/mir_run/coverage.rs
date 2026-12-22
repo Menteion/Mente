@@ -11,8 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mente_interp::{Event, Stop, Trap, TrapKind};
-use mente_sema::check;
 use mente_sema::checked::{self, Check, Operands};
+use mente_sema::ends::{self, Gives, Typed};
 use mente_sema::literals::From;
 use mente_sema::octagon::{INF, RELATIONAL_LIMIT};
 use mente_sema::tier1::Routing;
@@ -228,6 +228,13 @@ const PLACES: &[&str] = &[
     "array of no type, as an element",
     "repeat of no copies of a value of no type",
     "branch that leaves by an operand",
+    "value whose every branch leaves in an operand, as a binding's initializer",
+    "value whose every branch leaves in an operand, as an element",
+    "value whose every branch leaves in an operand, as an operand",
+    "value whose every branch leaves in an operand, as an expression body",
+    "join one branch reaches beside one that leaves in an operand",
+    "array literal with an element that leaves in an operand",
+    "repeat of a value that leaves in an operand",
 ];
 
 constructs!(contract_kind, CONTRACTS: Contract {
@@ -315,11 +322,15 @@ const CONDITIONS: &[&str] = &[
 /// `u128`, the edge E0222 holds them to (the review of PR 189 found lowering refusing arrays one
 /// bit past it, which the checker let through). And a branch or an arm of no type beside two that
 /// give values, through an `else if` too, which holds no integer of their hull (the final review
-/// of PR 189 found one dropping the whole hull, and MIR meeting the others in `i64`).
+/// of PR 189 found one dropping the whole hull, and MIR meeting the others in `i64`). And a
+/// branch of literals alone beside a branch that leaves in an operand, which alone types the
+/// join, under an operation that works in a type (item 6: the final review of PR 272 found the
+/// reference interpreter evaluating the literals in no type, where MIR took the leaving branch's).
 const ROWS: &[&str] = &[
     "row of one integer type beside rows of others",
     "branches of arrays meeting in a 128-bit machine type",
     "branch of no type beside two that give values",
+    "literals beside a branch that leaves in an operand, under an operation that works in a type",
 ];
 
 /// Where a bit operation, a shift or `~` over literals alone takes the type it works in
@@ -596,6 +607,14 @@ const LEAVING_POSITIONS: &[&str] = &[
     "an expression body",
 ];
 
+/// The positions the rows of a value whose every branch leaves in an operand count.
+const IN_AN_OPERAND_POSITIONS: &[&str] = &[
+    "a binding's initializer",
+    "an element",
+    "an operand",
+    "an expression body",
+];
+
 /// The positions the rows of an array of no type count.
 const AGGREGATE_POSITIONS: &[&str] = &[
     "a returned value",
@@ -605,16 +624,65 @@ const AGGREGATE_POSITIONS: &[&str] = &[
     "an element",
 ];
 
-/// Whether `e` gives no value, by its syntax: `todo`, `unreachable`, an `if` or a `match` whose
-/// every branch leaves, or an array of at least one element of which each gives none
-/// (`core-calculus.md`, item 6).
-fn gives_nothing(tree: &Tree, e: ExprId) -> bool {
-    match &tree.expr(e).kind {
-        ExprKind::Array(items) => {
-            !items.is_empty() && items.iter().all(|&i| gives_nothing(tree, i))
+/// The values of `f` that give none, by what they give (`core-calculus.md`, item 6): an `if` or a
+/// `match` whose every branch leaves, of no type, or leaves in an operand, keeping its type; a
+/// join one branch reaches beside one that leaves in an operand; an array of no type, and one
+/// with an element that leaves in an operand; and a repeat of a value that gives none. What a
+/// value gives is read from the checker (`mente_sema::ends`), never decided here.
+fn reached_values(f: &CheckedFn, seen: &mut BTreeSet<String>) {
+    let tree = &f.syntax.tree;
+    let typing = &f.typing;
+    let mut mark = |name: &str| {
+        seen.insert(name.to_string());
+    };
+    let at = positions(tree, &f.syntax.body);
+    for (k, e) in tree.exprs.iter().enumerate() {
+        let id = ExprId(k as u32);
+        // An `if` without `else` gives no value, whatever its one branch gives.
+        let gives: Vec<Gives> = match &e.kind {
+            ExprKind::If {
+                otherwise: None, ..
+            } => Vec::new(),
+            _ => ends::branches(tree, id).iter().map(|b| b.gives()).collect(),
+        };
+        if !gives.is_empty() && gives.iter().all(|&g| g == Gives::NoType) {
+            if let Some(p) = at[k].filter(|p| LEAVING_POSITIONS.contains(p)) {
+                mark(&format!("value whose every branch leaves, as {}", p));
+            }
         }
-        ExprKind::Repeat { value, count } => *count > 0 && gives_nothing(tree, *value),
-        _ => check::value_leaves(tree, e),
+        if gives.contains(&Gives::InAnOperand) {
+            mark("branch that leaves by an operand");
+            if gives.iter().all(|&g| g != Gives::Value) {
+                if let Some(p) = at[k].filter(|p| IN_AN_OPERAND_POSITIONS.contains(p)) {
+                    mark(&format!(
+                        "value whose every branch leaves in an operand, as {}",
+                        p
+                    ));
+                }
+            } else {
+                mark("join one branch reaches beside one that leaves in an operand");
+            }
+        }
+        if e.kind.is_array_literal() {
+            match typing.gives(id) {
+                Gives::NoType => {
+                    if let Some(p) = at[k].filter(|p| AGGREGATE_POSITIONS.contains(p)) {
+                        mark(&format!("array of no type, as {}", p));
+                    }
+                }
+                Gives::InAnOperand if matches!(e.kind, ExprKind::Array(_)) => {
+                    mark("array literal with an element that leaves in an operand");
+                }
+                Gives::InAnOperand | Gives::Value => {}
+            }
+        }
+        if let ExprKind::Repeat { value, count } = &e.kind {
+            match (typing.gives(*value), count) {
+                (Gives::NoType, 0) => mark("repeat of no copies of a value of no type"),
+                (Gives::InAnOperand, _) => mark("repeat of a value that leaves in an operand"),
+                (Gives::NoType | Gives::Value, _) => {}
+            }
+        }
     }
 }
 
@@ -711,46 +779,6 @@ fn reached(f: &FnSyntax, seen: &mut BTreeSet<String>) {
     }
     params.iter().for_each(|p| mark(param_kind(p)));
     contracts.iter().for_each(|c| mark(contract_kind(c)));
-    // An `if` or a `match` whose every branch leaves gives no value; a branch that leaves only
-    // through an operand keeps its type (`core-calculus.md`, item 6).
-    let at = positions(tree, body);
-    for (k, e) in exprs.iter().enumerate() {
-        let branches: Vec<ArmBody> = match &e.kind {
-            ExprKind::If {
-                then,
-                otherwise: Some(Else::Block(b)),
-                ..
-            } => vec![ArmBody::Block(*then), ArmBody::Block(*b)],
-            ExprKind::If {
-                then,
-                otherwise: Some(Else::If(i)),
-                ..
-            } => vec![ArmBody::Block(*then), ArmBody::Expr(*i)],
-            ExprKind::Match { arms, .. } => arms.iter().map(|a| a.body).collect(),
-            _ => Vec::new(),
-        };
-        if !branches.is_empty() && check::value_leaves(tree, ExprId(k as u32)) {
-            if let Some(p) = at[k].filter(|p| LEAVING_POSITIONS.contains(p)) {
-                mark(&format!("value whose every branch leaves, as {}", p));
-            }
-        }
-        if branches
-            .iter()
-            .any(|&b| !check::arm_ends(tree, b) && !check::arm_leaves(tree, b))
-        {
-            mark("branch that leaves by an operand");
-        }
-        if e.kind.is_array_literal() && gives_nothing(tree, ExprId(k as u32)) {
-            if let Some(p) = at[k].filter(|p| AGGREGATE_POSITIONS.contains(p)) {
-                mark(&format!("array of no type, as {}", p));
-            }
-        }
-        if let ExprKind::Repeat { value, count: 0 } = &e.kind {
-            if gives_nothing(tree, *value) {
-                mark("repeat of no copies of a value of no type");
-            }
-        }
-    }
     for e in exprs {
         mark(expr_kind(&e.kind));
         match &e.kind {
@@ -1940,7 +1968,10 @@ fn a_condition_changes_state(f: &FnSyntax) -> bool {
 /// `match` that gives arrays whose integers, by the checker's hull of them, need more than 64
 /// bits together; and an `if` or a `match` with a branch or an arm of no type beside two that
 /// give values, an `else if` and a branch that is itself an `if` or a `match` counted as more
-/// branches of the one join.
+/// branches of the one join; and an `if` or a `match`, standing as an operand of `~`, a shift
+/// or a bit operation, or as an element of an array literal indexed there, whose branches, read
+/// the same way, give literals of no type beside one that leaves in an operand, and nothing else
+/// that types it (`ends::Branch::typed`).
 fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     let tree = &f.syntax.tree;
     let ty = |e: ExprId| &f.typing.exprs[e.0 as usize];
@@ -1958,36 +1989,23 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
             seen.insert("branches of arrays meeting in a 128-bit machine type".to_string());
         }
     }
-    // The values the branches of the join `e` give, through the joins among them.
-    fn values(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
-        let tail = |b| match &tree.stmt(*tree.block(b).stmts.last()?).kind {
-            StmtKind::Expr(x) => Some(*x),
-            _ => None,
-        };
-        let tails: Vec<Option<ExprId>> = match &tree.expr(e).kind {
-            ExprKind::If {
-                then, otherwise, ..
-            } => vec![
-                tail(*then),
-                match otherwise {
-                    Some(Else::Block(b)) => tail(*b),
-                    Some(Else::If(i)) => Some(*i),
-                    None => None,
-                },
-            ],
-            ExprKind::Match { arms, .. } => arms
-                .iter()
-                .map(|a| match a.body {
-                    ArmBody::Expr(x) => Some(x),
-                    ArmBody::Block(b) => tail(b),
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        for t in tails.into_iter().flatten() {
-            match tree.expr(t).kind {
-                ExprKind::If { .. } | ExprKind::Match { .. } => values(tree, t, out),
-                _ => out.push(t),
+    // How many branches of the join `e`, through the joins among them, are of no type, and how
+    // many give a value (`ends::Branch`).
+    fn count(f: &CheckedFn, e: ExprId, none: &mut usize, giving: &mut usize) {
+        let tree = &f.syntax.tree;
+        for b in ends::branches(tree, e) {
+            match (b.gives(), b.value()) {
+                (Gives::NoType, _) => *none += 1,
+                (_, Some(t))
+                    if matches!(
+                        tree.expr(t).kind,
+                        ExprKind::If { .. } | ExprKind::Match { .. }
+                    ) =>
+                {
+                    count(f, t, none, giving)
+                }
+                (_, Some(_)) => *giving += 1,
+                (Gives::Value | Gives::InAnOperand, None) => {}
             }
         }
     }
@@ -1995,11 +2013,69 @@ fn reached_rows(f: &CheckedFn, seen: &mut BTreeSet<String>) {
         if !matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. }) {
             continue;
         }
-        let mut given = Vec::new();
-        values(tree, ExprId(k as u32), &mut given);
-        let none = given.iter().filter(|v| ty(**v).has_no_value()).count();
-        if none > 0 && given.len() - none >= 2 {
+        let (mut none, mut giving) = (0, 0);
+        count(f, ExprId(k as u32), &mut none, &mut giving);
+        if none > 0 && giving >= 2 {
             seen.insert("branch of no type beside two that give values".to_string());
+        }
+    }
+    // Whether the branches of the join `e`, through the joins among them that give values, give
+    // a literal of no type, leave in an operand, and give a value typed by an expression of
+    // another kind.
+    fn types(f: &CheckedFn, e: ExprId, found: &mut [bool; 3]) {
+        let tree = &f.syntax.tree;
+        for b in ends::branches(tree, e) {
+            match (b.gives(), b.typed()) {
+                (Gives::InAnOperand, Typed::By(_)) => found[1] = true,
+                (Gives::Value, Typed::By(t)) => match tree.expr(t).kind {
+                    ExprKind::If { .. } | ExprKind::Match { .. } => types(f, t, found),
+                    ExprKind::Int { suffix: None, .. } => found[0] = true,
+                    _ => found[2] = true,
+                },
+                (Gives::Value | Gives::InAnOperand | Gives::NoType, _) => {}
+            }
+        }
+    }
+    for e in &tree.exprs {
+        let operands = match e.kind {
+            ExprKind::Unary {
+                op: UnaryOp::BitNot,
+                operand,
+            } => vec![operand],
+            ExprKind::Binary {
+                op:
+                    BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr,
+                lhs,
+                rhs,
+            } => vec![lhs, rhs],
+            _ => continue,
+        };
+        let joins = operands.into_iter().flat_map(|o| match &tree.expr(o).kind {
+            ExprKind::Index { base, .. } => match &tree.expr(*base).kind {
+                ExprKind::Array(items) => items.clone(),
+                _ => Vec::new(),
+            },
+            _ => vec![o],
+        });
+        for j in joins {
+            if !matches!(
+                tree.expr(j).kind,
+                ExprKind::If { .. } | ExprKind::Match { .. }
+            ) {
+                continue;
+            }
+            let mut found = [false; 3];
+            types(f, j, &mut found);
+            if found == [true, true, false] {
+                seen.insert(
+                    "literals beside a branch that leaves in an operand, under an operation that works in a type"
+                        .to_string(),
+                );
+            }
         }
     }
     // The integer type an array of integers holds, at its innermost depth.
@@ -2384,6 +2460,138 @@ pub(super) fn compound_assignments() -> Vec<String> {
         .collect()
 }
 
+/// A place an operand stands in under an operator, by the name the tables above give the operator.
+#[derive(Clone, Debug)]
+pub(crate) enum OperandPlace {
+    /// Under a unary operator.
+    Under(&'static str),
+    /// On the left of a binary one.
+    Left(&'static str),
+    /// On its right.
+    Right(&'static str),
+    /// The value of a compound assignment.
+    Assigned(String),
+}
+
+impl OperandPlace {
+    /// The row of an operand of no type that stands here: a `todo`, an `unreachable`, or an `if`
+    /// or a `match` whose every branch leaves (`core-calculus.md`, item 6).
+    pub(crate) fn row(&self) -> String {
+        match self {
+            OperandPlace::Under(op) => format!("operand of no type, of `{}`", op),
+            OperandPlace::Left(op) => format!("operand of no type, left of `{}`", op),
+            OperandPlace::Right(op) => format!("operand of no type, right of `{}`", op),
+            OperandPlace::Assigned(op) => format!("operand of no type, the value of `{}`", op),
+        }
+    }
+
+    /// Whether the operator takes `bool`s, where every other takes integers.
+    pub(super) fn takes_bools(&self) -> bool {
+        match self {
+            OperandPlace::Under(op) | OperandPlace::Left(op) | OperandPlace::Right(op) => {
+                matches!(*op, "not x" | "and" | "or")
+            }
+            OperandPlace::Assigned(_) => false,
+        }
+    }
+
+    /// The statement that has `operand` here, beside `other` under a binary operator, assigning
+    /// to `z` where the operator assigns.
+    pub(super) fn statement(&self, operand: &str, other: &str) -> String {
+        match self {
+            OperandPlace::Under(op) => format!("_ = {}", op.replace('x', operand)),
+            OperandPlace::Left(op) => format!("_ = {} {} {}", operand, op, other),
+            OperandPlace::Right(op) => format!("_ = {} {} {}", other, op, operand),
+            OperandPlace::Assigned(op) => format!("z {} {}", op, operand),
+        }
+    }
+}
+
+/// A program for each place an operand stands in ([`operand_places`]), with the place and the
+/// number of its functions: an operand of no type there in each of its forms, beside a variable,
+/// a literal and another operand of no type.
+pub(crate) fn operand_programs() -> Vec<(OperandPlace, String, usize)> {
+    let forms = [
+        "todo(\"a\")",
+        "unreachable(\"b\")",
+        "(if d { todo(\"a\") } else { unreachable(\"b\") })",
+    ];
+    operand_places()
+        .into_iter()
+        .map(|place| {
+            let others: &[&str] = match (&place, place.takes_bools()) {
+                (OperandPlace::Under(_) | OperandPlace::Assigned(_), _) => &[""],
+                (_, true) => &["d", "(z < 4)", forms[2]],
+                (_, false) => &["z", "1", forms[2]],
+            };
+            let mut functions = Vec::new();
+            for operand in forms {
+                for other in others {
+                    functions.push(format!(
+                        "pub fn f{}(d: bool) -> i16 {{\n  var z: i16 = 3\n  if d {{ z = 5 }}\n  {}\n  z\n}}\n",
+                        functions.len(),
+                        place.statement(operand, other)
+                    ));
+                }
+            }
+            let src = format!("module m\n{}", functions.concat());
+            (place, src, functions.len())
+        })
+        .collect()
+}
+
+/// Every place an operand stands in under every operator of the grammar: the tables name each
+/// operator, by a match the compiler holds exhaustive, and [`compound_assignments`] each that
+/// assigns.
+pub(super) fn operand_places() -> Vec<OperandPlace> {
+    let binary = |op: &&'static str| [OperandPlace::Left(op), OperandPlace::Right(op)];
+    UNARIES
+        .iter()
+        .map(|op| OperandPlace::Under(op))
+        .chain(BINARIES.iter().flat_map(binary))
+        .chain(
+            compound_assignments()
+                .into_iter()
+                .map(OperandPlace::Assigned),
+        )
+        .collect()
+}
+
+/// The rows of the operands of no type `f` holds, each in its place under its operator. What an
+/// operand gives is read from the checker (`mente_sema::ends`), never decided here.
+pub(super) fn reached_operands(f: &CheckedFn, seen: &mut BTreeSet<String>) {
+    let tree = &f.syntax.tree;
+    let mut mark = |e: ExprId, place: OperandPlace| match f.typing.gives(e) {
+        Gives::NoType => {
+            seen.insert(place.row());
+        }
+        Gives::Value | Gives::InAnOperand => {}
+    };
+    for e in &tree.exprs {
+        match &e.kind {
+            ExprKind::Unary { op, operand } => mark(*operand, OperandPlace::Under(unary_kind(op))),
+            ExprKind::Binary { op, lhs, rhs } => {
+                mark(*lhs, OperandPlace::Left(binary_kind(op)));
+                mark(*rhs, OperandPlace::Right(binary_kind(op)));
+            }
+            _ => {}
+        }
+    }
+    for s in &tree.stmts {
+        if let StmtKind::Assign {
+            op: AssignOp::Compound(op),
+            value,
+            ..
+        } = &s.kind
+        {
+            mark(
+                *value,
+                OperandPlace::Assigned(format!("{}=", binary_kind(op))),
+            );
+        }
+    }
+}
+
 /// Every construct of M1's grammar a function's tree can hold.
 fn grammar() -> BTreeSet<String> {
     let tables: &[&[&str]] = &[
@@ -2434,7 +2642,8 @@ fn grammar() -> BTreeSet<String> {
     }
     let compound = compound_assignments();
     assert!(!compound.is_empty(), "no compound assignment parses");
-    for name in compound {
+    let operands = operand_places().iter().map(OperandPlace::row).collect();
+    for name in [compound, operands].concat() {
         assert!(all.insert(name.clone()), "`{}` is named twice", name);
     }
     all
@@ -2493,6 +2702,8 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
                 reached_literals(f, &mut seen);
                 reached_comparisons(f, &mut seen);
                 reached_expressions(f, &mut seen);
+                reached_values(f, &mut seen);
+                reached_operands(f, &mut seen);
                 reached_shifts(f, &mut seen);
                 reached_beyond(f, &mut seen);
                 for wrong in reached_relations(module, f, &mut seen) {
@@ -2788,6 +2999,124 @@ fn test_a_branch_of_no_type_counts_beside_two_values_only() {
     ] {
         assert!(!reaches(body), "{}", body);
     }
+}
+
+/// A join counts as "literals beside a branch that leaves in an operand, under an operation that
+/// works in a type" only under `~`, a shift or a bit operation, directly or as an element of an
+/// array literal indexed there, with a branch of literals alone, through an `else if` and a nested
+/// `if` of literals, beside one that leaves in an operand and nothing else that types it: not
+/// under `+`, not beside a branch that leaves before its last expression, which has no type, and
+/// not beside one that gives `x`.
+#[test]
+fn test_literals_beside_a_branch_that_leaves_in_an_operand_count_under_a_bit_operation_only() {
+    let row = "literals beside a branch that leaves in an operand, under an operation that works in a type";
+    let reaches = |body: &str| {
+        let source =
+            format!("module m\npub fn f(c: bool, d: bool, k: u8, x: u8) -> i32 {{\n{body}\n}}\n");
+        let module = mente_sema::check_program(&source).unwrap();
+        let mut seen = BTreeSet::new();
+        module
+            .functions
+            .iter()
+            .flatten()
+            .for_each(|f| reached_rows(f, &mut seen));
+        seen.contains(row)
+    };
+    for body in [
+        "  val y: i16 = ~(if c { 1 } else { x + todo(\"a\") })\n  y",
+        "  val y: u16 = (if c { x + todo(\"a\") } else { 200 }) << 1\n  y",
+        "  val y: u16 = (if c { 300 } else if d { 256 } else { x + todo(\"a\") }) ^ 255\n  y",
+        "  val y: u16 = (if c { if d { 300 } else { 256 } } else { x + todo(\"a\") }) & 255\n  y",
+        "  val y: u16 = (match c {\n    true => { 300 }\n    false => {\n      _ = 0 + todo(\"a\")\n      x\n    }\n  }) | 255\n  y",
+        "  val y: u16 = ([if c { 200 } else { x + todo(\"a\") }, 1][0]) << 1\n  y",
+    ] {
+        assert!(reaches(body), "{}", body);
+    }
+    for body in [
+        "  val y: u16 = if c { 200 } else { x + todo(\"a\") }\n  y",
+        "  val y: u16 = (if c { 200 } else { x + todo(\"a\") }) + 1\n  y",
+        "  val y: u16 = (if c { 300 } else { x }) ^ 255\n  y",
+        "  val y: u16 = (if c { x } else { x + todo(\"a\") }) ^ 255\n  y",
+        "  val y: u16 = (if c { 1 } else if d { x } else { x + todo(\"a\") }) ^ 255\n  y",
+        "  val y: i16 = ~(if c { 1 } else {\n    return 0\n    x\n  })\n  y",
+        "  val y: i16 = ~(if c { 1 } else { todo(\"a\") })\n  y",
+    ] {
+        assert!(!reaches(body), "{}", body);
+    }
+}
+
+/// An operand counts as one of no type only where it leaves itself, in the place it stands in: a
+/// `todo`, an `unreachable`, or an `if` or a `match` whose every branch leaves; not one that keeps
+/// its operation's type, not an `if` one branch of which gives a value, and not a `todo` that is
+/// assigned or bound with no operator over it. Each operator has its place: a row for a unary one,
+/// two for a binary one and one for a compound assignment.
+#[test]
+fn test_an_operand_counts_as_of_no_type_only_where_it_leaves() {
+    let reached = |statement: &str| {
+        let source = format!(
+            "module m\npub fn f(c: bool, x: i32) -> i32 {{\n  var z = x\n  if c {{ z = 0 }}\n  {}\n  z\n}}\n",
+            statement
+        );
+        let module = mente_sema::check_program(&source).unwrap();
+        let mut seen = BTreeSet::new();
+        module
+            .functions
+            .iter()
+            .flatten()
+            .for_each(|f| reached_operands(f, &mut seen));
+        Vec::from_iter(seen)
+    };
+    for (statement, row) in [
+        ("_ = ~todo(\"a\")", "operand of no type, of `~x`"),
+        (
+            "_ = not unreachable(\"b\")",
+            "operand of no type, of `not x`",
+        ),
+        (
+            "_ = (if c { return 1 } else { todo(\"a\") }) << x",
+            "operand of no type, left of `<<`",
+        ),
+        (
+            "_ = x - (match c {\n    true => todo(\"a\")\n    false => { return 1 }\n  })",
+            "operand of no type, right of `-`",
+        ),
+        ("z |= todo(\"a\")", "operand of no type, the value of `|=`"),
+    ] {
+        assert_eq!(reached(statement), [row], "{}", statement);
+    }
+    for statement in [
+        "_ = ~(x + 1)",
+        "_ = ~(if c { x } else { todo(\"a\") })",
+        "z = todo(\"a\")",
+        "val y: i32 = todo(\"a\")\n  z = y",
+    ] {
+        assert_eq!(reached(statement), [""; 0], "{}", statement);
+    }
+    // The operation over a `todo` keeps its type: only the `todo` is an operand of none.
+    assert_eq!(
+        reached("_ = ~(x + todo(\"a\"))"),
+        ["operand of no type, right of `+`"]
+    );
+    let places = operand_places();
+    assert_eq!(
+        places.len(),
+        UNARIES.len() + 2 * BINARIES.len() + compound_assignments().len()
+    );
+    let logical: Vec<String> = places
+        .iter()
+        .filter(|p| p.takes_bools())
+        .map(OperandPlace::row)
+        .collect();
+    assert_eq!(
+        logical,
+        [
+            "operand of no type, of `not x`",
+            "operand of no type, left of `or`",
+            "operand of no type, right of `or`",
+            "operand of no type, left of `and`",
+            "operand of no type, right of `and`",
+        ]
+    );
 }
 
 /// The seeds the test reads: the first programs of each mode.

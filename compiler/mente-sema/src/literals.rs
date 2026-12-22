@@ -19,11 +19,12 @@
 //! [`literal-type-from-operands`]: ../../docs/design-review.md#literal-type-from-operands
 
 use mente_syntax::tree::{
-    ArmBody, AssignOp, BinaryOp, BlockId, Body, Else, ExprId, ExprKind, FnSyntax, Payload, StmtId,
+    ArmBody, AssignOp, BinaryOp, BlockId, Body, ExprId, ExprKind, FnSyntax, Payload, StmtId,
     StmtKind, Tree, UnaryOp,
 };
 
 use crate::check::Typing;
+use crate::ends;
 use crate::types::{Int, IntTy, Ty, I64};
 
 /// Where the literals of an expression of literals alone take their type from.
@@ -95,7 +96,7 @@ pub fn taken(f: &FnSyntax, typing: &Typing) -> Table {
     }
     match f.body {
         Some(Body::Expr(e)) => w.expr(e, Around::Nothing),
-        Some(Body::Block(b)) => w.block(b, Around::Nothing),
+        Some(Body::Block(b)) => w.block(b),
         None => {}
     }
     Table {
@@ -440,39 +441,14 @@ pub fn alternatives(tree: &Tree, e: ExprId) -> Vec<ExprId> {
 }
 
 fn collect_alternatives(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
-    let tail = |b: BlockId, out: &mut Vec<ExprId>| {
-        let Some(&s) = tree.block(b).stmts.last() else {
-            return;
-        };
-        match &tree.stmt(s).kind {
-            StmtKind::Expr(x) => collect_alternatives(tree, *x, out),
-            StmtKind::Binding { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::While { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Discard(_) => {}
-        }
-    };
     match &tree.expr(e).kind {
-        ExprKind::If {
-            then, otherwise, ..
-        } => {
-            tail(*then, out);
-            match otherwise {
-                Some(Else::Block(b)) => tail(*b, out),
-                Some(Else::If(i)) => collect_alternatives(tree, *i, out),
-                None => {}
-            }
-        }
-        ExprKind::Match { arms, .. } => {
-            for arm in arms {
-                match arm.body {
-                    ArmBody::Expr(x) => collect_alternatives(tree, x, out),
-                    ArmBody::Block(b) => tail(b, out),
-                }
+        // Each branch and arm that gives a value (`ends::Branch::value`).
+        ExprKind::If { .. } | ExprKind::Match { .. } => {
+            for v in ends::branches(tree, e)
+                .into_iter()
+                .filter_map(|b| b.value())
+            {
+                collect_alternatives(tree, v, out);
             }
         }
         // The arrays the base may be, through its own indexing, branches and arms, give their
@@ -727,14 +703,9 @@ impl Walk<'_> {
                     }
                 }
             },
-            ExprKind::Match { scrutinee, arms } => {
+            ExprKind::Match { scrutinee, .. } => {
                 self.expr(*scrutinee, Around::Nothing);
-                for arm in arms {
-                    match arm.body {
-                        ArmBody::Expr(x) => self.expr(x, here),
-                        ArmBody::Block(b) => self.block(b, here),
-                    }
-                }
+                self.branches(e, here);
             }
             // The elements make the literal's type, so each is the others' operand.
             ExprKind::Array(items) => {
@@ -743,29 +714,58 @@ impl Walk<'_> {
                 }
             }
             ExprKind::Repeat { value, .. } => self.expr(*value, here),
-            ExprKind::If {
-                cond,
-                then,
-                otherwise,
-            } => {
+            ExprKind::If { cond, .. } => {
                 self.expr(*cond, Around::Nothing);
-                self.block(*then, here);
-                match otherwise {
-                    Some(Else::Block(b)) => self.block(*b, here),
-                    Some(Else::If(i)) => self.expr(*i, here),
-                    None => {}
+                self.branches(e, here);
+            }
+        }
+    }
+
+    /// Walks the branches of the `if` or the arms of the `match` `e`: the expression that
+    /// types each (`ends::Branch::typed`), the last expression of one that gives a value or
+    /// leaves in an operand, takes `around`, and every other expression of it, a dead last
+    /// expression of a branch that leaves among them, takes nothing.
+    fn branches(&mut self, e: ExprId, around: Around) {
+        let tree = self.tree;
+        for b in ends::branches(tree, e) {
+            let typed = match b.typed() {
+                ends::Typed::By(x) => Some(x),
+                ends::Typed::Unit | ends::Typed::None => None,
+            };
+            let take = |x: ExprId| {
+                if Some(x) == typed {
+                    around
+                } else {
+                    Around::Nothing
+                }
+            };
+            match b.body {
+                ArmBody::Expr(x) => self.expr(x, take(x)),
+                ArmBody::Block(block) => {
+                    for &s in &tree.block(block).stmts {
+                        let a = match tree.stmt(s).kind {
+                            StmtKind::Expr(x) => take(x),
+                            StmtKind::Binding { .. }
+                            | StmtKind::Assign { .. }
+                            | StmtKind::While { .. }
+                            | StmtKind::Guard { .. }
+                            | StmtKind::Return(_)
+                            | StmtKind::Break
+                            | StmtKind::Continue
+                            | StmtKind::Discard(_) => Around::Nothing,
+                        };
+                        self.stmt(s, a);
+                    }
                 }
             }
         }
     }
 
-    /// Walks a block whose value, its last statement's when that is an expression, takes
-    /// `around`.
-    fn block(&mut self, b: BlockId, around: Around) {
-        let stmts = &self.tree.block(b).stmts;
-        for (i, &s) in stmts.iter().enumerate() {
-            let last = i + 1 == stmts.len();
-            self.stmt(s, if last { around } else { Around::Nothing });
+    /// Walks a block whose value is none the literals in it take a type from: a function's
+    /// body, which its signature types, a loop's body or a guard's `else`.
+    fn block(&mut self, b: BlockId) {
+        for &s in &self.tree.block(b).stmts {
+            self.stmt(s, Around::Nothing);
         }
     }
 
@@ -817,11 +817,11 @@ impl Walk<'_> {
                 for &i in invariants.iter().chain(decreases) {
                     self.expr(i, Around::Nothing);
                 }
-                self.block(*body, Around::Nothing);
+                self.block(*body);
             }
             StmtKind::Guard { cond, otherwise } => {
                 self.expr(*cond, Around::Nothing);
-                self.block(*otherwise, Around::Nothing);
+                self.block(*otherwise);
             }
             StmtKind::Return(value) => {
                 if let Some(e) = value {
@@ -941,6 +941,30 @@ mod tests {
                 text,
                 src
             );
+        }
+    }
+
+    /// "A branch that leaves, and not one that only holds an operand that leaves, takes no type
+    /// from the other branches either: what stands in it after the statement that leaves, its
+    /// last expression included, is no value of the `if` or the `match`, and its literals take
+    /// the type item 5 gives an expression of its own" (`core-calculus.md`, item 6). So a dead
+    /// last expression of literals alone is an `i64`, and one after a statement that leaves only
+    /// in an operand takes the others' type still (`ends::Branch::typed`).
+    #[test]
+    fn test_a_dead_last_expression_takes_no_type_from_the_other_branches() {
+        for src in [
+            "pub fn f(a: u8, c: bool) -> u16 = if c { a } else {\n    return 0\n    ~3\n  }",
+            "pub fn f(a: u8, c: bool) -> u16 = if c {\n    return 0\n    ~3\n  } else { a }",
+            "pub fn f(a: u8, c: bool) -> u16 = if c { a } else if c { 1 } else {\n    _ = todo(\"x\")\n    ~3\n  }",
+            "pub fn f(a: u8) -> u16 = match a {\n  0 => {\n    return 0\n    ~3\n  }\n  _ => a\n}",
+        ] {
+            assert_eq!(of(src, "~3"), Some(("i64", From::Alone)), "{}", src);
+        }
+        for src in [
+            "pub fn f(a: u8, c: bool) -> u16 = if c { a } else {\n    _ = 0 + todo(\"x\")\n    ~3\n  }",
+            "pub fn f(a: u8) -> u16 = match a {\n  0 => {\n    _ = 0 + todo(\"x\")\n    ~3\n  }\n  _ => a\n}",
+        ] {
+            assert_eq!(of(src, "~3"), Some(("u8", From::Operands)), "{}", src);
         }
     }
 
@@ -1332,10 +1356,18 @@ mod tests {
                 Some(vec![(false, 2), (false, 252), (false, 300)]),
             ),
             ("if c { a } else { 1 }", None),
-            // A branch that traps gives no value known, whether it is the value or the array
-            // it is indexed from.
-            ("if c { 1 } else { todo(\"x\") }", None),
-            ("(if c { [1] } else { todo(\"x\") })[0]", None),
+            // A branch that leaves gives no value, whether it is the value or the array it is
+            // indexed from, nor one whose statement leaves before its last expression
+            // (`core-calculus.md`, item 6): the values are the other branches'.
+            ("if c { 1 } else { todo(\"x\") }", Some(vec![(false, 1)])),
+            (
+                "(if c { [1] } else { todo(\"x\") })[0]",
+                Some(vec![(false, 1)]),
+            ),
+            (
+                "if c { 1 } else {\n    _ = todo(\"x\")\n    300\n  }",
+                Some(vec![(false, 1)]),
+            ),
             // At most `MOST_VALUES` combinations are tried: eight by eight are, eight by nine
             // are not, however few their sums.
             (

@@ -38,7 +38,7 @@ use mente_syntax::diagnostics::Diagnostic;
 use mente_syntax::tree::{AssignOp, Bound, ExprKind, StmtKind, Tree, TypeId, TypeKind};
 use mente_syntax::Span;
 
-use super::CallArgs;
+use super::{coverage, CallArgs};
 
 /// SplitMix64: a small random source, the same on every platform for a seed.
 #[derive(Clone, Debug)]
@@ -1090,6 +1090,10 @@ pub enum Written {
     /// The function whose arrays meet in one shape (`meeting_arrays`), from a source of its own:
     /// never generated again, and not counted.
     Meeting,
+    /// The function of values that leave in an operand (`leaving_values`), or the one of operands
+    /// of no type (`leaving_operands`), each from a source of its own: never generated again, and
+    /// not counted.
+    Leaving,
     /// A function of the recursion the stack budget ends (`deep_recursion`), from a source of its
     /// own: never generated again, and not counted.
     Deep,
@@ -1376,7 +1380,6 @@ const COST_BUDGET: u64 = 4_000;
 /// ([`Gen::no_candidate`]).
 const NO_CANDIDATE_CHANCE: u64 = 25;
 
-/// What `Gen::mark` saves.
 /// The conditions to `guard` before the statement being generated, and what the calls and
 /// assignments generated so far in it change. Operands and arguments are evaluated left to
 /// right (`core-calculus.md`, item 10), and the generator writes a statement's expressions in
@@ -1385,8 +1388,17 @@ const NO_CANDIDATE_CHANCE: u64 = 25;
 /// reads. A condition is added only through [`Hoisted::state`] and [`Hoisted::state_at`],
 /// which refuse such a one, and [`Hoisted::own`], a `guard` statement's own condition; the
 /// fields are private to this module, so no route of the generator adds one otherwise.
+/// [`Hoisted::state_at`] refuses a condition that reads a binding none of the operands it is
+/// given reads, so an operand left out of them fails closed.
+///
+/// Held by review only: that every write of a binding in a statement whose conditions are
+/// hoisted is recorded by [`Hoisted::change`], as a call's `mut` arguments
+/// ([`Gen::arguments`]) and an assignment ([`Gen::assign`]) are. The generator's other
+/// writes are statements of their own, written where nothing is pending: a loop's step, the
+/// first statements of a block a loop with no candidate holds, the compound of a binding
+/// declared for it, and an array of no type assigned to a place, whose value leaves.
 mod hoisted {
-    use super::{Binding, Gen, E};
+    use super::{names, Binding, Gen, E};
 
     /// A point of the statement being generated: the calls evaluated before it. Only
     /// [`Hoisted::now`] makes one.
@@ -1427,9 +1439,14 @@ mod hoisted {
         }
 
         /// Adds `c`, a condition over the operands `reads`, each generated at its point:
-        /// refused where one of them reads a binding a call evaluated before it changes.
+        /// refused where one of them reads a binding a call evaluated before it changes, and
+        /// where `c` reads a binding none of them reads, whose point is not known.
         #[must_use]
         pub(super) fn state_at(&mut self, c: E, reads: &[(&E, Pos)], binds: &[Binding]) -> bool {
+            let unlisted = |n: &str| !reads.iter().any(|&(e, _)| names(e, &|m| m == n));
+            if names(&c, &unlisted) {
+                return false;
+            }
             for &(e, Pos(n)) in reads {
                 if Gen::reads_any(e, &self.names(n, binds)) {
                     return false;
@@ -1501,6 +1518,7 @@ mod hoisted {
 
 use hoisted::{Hoisted, Pos};
 
+/// What `Gen::mark` saves.
 struct Mark {
     seen: Vec<(bool, bool)>,
     pending: (usize, usize),
@@ -1723,6 +1741,27 @@ impl Gen {
             let start = out.len();
             out.push_str(&text);
             functions.push((format!("pin{}", k), start..out.len(), Written::Helper));
+        }
+        // Now and then values that leave in an operand, from a random source of its own too,
+        // written last, so that every function before it stays as it is, and named past the
+        // meeting arrays (`leaving_values`).
+        let mut rng = stream(self.seed, count, 2);
+        if rng.chance(LEAVING_CHANCE) {
+            let (name, text) = leaving_values(&mut rng, count + 3);
+            out.push('\n');
+            let start = out.len();
+            out.push_str(&text);
+            functions.push((name, start..out.len(), Written::Leaving));
+        }
+        // And now and then operands of no type under the operators, from another source of its
+        // own, written after them (`leaving_operands`).
+        let mut rng = stream(self.seed, count, 3);
+        if rng.chance(LEAVING_CHANCE) {
+            let (name, text) = leaving_operands(&mut rng, count + 4);
+            out.push('\n');
+            let start = out.len();
+            out.push_str(&text);
+            functions.push((name, start..out.len(), Written::Leaving));
         }
         (out, functions, bits)
     }
@@ -5454,7 +5493,13 @@ impl Gen {
             }
             _ => ("=", self.full(&ty, 1)),
         };
-        if let (E::Name(_), Ty::Int(t)) = (&place, &ty) {
+        self.assign(id, place, &ty, op, value)
+    }
+
+    /// The assignment `place op value` to binding `id`, of type `ty`, its value generated, with
+    /// the conditions its value needs before it; nothing where the value always traps.
+    fn assign(&mut self, id: usize, place: E, ty: &Ty, op: &'static str, value: E) -> Vec<S> {
+        if let (E::Name(_), Ty::Int(t)) = (&place, ty) {
             let now = self.known_range(id, *t);
             let then = match op {
                 "=" => self.fact(&value),
@@ -7138,6 +7183,245 @@ fn meeting_arrays(rng: &mut Rng, k: usize) -> (String, String) {
             )
         }
     };
+    (name, text)
+}
+
+/// How often, in a hundred, a program also holds a function of values that leave in an operand
+/// ([`leaving_values`]), and how often one of operands of no type ([`leaving_operands`]).
+const LEAVING_CHANCE: u64 = 40;
+
+/// A public function `f{k}` holding a value that gives none though it keeps its operation's type,
+/// from a random source of its own, so that the functions before it stay as they are: an operation
+/// with an operand that leaves, by `todo` or by an `if` that returns both ways, over a typed value
+/// or literals alone (`x + todo("a")`, `0 + todo("a")`), as each branch of an `if` or each arm of a
+/// `match`, standing as a binding's initializer, an element, an operand or the expression body; a
+/// join one branch reaches beside one that leaves so, of integers or of arrays; an array literal
+/// with an element that leaves so; and a repeat of such a value (`core-calculus.md`, item 6). The
+/// lowering once decided by the type alone whether such a value is given, and refused each with
+/// no static range for its integers (the review of PR 272, after the escapes
+/// `every-branch-leaves-unlowered` and `join-reached-by-no-branch`). Also a branch or an arm
+/// whose statement leaves, by `return`, a discarded `todo` or a discarded operation with an
+/// operand that leaves, before a last expression its type cannot hold, beside one that gives a
+/// value, as a binding's initializer or a literal operand of a comparison: the checker's hull,
+/// its literal comparison and the lowering's join each once took that last expression for the
+/// branch's value and refused such a program (the second review of PR 272). And a branch of
+/// literals alone beside a typed branch that leaves, under an operation that works in a type,
+/// into a wider place: the reference interpreter once took a branch that leaves in an operand
+/// for one of no type, and evaluated the literals in none (the final review of PR 272): beside a
+/// `u8` and beside an `i8`, which holds neither 200 nor a sum of two 127s.
+fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
+    let name = format!("f{}", k);
+    // An operand that leaves: a `todo`, which traps, or an `if` that returns both ways, which
+    // ends the call with a value.
+    let leave = |rng: &mut Rng| -> String {
+        match rng.below(2) {
+            0 => "todo(\"not handled\")".to_string(),
+            _ => format!(
+                "(if d {{ return {} }} else {{ return {} }})",
+                rng.below(256),
+                rng.below(256)
+            ),
+        }
+    };
+    // An operation of type `u8`, or of literals alone, with an operand that leaves, first or last.
+    let operation = |rng: &mut Rng| -> String {
+        let l = leave(rng);
+        match rng.below(4) {
+            0 => format!("x + {}", l),
+            1 => format!("{} - x", l),
+            2 => format!("0 + {}", l),
+            _ => format!("1 - {}", l),
+        }
+    };
+    let both = |rng: &mut Rng| -> String {
+        match rng.below(3) {
+            0 => format!(
+                "match c {{\n    true => {}\n    false => {}\n  }}",
+                operation(rng),
+                operation(rng)
+            ),
+            _ => format!(
+                "if c {{ {} }} else {{ {} }}",
+                operation(rng),
+                operation(rng)
+            ),
+        }
+    };
+    // A statement that leaves, then a last expression no run reaches, which `u8` cannot hold.
+    let dead = |rng: &mut Rng| -> String {
+        let stmt = match rng.below(3) {
+            0 => format!("return {}", rng.below(256)),
+            1 => "_ = todo(\"not handled\")".to_string(),
+            _ => "_ = 0 + todo(\"not handled\")".to_string(),
+        };
+        let last = match rng.below(2) {
+            0 => "-1",
+            _ => "300",
+        };
+        format!("{{\n    {}\n    {}\n  }}", stmt, last)
+    };
+    let signature = format!("pub fn {}(x: u8, c: bool, d: bool) -> u8", name);
+    // The last case, which has the most forms, comes for a third of the functions.
+    let text = match rng.below(16) {
+        // Every branch or arm leaves in an operand, in each position.
+        0 => format!("{} {{\n  val y: u8 = {}\n  y\n}}\n", signature, both(rng)),
+        1 => format!(
+            "{} {{\n  val a: [2]u8 = [x, {}]\n  a[0]\n}}\n",
+            signature,
+            both(rng)
+        ),
+        2 => format!("{} = x + ({})\n", signature, both(rng)),
+        3 => format!("{} = {}\n", signature, both(rng)),
+        // A join one branch reaches, of integers or of arrays.
+        4 => format!(
+            "{} {{\n  val y: u8 = if c {{ x }} else {{ {} }}\n  y\n}}\n",
+            signature,
+            operation(rng)
+        ),
+        5 => format!(
+            "{} {{\n  val a: [1]u8 = if c {{ [x] }} else {{ [{}] }}\n  a[0]\n}}\n",
+            signature,
+            operation(rng)
+        ),
+        // An array literal with an element that leaves so, and a repeat of one.
+        6 => format!(
+            "{} {{\n  val a: [2]u8 = [x, {}]\n  a[0]\n}}\n",
+            signature,
+            operation(rng)
+        ),
+        7 => format!(
+            "{} {{\n  val a: [2]u8 = [{}; 2]\n  a[0]\n}}\n",
+            signature,
+            operation(rng)
+        ),
+        // A branch or an arm whose statement leaves before its last expression, beside one of
+        // `u128`, which with `-1` no type holds.
+        8 => format!(
+            "{} {{\n  val w: u128 = x\n  val y: u128 = if c {{ w }} else {}\n  if y == 0 {{ 1 }} else {{ 0 }}\n}}\n",
+            signature,
+            dead(rng)
+        ),
+        9 => format!(
+            "{} {{\n  val w: u128 = x\n  val y: u128 = match c {{\n    true => w\n    false => {}\n  }}\n  if y == 0 {{ 1 }} else {{ 0 }}\n}}\n",
+            signature,
+            dead(rng)
+        ),
+        10 => format!(
+            "{} {{\n  val b: bool = (if c {{ 1 }} else {}) == x\n  if b {{ 1 }} else {{ 0 }}\n}}\n",
+            signature,
+            dead(rng)
+        ),
+        // A branch of literals alone beside a typed branch that leaves, in an operand or before
+        // its last expression, under an operation that works in a type, into a wider place:
+        // beside one that leaves in an operand the literals take its `u8` or `i8`, beside one that
+        // leaves before its last expression they take no type (item 6). The literals stand at the
+        // edge of that type for the operation: `~` of a `u8` is `255 - l` and of literals alone
+        // `-l - 1`, past 127 a `u8` shifted left overflows, and past 255 a bit operation's operand
+        // does not fit a `u8`, where a right shift's result fits one again; an `i8` holds 127 and
+        // not 200, which traps beside one, and shifts 127 left past itself.
+        _ => {
+            let op = rng.below(7);
+            let signed = rng.chance(50);
+            // As an operand itself, or as an element of an indexed array literal, which narrows
+            // it to the leaving branch's type: there a literal past that type always traps, which
+            // the checker refuses (`E0508`).
+            let element = rng.chance(25);
+            let edge: &[u64] = match (signed, op, element) {
+                (false, 0 | 6, _) => &[0, 1, 127, 255],
+                (false, 1, _) => &[128, 200, 255],
+                (false, _, true) => &[254, 255],
+                (false, _, false) => &[255, 256, 300],
+                (true, 6, _) | (true, _, true) => &[0, 1, 127],
+                (true, _, false) => &[127, 200],
+            };
+            let first = *rng.pick(edge);
+            let literals = if rng.chance(25) {
+                format!("if d {{ {} }} else {{ {} }}", first, rng.pick(edge))
+            } else {
+                first.to_string()
+            };
+            let typed = match rng.below(4) {
+                0 => format!("{{ x + {} }}", leave(rng)),
+                1 => format!("{{\n    _ = 0 + {}\n    x\n  }}", leave(rng)),
+                2 => format!("{{\n    return {}\n    x\n  }}", rng.below(256)),
+                _ => "{\n    _ = todo(\"not handled\")\n    x\n  }".to_string(),
+            };
+            let join = match rng.below(4) {
+                0 => format!("if c {{ {} }} else {}", literals, typed),
+                1 => format!("if c {} else {{ {} }}", typed, literals),
+                2 => format!(
+                    "if c {{ {} }} else if d {{ {} }} else {}",
+                    literals,
+                    rng.pick(edge),
+                    typed
+                ),
+                _ => format!(
+                    "match c {{\n    true => {{ {} }}\n    false => {}\n  }}",
+                    literals, typed
+                ),
+            };
+            let operand = if element {
+                format!("[{}, {}][0]", join, rng.below(3))
+            } else {
+                join
+            };
+            // The type beside the literals, a mask it holds, and the wider place.
+            let (ty, mask, wide) = match signed {
+                true => ("i8", 127, "i16"),
+                false => ("u8", 255, "u16"),
+            };
+            let (place, value) = match op {
+                0 => ("i16", format!("~({})", operand)),
+                1 => (wide, format!("({}) << 1", operand)),
+                2 => (wide, format!("({}) >> 1", operand)),
+                3 => (wide, format!("({}) ^ {}", operand, mask)),
+                4 => (wide, format!("({}) & {}", operand, mask)),
+                5 => (wide, format!("({}) | {}", operand, mask)),
+                _ if signed => ("bool", format!("~({}) == -{}", operand, first + 1)),
+                _ => ("bool", format!("~({}) == {}", operand, 255 - first)),
+            };
+            let result = if op == 6 { "if y { 1 } else { 0 }" } else { "y" };
+            format!(
+                "pub fn {}(x: {}, c: bool, d: bool) -> i32 {{\n  val y: {} = {}\n  {}\n}}\n",
+                name, ty, place, value, result
+            )
+        }
+    };
+    (name, text)
+}
+
+/// A public function `f{k}` with an operand of no type under some of the operators, each in a
+/// branch of its own, which the lowering reads whether a call takes it or not: a `todo`, an
+/// `unreachable` or an `if` that leaves both ways, under a unary operator, on either side of a
+/// binary one, beside a parameter or a literal, or as the value of a compound assignment
+/// (`coverage::operand_places`). The lowering once asked `~` for the type it works in before it
+/// knew that its operand leaves, and refused `~todo("")` (the nightly fuzz run of 2026-12-22).
+fn leaving_operands(rng: &mut Rng, k: usize) -> (String, String) {
+    let name = format!("f{}", k);
+    let mut text = format!(
+        "pub fn {}(k: u8, x: i16, c: bool) -> i16 {{\n  var z = x\n  if c {{ z = 0 }}\n",
+        name
+    );
+    for (i, place) in coverage::operand_places().iter().enumerate() {
+        if !rng.chance(30) {
+            continue;
+        }
+        let operand = *rng.pick(&[
+            "todo(\"not handled\")",
+            "unreachable(\"ruled out\")",
+            "(if c { return 1 } else { return x })",
+            "(if c { todo(\"not handled\") } else { unreachable(\"ruled out\") })",
+        ]);
+        let other = match (place.takes_bools(), rng.below(2)) {
+            (true, 0) => "c",
+            (true, _) => "(x < 1)",
+            (false, 0) => "x",
+            (false, _) => "1",
+        };
+        let statement = place.statement(operand, other);
+        text.push_str(&format!("  if k == {} {{ {} }}\n", i, statement));
+    }
+    text.push_str("  z\n}\n");
     (name, text)
 }
 
@@ -8971,7 +9255,9 @@ mod tests {
     /// values ([`Gen::relates`]): each that recurses, each small one and each routed one, and no
     /// other. Seed 17's `f0` recurses, `f1` is small, `f2` and `f3` are neither, and `r4` and
     /// `r5` are routed; seed 101's `f1` recurses, and `r3` and `r4` are routed, `r3` not small;
-    /// a program of another mode holds none.
+    /// the function of values that leave in an operand both hold, `f7` and `f6`, and the one of
+    /// operands of no type that seed 17 ends with, `f8`, relate nothing; a program of another mode
+    /// holds none.
     #[test]
     fn test_relating_holds_each_kind_of_function_that_relates() {
         let names = |seed: u64| -> Vec<String> {
@@ -8981,9 +9267,9 @@ mod tests {
                 .map(|(name, _, _)| name)
                 .collect()
         };
-        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5"]);
+        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5", "f7", "f8"]);
         assert_eq!(program(17).relating, [0, 1, 4, 5]);
-        assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4"]);
+        assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4", "f6"]);
         assert_eq!(program(101).relating, [1, 3, 4]);
         for (seed, mode) in [(0, Mode::Plain), (1, Mode::Guarded)] {
             let p = program(seed);
@@ -9044,7 +9330,7 @@ mod tests {
     /// and two routed, four written; seed 38 four of its own, two routed and a helper, six written.
     #[test]
     fn test_each_function_is_listed_with_what_it_is() {
-        use Written::{Deep, Helper, Meeting, Own, Routed};
+        use Written::{Deep, Helper, Leaving, Meeting, Own, Routed};
         let listed = |seed: u64| -> (Vec<(String, Written)>, usize) {
             let p = program(seed);
             let written = Regenerated::default().of(&p).written();
@@ -9062,7 +9348,8 @@ mod tests {
                     ("f1", Own),
                     ("f4", Meeting),
                     ("f2", Deep),
-                    ("f3", Deep)
+                    ("f3", Deep),
+                    ("f5", Leaving)
                 ]),
                 2
             )
@@ -9076,7 +9363,8 @@ mod tests {
                     ("f2", Deep),
                     ("f3", Deep),
                     ("r4", Routed),
-                    ("r5", Routed)
+                    ("r5", Routed),
+                    ("f6", Leaving)
                 ]),
                 4
             )
@@ -9104,7 +9392,7 @@ mod tests {
             for (k, (name, _, kind)) in p.functions.iter().enumerate() {
                 let holds = match kind {
                     Own => k < own && *name == format!("f{}", k),
-                    Meeting | Deep => k >= own && name.starts_with('f'),
+                    Meeting | Leaving | Deep => k >= own && name.starts_with('f'),
                     Routed => *name == routed_name(k),
                     Helper => name.starts_with("pin"),
                 };
@@ -10431,6 +10719,159 @@ pub fn f(xs: [4]u8, c: bool) -> i16
     /// `u8` beside one (the final review of PR 189). The
     /// first functions are pinned, so that a change to a choice shows. In a program the function
     /// lies before the recursion, which ends a program, named past the recursion's two.
+    /// `leaving_values` writes each of its forms, every one of which checks and lowers: an `if`
+    /// and a `match` whose every branch leaves in an operand, as a binding's initializer, an
+    /// element, an operand and the expression body; a join one branch reaches, of integers and of
+    /// arrays; an array literal with an element that leaves so, and a repeat of one; each operand
+    /// leaving by `todo` and by an `if` that returns, over `x` and over literals alone. The
+    /// lowering refused these where it decided by the type alone (the review of PR 272). And a
+    /// branch of literals alone beside a typed branch that leaves, in an operand or before its
+    /// last expression, under each operation that works in a type, which the reference
+    /// interpreter once evaluated in no type (the final review of PR 272), beside a `u8` and
+    /// beside an `i8`.
+    #[test]
+    fn test_values_that_leave_in_an_operand_are_generated() {
+        let texts: Vec<String> = (0..600)
+            .map(|s| {
+                let (name, text) = leaving_values(&mut Rng::new(s), 3);
+                assert_eq!(name, "f3");
+                text
+            })
+            .collect();
+        for (s, text) in texts.iter().enumerate() {
+            let source = format!("module m\n{}", text);
+            let module = match mente_sema::check_program(&source) {
+                Ok(m) => m,
+                Err(d) => panic!("{}: {:?}\n{}", s, d, text),
+            };
+            if let Err(why) = mente_codegen::lower::lower(&module) {
+                panic!("{}: {}\n{}", s, why, text);
+            }
+        }
+        for form in [
+            "  val y: u8 = if c {",
+            "  val y: u8 = match c {",
+            "  val a: [2]u8 = [x, if c {",
+            "  val a: [2]u8 = [x, match c {",
+            ") -> u8 = x + (if c {",
+            ") -> u8 = if c {",
+            ") -> u8 = match c {",
+            "  val y: u8 = if c { x } else {",
+            "  val a: [1]u8 = if c { [x] } else {",
+            "  val a: [2]u8 = [x, x + ",
+            "; 2]\n",
+            "todo(\"not handled\")",
+            "(if d { return ",
+            " - x",
+            "0 + ",
+            "1 - ",
+            "  val y: u128 = if c { w } else {\n    return ",
+            "  val y: u128 = match c {\n    true => w\n    false => {\n    _ = todo(",
+            "  val b: bool = (if c { 1 } else {\n    _ = 0 + todo(",
+            "\n    -1\n  }",
+            "\n    300\n  }",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(form)),
+                "no generated text holds {:?}",
+                form
+            );
+        }
+        // A branch of literals alone beside a typed branch that leaves, the case that returns an
+        // `i32`: each operation, the `if`, the `else if` and the `match`, the literals first and
+        // last, a nested `if` of literals, an indexed element, and each branch that leaves.
+        let typed: Vec<&String> = texts.iter().filter(|t| t.contains(") -> i32 {")).collect();
+        for form in [
+            "  val y: i16 = ~(if c {",
+            "(match c {\n    true => {",
+            "  val y: bool = ~(",
+            ") << 1\n",
+            ") >> 1\n",
+            ") ^ 255\n",
+            ") & 255\n",
+            ") | 255\n",
+            ") ^ 127\n",
+            ") & 127\n",
+            ") | 127\n",
+            "(x: u8, ",
+            "(x: i8, ",
+            "][0]",
+            "if c { if d {",
+            " else if d {",
+            " else { x + todo(\"not handled\") }",
+            " else { x + (if d { return ",
+            "\n    x\n  } else {",
+            "    _ = 0 + todo(\"not handled\")\n    x\n  }",
+            "    _ = 0 + (if d { return ",
+            "    _ = todo(\"not handled\")\n    x\n  }",
+        ] {
+            assert!(
+                typed.iter().any(|t| t.contains(form)),
+                "no generated text holds {:?}",
+                form
+            );
+        }
+        // Beside an `i8` that types them, literals its operation cannot hold: 200 itself, and
+        // 127 shifted left.
+        let beside = |held: &dyn Fn(&str) -> bool| {
+            typed.iter().any(|t| {
+                t.contains("(x: i8, ") && t.contains("x + ") && !t.contains("][0]") && held(t)
+            })
+        };
+        assert!(beside(&|t| t.contains("200 }")), "no 200 beside an `i8`");
+        assert!(
+            beside(&|t| t.contains("127 }") && t.contains(") << 1\n")),
+            "no 127 shifted left beside an `i8`"
+        );
+        let returns = |t: &&String| {
+            let lines: Vec<&str> = t.lines().collect();
+            lines
+                .windows(2)
+                .any(|w| w[0].starts_with("    return ") && w[1] == "    x")
+        };
+        assert!(typed.iter().any(returns), "no branch returns before x");
+    }
+
+    /// `leaving_operands` writes an operand of no type under every operator, in each place of
+    /// `coverage::operand_places`, by each of its forms, beside a variable and beside a literal,
+    /// and every function of them checks and lowers.
+    #[test]
+    fn test_operands_of_no_type_are_generated_under_every_operator() {
+        let mut seen = BTreeSet::new();
+        let mut texts = String::new();
+        for s in 0..60 {
+            let (name, text) = leaving_operands(&mut Rng::new(s), 3);
+            assert_eq!(name, "f3");
+            let module = match mente_sema::check_program(&format!("module m\n{}", text)) {
+                Ok(m) => m,
+                Err(d) => panic!("{}: {:?}\n{}", s, d, text),
+            };
+            if let Err(why) = mente_codegen::lower::lower(&module) {
+                panic!("{}: {}\n{}", s, why, text);
+            }
+            let f = module.functions.iter().flatten().next().unwrap();
+            coverage::reached_operands(f, &mut seen);
+            texts.push_str(&text);
+        }
+        let places = coverage::operand_places();
+        let rows: BTreeSet<String> = places.iter().map(|p| p.row()).collect();
+        assert_eq!(rows.len(), places.len());
+        assert_eq!(seen, rows);
+        for form in [
+            " { _ = ~todo(\"not handled\") }",
+            " unreachable(\"ruled out\") }",
+            " (if c { return 1 } else { return x }) }",
+            " (if c { todo(\"not handled\") } else { unreachable(\"ruled out\") }) }",
+            " { _ = x ",
+            " { _ = 1 ",
+            " { _ = c ",
+            " { _ = (x < 1) ",
+            " { z <<= ",
+        ] {
+            assert!(texts.contains(form), "no generated text holds {:?}", form);
+        }
+    }
+
     #[test]
     fn test_arrays_that_meet_in_one_shape_are_generated() {
         let texts: Vec<String> = (0..200)
@@ -10486,8 +10927,8 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             &texts[..PINNED.len()]
         );
         // In a program, before the recursion, named past it, and followed only by the recursion, the
-        // routed function a refined program ends with, and the functions the loops' conjuncts call,
-        // which end a program.
+        // routed function a refined program ends with, the functions the loops' conjuncts call, and
+        // those of values that leave in an operand and of operands of no type, which end a program.
         let mut seen = 0;
         for seed in 0..300 {
             let p = program(seed);
@@ -10503,14 +10944,12 @@ pub fn f(xs: [4]u8, c: bool) -> i16
                 seen += 1;
                 assert_eq!(*name, format!("f{}", k + 2), "seed {}", seed);
                 assert!(
-                    p.functions[k + 1..]
-                        .iter()
-                        .all(|(name, at, _)| name.starts_with("pin")
-                            || p.text[at.clone()].contains("4294967295")
-                            || p.text[at.clone()].contains("(n: u32")
-                            || p.text[at.clone()].starts_with("@checked")
-                            || p.text[at.clone()].starts_with("@prove")),
-                    "seed {}: only the recursion, the routed function and the loops' functions follow",
+                    p.functions[k + 1..].iter().all(|(_, _, kind)| match kind {
+                        Written::Deep | Written::Routed | Written::Helper | Written::Leaving =>
+                            true,
+                        Written::Own | Written::Meeting => false,
+                    }),
+                    "seed {}: only the recursion, the routed function, the loops' functions and what leaves follow",
                     seed
                 );
             }
@@ -11351,6 +11790,8 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         assert!(!h.state(ex.clone(), &g.binds));
         assert!(h.state_at(ex.clone(), &[(&ex, start)], &g.binds));
         assert!(!h.state_at(ex.clone(), &[(&ey, start), (&ex, h.now())], &g.binds));
+        // A condition that reads a binding none of its operands reads is refused.
+        assert!(!h.state_at(ey.clone(), &[(&ex, start)], &g.binds));
         h.change(y);
         assert!(!h.state(ey.clone(), &g.binds));
         assert_eq!(h.len(), 2);
@@ -11366,5 +11807,31 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         assert_eq!(names, ["x"]);
         assert_eq!((h.len(), h.changed().len()), (0, 0));
         assert_eq!(h.mark(), (0, 0));
+    }
+
+    /// An assignment changes its place once its value is evaluated, so what a `guard` its value
+    /// needs told of the place holds no more after it: `x = 100`, after a value's `guard` held
+    /// `x` within 2 to 79, leaves `x` known to be 100, and the statement reachable.
+    #[test]
+    fn test_an_assignment_keeps_what_it_assigns_past_the_guards_of_its_value() {
+        let mut g = Gen::new(0, Mode::Refined);
+        g.scopes = vec![Vec::new()];
+        let x = g.declare("x".into(), Ty::Int(INTS[2]), Kind::Var, None);
+        let guard = E::bin(
+            Op::And,
+            E::bin(Op::Ge, E::name("x"), E::Lit("2".into())),
+            E::bin(Op::Le, E::name("x"), E::Lit("79".into())),
+        );
+        assert!(g.state(guard));
+        let out = g.assign(
+            x,
+            E::name("x"),
+            &Ty::Int(INTS[2]),
+            "=",
+            E::Lit("100".into()),
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(g.binds[x].known, Some(R::point(Num::small(100))));
+        assert!(!g.doomed);
     }
 }

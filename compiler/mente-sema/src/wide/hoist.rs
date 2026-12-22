@@ -19,14 +19,15 @@ use std::rc::Rc;
 use mente_syntax::checks::Performer;
 use mente_syntax::diagnostics::{line_col, Applicability, Edit, Fix};
 use mente_syntax::tree::{
-    Arg, ArmBody, AssignOp, BinaryOp, Else, ExprId, ExprKind, Holder, Holders, Payload, StmtId,
-    StmtKind, UnaryOp,
+    Arg, ArmBody, AssignOp, BinaryOp, ExprId, ExprKind, Holder, Holders, Payload, StmtId, StmtKind,
+    UnaryOp,
 };
 use mente_syntax::Span;
 
 use super::{arithmetic, line_before, may_be_negative, Arith, Range, Wide};
 use crate::check::Typing;
 use crate::conditions::{extent, written};
+use crate::ends::{self, Last, Typed};
 use crate::names::BindingId;
 use crate::types::checked::{self, Check};
 use crate::types::{Int, IntTy, Ty};
@@ -602,27 +603,18 @@ impl Wide<'_> {
                 }
                 Ty::Array(items.len() as u128, Box::new(elem))
             }
-            ExprKind::If {
-                then, otherwise, ..
-            } => {
-                let otherwise = match otherwise {
-                    Some(Else::Block(b)) => self.tail(*b),
-                    Some(Else::If(i)) => Some(*i),
-                    None => return None,
-                };
-                self.met(after, [self.tail(*then), otherwise])?
+            ExprKind::If { otherwise, .. } => {
+                if otherwise.is_none() {
+                    return None;
+                }
+                self.met(after, p)?
             }
             ExprKind::Match { scrutinee, .. } => {
                 // Its arms' patterns are read in its type.
                 if x == *scrutinee {
                     return None;
                 }
-                let arms = self.arms(p).into_iter().map(|a| match a {
-                    ArmBody::Expr(v) => Some(v),
-                    ArmBody::Block(b) => self.tail(b),
-                });
-                let values: Vec<Option<ExprId>> = arms.collect();
-                self.met(after, values)?
+                self.met(after, p)?
             }
             ExprKind::Repeat { .. }
             | ExprKind::Field { .. }
@@ -637,14 +629,17 @@ impl Wide<'_> {
         Some(Goes::Into(p))
     }
 
-    /// The type of an `if` or a `match` under the types `after`, whose branches or arms give
-    /// `values`. None where a value of literals alone, which takes that type, lies outside it.
-    fn met(
-        &mut self,
-        after: &Typing,
-        values: impl IntoIterator<Item = Option<ExprId>>,
-    ) -> Option<Ty> {
-        let values: Vec<ExprId> = values.into_iter().flatten().collect();
+    /// The type of `p`, an `if` or a `match`, under the types `after`: what types its branches or
+    /// its arms (`ends::Branch::typed`), joined. None where a value of literals alone, which takes
+    /// that type, lies outside it.
+    fn met(&mut self, after: &Typing, p: ExprId) -> Option<Ty> {
+        let values: Vec<ExprId> = ends::branches(self.tree, p)
+            .iter()
+            .filter_map(|b| match b.typed() {
+                Typed::By(v) => Some(v),
+                Typed::Unit | Typed::None => None,
+            })
+            .collect();
         let ty = joined(after, &values)?;
         let outside = bottom(&ty).is_some_and(|t| {
             values.iter().any(|v| {
@@ -698,7 +693,7 @@ impl Wide<'_> {
             // The value of the block it ends, and so of what holds the block.
             StmtKind::Expr(_) => {
                 let block = holders.stmts[s.0 as usize]?;
-                if self.tail(block) != Some(x) {
+                if ends::last(self.tree, block) != Last::Expr(x) {
                     return None;
                 }
                 match holders.blocks[block.0 as usize] {

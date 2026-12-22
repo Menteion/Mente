@@ -16,6 +16,7 @@ pub mod always_traps;
 pub mod bounds;
 pub mod check;
 mod conditions;
+pub mod ends;
 pub mod frames;
 pub mod incremental;
 pub mod layout;

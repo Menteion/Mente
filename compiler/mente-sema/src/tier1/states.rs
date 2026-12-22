@@ -324,4 +324,48 @@ mod tests {
         assert_eq!(bound(1 - INF), exact(1 - INF));
         assert_eq!(bound(0), exact(0));
     }
+
+    /// Tier 1 claims no state where the checker says control never comes (`crate::ends`): at
+    /// the end of no block that does not end, and for no value of an expression that does not.
+    /// The other direction, that a point a run reaches has a state, is the containment oracle's
+    /// (`mente-cli`, `mir_run/containment.rs`).
+    #[test]
+    fn test_no_state_is_claimed_where_control_never_comes() {
+        // The points and values where control never comes that the walk recorded.
+        let mut never = 0;
+        // Values that leave in an operand, as the conformance programs
+        // `values_that_leave_in_an_operand.mn` and `branches_that_all_leave_in_their_operands.mn`
+        // hold them.
+        const LEAVING: &str = "module m\n\
+            pub fn ops(c: bool, x: u8) -> u8 {\n  val y: u8 = if c { x + todo(\"a\") } else { x - todo(\"b\") }\n  y\n}\n\
+            pub fn arms(c: bool) -> u8 {\n  val y: u8 = match c {\n    true => 0 + todo(\"a\")\n    false => 1 - todo(\"b\")\n  }\n  y\n}\n\
+            pub fn join(c: bool, x: u8) -> u8 {\n  val a: [1]u8 = if c { [x] } else { [0 + todo(\"a\")] }\n  a[0]\n}\n\
+            pub fn elem(x: u8) -> u8 {\n  val a: [2]u8 = [x, x + todo(\"a\")]\n  a[0]\n}\n\
+            pub fn returns(c: bool, d: bool, x: u8) -> u8 = x + (if c { x + (if d { return 1 } else { return 2 }) } else { x - todo(\"b\") })\n\
+            pub fn no_type(c: bool) -> u8 {\n  val y = if c { todo(\"a\") } else { not todo(\"b\") }\n  y\n}\n";
+        for src in [SRC, LEAVING] {
+            let module = match crate::check_program(src) {
+                Ok(m) => m,
+                Err(d) => panic!("{:?}", d),
+            };
+            for (name, st) in crate::tier1_states(src) {
+                let i = module.index(&name).unwrap();
+                let typing = &module.functions[i].as_ref().unwrap().typing;
+                for (p, facts) in &st.points {
+                    if let Point::End(b) = p {
+                        assert!(facts.empty || typing.block_ends(*b), "{}: {:?}", name, p);
+                        never += usize::from(!typing.block_ends(*b));
+                    }
+                }
+                for v in &st.values {
+                    assert!(v.empty || typing.ends(v.expr), "{}: {:?}", name, v);
+                    never += usize::from(!typing.ends(v.expr));
+                }
+            }
+        }
+        assert!(
+            never > 0,
+            "no point or value where control never comes was recorded"
+        );
+    }
 }

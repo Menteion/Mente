@@ -543,16 +543,18 @@ pub enum Leave {
 
 /// What a node does with control by its kind alone, apart from what it holds
 /// (`core-calculus.md`, item 10): the one classification every reader of a leave reads,
-/// [`ExprKind::control`] and [`StmtKind::control`]. A kind that leaves, such as a
-/// propagation that returns from its function, is classified `Leaves` where it is added, and
-/// every contract clause that holds it is refused (`E0237`) with no reader changed.
+/// [`ExprKind::control`] and [`StmtKind::control`]. A kind that always leaves, such as
+/// `raise`, is classified `Leaves` where it is added, and every contract clause that holds it is
+/// refused (`E0237`) with no reader changed. A kind that only may leave goes on: postfix `!`,
+/// which leaves only where its call fails, is `Goes` and holds the `raise` of its kernel
+/// translation (`core-calculus.md`, item 16), which [`Tree::leaves`] finds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     /// Control goes on, through what the node holds, to what follows it.
     Goes,
     /// The run stops with a trap.
     Traps,
-    /// Control leaves what holds the node.
+    /// Control always leaves what holds the node, and never goes on past it.
     Leaves(Leave),
     /// A loop: a `break` or a `continue` in its body targets it, and one in its condition or
     /// a clause of it targets the loop around it ([`Tree::loop_targets`]).
@@ -801,7 +803,10 @@ impl Tree {
                 StmtKind::Return(Some(e)) | StmtKind::Discard(e) | StmtKind::Expr(e) => {
                     out.push(Node::E(e.0));
                 }
-                _ => {}
+                // Named, with no wildcard, so that a kind added later does not compile until it
+                // says what it holds: what it does not name is outside every subtree, and so
+                // outside every search for a leave in a clause (`Tree::leaves`).
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             },
             Node::B(i) => out.extend(self.blocks[i as usize].stmts.iter().map(|s| Node::S(s.0))),
             Node::T(i) => {

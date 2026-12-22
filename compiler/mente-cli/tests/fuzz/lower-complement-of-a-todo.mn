@@ -1,0 +1,5 @@
+module m
+
+pub fn f(k: u8) -> u8 {
+  ~todo("")
+}
