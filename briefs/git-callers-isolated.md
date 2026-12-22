@@ -3,7 +3,7 @@ id: git-callers-isolated
 status: deferred
 trigger: when pull request 274, the Commits check's reader and the rule of the gate modules' processes, has merged
 type: chore
-affectedFiles: [.github/scripts/lib/git-isolation.mjs, .github/scripts/commit-on-main.sh, .github/scripts/publish-tag.sh, benchmark/harness/fetch-held-out.sh, .github/scripts/policy/starters.mjs, .github/scripts/policy/mutation.test.mjs, .github/scripts/policy/pins.mjs, .github/scripts/policy-run.test.mjs, .github/scripts/policy-judge.mjs, .github/scripts/policy/repo.mjs, .github/scripts/lib/policy-launch.mjs, .github/scripts/mutants-floor.mjs, .github/scripts/lib/git-index.mjs, tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs, briefs/git-callers-isolated.md, briefs/archive/git-callers-isolated.md]
+affectedFiles: [.github/scripts/lib/git-isolation.mjs, .github/scripts/commit-on-main.sh, .github/scripts/publish-tag.sh, benchmark/harness/fetch-held-out.sh, .github/scripts/bench-base.sh, .github/scripts/lint-sh.sh, .github/scripts/policy/starters.mjs, .github/scripts/policy/mutation.test.mjs, .github/scripts/policy/pins.mjs, .github/scripts/policy-run.test.mjs, .github/scripts/policy-judge.mjs, .github/scripts/policy/repo.mjs, .github/scripts/lib/policy-launch.mjs, .github/scripts/mutants-floor.mjs, .github/scripts/lib/git-index.mjs, tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs, briefs/git-callers-isolated.md, briefs/archive/git-callers-isolated.md]
 protectedFiles: [spec/**, CLAUDE.md]
 ---
 
@@ -17,9 +17,10 @@ found in an absolute directory of PATH, with their arguments fixed in `GIT_READS
 checked, and every other module imports only the operations `OPERATIONS` gives it. The four modules
 this brief first queued (`action-pins.mjs`, `build-time-code.mjs`, `guard-whole.mjs`,
 `watch.mjs`) moved onto it there. Every shell file under `.github/scripts` and `benchmark` stands
-in `SHELL_FILES` with its kind, and three still start git themselves, with no isolation, each of
-kind "raw": `commit-on-main.sh` and `publish-tag.sh` in `pages-publish.yml`, and
-`benchmark/harness/fetch-held-out.sh`, each in a job on main or before any code of the change.
+in `SHELL_FILES` with its kind, and five still start git themselves, with no isolation, each of
+kind "raw": `commit-on-main.sh` and `publish-tag.sh` in `pages-publish.yml`,
+`benchmark/harness/fetch-held-out.sh`, and, since B1, `bench-base.sh` and `lint-sh.sh` in `ci.yml`,
+each in a job on main or before any code of the change.
 
 Each gets an isolated function of its own, held as `heldOutCommitProblems` holds
 `held-out-commit.sh`'s, and its kind becomes `isolated`.
