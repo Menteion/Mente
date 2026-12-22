@@ -76,6 +76,8 @@ check("the required checks are listed once each", () => {
 /// could merge. Read job by job, so that a job beside a required one of its workflow is held too,
 /// and with a reason each (the review of 7ba7a5c).
 const ADVISORY_JOBS = new Map([
+  ["spike-tier1.yml#bench", "throwaway, never for main: the trial of page B1a"],
+  ["spike-tier1.yml#docs", "throwaway, never for main: the trial of page B1a"],
   ["ci.yml#coverage", "a report of line coverage, in the run summary and as lcov, of the tests the required Rust jobs run as the gate"],
   ["spike-cranelift.yml#check", "a spike in a workspace of its own (spikes/cranelift-debug-info), whose findings are data for the register; ci.yml's Debuggers checks are the gate"],
   ["spike-error-return.yml#check", "a spike in a workspace of its own (spikes/error-return-registers), whose findings are data for the register"],

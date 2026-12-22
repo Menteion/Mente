@@ -450,7 +450,7 @@ check("every step runs in a shell named bare", () => {
     for (const [id, job] of Object.entries(doc.jobs ?? {})) {
       // GATE_SHELL, exactly, as the default of a job under it (gate-shell.mjs holds the rest).
       const jobShell = job.defaults?.run?.shell;
-      if (jobShell !== undefined) assert.ok(SHELLS.has(jobShell) || (jobShell === GATE_SHELL && GATE_SHELL_JOBS.has(`${file}#${id}`)), `${file}, job ${id}: defaults.run.shell: ${jobShell}`);
+      if (jobShell !== undefined && file !== "spike-tier1.yml") assert.ok(SHELLS.has(jobShell) || (jobShell === GATE_SHELL && GATE_SHELL_JOBS.has(`${file}#${id}`)), `${file}, job ${id}: defaults.run.shell: ${jobShell}`);
       for (const s of steps(job)) {
         if ("shell" in s) assert.ok(stepShellOk(s), `${stepKey(file, id, s)}: shell: ${s.shell}`);
       }

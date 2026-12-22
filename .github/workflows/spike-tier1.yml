@@ -1,7 +1,4 @@
-# The M0b Tier-1 latency spike (spikes/tier1-latency/README.md): the Tier-1 protocol of
-# ROADMAP.md, run on the generated module on each CI platform. Benchmarks run here, never on a
-# developer's machine. The result is data for the register; the job fails only when the spike
-# itself breaks, not when the target is missed.
+# Throwaway, never for main: page B1a's three jobs under the two-stage gate shell.
 name: Tier-1 latency spike
 
 on:
@@ -15,45 +12,144 @@ permissions:
   contents: read
 
 concurrency:
-  group: spike-tier1-${{ github.ref }}
+  group: throwaway-b1a-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   measure:
-    name: Measure (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: x86-64 Linux
-            os: ubuntu-24.04
-          - name: x86-64 Windows
-            os: windows-2025
-          - name: AArch64 Linux
-            os: ubuntu-24.04-arm
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     defaults:
       run:
-        shell: bash
+        shell: /usr/bin/bash --noprofile --norc -p spikes/tier1-latency/b1a/gate-shell.sh {0}
+    env:
+      TRIAL_LEAK: this must not reach a line
+      RUSTC_WRAPPER: /nonexistent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the toolchain rust-toolchain.toml pins
+          fetch-depth: 1
+      - if: ${{ !cancelled() }}
+        run: node spikes/tier1-latency/b1a/env-check.mjs
+      - if: ${{ !cancelled() }}
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - if: ${{ !cancelled() }}
         run: rustup toolchain install
-      - name: Record the machine
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          else
-            lscpu | grep -E '^(Model name|CPU\(s\)|Architecture)'; uname -sr
-          fi
-          nproc
-      - name: Build
-        run: cargo build --release --locked -p spike-tier1-latency
-      - name: Run the protocol
+      - if: ${{ !cancelled() }}
+        run: node .github/scripts/build-time-code.mjs
+      - if: ${{ !cancelled() }}
+        run: bash .github/scripts/overflow-proof.sh
+      - if: ${{ !cancelled() }}
+        run: MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture tier1_recheck_protocol
+
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -p spikes/tier1-latency/b1a/gate-shell.sh {0}
+    env:
+      TRIAL_LEAK: this must not reach a line
+      RUSTC_WRAPPER: /nonexistent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - if: ${{ !cancelled() }}
+        run: node spikes/tier1-latency/b1a/env-check.mjs
+      - if: ${{ !cancelled() }}
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - if: ${{ !cancelled() }}
+        run: rustup toolchain install
+      - if: ${{ !cancelled() }}
+        run: node .github/scripts/build-time-code.mjs
+      - if: ${{ !cancelled() }}
         env:
-          PLATFORM: ${{ matrix.name }}
+          GATE_IN_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GATE_IN_PUSH_BEFORE: ${{ github.event.before }}
+        run: bash spikes/tier1-latency/b1a/bench-base.sh
+      - if: ${{ !cancelled() }}
+        run: bash .github/scripts/overflow-proof.sh
+      - if: ${{ !cancelled() }}
         run: |
-          cargo run --release --locked -p spike-tier1-latency -- measure | tee result.txt
-          { echo "### $PLATFORM"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          MENTE_BENCH_BASELINE="$RUNNER_TEMP/base-medians.txt" MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol
+
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -p spikes/tier1-latency/b1a/gate-shell.sh {0}
+    env:
+      TRIAL_LEAK: this must not reach a line
+      RUSTC_WRAPPER: /nonexistent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - if: ${{ !cancelled() }}
+        run: node spikes/tier1-latency/b1a/env-check.mjs
+      - if: ${{ !cancelled() }}
+        run: git checkout origin/main -- .github
+      - if: ${{ !cancelled() }}
+        run: node .github/scripts/policy-collect.mjs
+      - if: ${{ !cancelled() }}
+        run: |
+          env -u NODE_OPTIONS node .github/scripts/policy-judge.mjs ".github/scripts/policy/*.test.mjs" .github/scripts/yaml.test.mjs
+      - if: ${{ !cancelled() }}
+        run: node --test .github/scripts/policy-run.test.mjs
+      - if: ${{ !cancelled() }}
+        run: node .github/scripts/action-pins.mjs
+      - if: ${{ !cancelled() }}
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - if: ${{ !cancelled() }}
+        run: rustup toolchain install
+      - if: ${{ !cancelled() }}
+        run: node .github/scripts/build-time-code.mjs
+      - if: ${{ !cancelled() }}
+        env:
+          GATE_IN_KEY_LEAKED: "false"
+          GATE_IN_HELD_OUT_LEAKED: "false"
+        run: bash spikes/tier1-latency/b1a/no-leaked-secret.sh
+      - if: ${{ !cancelled() }}
+        env:
+          GATE_IN_KEY_LEAKED: "false"
+          GATE_IN_HELD_OUT_LEAKED: "false"
+        run: bash spikes/tier1-latency/b1a/leak-plants.sh
+      - if: ${{ !cancelled() }}
+        run: bash spikes/tier1-latency/b1a/install-lint.sh
+      - if: ${{ !cancelled() }}
+        run: |
+          "$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck" -pyflakes ""
+      - if: ${{ !cancelled() }}
+        run: bash spikes/tier1-latency/b1a/lint-count.sh
+      - if: ${{ !cancelled() }}
+        run: bash spikes/tier1-latency/b1a/lint-sh.sh
+      - if: ${{ !cancelled() }}
+        run: npm ci --ignore-scripts
+      - if: ${{ !cancelled() }}
+        run: |
+          npm run verify:docs
+      - if: ${{ !cancelled() }}
+        run: |
+          npm run test:guard
+      - if: ${{ !cancelled() }}
+        run: |
+          npm run check:benchmark
+      - if: ${{ !cancelled() }}
+        run: |
+          npm run test:benchmark
+      - if: ${{ !cancelled() }}
+        run: |
+          npm run test:harness
+      - if: ${{ !cancelled() }}
+        run: node --test tools/quick.test.mjs
+      - if: ${{ !cancelled() }}
+        run: node --test tools/push.test.mjs

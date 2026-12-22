@@ -1,0 +1,10 @@
+# where cargo and the image's own node are found, for a job without setup-node
+Linux-X64 PATH=/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# the same after the node setup-node installs
+Linux-X64 PATH=/opt/hostedtoolcache/node/24.22.1/x64/bin:/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# the runner's user's home
+Linux-X64 HOME=/home/runner
+# the tools' reading of a run in CI
+Linux-X64 CI=true
+# cargo's colours in the log, as ci.yml sets them today
+Linux-X64 CARGO_TERM_COLOR=always
