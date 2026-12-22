@@ -46,7 +46,17 @@ binding of no type gives that binding. The lint that lists every reading of the 
 now reads a block's last statement in each spelling, `stmts.last()`, `stmts.split_last()`,
 `i + 1 == stmts.len()` and `ends::last`.
 
-The program generator's `leaving_values` writes a branch of literals, at the edges of `u8`,
+One consequence reaches past the value a program gives. A branch that leaves is of no type, so the
+literals of what stands dead in it take none from the other branches, and are typed by themselves;
+before, they took the others' type. That moves which programs the checker refuses: `1 << 100`
+after a `return`, beside a `u128`, is `E0234`, and `~256` there, beside a `u8`, no longer is. It
+moves the frames of functions that hold such an expression, since a frame counts dead code by its
+types (item 25), and with a frame the call at which a recursion runs out of stack. Item 6 now
+states the rule, and `dead_shift_past_its_own_type.mn` and `dead_complement_of_its_own_type.mn`
+hold both directions of it, with `dead_complement_after_an_operand_that_leaves.mn` for the branch
+that leaves only in an operand, whose literals take the others' type still.
+
+The program generator's `leaving_values` writes a branch of literals, at the edges of `u8` and `i8`,
 beside a branch that leaves in an operand or before its last expression, under `~`, a shift and
 the bit operations, as an operand and as an element of an indexed array literal, and the coverage
 table counts it in its row. The conformance program

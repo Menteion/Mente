@@ -1,0 +1,14 @@
+// expect: E0234
+module conformance
+// A branch that only holds an operand that leaves is still typed by its last expression, with
+// the other branches (core-calculus.md, item 6): the `256` after `_ = 0 + todo("a")` takes the
+// `u8` of the branch beside it, in which it does not fit, though nothing runs it. After a
+// statement that leaves itself it takes none: `dead_complement_of_its_own_type.mn`.
+
+pub fn f(c: bool, x: u8) -> u8 {
+  val y: u8 = if c { x } else {
+    _ = 0 + todo("a")
+    ~256
+  }
+  y
+}

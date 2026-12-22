@@ -1,0 +1,45 @@
+// expect: pass
+module conformance
+// A branch that leaves takes no type from the other branches either (core-calculus.md, item 6):
+// the dead `~256` is an expression of its own, whose literals are an `i64` (item 5), so it does
+// not trap, though the branch beside it gives a `u8`, in which 256 does not fit. The mirror of
+// the case is `dead_shift_past_its_own_type.mn`.
+
+pub fn returned(c: bool, x: u8) -> u8 {
+  val y: u8 = if c { x } else {
+    return 0
+    ~256
+  }
+  y
+}
+
+pub fn trapped(c: bool, x: u8) -> u8 {
+  val y: u8 = match c {
+    true => x
+    false => {
+      _ = todo("a")
+      ~256
+    }
+  }
+  y
+}
+
+pub fn chained(c: bool, d: bool, x: u8) -> u8 {
+  val y: u8 = if c { x } else if d {
+    return 1
+    ~256
+  } else {
+    x
+  }
+  y
+}
+
+// A branch that leaves only in an operand is typed with the others still: its `200` is a `u8`,
+// and a `256` there is an error, as `dead_complement_after_an_operand_that_leaves.mn` holds.
+pub fn in_an_operand(c: bool, x: u8) -> u8 {
+  val y: u8 = if c { x } else {
+    _ = 0 + todo("a")
+    ~200
+  }
+  y
+}

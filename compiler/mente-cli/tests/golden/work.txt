@@ -66,6 +66,9 @@ core-calculus/condition_that_passes_mut_after_an_or.mn 1406 2 - -
 core-calculus/condition_that_passes_mut_after_and.mn 3406 4 - -
 core-calculus/condition_that_passes_mut_in_a_comparison.mn 3406 4 - -
 core-calculus/contracts_used_modularly.mn 111725 11 90 14
+core-calculus/dead_complement_after_an_operand_that_leaves.mn 0 0 - -
+core-calculus/dead_complement_of_its_own_type.mn 18512 10 82 20
+core-calculus/dead_shift_past_its_own_type.mn 0 0 - -
 core-calculus/division_below_every_divisor.mn 9414 7 62 0
 core-calculus/element_assignment_checks_its_index_after_its_value.mn 13259 12 - -
 core-calculus/element_assignment_order.mn 6057 4 68 4

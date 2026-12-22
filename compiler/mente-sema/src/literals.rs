@@ -944,10 +944,12 @@ mod tests {
         }
     }
 
-    /// The branches of an `if` and the arms of a `match` give their type only to the
-    /// expression that types each (`ends::Branch::typed`): a branch that leaves before its last
-    /// expression is of no type, so that dead expression takes none from the other branches,
-    /// and is an `i64` as literals alone are (`core-calculus.md`, item 6).
+    /// "A branch that leaves, and not one that only holds an operand that leaves, takes no type
+    /// from the other branches either: what stands in it after the statement that leaves, its
+    /// last expression included, is no value of the `if` or the `match`, and its literals take
+    /// the type item 5 gives an expression of its own" (`core-calculus.md`, item 6). So a dead
+    /// last expression of literals alone is an `i64`, and one after a statement that leaves only
+    /// in an operand takes the others' type still (`ends::Branch::typed`).
     #[test]
     fn test_a_dead_last_expression_takes_no_type_from_the_other_branches() {
         for src in [
@@ -957,6 +959,12 @@ mod tests {
             "pub fn f(a: u8) -> u16 = match a {\n  0 => {\n    return 0\n    ~3\n  }\n  _ => a\n}",
         ] {
             assert_eq!(of(src, "~3"), Some(("i64", From::Alone)), "{}", src);
+        }
+        for src in [
+            "pub fn f(a: u8, c: bool) -> u16 = if c { a } else {\n    _ = 0 + todo(\"x\")\n    ~3\n  }",
+            "pub fn f(a: u8) -> u16 = match a {\n  0 => {\n    _ = 0 + todo(\"x\")\n    ~3\n  }\n  _ => a\n}",
+        ] {
+            assert_eq!(of(src, "~3"), Some(("u8", From::Operands)), "{}", src);
         }
     }
 

@@ -14769,6 +14769,137 @@ block0(v0: addr, v1: i32, v2: effect):
 t0: stack-overflow @8:8 ["the call stack ran out"]
 t1: unreachable @8:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/core-calculus/dead_complement_after_an_operand_that_leaves.mn == (exit 2)
+== conformance/core-calculus/dead_complement_of_its_own_type.mn ==
+mente-dump 3 mir
+f0: fn returned(bool, u8, effect) -> u8 frame 84 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  v7: i64 = cast v1 @9:22
+  jump block3(v7, v3)
+block2(v4: effect):
+  v8: i64 = int 0 @10:12
+  v9: i64 = assume within 0..=255 v8, v4 @10:12
+  v10: u8 = cast v9 @10:12
+  return v10 after v9
+block3(v5: i64, v6: effect):
+  v12: i64 = assume within 0..=255 v5, v6 @10:12
+  v13: u8 = cast v12 @10:12
+  return v13 after v12
+block4(v11: effect):
+  trap t0 after v11
+block5(v14: effect):
+  trap t0 after v14
+t0: unreachable @13:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn trapped(bool, u8, effect) -> u8 frame 85 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block2(v2), block3(v2)
+block1(v3: i64, v4: effect):
+  v9: i64 = assume within 0..=255 v3, v4 @20:11
+  v10: u8 = cast v9 @20:11
+  return v10 after v9
+block2(v5: effect):
+  v7: i64 = cast v1 @18:13
+  jump block1(v7, v5)
+block3(v6: effect):
+  trap t0 after v6
+block4(v8: effect):
+  trap t1 after v8
+block5(v11: effect):
+  trap t1 after v11
+t0: todo @20:11 ["todo reached: a"]
+t1: unreachable @24:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn chained(bool, bool, u8, effect) -> u8 frame 85 {
+block0(v0: bool, v1: bool, v2: u8, v3: effect):
+  branch v0, block1(v3), block2(v3)
+block1(v4: effect):
+  v8: i64 = cast v2 @28:22
+  jump block3(v8, v4)
+block2(v5: effect):
+  branch v1, block4(v5), block5(v5)
+block3(v6: i64, v7: effect):
+  v18: i64 = assume within 0..=255 v6, v7 @32:5
+  v19: u8 = cast v18 @32:5
+  return v19 after v18
+block4(v9: effect):
+  v13: i64 = int 1 @29:12
+  v14: i64 = assume within 0..=255 v13, v9 @29:12
+  v15: u8 = cast v14 @29:12
+  return v15 after v14
+block5(v10: effect):
+  v17: i64 = cast v2 @32:5
+  jump block6(v17, v10)
+block6(v11: i64, v12: effect):
+  jump block3(v11, v12)
+block7(v16: effect):
+  trap t0 after v16
+block8(v20: effect):
+  trap t0 after v20
+t0: unreachable @34:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn in_an_operand(bool, u8, effect) -> u8 frame 91 {
+block0(v0: bool, v1: u8, v2: effect):
+  branch v0, block1(v2), block2(v2)
+block1(v3: effect):
+  v7: i64 = cast v1 @40:22
+  jump block3(v7, v3)
+block2(v4: effect):
+  v8: i64 = int 0 @41:9
+  trap t0 after v4
+block3(v5: i64, v6: effect):
+  v10: i64 = assume within 0..=255 v5, v6 @41:13
+  v11: u8 = cast v10 @41:13
+  return v11 after v10
+block4(v9: effect):
+  trap t1 after v9
+block5(v12: effect):
+  trap t1 after v12
+t0: todo @41:13 ["todo reached: a"]
+t1: unreachable @44:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn enter returned(bool, u8, effect) -> u8 {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f0 t0 v0, v1, v2 @8:8
+  v4: u8 = call f0 v0, v1, v3 @8:8
+  return v4 after v4
+t0: stack-overflow @8:8 ["the call stack ran out"]
+t1: unreachable @8:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn enter trapped(bool, u8, effect) -> u8 {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f1 t0 v0, v1, v2 @16:8
+  v4: u8 = call f1 v0, v1, v3 @16:8
+  return v4 after v4
+t0: stack-overflow @16:8 ["the call stack ran out"]
+t1: unreachable @16:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f6: fn enter chained(bool, bool, u8, effect) -> u8 {
+block0(v0: bool, v1: bool, v2: u8, v3: effect):
+  v4: unit = enter f2 t0 v0, v1, v2, v3 @27:8
+  v5: u8 = call f2 v0, v1, v2, v4 @27:8
+  return v5 after v5
+t0: stack-overflow @27:8 ["the call stack ran out"]
+t1: unreachable @27:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f7: fn enter in_an_operand(bool, u8, effect) -> u8 {
+block0(v0: bool, v1: u8, v2: effect):
+  v3: unit = enter f3 t0 v0, v1, v2 @39:8
+  v4: u8 = call f3 v0, v1, v3 @39:8
+  return v4 after v4
+t0: stack-overflow @39:8 ["the call stack ran out"]
+t1: unreachable @39:8 ["unreachable reached: control left the code the checker allows"]
+}
+== conformance/core-calculus/dead_shift_past_its_own_type.mn == (exit 2)
 == conformance/core-calculus/division_below_every_divisor.mn ==
 mente-dump 3 mir
 f0: fn quotient(u8, effect) -> i128 frame 84 {

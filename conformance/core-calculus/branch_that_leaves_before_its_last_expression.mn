@@ -104,10 +104,10 @@ pub fn bits(c: bool, x: u8) -> u8 {
   y
 }
 
-// Nor is a branch's dead last expression its type: a live literal beside it takes the type its
-// place gives, `255 << 1` in a `u16` is 510, and `~200` in an `i16` is -201. What types a branch
-// is `mente_sema::ends::Branch::typed`, none for one that leaves; the interpreter once took the
-// dead expression's type, and trapped where MIR and native code gave 510 and -201.
+// Nor does a branch's dead last expression give its type: a live literal beside it is an `i64` of
+// its own, whatever place it lands in (item 5), so `255 << 1` is 510 and `~200` is -201. What types
+// a branch is `mente_sema::ends::Branch::typed`, none for one that leaves; the interpreter once took
+// the dead expression's type, and trapped where MIR and native code gave 510 and -201.
 pub fn shl_ret(c: bool, x: u8) -> u16 {
   val y: u16 = (if c { 255 } else {
     return 0
