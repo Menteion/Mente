@@ -554,6 +554,8 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
     ["a family added", '"${!RUNNER_@}"; do', '"${!RUNNER_@}" "${!NODE_@}"; do'],
     ["env -i dropped", "exec /usr/bin/env -i ", "exec /usr/bin/env "],
     ["its own PATH dropped", "\nPATH=/usr/bin:/bin\n", "\n"],
+    ["node's flag dropped", 'gate_env+=("NODE_OPTIONS=--disallow-code-generation-from-strings")\n', ""],
+    ["NODE_OPTIONS in a job's file let through", "    NODE_OPTIONS=*) gate_fail", "    NODE_OPTIONS=x) gate_fail"],
   ]) {
     assert.ok(script.includes(from), `gate-shell.sh no longer holds ${from}`);
     assert.ok(gateShellScriptProblems(script.replace(from, to)).length > 0, `gate-shell.sh with ${what} passes`);

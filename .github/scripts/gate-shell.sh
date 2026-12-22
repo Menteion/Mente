@@ -3,13 +3,15 @@
 # as its step's `shell:` names it, exactly:
 #   /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
 # It runs the step's script, `$1`, in an environment built from a list, never in the one the step
-# was given: the job's pinned file of .github/tool-env, `<workflow>.<job>.<RUNNER_OS>-<RUNNER_ARCH>.env`,
-# one NAME=value a line with a literal value, then the names of the GitHub and runner families as
-# the step has them, and nothing else (the gate-classes design, pages B and C). So no variable an
-# earlier step wrote to $GITHUB_ENV, no BASH_ENV, imported function, option variable, PATH or
-# NODE_OPTIONS reaches the script or a tool it starts. `-p` keeps this shell from reading BASH_ENV,
-# imported functions and the option variables; the dynamic loader's variables still reach it, which
-# the rule's default-deny of a gate job's steps holds (B-4).
+# was given: the job's pinned file of .github/tool-env,
+# `<workflow>.<job>.<RUNNER_OS>-<RUNNER_ARCH>.env`, one NAME=value a line with a literal value, then
+# the names of the GitHub and runner families as the step has them, then the names this script sets
+# itself (SHELL_SETS in lib/tool-env.mjs), and nothing else (the gate-classes design, pages B and
+# C). So no variable an earlier step wrote to $GITHUB_ENV, no BASH_ENV, imported function, option
+# variable or PATH reaches the script or a tool it starts, and NODE_OPTIONS is only the one set
+# here. `-p` keeps this shell from reading BASH_ENV, imported functions and the option variables;
+# the dynamic loader's variables still reach it, which the rule's default-deny of a gate job's
+# steps holds (B-4).
 #
 # Every hop is an exec, and nothing here forks: the script runs as the process the runner started,
 # whose pid a root half's watcher and the runner's signals of a timeout or a cancel follow.
@@ -42,6 +44,7 @@ while IFS= read -r gate_line || [ -n "$gate_line" ]; do
   [[ "$gate_line" =~ ^[A-Z][A-Z0-9_]*=[A-Za-z0-9_./:+-]*$ ]] || gate_fail "$gate_file: the line '$gate_line' is no NAME=value with a literal value"
   case "$gate_line" in
     GITHUB_* | RUNNER_*) gate_fail "$gate_file: '$gate_line' pins a name the step passes as it has it" ;;
+    NODE_OPTIONS=*) gate_fail "$gate_file: '$gate_line' pins a name this script sets" ;;
   esac
   gate_env+=("$gate_line")
 done < "$gate_file"
@@ -51,4 +54,7 @@ done < "$gate_file"
 for gate_name in "${!GITHUB_@}" "${!RUNNER_@}"; do
   gate_env+=("$gate_name=${!gate_name}")
 done
+# node's flag that makes a reached Function or eval throw, on every node the step starts: the route
+# .github/scripts/policy/starters.mjs states as reflection (SHELL_SETS in lib/tool-env.mjs).
+gate_env+=("NODE_OPTIONS=--disallow-code-generation-from-strings")
 exec /usr/bin/env -i "${gate_env[@]}" /usr/bin/bash --noprofile --norc -euo pipefail "$gate_script"

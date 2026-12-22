@@ -65,6 +65,19 @@ through, refuses device names, and A2 takes one spelling of each specifier.
   hooks admit a file by its real path. Give the facts one reader by routing it through readFacts,
   or state there why it need not.
 
+The verification of 274's code (at d749d534) left four lows, each a test or a text to tighten:
+
+- L1: plant `import.meta[url]`, with `url` a variable holding "resolve", among the A3 plants of
+  `policy/mutation.test.mjs`, so that the `!p.computed` guard of the import.meta rule in
+  `policy/starters.mjs` is held by a test.
+- L2: `policy/mutants-floor.mjs` reads `git ls-files -s -z` through `lib/git-index.mjs`'s parser, so
+  that the index's text has one reader.
+- L3: the header of `policy/starters.mjs` says "held by the pins test's classes" (pinned, a file of
+  the policy held by its list and owner, or vendored) where it says "pins", and states the residual
+  write onto a directory of PATH once.
+- L4: `policy/mutation.test.mjs` plants a write of a `.mjs` file under the scripts beside its write
+  onto a directory of PATH, or widens that assert's message to the whole row of the residual.
+
 ## Invariants
 
 - [ ] No entry of `SHELL_FILES` is of kind `raw`.
@@ -72,6 +85,7 @@ through, refuses device names, and A2 takes one spelling of each specifier.
 - [ ] No module of `tools/` starts git by its bare name.
 - [ ] Every grant of an operation, `launch` and `run` included, is callee-only (R2-T1).
 - [ ] `policy-judge.mjs` reads the facts only through readFacts, or says why not (R4-L1).
+- [ ] The lows L1 to L4 of 274's verification are each a test or a fixed text.
 
 ## Negative Scope
 

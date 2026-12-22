@@ -63,8 +63,8 @@ export const PINNED_FILES = new Map([
   // changes this digest too.
   [".github/scripts/policy/modules.json", "b41e5477bcb44a490b760f0a4babc211471bcdf662d4d9128ef309b71ce2f4ea"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
-  [".github/scripts/gate-env.mjs", "b4a233ca11a5512c4ffc731d2eb42876449e93c354a327deec3a62cca4de1074"],
-  [".github/scripts/gate-shell.sh", "499956909d4e7f2cc840f9ad0cb35581343fb7708841ad09708684d9755a0fad"],
+  [".github/scripts/gate-env.mjs", "b22be5502c47d7a39a8d779148a9fb22561e908aa2e2659e9f3acbed80276982"],
+  [".github/scripts/gate-shell.sh", "471603b337f694350c69263fb54be5c8debbdebc60ab51511bf16cd83893e645"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
   [".github/scripts/lib/job-object.cs", "aa78b142be7db5de8cf53593b6a5eaf9c62f378a85d4584ec341476345bec908"],
@@ -102,7 +102,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-launch.mjs", "c32e63b25b75dedd781af5b9bc762ade5ed0ab1053971c2d3f7bf99d56a5f43d"],
   [".github/scripts/lib/gate-files.mjs", "d6b51379941d373b9f96183e62e6e721f97ba5626784794d341c3235ed0f9a55"],
   [".github/scripts/policy-collect.mjs", "55f32dd98b8a4a9dd3ba0739ff7fc13b591676542ae5ba22d44f97f1e4238727"],
-  [".github/scripts/policy-run.test.mjs", "52fe6c40284ce671204456f1584c4451fabf4437eacb3284f728a7cf5aa5d649"],
+  [".github/scripts/policy-run.test.mjs", "9f19486d966025171415236848af5c51653780739c21a44f5cce84053d9615a0"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -124,7 +124,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/yaml.mjs", "41f3af88165de49806ae89831f16882da82044be4c4ee1566a9d3ef317bf1368"],
   [".github/scripts/lib/commits.mjs", "abd15ca4c30853c0c7f1f7677b08ed14a198ddc4553009fd29bd2437862a7064"],
   [".github/scripts/commits.mjs", "5fec3afabec160c713cc8d8426a97242895fce9711d0f88dedaa30296ca76996"],
-  [".github/scripts/lib/tool-env.mjs", "59f15cc3f48a920dc825feb5cbef54d1c6b82a9f53f8846c0cbf918ee9646380"],
+  [".github/scripts/lib/tool-env.mjs", "1f5f3176f1ed2b798b703cdb8d888d396b29f9be0b96696592432fd6f3aac6d0"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
   // The guard over spec-guard's report and every comment of a Markdown file, which verify:docs

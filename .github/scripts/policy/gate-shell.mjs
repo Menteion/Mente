@@ -2,7 +2,7 @@
 // GATE_SHELL in an environment built from a list. The jobs come under it one set at a time, as
 // GATE_SHELL_JOBS lists them; the register's entry `gate-shell-every-gate-job` holds the step that
 // replaces the list with every gate job.
-import { ENV_LINE, ENV_NAMES, PASSED_FAMILIES, envFile, parseEnvFile, runnerPlatform } from "../lib/tool-env.mjs";
+import { ENV_LINE, ENV_NAMES, PASSED_FAMILIES, SHELL_SETS, envFile, parseEnvFile, runnerPlatform } from "../lib/tool-env.mjs";
 import { runnersOf } from "./sandbox.mjs";
 import { REPORT_FORMS, WATCH_FORMS, normalize, steps } from "./workflows.mjs";
 
@@ -91,7 +91,8 @@ export function gateShellProblems(file, doc, id, job, lines, read) {
 }
 
 /// Why gate-shell.sh's text does not apply what this module and lib/tool-env.mjs define: the line
-/// pattern, the passed families, the shell it runs the script in.
+/// pattern, the passed families, the names it sets itself last and refuses in a job's file, the
+/// shell it runs the script in.
 export function gateShellScriptProblems(text) {
   const found = [];
   const pattern = ENV_LINE.source.replace(/[()]/g, "");
@@ -99,7 +100,11 @@ export function gateShellScriptProblems(text) {
   const families = [...PASSED_FAMILIES.keys()];
   if (!text.includes(`for gate_name in ${families.map((f) => `"\${!${f}@}"`).join(" ")}; do`)) found.push(`it does not pass exactly the families ${families.join(", ")}`);
   if (!text.includes(`    ${families.map((f) => `${f}*`).join(" | ")}) gate_fail`)) found.push("it does not refuse a pinned name of a passed family");
-  if (!text.includes('exec /usr/bin/env -i "${gate_env[@]}" /usr/bin/bash --noprofile --norc -euo pipefail "$gate_script"')) found.push("it does not exec the script under env -i with the built environment alone");
+  for (const n of SHELL_SETS.keys()) if (!text.includes(`    ${n}=*) gate_fail`)) found.push(`it does not refuse ${n} pinned in a job's file`);
+  const sets = [...SHELL_SETS].map(([n, v]) => `gate_env+=("${n}=${v}")\n`).join("");
+  if (!text.includes(`\n${sets}exec /usr/bin/env -i "\${gate_env[@]}" /usr/bin/bash --noprofile --norc -euo pipefail "$gate_script"`)) {
+    found.push(`it does not set ${[...SHELL_SETS.keys()].join(", ")} last and exec the script under env -i with the built environment alone`);
+  }
   if (!/^PATH=\/usr\/bin:\/bin$/m.test(text)) found.push("it does not set its own PATH first");
   return found;
 }

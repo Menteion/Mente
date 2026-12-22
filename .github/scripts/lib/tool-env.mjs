@@ -20,6 +20,10 @@ export const PASSED_FAMILIES = new Map([
   ["GITHUB_", "the workspace, the event, the token a step maps in its env:, and the files a step writes its outputs to"],
   ["RUNNER_", "the runner's temporary directory, tool cache, OS and architecture"],
 ]);
+/// The names gate-shell.sh sets itself, after the job's file and the passed families, each with its
+/// one value, which no job's file pins: node's flag that makes a reached Function or eval throw, on
+/// every node a gate step starts, which closes the route policy/starters.mjs states as reflection.
+export const SHELL_SETS = new Map([["NODE_OPTIONS", "--disallow-code-generation-from-strings"]]);
 /// The directory of the pinned environment files, one per job and runner.
 export const ENV_DIR = ".github/tool-env";
 /// The names a secret step may take from the job's environment as they are, each with its reason,

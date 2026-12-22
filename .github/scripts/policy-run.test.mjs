@@ -3474,9 +3474,10 @@ check("a secret step's start is refused outside its root half's namespaces, by e
 });
 
 // Page B's GATE_SHELL and page C's built environment, by what gate-shell.sh does: the step's script
-// sees exactly the job's pinned lines, the passed families and bash's own names, whatever an earlier
-// step wrote to $GITHUB_ENV or $GITHUB_PATH; and on Linux every hop is an exec, so the script runs
-// as the process the runner started (D4-2). Each beside a control that shows the route real.
+// sees exactly the job's pinned lines, the names gate-shell.sh sets, the passed families and bash's
+// own names, whatever an earlier step wrote to $GITHUB_ENV or $GITHUB_PATH; and on Linux every hop
+// is an exec, so the script runs as the process the runner started (D4-2). Each beside a control
+// that shows the route real.
 check("a step under GATE_SHELL runs its script in the built environment alone, as the process the runner started", () => {
   const linux = process.platform === "linux";
   const bash = linux ? "/usr/bin/bash" : "C:/Program Files/Git/usr/bin/bash.exe";
@@ -3523,6 +3524,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     const expected = [
       ...envText.split("\n").filter((l) => l !== "").map((l) => l.split("=")),
       ...Object.entries(outer).filter(([n]) => /^(GITHUB|RUNNER)_/.test(n)),
+      ["NODE_OPTIONS", "--disallow-code-generation-from-strings"],
     ];
     const bashOwn = new Set(["PWD", "SHLVL", "_", ...(linux ? [] : ["SYSTEMROOT", "WINDIR", "MSYSTEM"])]);
     assert.deepEqual(names.filter(([n]) => !bashOwn.has(n)).sort(), expected.sort(), "the step's environment is not exactly the pinned file and the passed families");
@@ -3548,6 +3550,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     const envPath = path.join(dir, ".github/tool-env/w.j.Linux-X64.env");
     refuse("a value that expands", () => fs.writeFileSync(envPath, "PATH=$HOME/bin:/usr/bin\n"));
     refuse("a passed family's name pinned", () => fs.writeFileSync(envPath, "PATH=/usr/bin\nGITHUB_TOKEN=x\n"));
+    refuse("the name gate-shell.sh sets pinned", () => fs.writeFileSync(envPath, "PATH=/usr/bin\nNODE_OPTIONS=--require=/planted.js\n"));
     refuse("a job with no file", () => (outer.GITHUB_JOB = "other"));
     refuse("a workflow's name that is no plain word", () => (outer.GITHUB_WORKFLOW_REF = "Owner/Repo/.github/workflows/w.j.yml@x"));
     if (!linux) return;
