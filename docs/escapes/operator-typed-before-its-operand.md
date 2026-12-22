@@ -3,7 +3,7 @@ date: 2026-12-22
 fixed-by: https://github.com/Menteion/Mente/pull/272
 area: MIR
 missed-by: The tests and the conformance programs of pull request 272, which closed the lowering's other cases of an operand that leaves and swept no list of the operators, so that no arm but the ones a review named was run over an operand of no type; and the program generator, which wrote such an operand only as the right side of an addition, with no row of the coverage table to say so.
-guard: fn test_an_operand_of_no_type_ends_the_call_under_every_operator in mente-cli
+guard: fn test_an_operand_of_no_type_ends_the_call_alone_under_an_operator in mente-cli
 ---
 
 The nightly fuzzer found a program the checker accepts, and the interpreter runs, which the

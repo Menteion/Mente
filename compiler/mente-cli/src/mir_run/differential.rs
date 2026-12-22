@@ -1309,17 +1309,42 @@ mod tests {
         );
     }
 
+    /// The parts of the sweep below, one test each, so that each stays within a test's time.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Part {
+        Alone,
+        Left,
+        Right,
+    }
+
+    impl Part {
+        /// The part that holds the programs of `place`: every kind of place has one.
+        fn of(place: &coverage::OperandPlace) -> Part {
+            match place {
+                coverage::OperandPlace::Under(_) | coverage::OperandPlace::Assigned(_) => {
+                    Part::Alone
+                }
+                coverage::OperandPlace::Left(_) => Part::Left,
+                coverage::OperandPlace::Right(_) => Part::Right,
+            }
+        }
+    }
+
     /// An operand of no type, a `todo`, an `unreachable` or an `if` that leaves both ways, under
     /// every operator, on each side of a binary one and as the value of every compound assignment,
     /// beside a variable, a literal and another operand of no type: the operator has nothing to
     /// work on and no type to work in, so the four paths trap alike where the operand does. The
-    /// places are the grammar's (`coverage::operand_places`), and each program holds the operand in
-    /// the place it is named for. The lowering refused `~todo("")`, whose type it asked for before it lowered the operand
-    /// (the nightly fuzz run of 2026-12-22).
-    #[test]
-    fn test_an_operand_of_no_type_ends_the_call_under_every_operator() {
+    /// places are the grammar's (`coverage::operand_places`), and each program holds the operand
+    /// in the place it is named for. The lowering refused `~todo("")`, whose type it asked for
+    /// before it lowered the operand (the nightly fuzz run of 2026-12-22).
+    fn ends_the_call(part: Part) {
         let mut problems = Vec::new();
-        for (place, src, functions) in coverage::operand_programs() {
+        let programs: Vec<_> = coverage::operand_programs()
+            .into_iter()
+            .filter(|(place, _, _)| Part::of(place) == part)
+            .collect();
+        assert!(!programs.is_empty(), "{:?} holds no program", part);
+        for (place, src, functions) in programs {
             let dir = scratch("operands");
             let outcome = compare_source(&src, 0, FEW, Some(&dir));
             fs::remove_dir_all(&dir).ok();
@@ -1343,6 +1368,21 @@ mod tests {
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn test_an_operand_of_no_type_ends_the_call_alone_under_an_operator() {
+        ends_the_call(Part::Alone);
+    }
+
+    #[test]
+    fn test_an_operand_of_no_type_ends_the_call_on_the_left_of_an_operator() {
+        ends_the_call(Part::Left);
+    }
+
+    #[test]
+    fn test_an_operand_of_no_type_ends_the_call_on_the_right_of_an_operator() {
+        ends_the_call(Part::Right);
     }
 
     /// The tracer only observes: the reference interpreter's traced run, whose outcome the other

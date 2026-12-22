@@ -522,8 +522,8 @@ mod operand {
     /// choose the type an operator works in (`Lower::worked_in`, `Lower::binary`) take these
     /// alone, so neither can choose one for an operand that leaves, such as a `todo`, which has
     /// none (`core-calculus.md`, item 6). The questions they are made of still take a bare
-    /// expression, and that no arm asks one before it lowers its operands is held by the sweep
-    /// `test_an_operand_of_no_type_ends_the_call_under_every_operator` in mente-cli.
+    /// expression, and that no arm asks one before it lowers its operands is held by the sweep of
+    /// every operator, the tests `test_an_operand_of_no_type_ends_the_call_*` in mente-cli.
     #[derive(Clone, Copy, Debug)]
     pub(super) struct Given {
         node: NodeId,
