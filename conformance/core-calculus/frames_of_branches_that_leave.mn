@@ -7,7 +7,7 @@
 // frame: linked 182
 module conformance
 // Item 25: a block that leaves, as item 6 says which do, holds what its statements hold and gives
-// nothing, so its last expression, which nothing runs, counts as a statement; and a block that only
+// nothing, so its last expression, dead or itself what leaves, counts as a statement; and a block that only
 // holds an operand that leaves counts as one its last expression gives the value of, since that
 // expression types it.
 fn make() -> [100]u8 = [0_u8; 100]

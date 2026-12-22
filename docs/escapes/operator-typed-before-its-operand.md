@@ -21,12 +21,14 @@ is worked in before it lowered the operand, and an operand of no type has no ans
 arms lowered their operands first, each by its own order of lines, so that nothing but that order
 kept them right.
 
-The order is now held by a type. `operand::Given` in `mente-codegen/src/lower.rs` is an operand
-that gave a value, and only the lowered value of an operand makes one: an operand that leaves
-makes none, and its operation ends there. The function that says which type an operation works in
-takes nothing but such operands, so an arm that asks for the type before it lowers an operand does
-not compile. The complement, the negation, the arithmetic and bit operators, the shifts and the
-compound assignments go through it; `not`, the comparisons, `and` and `or` ask for no type.
+A type now holds part of the order, and the guard the rest. `operand::Given` in
+`mente-codegen/src/lower.rs` is an operand that gave a value, and only the lowered value of an
+operand makes one: an operand that leaves makes none, and its operation ends there. The function
+that chooses the type an operation works in takes nothing but such operands. The questions it is
+made of, such as an operand's range, still take any expression, so an arm that asks one of them
+too early compiles, and the guard catches it. The complement, the negation, the arithmetic and bit
+operators, the shifts and the compound assignments go through it; `not`, the comparisons, `and`
+and `or` ask for no type.
 
 The guard writes an operand of no type, `todo`, `unreachable` and an `if` whose branches all
 leave, in every operand place of every operator, a compound assignment's value among them, and

@@ -485,10 +485,12 @@ mod operand {
     use super::{ExprId, IntTy, NodeId, V};
 
     /// An integer an operator takes: control reached the end of its expression. Only
-    /// [`Given::of`] builds one, from the value the expression lowered to, and the type an
-    /// operator works in is asked for of one alone (`Lower::worked_in`, `Lower::binary`), so no
-    /// operator asks for a type before its operands are lowered, nor for one of an operand that
-    /// leaves, such as a `todo`, which has none (`core-calculus.md`, item 6).
+    /// [`Given::of`] builds one, from the value the expression lowered to. The functions that
+    /// choose the type an operator works in (`Lower::worked_in`, `Lower::binary`) take these
+    /// alone, so neither can choose one for an operand that leaves, such as a `todo`, which has
+    /// none (`core-calculus.md`, item 6). The questions they are made of still take a bare
+    /// expression, and that no arm asks one before it lowers its operands is held by the sweep
+    /// `test_an_operand_of_no_type_ends_the_call_under_every_operator` in mente-cli.
     #[derive(Clone, Copy, Debug)]
     pub(super) struct Given {
         node: NodeId,
