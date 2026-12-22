@@ -1226,11 +1226,11 @@ type Floors = [(&'static str, usize)];
 /// their fixes ran and compared: so a change of the generator, of the evaluator or of the checker
 /// that leaves one with nothing to compare fails the test.
 ///
-/// Each floor is half the least count that 32 other seeds gave, rounded down, which
-/// [`the_least_counts_of_many_seeds`] prints. A change of the generator draws every program
-/// anew, as another seed does, so one that keeps a construct as frequent should hold its floor, and
-/// a construct that is lost counts 0 and fails it. One that is only rarer may still pass. A floor
-/// is the same for every seed, and they add up to no total.
+/// Each floor is half the least count that [`follow_each_program`] gave over the seeds 1 to 32,
+/// rounded down: run it over them again to set one anew. A change of the generator draws every
+/// program anew, as another seed does, so one that keeps a construct as frequent should hold its
+/// floor, and a construct that is lost counts 0 and fails it. One that is only rarer may still
+/// pass. A floor is the same for every seed, and they add up to no total.
 const LEAST: &Floors = &[
     ("a literal", 106),
     ("a name", 209),
@@ -1367,26 +1367,6 @@ fn keeps_what_each_program_means(seed: Seed) {
         few.is_empty() && as_written >= LEAST_AS_WRITTEN,
         "{as_written} calls compared as written, and too few after a fix of {few:#?}"
     );
-}
-
-/// Prints the least count of each row over the seeds 1 to 32, which the floors stand at half of.
-#[test]
-#[ignore = "prints the counts the floors are set from"]
-fn the_least_counts_of_many_seeds() {
-    let of: Vec<Counted> = (1..=32).map(follow_each_program).collect();
-    println!(
-        "{:?} calls as written",
-        of.iter().map(|c| c.as_written).min()
-    );
-    let rows = |least: &Floors, at: &dyn Fn(&Counted) -> &BTreeMap<&'static str, usize>| {
-        for (row, floor) in least {
-            let mut all: Vec<usize> = of.iter().map(|c| at(c)[row]).collect();
-            all.sort_unstable();
-            println!("{row}: floor {floor}, counts {all:?}");
-        }
-    };
-    rows(LEAST, &|c| &c.after_a_fix);
-    rows(LEAST_PLACES, &|c| &c.in_place);
 }
 
 /// Follows every chain of fixes of each program of `seed`, and fails where one changes what a
