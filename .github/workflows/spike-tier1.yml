@@ -22,18 +22,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: bash
+          - name: bash free
             kind: bash
-          - name: pinned 1
-            kind: pinned
-          - name: pinned 2
-            kind: pinned
-          - name: pinned 3
-            kind: pinned
-          - name: free 1
-            kind: free
-          - name: free 2
-            kind: free
+            pace: free
+          - name: bash pinned
+            kind: bash
+            pace: pinned
+          - name: bash hog
+            kind: bash
+            pace: hog
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -52,12 +49,16 @@ jobs:
           sudo --version | head -n 1
       - name: The race of bash alone
         if: matrix.kind == 'bash'
+        env:
+          PACE: ${{ matrix.pace }}
         run: |
-          bash spikes/tier1-latency/race-bash.sh table idle exit 200
-          bash spikes/tier1-latency/race-bash.sh table idle late 200
-          bash spikes/tier1-latency/race-bash.sh table idle silent 200
-          bash spikes/tier1-latency/race-bash.sh kernel idle exit 200
-          bash spikes/tier1-latency/race-bash.sh table plain exit 2000
+          command -v strace || true
+          bash spikes/tier1-latency/race-bash.sh table mark "$PACE" both 1500
+          bash spikes/tier1-latency/race-bash.sh table stop "$PACE" both 1500
+          bash spikes/tier1-latency/race-bash.sh kernel mark "$PACE" both 1500
+          bash spikes/tier1-latency/race-bash.sh kernel stop "$PACE" both 1500
+          bash spikes/tier1-latency/race-bash.sh table mark "$PACE" apart 300
+          bash spikes/tier1-latency/race-bash.sh table stop "$PACE" apart 300
       - name: Take root from the runner's user, but for the two root halves
         if: matrix.kind != 'bash'
         run: bash benchmark/harness/lock-sudo.sh
