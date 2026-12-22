@@ -7208,7 +7208,10 @@ const LEAVING_CHANCE: u64 = 40;
 /// literals alone beside a typed branch that leaves, under an operation that works in a type,
 /// into a wider place: the reference interpreter once took a branch that leaves in an operand
 /// for one of no type, and evaluated the literals in none (the final review of PR 272): beside a
-/// `u8` and beside an `i8`, which holds neither 200 nor a sum of two 127s.
+/// `u8` and beside an `i8`, which holds neither 200 nor a sum of two 127s. And a place that is
+/// written, by an assignment, a compound assignment or a call's `mut`, whose first index may be
+/// out of bounds and whose second may leave: a written place evaluates every index before it
+/// checks one (`core-calculus.md`, item 10; the first review of PR 286).
 fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     let name = format!("f{}", k);
     // An operand that leaves: a `todo`, which traps, or an `if` that returns both ways, which
@@ -7262,7 +7265,7 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     };
     let signature = format!("pub fn {}(x: u8, c: bool, d: bool) -> u8", name);
     // The last case, which has the most forms, comes for a third of the functions.
-    let text = match rng.below(16) {
+    let text = match rng.below(17) {
         // Every branch or arm leaves in an operand, in each position.
         0 => format!("{} {{\n  val y: u8 = {}\n  y\n}}\n", signature, both(rng)),
         1 => format!(
@@ -7311,6 +7314,19 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
             signature,
             dead(rng)
         ),
+        // A written place whose first index may be out of bounds and whose second may leave.
+        11 => {
+            let place = format!("xs[x][if c {{ {} }} else {{ {} }}]", leave(rng), rng.below(2));
+            let write = match rng.below(3) {
+                0 => format!("{} = 5", place),
+                1 => format!("{} += 5", place),
+                _ => format!("_ = h{}(mut {})", k, place),
+            };
+            format!(
+                "fn h{}(mut p: u8) -> u8 {{\n  p = 7\n  p\n}}\n{} {{\n  var xs: [2][2]u8 = [[1, 2], [3, 4]]\n  {}\n  xs[0][1]\n}}\n",
+                k, signature, write
+            )
+        }
         // A branch of literals alone beside a typed branch that leaves, in an operand or before
         // its last expression, under an operation that works in a type, into a wider place:
         // beside one that leaves in an operand the literals take its `u8` or `i8`, beside one that
@@ -10770,6 +10786,11 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             "  val b: bool = (if c { 1 } else {\n    _ = 0 + todo(",
             "\n    -1\n  }",
             "\n    300\n  }",
+            "\n  xs[x][if c { todo(",
+            "\n  xs[x][if c { (if d { return ",
+            "] = 5\n",
+            "] += 5\n",
+            "(mut xs[x][if c { ",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(form)),
