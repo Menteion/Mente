@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: spike-tier1-fifth-${{ github.ref }}
+  group: spike-tier1-sixth-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,11 +22,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: names and times
-            os: windows-2025
-            kind: times
-            depth: 0
-            gate-shell: bash
           - name: windows debuggers
             os: windows-2025
             kind: debuggers
