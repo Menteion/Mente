@@ -599,6 +599,15 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
       },
       /^the step Hold .*: GATE_STEP_ENV declares LD_PRELOAD, a name of no passed family/,
     ],
+    // The secrets context in each way an expression names it, its case aside.
+    ...["${{ secrets.OTHER }}", "${{ secrets['OTHER'] }}", "${{ toJSON(Secrets) }}"].map((value) => [
+      `a declared secret, ${value}`,
+      (p) => {
+        p.job.steps[at.commits].env.GITHUB_TOKEN = value;
+        p.stepEnv.set(`${KEY}: ${p.lines[1]}`, new Map([["GITHUB_TOKEN", { value, why: "planted" }]]));
+      },
+      /^the step Check .*: GATE_STEP_ENV declares GITHUB_TOKEN as a secret/,
+    ]),
     ["a run: that is no string", (p) => p.job.steps.push({ name: "Planted", run: 1 }), /^the step Planted: its run: is no string/],
     ["two lines in one step", extra("node a.mjs\nnode b.mjs"), /^the step Planted: its script is more than one line/],
     ["an expression the runner substitutes", extra('node a.mjs "${{ github.sha }}"'), /^the step Planted: its script holds an expression/],

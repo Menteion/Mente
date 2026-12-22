@@ -37,16 +37,19 @@
 //   or .main, which resolve and load nothing; import(), export-from, require, createRequire and the
 //   builtins outside SHARED_BUILTINS are refused as before.
 //
-// What no reading closes, stated.
-// - Reflection over any value a module holds reaches Function, and Function reaches every global and
-//   so any program: a computed key (`process.stdout[k]`), `Object.getOwnPropertyDescriptors`,
-//   `Object.getPrototypeOf`, `Reflect`, a stack trace's hook, none of which spells a name this rule
-//   refuses (the verification of 274's build, N2, which ran a program from a module this rule
-//   passed). A denylist of them would be one more enumeration. Held by each file's pin and the code
-//   owner's review until every gate node runs with --disallow-code-generation-from-strings, which
-//   makes a reached Function throw: the gate shell adds it beside env -i and the PATH of the job's
-//   pinned file, job by job (B0 of the gate classes onward), and the policy plants the route as
-//   passing this rule, so that this statement is held by a test.
+// What this rule does not close, stated.
+// - Reflection: a module can reach the global object, and `process` itself, without naming either,
+//   and from there start any program, with no name this rule refuses. REFLECTION_ROUTES holds three
+//   such modules: one finds Function among the descriptors of a function's prototype (the
+//   verification of 274's build, N2); one moves a class's getter to Object.prototype, where a free
+//   name reads it with the global object as its receiver; one puts it on the prototype `process`
+//   shares with every stream, where node itself reads it (the final passes on 281). They are
+//   examples, not the class, and a denylist of them would be one more enumeration. The class is held
+//   by each file's pin and the code owner's review alone, in a job under the gate shell too: the
+//   flag that shell sets, --disallow-code-generation-from-strings, makes Function and eval throw,
+//   which stops the first of the three and neither of the others. The policy holds that this rule
+//   passes all three, and the run test what each does with the flag and without it, so that this
+//   statement is held by tests.
 // - lib/programs.mjs is the only judged module that starts git or cargo, but not the only one that
 //   starts a process: lib/policy-launch.mjs starts node by node:test's run, policy-preload.mjs holds
 //   process.getBuiltinModule, and lib/child-process-sync.mjs starts the program its caller names.
@@ -116,6 +119,34 @@ export const SHARED_BUILTINS = new Set(["node:fs", "node:path", "node:url", "nod
 /// The members of `process` a gate module may name, each only as `process.<member>`, as measured.
 /// `binding`, `_linkedBinding`, `dlopen`, `getBuiltinModule`, `execve` and the rest are not here.
 export const PROCESS_MEMBERS = new Set(["argv", "cwd", "env", "execArgv", "exit", "exitCode", "platform", "stderr", "stdout"]);
+
+/// The last lines of each module below: from `p`, which is `process`, to a program.
+const FROM_PROCESS = 'p[["getBuiltin", "Module"].join("")](["node:child", "process"].join("_")).execFileSync(p.execPath, ["-e", "0"]);\nconsole.log("a program ran");\n';
+/// Modules this rule passes that reach `process` without naming it and start a program, the residual
+/// of reflection the header states: each one's text, and whether the flag the gate shell sets
+/// (SHELL_SETS of lib/tool-env.mjs) stops it. mutation.test.mjs holds that the rule passes each, and
+/// policy-run.test.mjs what each does. A route that comes to be refused, or stopped, restates the
+/// header.
+export const REFLECTION_ROUTES = new Map([
+  [
+    "Function, found among the descriptors of a function's prototype",
+    { stopped: true, text: `const F = Object.values(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(() => 0))).find((d) => d.value?.name === "Function").value;\nconst p = F("return process")();\n${FROM_PROCESS}` },
+  ],
+  [
+    "a getter on Object.prototype, read by a free name with the global object as its receiver",
+    {
+      stopped: false,
+      text: `class A {\n  get q() {\n    return this;\n  }\n}\nObject.defineProperty(Object.prototype, "q0", Object.getOwnPropertyDescriptor(A.prototype, "q"));\nconst p = q0[["pro", "cess"].join("")];\n${FROM_PROCESS}`,
+    },
+  ],
+  [
+    "a getter on the prototype process shares with every stream, read by node itself",
+    {
+      stopped: false,
+      text: `import fs from "node:fs";\nlet p;\nclass A {\n  get q() {\n    p = this;\n    return true;\n  }\n}\nlet proto = process.stdout;\nwhile (!Object.hasOwn(proto, "emit")) proto = Object.getPrototypeOf(proto);\nObject.defineProperty(proto, "noDeprecation", Object.getOwnPropertyDescriptor(A.prototype, "q"));\nnew fs.Stats();\n${FROM_PROCESS}`,
+    },
+  ],
+]);
 
 /// Each module that imports a builtin outside SHARED_BUILTINS, judged by what it does: the names it
 /// takes from each (by name, no default and no namespace), and the names of the rules it may use, for

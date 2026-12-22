@@ -7,14 +7,23 @@
 # `<workflow>.<job>.<RUNNER_OS>-<RUNNER_ARCH>.env`, one NAME=value a line with a literal value, then
 # the names of the GitHub and runner families as the step has them, then the names this script sets
 # itself (SHELL_SETS in lib/tool-env.mjs), and nothing else (the gate-classes design, pages B and
-# C). So no variable an earlier step wrote to $GITHUB_ENV, no BASH_ENV, imported function, option
-# variable or PATH reaches the script or a tool it starts, and NODE_OPTIONS is only the one set
-# here. `-p` keeps this shell from reading BASH_ENV, imported functions and the option variables.
+# C). So the script starts with no BASH_ENV, imported function, option variable or PATH an earlier
+# step left, and with the NODE_OPTIONS set here, which a declared line can still reset for what it
+# starts: held by review only. Of the names an earlier step wrote to $GITHUB_ENV, only those of the
+# two families pass, by their prefix alone. `-p` keeps this shell from reading BASH_ENV, imported
+# functions and the option variables.
 # The dynamic loader's variables still reach it, and /usr/bin/env after it, and code they load runs
-# before the first line here. The rule leaves no place for one in the workflow's text (B-4): no
-# `env:` of the workflow, the job or a step but the entries GATE_STEP_ENV declares. It does not
-# judge what a listed action or an earlier declared line writes to $GITHUB_ENV, which the runner
-# hands this shell in the next step: held by review only.
+# before the first line here. Outside a declared line the workflow's text has no place to set one
+# (B-4; policy/required-checks.test.mjs plants each): of the keys the rule allows, only a run step's
+# `env:` sets a variable, and it maps only what GATE_STEP_ENV declares for its line, names of the two
+# families. What an earlier declared line or a listed action writes to $GITHUB_ENV, which the runner
+# hands this shell in the next step, is held by review only. Where the change's code runs outside
+# the sandbox, as in the jobs LEFT_OUTSIDE of policy/sandbox.mjs lists, nothing holds what it writes
+# there, and whether the sandbox keeps the change's code from that file is not yet checked (B1).
+#
+# Each value stands on the command line of /usr/bin/env, which /proc can show to other users, until
+# env execs the inner bash: a `github.token` a step maps too. So the rule refuses a declared value
+# that names the secrets context (GATE_STEP_ENV).
 #
 # The file is judged as parseEnvFile of lib/tool-env.mjs judges it, with the same words: bash must
 # read it before any node runs, so the format has two readers, and the run test puts one table of
@@ -83,7 +92,7 @@ esac
 for gate_name in "${!GITHUB_@}" "${!RUNNER_@}"; do
   gate_env+=("$gate_name=${!gate_name}")
 done
-# node's flag that makes a reached Function or eval throw, on every node the step starts: the route
-# .github/scripts/policy/starters.mjs states as reflection (SHELL_SETS in lib/tool-env.mjs).
+# node's flag under which Function and eval throw (SHELL_SETS in lib/tool-env.mjs, which says what
+# it leaves open).
 gate_env+=("NODE_OPTIONS=--disallow-code-generation-from-strings")
 exec /usr/bin/env -i "${gate_env[@]}" /usr/bin/bash --noprofile --norc -euo pipefail "$gate_script"

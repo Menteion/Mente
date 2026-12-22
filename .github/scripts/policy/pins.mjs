@@ -64,7 +64,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/policy/modules.json", "b41e5477bcb44a490b760f0a4babc211471bcdf662d4d9128ef309b71ce2f4ea"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/gate-env.mjs", "238835a2aec0e42d3e4218921754d8680c2a9a5189f024ebaba125723bda1329"],
-  [".github/scripts/gate-shell.sh", "89b4f6947113d983853a99e0922d14f5014df721747a4366f5e9863f653da3a8"],
+  [".github/scripts/gate-shell.sh", "43ae5ab827201f8ccc3a74876673b8eb7afa611173c68ca8f7d0e6c50ca63d92"],
   [".github/scripts/memory-guard.sh", "c3c629010f58d39682fa06353305181cf7d1064d2b07abefd6885033045630d1"],
   [".github/scripts/job-limits.ps1", "6222b38ac2c9c5598a986c345afde016d55ae70e68138ed975f28ab15cdefc4e"],
   [".github/scripts/lib/job-object.cs", "aa78b142be7db5de8cf53593b6a5eaf9c62f378a85d4584ec341476345bec908"],
@@ -102,7 +102,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-launch.mjs", "c32e63b25b75dedd781af5b9bc762ade5ed0ab1053971c2d3f7bf99d56a5f43d"],
   [".github/scripts/lib/gate-files.mjs", "d6b51379941d373b9f96183e62e6e721f97ba5626784794d341c3235ed0f9a55"],
   [".github/scripts/policy-collect.mjs", "55f32dd98b8a4a9dd3ba0739ff7fc13b591676542ae5ba22d44f97f1e4238727"],
-  [".github/scripts/policy-run.test.mjs", "7984d944e3a44cd968ad978c4c85b2474a2d62b63336d45b8a5c993d2a5ec242"],
+  [".github/scripts/policy-run.test.mjs", "3e8067ba4565017b1d6d52c9986581c96ce85b0d5fd98f761f60ac3d9b9216ab"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -125,7 +125,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/commits.mjs", "abd15ca4c30853c0c7f1f7677b08ed14a198ddc4553009fd29bd2437862a7064"],
   [".github/scripts/commits.mjs", "5fec3afabec160c713cc8d8426a97242895fce9711d0f88dedaa30296ca76996"],
   [".github/scripts/lib/gate-env.mjs", "7868ce128e0ec630de1e7c28cbd08618f19a9d7f5a5310bc5d47f6fc669a9d3e"],
-  [".github/scripts/lib/tool-env.mjs", "ff7bc3f4a313dfcfc407b52aa5d957840c11705bbcae6967df1c6280dc4b5c4b"],
+  [".github/scripts/lib/tool-env.mjs", "11b7874c5494c28cec0e899947a44d4a08cdf671e069b7deeacf5c3a61a674cf"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
   // The guard over spec-guard's report and every comment of a Markdown file, which verify:docs

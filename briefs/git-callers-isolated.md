@@ -37,7 +37,8 @@ pinned file and `--disallow-code-generation-from-strings`:
   `/mingw64/bin`, so `locate` would refuse to start git: the Windows jobs need their own fixed PATH
   (the design review of 274's redesign, F6).
 
-Three for B1, the next set of jobs under the gate shell (the verification of 281):
+For the page of B1, the next set of jobs under the gate shell, whose design is reviewed before its
+code (the verification of 281 and its two final passes):
 
 - Prove on a runner that the sandbox keeps the change's code from writing the runner's
   `$GITHUB_ENV` file, before any text says that the sandbox holds that route. The next step's outer
@@ -45,7 +46,29 @@ Three for B1, the next set of jobs under the gate shell (the verification of 281
 - Make the key sets of `policy/gate-shell.mjs` per job, as `GATE_STEP_ENV` is, so that a key B1
   adds for one job is not allowed on another.
 - Require `HOME`, `CARGO_HOME` and `RUSTUP_HOME` in a pinned file to be absolute, in both readers:
-  with `HOME=.` git reads a `.gitconfig` of the checkout.
+  with `HOME=.` git reads a `.gitconfig` of the checkout. An absolute entry inside the checkout, such
+  as `/proc/self/cwd/tools` or one with `..`, passes both readers too: give `PATH` a closed list of
+  directories per platform (F3 of the first final pass).
+- Require `CI=true` in the pinned file of a job whose lines read `CI`: without it
+  `benchmark/harness/sandbox-check.ts` skips where in CI it must throw (F3).
+- State where a listed action may stand among a job's steps, and refuse a name pinned on one platform
+  of a job and not on another, or say why it may differ (F4).
+- Let the rules that know only `bash` as a Linux job's shell read `GATE_SHELL` from
+  `policy/gate-shell.mjs`: the `timeout` rule of `policy/required-checks.test.mjs`,
+  `policy/sandbox.test.mjs` and `policy/test-runs.test.mjs`. Today they refuse such a job (H2 of the
+  second final pass).
+- Take the passed values off the command line of `gate-shell.sh`'s env, where `/proc` shows a mapped
+  token to any user, by a second stage that reads them from a file descriptor (F2).
+- In a job of `LEFT_OUTSIDE` (`policy/sandbox.mjs`), refuse a gate line after the first line that
+  runs the change's code, or declare each with its reason: that code can write `$GITHUB_ENV`, which
+  the next step's outer bash loads.
+- Weigh a guard at run time for the class of reflection `policy/starters.mjs` states:
+  `--frozen-intrinsics` stops the getter on `Object.prototype` and not the one on the prototype
+  `process` shares with every stream, for which the secret steps have the preload's allowlist over
+  `process`'s members, and `--permission` suits only a node that starts no program.
+
+A tracked `.npmrc` at the repository's root is refused by one check alone,
+`test_the_documentation_job_runs_the_workflow_policy` of `compiler/mente-cli/tests/gates.rs`: it stays.
 
 ## Outside the rule of the gate modules
 

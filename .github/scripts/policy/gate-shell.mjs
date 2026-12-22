@@ -43,7 +43,10 @@ export const GATE_ACTIONS = new Map([
 ]);
 /// The names a run step maps in its `env:`, by the job and the step's line, each with its one value
 /// and its reason. gate-shell.sh passes a step's names only of the passed families, so an entry of
-/// another name is refused: it would never reach the line, only the shell before it.
+/// another name is refused: it would never reach the line, only the shell before it. A value stands
+/// on the command line of gate-shell.sh's env until it execs the inner bash, where /proc can show it to
+/// other users: the token below too, and so a value that names the secrets context is refused. A
+/// secret that comes under another name, such as a step's output, is held by review only.
 export const GATE_STEP_ENV = new Map([
   [
     "commits.yml#commits: node .github/scripts/commits.mjs",
@@ -78,9 +81,10 @@ const strange = (where, at, keys) => Object.keys(at).filter((k) => !keys.has(k))
 /// sets above, the job's defaults are GATE_SHELL alone, and an action step uses an action of
 /// GATE_ACTIONS with its inputs. Each run step's script is its declared line exactly, in order, one
 /// line holding no `${{` (the runner substitutes it before bash reads it), the first of them
-/// GATE_ENV_LINE; a step's `env:` maps exactly the names declared for its line, each at its value;
-/// every `$NAME` a line expands is pinned in the job's file or of a passed family; and the job's file
-/// stands for each platform it runs on, as parseEnvFile reads it.
+/// GATE_ENV_LINE; a step's `env:` maps exactly the names declared for its line, each at its value,
+/// which does not name the secrets context; every `$NAME` a line expands is pinned in the job's file
+/// or of a passed family; and the job's file stands for each platform it runs on, as parseEnvFile
+/// reads it.
 export function gateShellProblems(file, doc, id, job, lines, read, stepEnv = GATE_STEP_ENV) {
   const key = `${file}#${id}`;
   const found = [...strange("the workflow", doc, GATE_WORKFLOW_KEYS), ...strange("the job", job, GATE_JOB_KEYS)];
@@ -128,6 +132,7 @@ export function gateShellProblems(file, doc, id, job, lines, read, stepEnv = GAT
     for (const n of Object.keys(env)) if (!declared.has(n)) found.push(`${where}: its env: maps ${n}, which no entry of GATE_STEP_ENV declares for its line`);
     for (const [n, { value }] of declared) {
       if (!passes(n)) found.push(`${where}: GATE_STEP_ENV declares ${n}, a name of no passed family, which never reaches the line`);
+      if (/\bsecrets\b/i.test(value)) found.push(`${where}: GATE_STEP_ENV declares ${n} as a secret, which would stand on env's command line`);
       if (env[n] !== value) found.push(`${where}: its env: maps ${n} to ${JSON.stringify(env[n])}, not to its declared ${JSON.stringify(value)}`);
     }
   }

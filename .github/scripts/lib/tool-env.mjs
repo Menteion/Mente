@@ -14,16 +14,19 @@ export const ENV_NAMES = new Map([
   ["RUSTUP_HOME", "the toolchain the job installed, under the runner's temp"],
   ["CI", "the tools' and the sandbox check's reading of a run in CI"],
 ]);
-/// The families a gate step passes as it has them, each with its reason: the runner's own names,
-/// where the job's files are and what it runs for, which no tool the gates start reads to choose
-/// what it runs. gate-shell.sh passes exactly these (the policy compares its text).
+/// The families a gate step passes as it has them, each with its reason: where the job's files are
+/// and what it runs for. A name passes by its prefix alone, so one an earlier step wrote to
+/// $GITHUB_ENV under it passes too; that no tool a gate starts chooses what it runs by such a name is
+/// held by review only. gate-shell.sh passes exactly these (the policy compares its text).
 export const PASSED_FAMILIES = new Map([
   ["GITHUB_", "the workspace, the event, the token a step maps in its env:, and the files a step writes its outputs to"],
   ["RUNNER_", "the runner's temporary directory, tool cache, OS and architecture"],
 ]);
 /// The names gate-shell.sh sets itself, after the job's file and the passed families, each with its
-/// one value, which no job's file pins: node's flag that makes a reached Function or eval throw, on
-/// every node a gate step starts, which closes the route policy/starters.mjs states as reflection.
+/// one value, which no job's file pins: node's flag under which Function and eval throw, for a node
+/// that still has it in its environment; a declared line can reset it, held by review only. It stops
+/// one route of the reflection policy/starters.mjs states, not the class: a module still reaches
+/// `process` by a getter (the run test).
 export const SHELL_SETS = new Map([["NODE_OPTIONS", "--disallow-code-generation-from-strings"]]);
 /// The directory of the pinned environment files, one per job and runner.
 export const ENV_DIR = ".github/tool-env";
