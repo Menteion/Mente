@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mente_interp::{Event, Stop, Trap, TrapKind};
 use mente_sema::check;
-use mente_sema::checked::{self, Check};
+use mente_sema::checked::{self, Check, Operands};
 use mente_sema::literals::From;
 use mente_sema::octagon::{INF, RELATIONAL_LIMIT};
 use mente_sema::tier1::Routing;
@@ -365,6 +365,27 @@ const COMPARISONS: &[&str] = &[
 /// Native code shifts within the width of the value it is given, and must still give 0, or -1
 /// for a negative value (`core-calculus.md`, item 4).
 const SHIFTS: &[&str] = &["right shift past the bits its value is kept in"];
+
+/// An operation checked at its operator ([`checked::at_operator`]) of an operand whose static
+/// range (`wide.rs`) leaves the type it is checked against, by its operator, unary minus and
+/// the compound forms included: each operand keeps its exact value and only the result is
+/// checked (`core-calculus.md`, item 4). The rows of the operators name constructs alone, which
+/// any negation met, and no generated program of the per-change window held a negation of such
+/// an operand, which the lowering cast into its check type
+/// (`docs/escapes/negation-operand-cast-by-its-type.md`).
+const BEYOND: &[&str] = &[
+    "-x of an operand beyond its check type",
+    "+ of an operand beyond its check type",
+    "- of an operand beyond its check type",
+    "* of an operand beyond its check type",
+    "/ of an operand beyond its check type",
+    "% of an operand beyond its check type",
+    "+= of an operand beyond its check type",
+    "-= of an operand beyond its check type",
+    "*= of an operand beyond its check type",
+    "/= of an operand beyond its check type",
+    "%= of an operand beyond its check type",
+];
 
 /// A clause of a function marked `@checked` or `@prove` that holds an `if` or a `match` with a
 /// block arm, by its kind: a `requires`, a loop's invariant and its measure, which Tier 1 walks
@@ -1376,6 +1397,50 @@ fn reached_shifts(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     }
 }
 
+/// The rows of [`BEYOND`] a checked function reaches: each operation that
+/// [`checked::at_operator`] checks at its operator, one of whose operands has a static range
+/// past the type it is checked against, by its operator's spelling.
+fn reached_beyond(f: &CheckedFn, seen: &mut BTreeSet<String>) {
+    let tree = &f.syntax.tree;
+    let ranges = wide::intervals(&f.syntax, &f.resolution, &f.typing);
+    let exprs = (0..tree.exprs.len()).map(|k| Performer::Expr(ExprId(k as u32)));
+    let stmts = (0..tree.stmts.len()).map(|k| Performer::Stmt(StmtId(k as u32)));
+    for by in exprs.chain(stmts) {
+        let Check::At(c) = checked::at_operator(tree, &f.typing, by) else {
+            continue;
+        };
+        let operands = match c.operands {
+            Operands::One(x) => vec![x],
+            Operands::Two(a, b) => vec![a, b],
+        };
+        let beyond = |e: ExprId| {
+            ranges[e.0 as usize].is_some_and(|i| {
+                (!i.hi.0 && i.hi.1 > c.against.max())
+                    || (i.lo.0 && i.lo.1 > c.against.min_magnitude())
+            })
+        };
+        if !operands.into_iter().any(beyond) {
+            continue;
+        }
+        let operator = match by {
+            Performer::Expr(e) => match &tree.expr(e).kind {
+                ExprKind::Unary { op, .. } => unary_kind(op).to_string(),
+                ExprKind::Binary { op, .. } => binary_kind(op).to_string(),
+                _ => "another expression".to_string(),
+            },
+            Performer::Stmt(k) => match &tree.stmt(k).kind {
+                StmtKind::Assign {
+                    op: AssignOp::Compound(op),
+                    ..
+                } => format!("{}=", binary_kind(op)),
+                _ => "an assignment".to_string(),
+            },
+            Performer::End => "the end".to_string(),
+        };
+        seen.insert(format!("{} of an operand beyond its check type", operator));
+    }
+}
+
 /// The rows of [`LITERALS`] a checked function reaches.
 fn reached_literals(f: &CheckedFn, seen: &mut BTreeSet<String>) {
     for (k, e) in f.syntax.tree.exprs.iter().enumerate() {
@@ -2353,6 +2418,7 @@ fn grammar() -> BTreeSet<String> {
         COMPARISONS,
         EXPRESSIONS,
         SHIFTS,
+        BEYOND,
         &["array of arrays"],
     ];
     let mut all = BTreeSet::new();
@@ -2428,6 +2494,7 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
                 reached_comparisons(f, &mut seen);
                 reached_expressions(f, &mut seen);
                 reached_shifts(f, &mut seen);
+                reached_beyond(f, &mut seen);
                 for wrong in reached_relations(module, f, &mut seen) {
                     problems.push(format!("seed {}: {}", seed, wrong));
                 }
@@ -2531,6 +2598,7 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
             .chain(TRAPS)
             .chain(LITERALS)
             .chain(SHIFTS)
+            .chain(BEYOND)
             .map(|name| format!("`{}` {}", name, seeds.get(*name).map_or(0, |s| s.len())))
             .collect::<Vec<_>>()
             .join(", ")

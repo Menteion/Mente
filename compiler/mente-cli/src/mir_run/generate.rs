@@ -1570,6 +1570,10 @@ struct Gen {
     /// place's narrower one ([`Gen::mixed_side`]), apart from `rng`, so that every other
     /// program and statement is written as it was before the rule.
     mixed_sides: Rng,
+    /// The stream of the checked operations of an operand beyond the type they are checked
+    /// against ([`Gen::beyond_check`]), apart from `rng`, so that a body that holds none draws
+    /// from `rng` as it did before the rule.
+    beyond: Rng,
     /// The functions those conjuncts call, written after the module's own.
     helpers: Vec<String>,
     /// The bindings those conjuncts declare so far, which name each.
@@ -1618,6 +1622,7 @@ impl Gen {
             rules: Rng::new(seed),
             no_candidates: Rng::new(seed),
             mixed_sides: Rng::new(seed),
+            beyond: Rng::new(seed),
             helpers: Vec::new(),
             helper_bindings: 0,
             routed: false,
@@ -6289,6 +6294,7 @@ impl Gen {
         self.rules = stream(self.seed, index, lane + (1 << 32) + u64::from(attempt));
         self.no_candidates = stream(self.seed, index, lane + (2 << 32) + u64::from(attempt));
         self.mixed_sides = stream(self.seed, index, lane + (3 << 32) + u64::from(attempt));
+        self.beyond = stream(self.seed, index, lane + (4 << 32) + u64::from(attempt));
         let mut first = Vec::new();
         if self.recursion.is_some() {
             let leave = S::Return(ret.as_ref().map(|t| self.default_of(t, ret_range)));
@@ -6360,6 +6366,7 @@ impl Gen {
         // Not in a routed function, whose clauses a call that traps at its head never reaches.
         if !self.routed {
             first.extend(self.live_compound(&params));
+            first.extend(self.beyond_check(&params));
         }
         // An expression body for a small function without contracts on its result.
         let expression = first.is_empty() && ret_range.is_none() && self.rng.chance(20);
@@ -6553,6 +6560,76 @@ impl Gen {
             S::Assign(E::name(&name), compound(op), side),
             S::Discard(E::name(&name)),
         ]
+    }
+
+    /// Now and then, at the head of a body, which every call runs, an operation checked at its
+    /// operator whose operand's static range leaves the type it is checked against: `p * p + 2_i64`,
+    /// of an unrefined 64-bit unsigned parameter `p` beside a non-negative signed literal, is
+    /// computed exactly, of no 128-bit operand, and is taken as `i128`, which holds its types,
+    /// though its value reaches past `i128`'s largest. It stands under one of the operators
+    /// checked there, unary minus and the compound forms included, beside a literal or as the
+    /// right side of an `i128` place: `_ = -(p * p + 2_i64)`, `_ = 3 % (p * p + 2_i64)`,
+    /// `lb4 -= p * p + 2_i64`. Each operand keeps its exact value and only the result is checked
+    /// (`core-calculus.md`, item 4), which the lowering once broke by casting a negation's
+    /// operand into its check type. The literal is never zero, so no divisor is. Its own stream
+    /// (`beyond`) decides, so that a body that holds none draws from `rng` as it did before
+    /// the rule (`docs/escapes/negation-operand-cast-by-its-type.md`).
+    fn beyond_check(&mut self, params: &[Param]) -> Vec<S> {
+        if !self.beyond.chance(45) {
+            return Vec::new();
+        }
+        let wide: Vec<usize> = (0..params.len())
+            .filter(|&i| {
+                matches!(params[i].ty, Ty::Int(t) if t.bits == 64 && !t.signed)
+                    && params[i].refine.is_none()
+            })
+            .collect();
+        if wide.is_empty() {
+            return Vec::new();
+        }
+        let i = wide[self.beyond.below(wide.len() as u64) as usize];
+        let p = E::name(&params[i].name);
+        if let Some(id) = self.root(&p) {
+            self.binds[id].read = true;
+        }
+        let k = 1 + self.beyond.below(3);
+        let side = E::bin(
+            Op::Add,
+            E::bin(Op::Mul, p.clone(), p),
+            E::Lit(format!("{}_i64", k)),
+        );
+        // The negation, or one of the five operators, as an expression or as a compound
+        // assignment, each as often.
+        let form = self.beyond.below(11) as usize;
+        let op = [Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Rem][form.saturating_sub(1) % 5];
+        let other = E::Lit((1 + self.beyond.below(3)).to_string());
+        match form {
+            0 => vec![S::Discard(E::Neg(Box::new(side)))],
+            1..=5 => vec![S::Discard(match self.beyond.chance(50) {
+                true => E::bin(op, side, other),
+                false => E::bin(op, other, side),
+            })],
+            _ => {
+                let from = match op {
+                    Op::Div | Op::Rem => 200,
+                    Op::Mul => 1,
+                    _ => 0,
+                };
+                let name = self.fresh("lb");
+                let id = self.declare(name.clone(), Ty::Int(INTS[10]), Kind::Var, None);
+                self.binds[id].read = true;
+                self.binds[id].assigned = true;
+                vec![
+                    S::Bind(
+                        id,
+                        Some(INTS[10].name.to_string()),
+                        E::Lit(from.to_string()),
+                    ),
+                    S::Assign(E::name(&name), compound(op), side),
+                    S::Discard(E::name(&name)),
+                ]
+            }
+        }
     }
 
     /// The loop a routed function begins with, before any statement that may leave, whose body
@@ -9578,11 +9655,18 @@ mod tests {
 
     /// The class the generator gives an expression is the type the checker gives it, for
     /// every pair of classes: one type, literals alone, and several types with the type that
-    /// holds them; and an operand the checker types in 128 bits, whose operations it checks at
-    /// the operator, is one the generator reads as wide.
+    /// holds them. And for every pair, a program of one function negates the sum of an operand
+    /// of each class, `-(a + b)`: the checker checks the negation at its operator against the
+    /// 128-bit type [`Cls::wide`] reads in the sum's class, and computes it exactly where that
+    /// reads none ([`checked::at_operator`]); it refuses with `E0222` the negation of a mix
+    /// that no type holds, and the sum itself, either way round, of a class taken as `i128`
+    /// and one taken as `u128`, as Norman decided on 2026-12-19 (`core-calculus.md`, item 4).
     #[test]
     fn test_the_class_of_an_expression_is_the_checkers_type_of_it() {
+        use mente_sema::checked::{self, Check};
         use mente_sema::types::{Int as Checked, INT_TYPES};
+        use mente_syntax::checks::Performer;
+        use mente_syntax::tree::{ExprId, ExprKind, UnaryOp};
         let checked = |c: Cls| match c {
             Cls::Lit => Checked::LITERAL,
             Cls::One(t) => Checked::one(*INT_TYPES.iter().find(|u| u.name == t.name).unwrap()),
@@ -9590,19 +9674,58 @@ mod tests {
                 Checked::mixed(t.map(|t| *INT_TYPES.iter().find(|u| u.name == t.name).unwrap()))
             }
         };
-        let mut classes: Vec<Cls> = INTS.iter().map(|t| Cls::One(*t)).collect();
-        classes.push(Cls::Lit);
+        // Each class, with the types of the parameters of an expression of it: none for a
+        // literal, one type, and the two a mix is first met of. No mix is met of `i128` and
+        // `u128`, whose sum the checker refuses.
+        let mut classes: Vec<(Cls, Vec<IntT>)> =
+            INTS.iter().map(|t| (Cls::One(*t), vec![*t])).collect();
+        classes.push((Cls::Lit, Vec::new()));
         // The types that hold two others, and the mix that none holds.
         for a in INTS {
             for b in INTS {
-                classes.push(Cls::One(a).join(Cls::One(b)));
+                let joined = Cls::One(a).join(Cls::One(b));
+                let pair = a.bits == 128 && b.bits == 128 && a != b;
+                if !pair && classes.iter().all(|(c, _)| *c != joined) {
+                    classes.push((joined, vec![a, b]));
+                }
             }
         }
-        classes.dedup();
-        assert!(classes.contains(&Cls::Mixed(None)));
-        let mut wide = 0;
-        for &a in &classes {
-            for &b in &classes {
+        assert!(classes.iter().any(|(c, _)| *c == Cls::Mixed(None)));
+        // The expression of a class, of parameters named by `side`: zero, which keeps a
+        // negation of every class from always trapping, one parameter, or the sum of two.
+        let written = |side: char, types: &[IntT]| -> (Vec<String>, String) {
+            let params: Vec<String> = (0..types.len())
+                .map(|k| format!("{}{}: {}", side, k, types[k].name))
+                .collect();
+            let e = match types.len() {
+                0 => "0".to_string(),
+                1 => format!("{}0", side),
+                _ => format!("({}0 + {}1)", side, side),
+            };
+            (params, e)
+        };
+        let program = |a: &[IntT], b: &[IntT], body: &dyn Fn(&str, &str) -> String| {
+            let (mut params, x) = written('a', a);
+            let (more, y) = written('b', b);
+            params.extend(more);
+            format!(
+                "module m\npub fn f({}) {{\n  _ = {}\n}}\n",
+                params.join(", "),
+                body(&x, &y)
+            )
+        };
+        let codes = |text: &str| -> Vec<&'static str> {
+            mente_sema::check_program(text)
+                .err()
+                .unwrap_or_default()
+                .iter()
+                .map(|d| d.code)
+                .collect()
+        };
+        let (mut wide, mut refused) = (0, 0);
+        for (a, at) in &classes {
+            for (b, bt) in &classes {
+                let (a, b) = (*a, *b);
                 let joined = a.join(b);
                 assert_eq!(
                     checked(joined),
@@ -9611,16 +9734,49 @@ mod tests {
                     a,
                     b
                 );
-                // An operand whose operations the checker checks at the operator is one this
-                // reads as wide.
-                let at_operator = checked(joined)
-                    .operand_type()
-                    .is_some_and(|t| t.machine_bits() == 128);
-                assert_eq!(joined.wide().is_some(), at_operator, "{:?} with {:?}", a, b);
-                wide += usize::from(at_operator && matches!(joined, Cls::Mixed(_)));
+                // A class taken as `i128` beside one taken as `u128`: their sum is refused.
+                let widths = (a.wide(), b.wide());
+                if let (Some(x), Some(y)) = widths {
+                    if x != y {
+                        let sum = program(at, bt, &|x, y| format!("{} + {}", x, y));
+                        assert!(codes(&sum).contains(&"E0222"), "{}", sum);
+                        refused += 1;
+                        continue;
+                    }
+                }
+                let text = program(at, bt, &|x, y| format!("-({} + {})", x, y));
+                if joined == Cls::Mixed(None) {
+                    assert!(codes(&text).contains(&"E0222"), "{}", text);
+                    continue;
+                }
+                let m = mente_sema::check_program(&text)
+                    .unwrap_or_else(|d| panic!("{}\n{:?}", text, d));
+                let f = m.functions.iter().flatten().next().expect("one function");
+                let tree = &f.syntax.tree;
+                let negation = (0..tree.exprs.len())
+                    .map(|k| ExprId(k as u32))
+                    .find(|&e| {
+                        matches!(
+                            tree.expr(e).kind,
+                            ExprKind::Unary {
+                                op: UnaryOp::Neg,
+                                ..
+                            }
+                        )
+                    })
+                    .expect("the negation");
+                let against = match checked::at_operator(tree, &f.typing, Performer::Expr(negation))
+                {
+                    Check::At(c) => Some(c.against.name),
+                    Check::Not => None,
+                    Check::Refused(_) => panic!("refused in a checked program: {}", text),
+                };
+                assert_eq!(joined.wide().map(|t| t.name), against, "{}", text);
+                wide += usize::from(against.is_some() && matches!(joined, Cls::Mixed(_)));
             }
         }
         assert!(wide > 0, "no mix of types is held in 128 bits");
+        assert!(refused > 0, "no sum of an i128 and a u128 operand");
     }
 
     /// An `E0508`'s claim is read from the message Tier 1 writes, so that a change of its
