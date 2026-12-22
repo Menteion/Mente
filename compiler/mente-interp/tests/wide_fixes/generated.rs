@@ -11,7 +11,7 @@
 //! The lists of [`super`] hold the shapes a person thought of. Twice a review found one that
 //! nobody had, by programs such as these.
 //!
-//! The test accounts for what it leaves out: a program is dropped only for a code of [`DROPPED`],
+//! Each test accounts for what it leaves out: a program is dropped only for a code of [`DROPPED`],
 //! and [`LEAST`] says how often a compared call must evaluate each construct. An array literal of
 //! elements of different integer types is evaluated by no path as item 4 says, a question
 //! `briefs/array-literal-landing-one-definition.md` holds, so a call that reaches one is not
@@ -1152,7 +1152,9 @@ fn values(&(flag, k, x, y, i, v, a, b): &Call, result: T) -> Run {
 }
 
 /// How many programs are generated, a quarter from each of [`SEEDS`].
-const PROGRAMS: usize = 6_000;
+/// How many programs each seed gives.
+const PROGRAMS: usize = 1_500;
+/// Each seed has a test of its own, so that none comes near the time a test may take.
 const SEEDS: [u64; 4] = [0x9E37_79B9, 0x2545_F491, 0xD1B5_4A32, 0x85EB_CA6B];
 /// Without Tier 1, which refuses a program it proves to trap, and which `E0222` keeps from running:
 /// such a program runs here, and traps as its text says.
@@ -1162,116 +1164,138 @@ const CHECK: Check = check_program_without_proofs;
 /// type of the other side (`E0233`), and a condition that passes a `mut` argument (`E0236`). Every other code is a fault of the generator, which means to write
 /// what the checker takes, or of the checker.
 const DROPPED: &[&str] = &["E0212", "E0233", "E0234", "E0236"];
-/// The least number of calls compared in programs as they are written.
-const LEAST_AS_WRITTEN: usize = 2_000;
+/// The least number of calls compared in programs of each seed as they are written.
+const LEAST_AS_WRITTEN: usize = 500;
 /// The least number of calls of programs that fixes left, each compared, that evaluate each
-/// construct: so a change of the generator, of the evaluator or of the checker that leaves one with
-/// nothing to compare fails the test.
-const LEAST: &[(&str, usize)] = &[
-    ("a literal", 3_000),
-    ("a name", 7_000),
-    ("unary `-`", 200),
-    ("`~`", 1_000),
-    ("+", 3_000),
-    ("-", 2_000),
-    ("*", 3_000),
-    ("/", 1_000),
-    ("%", 900),
-    ("&", 400),
-    ("|", 100),
-    ("^", 100),
-    ("<<", 300),
-    (">>", 600),
-    ("`if`", 2_000),
-    ("a branch of an `if`", 1_000),
-    ("a branch of an `if` that returns", 90),
-    ("a branch of an `if` that is `todo`", 90),
-    ("`match`", 800),
-    ("an arm of a `match`", 700),
-    ("an arm of a `match` that returns", 30),
-    ("an arm of a `match` that is `todo`", 30),
-    ("an array literal indexed by a literal", 40),
-    ("an array literal indexed by a computed index", 300),
-    ("an element of a local array", 500),
-    ("a call of two arguments", 300),
-    ("a call of one argument", 300),
-    ("a `mut` argument", 300),
-    ("a `bool` name", 1_000),
-    ("a comparison", 1_000),
-    ("`and`", 700),
-    ("`or`", 900),
-    ("an assignment", 800),
-    ("a compound assignment", 400),
-    ("a binding", 700),
-    ("`guard`", 200),
-    ("an element store", 300),
-    ("`while`", 500),
-    ("no refinement", 4_000),
-    ("a refinement around 0", 1_000),
-    ("a refinement from 0 of a signed type", 1_000),
+/// construct, for each of [`SEEDS`]: so a change of the generator, of the evaluator or of the
+/// checker that leaves one with nothing to compare fails the test. A seed gives a quarter of the
+/// four, or what it can of it and another seed the rest.
+const LEAST: &[(&str, [usize; SEEDS.len()])] = &[
+    ("a literal", [750, 750, 750, 750]),
+    ("a name", [1_750, 1_750, 1_750, 1_750]),
+    ("unary `-`", [50, 50, 50, 50]),
+    ("`~`", [250, 250, 250, 250]),
+    ("+", [750, 750, 750, 750]),
+    ("-", [500, 500, 500, 500]),
+    ("*", [750, 750, 750, 750]),
+    ("/", [250, 250, 250, 250]),
+    ("%", [225, 225, 225, 225]),
+    ("&", [100, 100, 100, 100]),
+    ("|", [25, 25, 25, 25]),
+    ("^", [25, 25, 25, 25]),
+    ("<<", [75, 75, 75, 75]),
+    (">>", [150, 150, 150, 150]),
+    ("`if`", [500, 500, 500, 500]),
+    ("a branch of an `if`", [250, 250, 250, 250]),
+    ("a branch of an `if` that returns", [23, 23, 23, 23]),
+    ("a branch of an `if` that is `todo`", [23, 23, 23, 23]),
+    ("`match`", [200, 200, 200, 200]),
+    ("an arm of a `match`", [175, 175, 175, 175]),
+    ("an arm of a `match` that returns", [8, 8, 8, 8]),
+    ("an arm of a `match` that is `todo`", [7, 10, 5, 8]),
+    ("an array literal indexed by a literal", [10, 10, 10, 10]),
+    (
+        "an array literal indexed by a computed index",
+        [75, 75, 75, 75],
+    ),
+    ("an element of a local array", [125, 125, 125, 125]),
+    ("a call of two arguments", [75, 75, 75, 75]),
+    ("a call of one argument", [75, 75, 75, 75]),
+    ("a `mut` argument", [75, 75, 75, 75]),
+    ("a `bool` name", [250, 250, 250, 250]),
+    ("a comparison", [250, 250, 250, 250]),
+    ("`and`", [150, 190, 200, 160]),
+    ("`or`", [150, 170, 280, 300]),
+    ("an assignment", [200, 200, 200, 200]),
+    ("a compound assignment", [100, 100, 100, 100]),
+    ("a binding", [175, 175, 175, 175]),
+    ("`guard`", [50, 50, 50, 50]),
+    ("an element store", [75, 75, 75, 75]),
+    ("`while`", [125, 125, 125, 125]),
+    ("no refinement", [1_000, 1_000, 1_000, 1_000]),
+    ("a refinement around 0", [250, 250, 250, 250]),
+    ("a refinement from 0 of a signed type", [250, 250, 250, 250]),
 ];
 
 #[test]
-fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means() {
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_1_of_4() {
+    keeps_what_each_program_means(0);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_2_of_4() {
+    keeps_what_each_program_means(1);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_3_of_4() {
+    keeps_what_each_program_means(2);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_4_of_4() {
+    keeps_what_each_program_means(3);
+}
+
+/// Follows every chain of fixes of each program of the seed at `part` of [`SEEDS`].
+fn keeps_what_each_program_means(part: usize) {
     let mut problems = Vec::new();
     let mut as_written = 0;
     let mut after_a_fix: BTreeMap<&str, usize> = LEAST.iter().map(|(of, _)| (*of, 0)).collect();
-    for seed in SEEDS {
-        let mut rng = Rng {
-            state: seed,
-            refined: Refined::No,
+    let mut rng = Rng {
+        state: SEEDS[part],
+        refined: Refined::No,
+    };
+    for _ in 0..PROGRAMS {
+        let program = rng.program();
+        let src = program.source();
+        let checked = CHECK(&src);
+        let errors = checked.as_ref().err().map_or(&[][..], Vec::as_slice);
+        let mut others = errors.iter().filter(|d| d.code != "E0222").peekable();
+        if others.peek().is_some() {
+            problems.extend(
+                others
+                    .filter(|d| !DROPPED.contains(&d.code))
+                    .map(|d| format!("dropped: {}: {}, in\n{src}", d.code, d.message)),
+            );
+            continue;
+        }
+        let at_the_operator = if errors.is_empty() {
+            ""
+        } else {
+            AT_THE_OPERATOR
         };
-        for _ in 0..PROGRAMS / SEEDS.len() {
-            let program = rng.program();
-            let src = program.source();
-            let checked = CHECK(&src);
-            let errors = checked.as_ref().err().map_or(&[][..], Vec::as_slice);
-            let mut others = errors.iter().filter(|d| d.code != "E0222").peekable();
-            if others.peek().is_some() {
-                problems.extend(
-                    others
-                        .filter(|d| !DROPPED.contains(&d.code))
-                        .map(|d| format!("dropped: {}: {}, in\n{src}", d.code, d.message)),
-                );
-                continue;
+        let mut known: Vec<(String, String)> = Vec::new();
+        let mut met = Vec::new();
+        for call in CALLS.iter().filter(|call| program.refined.takes(call)) {
+            let mut run = values(call, program.result);
+            if let Some(want) = run.outcome(&program) {
+                let (c, k, x, y, i, v, a, b) = call;
+                let call = format!("f({c}, {k}, {x}, {y}, {i}, {v}, {a}, {b})");
+                known.push((call, format!("{want}{at_the_operator}")));
+                met.extend(run.met);
             }
-            let at_the_operator = if errors.is_empty() {
-                ""
-            } else {
-                AT_THE_OPERATOR
-            };
-            let mut known: Vec<(String, String)> = Vec::new();
-            let mut met = Vec::new();
-            for call in CALLS.iter().filter(|call| program.refined.takes(call)) {
-                let mut run = values(call, program.result);
-                if let Some(want) = run.outcome(&program) {
-                    let (c, k, x, y, i, v, a, b) = call;
-                    let call = format!("f({c}, {k}, {x}, {y}, {i}, {v}, {a}, {b})");
-                    known.push((call, format!("{want}{at_the_operator}")));
-                    met.extend(run.met);
-                }
+        }
+        let calls: Vec<(&str, &str)> = known
+            .iter()
+            .map(|(call, want)| (call.as_str(), want.as_str()))
+            .collect();
+        match checked {
+            Ok(module) => {
+                as_written += calls.len();
+                let as_it_is = (&module, src.as_str());
+                compare("as written", as_it_is, &Vec::new(), &calls, &mut problems);
             }
-            let calls: Vec<(&str, &str)> = known
-                .iter()
-                .map(|(call, want)| (call.as_str(), want.as_str()))
-                .collect();
-            match checked {
-                Ok(module) => {
-                    as_written += calls.len();
-                    let as_it_is = (&module, src.as_str());
-                    compare("as written", as_it_is, &Vec::new(), &calls, &mut problems);
+            Err(found) => {
+                let most = most_fixes(&found);
+                let mut ran = 0;
+                for fix in found.iter().flat_map(|d| &d.fixes) {
+                    let next = apply_fix(&src, fix).expect("edits that apply");
+                    let bound = vec![declared(&fix.message)];
+                    ran += follow(CHECK, &src, (&next, most), &bound, &calls, &mut problems);
                 }
-                Err(found) => {
-                    let most = most_fixes(&found);
-                    let mut ran = 0;
-                    for fix in found.iter().flat_map(|d| &d.fixes) {
-                        let next = apply_fix(&src, fix).expect("edits that apply");
-                        let bound = vec![declared(&fix.message)];
-                        ran += follow(CHECK, &src, (&next, most), &bound, &calls, &mut problems);
-                    }
-                    for of in met {
-                        *after_a_fix.get_mut(of).expect("a floor for each construct") += ran;
-                    }
+                for of in met {
+                    *after_a_fix.get_mut(of).expect("a floor for each construct") += ran;
                 }
             }
         }
@@ -1286,8 +1310,8 @@ fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means() {
     );
     let few: Vec<String> = LEAST
         .iter()
-        .filter(|(of, least)| after_a_fix[of] < *least)
-        .map(|(of, least)| format!("{of}: {} calls, and not {least}", after_a_fix[of]))
+        .filter(|(of, least)| after_a_fix[of] < least[part])
+        .map(|(of, least)| format!("{of}: {} calls, and not {}", after_a_fix[of], least[part]))
         .collect();
     assert!(
         few.is_empty() && as_written >= LEAST_AS_WRITTEN,
