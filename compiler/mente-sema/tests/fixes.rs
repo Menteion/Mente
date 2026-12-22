@@ -1,0 +1,257 @@
+//! What the checker's fixes write. A fix keeps what the program does, or its message says what
+//! it changes (`spec/diagnostics.md`, item 4): each case here gives a program, the code it is
+//! refused with, and the program its first fix writes, or none and what the message says then.
+
+// A test's own file: a broken program or fix should end the test.
+#![allow(clippy::expect_used)]
+
+use mente_sema::check_source;
+use mente_syntax::diagnostics::{apply_fix, Diagnostic};
+
+/// The functions the cases call, before each of them.
+const HEAD: &str = "module m
+struct Pair {
+  a: u8
+  b: u8
+}
+enum Shape {
+  Dot
+  Box(w: u8, h: u8)
+}
+pub fn bump(mut n: u8) -> u8 { 1 }
+pub fn half(n: u8) -> u8 = n / 2
+pub fn sub(a: u8, b: u8) -> bool = a > b
+";
+
+/// The one diagnostic of `code` that `body` is refused with.
+fn refused(code: &str, body: &str) -> (String, Diagnostic) {
+    let src = format!("{HEAD}{body}");
+    let found = check_source(&src).err().unwrap_or_default();
+    let mut of: Vec<Diagnostic> = found.iter().filter(|d| d.code == code).cloned().collect();
+    assert_eq!(of.len(), 1, "{code} of {body}: {found:?}");
+    (src, of.remove(0))
+}
+
+/// Checks that the first fix of the `code` `body` is refused with says `says` and writes
+/// `fixed`, which has no error left.
+fn repairs(code: &str, body: &str, says: &str, fixed: &str) {
+    let (src, d) = refused(code, body);
+    let fix = d.fixes.first().unwrap_or_else(|| panic!("no fix: {d:?}"));
+    let written = apply_fix(&src, fix).expect("edits that apply");
+    assert_eq!(written, format!("{HEAD}{fixed}"), "{code} of {body}");
+    assert_eq!(fix.message, says, "{body}");
+    let left = check_source(&written).err();
+    assert_eq!(left, None, "{written}");
+}
+
+/// Checks that the `code` `body` is refused with has no fix, and that its message holds `says`.
+fn offers_none(code: &str, body: &str, says: &str) {
+    let (_, d) = refused(code, body);
+    assert_eq!(d.fixes, Vec::new(), "{body}");
+    assert!(d.message.contains(says), "{}: {body}", d.message);
+}
+
+/// Removing a value nobody reads removes what working it out does: a value that may trap, may
+/// not end or changes something is discarded instead, and where it then lands in no type, the
+/// message says that its fit is no longer checked.
+#[test]
+fn test_a_value_nobody_reads_still_runs_where_it_does_something() {
+    let f = |line: &str| {
+        format!("pub fn f(a: u8, b: u8, w: u16, xs: [4]u8) -> u8 {{\n  {line}\n  a\n}}\n")
+    };
+    let runs = "discard the value, which still runs";
+    for (line, says, fixed) in [
+        ("val x = half(a)", runs.to_string(), "_ = half(a)"),
+        ("val x = xs[a]", runs.to_string(), "_ = xs[a]"),
+        (
+            "val x = todo(\"later\")",
+            runs.to_string(),
+            "_ = todo(\"later\")",
+        ),
+        ("val x: bool = sub(a, b)", runs.to_string(), "_ = sub(a, b)"),
+        (
+            "val x = a / b",
+            format!("{runs}, and no longer check that it fits its type"),
+            "_ = a / b",
+        ),
+        (
+            "var x: u8 = half(a)",
+            format!("{runs}, and no longer check that it fits `u8`"),
+            "_ = half(a)",
+        ),
+        (
+            "val x: [2]u8 = [half(a), 1]",
+            format!("{runs}, and no longer check that it fits `[2]u8`"),
+            "_ = [half(a), 1]",
+        ),
+        // What does nothing goes with its name.
+        ("val x = a", "remove `x`".to_string(), ""),
+        ("val x: u8 = 3", "remove `x`".to_string(), ""),
+        ("val x = not (a == b)", "remove `x`".to_string(), ""),
+        (
+            "val x: u8 = w",
+            "remove `x`, and no longer check that it fits `u8`".to_string(),
+            "",
+        ),
+    ] {
+        repairs("E0218", &f(line), &says, &f(fixed));
+    }
+}
+
+/// Removing only the declaration of a `var` leaves its assignments, which then name nothing.
+#[test]
+fn test_a_var_only_assigned_is_not_removed_without_its_assignments() {
+    offers_none(
+        "E0218",
+        "pub fn f(a: u8) -> u8 {\n  var x: u8 = 1\n  x = a\n  a\n}\n",
+        "or remove it and every assignment to it",
+    );
+}
+
+/// A `var` passed without its `mut` to a parameter that is `mut` is changed by the call: it is
+/// refused for the mark alone, since a `val` could not take it.
+#[test]
+fn test_an_unmarked_mut_argument_counts_as_a_write() {
+    let body = "pub fn f() -> u8 {\n  var x: u8 = 1\n  _ = bump(x)\n  x\n}\n";
+    let codes: Vec<&str> = check_source(&format!("{HEAD}{body}"))
+        .err()
+        .unwrap_or_default()
+        .iter()
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(codes, ["E0214"]);
+    repairs(
+        "E0214",
+        body,
+        "mark the argument `mut`",
+        &body.replace("bump(x)", "bump(mut x)"),
+    );
+    // Only the parameter that is `mut` makes a write of its argument.
+    refused(
+        "E0219",
+        "pub fn f() -> u8 {\n  var x: u8 = 1\n  _ = half(x)\n  x\n}\n",
+    );
+}
+
+/// A rename covers the bounds of refinements that name the binding, `name` and `name.len`, and
+/// no bound that names another.
+#[test]
+fn test_a_rename_covers_the_bounds_of_refinements() {
+    repairs(
+        "E0202",
+        "pub fn f(a: u8) -> u8 {\n  if a > 9 {\n    val n: u8 = 7\n    val i: u8[0..=n] = 1\n    return i\n  }\n  val n: u8 = 5\n  val j: u8[0..=n] = 2\n  j\n}\n",
+        "rename this `n` and its uses to `n2`",
+        "pub fn f(a: u8) -> u8 {\n  if a > 9 {\n    val n: u8 = 7\n    val i: u8[0..=n] = 1\n    return i\n  }\n  val n2: u8 = 5\n  val j: u8[0..=n2] = 2\n  j\n}\n",
+    );
+    repairs(
+        "E0220",
+        "pub fn f(half: [4]u8, i: usize[0..half.len]) -> u8 = half[i]\n",
+        "rename this `half` and its uses to `half2`",
+        "pub fn f(half2: [4]u8, i: usize[0..half2.len]) -> u8 = half2[i]\n",
+    );
+    repairs(
+        "E0220",
+        "pub fn f(half: u8, i: u8[half..=255]) -> u8 = i - half\n",
+        "rename this `half` and its uses to `half2`",
+        "pub fn f(half2: u8, i: u8[half2..=255]) -> u8 = i - half2\n",
+    );
+}
+
+/// The names of a call's arguments go only where the arguments stand in the parameters' order:
+/// in another, passing them by position would pass each to the wrong parameter.
+#[test]
+fn test_named_arguments_lose_their_names_only_in_order() {
+    let says = "pass the arguments by position";
+    repairs(
+        "E0227",
+        "pub fn f() -> bool = sub(a: 5, b: 1)\n",
+        says,
+        "pub fn f() -> bool = sub(5, 1)\n",
+    );
+    repairs(
+        "E0227",
+        "pub fn f(x: u8) -> bool = sub(a: (x), b: (x) / 2)\n",
+        says,
+        "pub fn f(x: u8) -> bool = sub((x), (x) / 2)\n",
+    );
+    for call in ["sub(b: 1, a: 5)", "sub(a: 5)", "sub(a: 5, c: 1)"] {
+        offers_none(
+            "E0227",
+            &format!("pub fn f() -> bool = {call}\n"),
+            "whose arguments are positional",
+        );
+    }
+}
+
+/// What a fix quotes, replaces or writes before is the expression whole, the parentheses around
+/// it and around its operands included.
+#[test]
+fn test_a_fix_takes_an_expression_with_its_parentheses() {
+    let f = |line: &str| {
+        format!("pub fn f(a: u8, b: u8) -> u8 {{\n  var y: u8 = a\n  y = b\n  {line}\n  y\n}}\n")
+    };
+    for (code, line, says, fixed) in [
+        (
+            "E0214",
+            "y = bump((y))",
+            "mark the argument `mut`",
+            "y = bump(mut (y))",
+        ),
+        (
+            "E0217",
+            "((a) == b)",
+            "discard it on purpose",
+            "_ = ((a) == b)",
+        ),
+        (
+            "E0217",
+            "(half(a))",
+            "discard it on purpose",
+            "_ = (half(a))",
+        ),
+        (
+            "E0217",
+            "match a == b {\n    true => (half(b))\n    false => { y = 1 }\n  }",
+            "discard it on purpose",
+            "match a == b {\n    true => { _ = (half(b)) }\n    false => { y = 1 }\n  }",
+        ),
+        (
+            "E0233",
+            "if (a & 7) < 256 { y = 1 }",
+            "write `(a & 7) <= 255`, which says the same over `u8`",
+            "if (a & 7) <= 255 { y = 1 }",
+        ),
+        (
+            "E0233",
+            "if ((256) > (a & 7)) { y = 1 }",
+            "write `255 >= (a & 7)`, which says the same over `u8`",
+            "if (255 >= (a & 7)) { y = 1 }",
+        ),
+    ] {
+        repairs(code, &f(line), says, &f(fixed));
+    }
+    repairs(
+        "E0226",
+        "pub fn f(x: u8) -> Pair = Pair((x), (x) / 2)\n",
+        "name each field",
+        "pub fn f(x: u8) -> Pair = Pair(a: (x), b: (x) / 2)\n",
+    );
+    repairs(
+        "E0226",
+        "pub fn f(x: u8) -> Shape = Shape.Box((x), (x) / 2)\n",
+        "name each field",
+        "pub fn f(x: u8) -> Shape = Shape.Box(w: (x), h: (x) / 2)\n",
+    );
+    repairs(
+        "E0231",
+        "pub fn f(s: Shape) -> u8 = match s {\n  Shape.Dot => 1\n  _ => (1 + 1) / (2)\n}\n",
+        "write an arm for each value left",
+        "pub fn f(s: Shape) -> u8 = match s {\n  Shape.Dot => 1\n  Shape.Box(w: _, h: _) => (1 + 1) / (2)\n}\n",
+    );
+    repairs(
+        "E0232",
+        "pub fn f(mut s: Pair) -> u8 {\n  match s.a {\n    0 => { s.a = (1 + 1) / (2) }\n    _ => {}\n  }\n  1\n}\n",
+        "write it as a transition, `s.a = match s.a { ... }`",
+        "pub fn f(mut s: Pair) -> u8 {\n  s.a = match s.a {\n    0 => { (1 + 1) / (2) }\n    _ => { s.a }\n  }\n  1\n}\n",
+    );
+}

@@ -12,11 +12,13 @@ use std::collections::{HashMap, HashSet};
 
 use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
-    ArmBody, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax, Pattern,
-    PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind,
+    ArmBody, BinaryOp, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax,
+    Pattern, PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind, UnaryOp,
 };
 use mente_syntax::Span;
 
+use crate::check::Signature;
+use crate::effects;
 use crate::structs::{unknown_type, Structs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,20 +98,27 @@ impl Resolution {
 pub struct NamedBound {
     /// The refined type the bound belongs to.
     pub ty: TypeId,
+    /// Where the bound names the binding.
+    pub at: Span,
     /// Whether it reads the binding's length, `name.len`.
     pub len: bool,
     pub binding: BindingId,
 }
 
 /// Resolves the names of `f`, whose module declares `functions`, in order, and `structs`.
+/// `signatures` holds each function's signature when its body was parsed: an argument for a
+/// `mut` parameter writes the binding it names, whether the call marks it `mut` or is refused
+/// for not marking it (`E0214`).
 pub fn resolve(
     f: &FnSyntax,
     functions: &[String],
+    signatures: &[Option<Signature>],
     structs: &Structs,
 ) -> (Resolution, Vec<Diagnostic>) {
     let count = f.tree.exprs.len();
     let mut r = Resolver {
         structs,
+        signatures,
         functions: functions
             .iter()
             .enumerate()
@@ -162,6 +171,7 @@ impl Resolver<'_> {
 
 struct Resolver<'a> {
     structs: &'a Structs,
+    signatures: &'a [Option<Signature>],
     functions: HashMap<String, usize>,
     resolution: Resolution,
     /// The bindings visible at each open block, innermost last.
@@ -452,8 +462,13 @@ impl Resolver<'_> {
                     };
                     self.unknown(callee, name_span, "function", candidates);
                 }
-                for a in args {
-                    if a.is_mut {
+                let callee = self.resolution.calls[e.0 as usize]
+                    .and_then(|i| self.signatures.get(i)?.as_ref());
+                for (i, a) in args.iter().enumerate() {
+                    let taken = callee
+                        .and_then(|s| s.params.get(i))
+                        .is_some_and(|p| p.is_mut);
+                    if a.is_mut || taken {
                         self.place(tree, a.value, true);
                     } else {
                         self.expr(tree, a.value);
@@ -746,20 +761,7 @@ impl Resolver<'_> {
             }
             let stmt = tree.stmts[s].span;
             let d = if self.reads[id.0 as usize] == 0 {
-                Diagnostic::error(
-                    "E0218",
-                    b.span,
-                    format!(
-                        "`{}` is never read; use it where it was meant to be used, or remove it",
-                        b.name
-                    ),
-                )
-                .with_fix(
-                    Applicability::Suggestion,
-                    format!("remove `{}`", b.name),
-                    stmt,
-                    "",
-                )
+                self.never_read(tree, StmtId(s as u32), b, self.writes[id.0 as usize] > 0)
             } else if b.kind == BindingKind::Var && self.writes[id.0 as usize] == 0 {
                 Diagnostic::error(
                     "E0219",
@@ -809,6 +811,70 @@ impl Resolver<'_> {
         }
     }
 
+    /// The `E0218` of `b`, which the statement `s` declares, `assigned` where another writes it.
+    /// Its fix keeps what working out the value does: only a value that writes nothing, always
+    /// ends, cannot trap and cannot leave goes with its name; any other is discarded, which
+    /// still runs it. What the fix cannot keep, the message says: a value that lands nowhere is
+    /// not checked against the type it landed in.
+    fn never_read(&self, tree: &Tree, s: StmtId, b: &Binding, assigned: bool) -> Diagnostic {
+        let stmt = tree.stmt(s);
+        let error = |rest: &str| {
+            Diagnostic::error(
+                "E0218",
+                b.span,
+                format!(
+                    "`{}` is never read; use it where it was meant to be used, or {}",
+                    b.name, rest
+                ),
+            )
+        };
+        let (name_span, ty, init) = match &stmt.kind {
+            StmtKind::Binding {
+                name_span,
+                ty,
+                init,
+                ..
+            } => (name_span, ty, init),
+            StmtKind::Assign { .. }
+            | StmtKind::While { .. }
+            | StmtKind::Guard { .. }
+            | StmtKind::Return(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Discard(_)
+            | StmtKind::Expr(_) => return error("remove it"),
+        };
+        if assigned {
+            return error("remove it and every assignment to it");
+        }
+        let unchecked = match ty {
+            _ if !narrows(tree, *ty, *init) => String::new(),
+            Some(t) => format!(
+                ", and no longer check that it fits `{}`",
+                tree.render_type(*t)
+            ),
+            None => ", and no longer check that it fits its type".to_string(),
+        };
+        if effects::of(tree, Body::Expr(*init), &self.resolution.targets).is_silent() {
+            return error("remove it").with_fix(
+                Applicability::Suggestion,
+                format!("remove `{}`{}", b.name, unchecked),
+                stmt.span,
+                "",
+            );
+        }
+        let named = ty.map_or(name_span.end, |t| tree.ty(t).span.end);
+        error("discard its value with `_ = ...`").with_fix(
+            Applicability::Suggestion,
+            format!("discard the value, which still runs{}", unchecked),
+            Span {
+                end: named,
+                ..stmt.span
+            },
+            "_",
+        )
+    }
+
     /// A refinement's bound names a binding that cannot change, or `name.len` (`E0209`).
     fn ty(&mut self, tree: &Tree, t: TypeId) {
         let span = tree.ty(t).span;
@@ -817,7 +883,7 @@ impl Resolver<'_> {
                 refinement: Some(r),
                 ..
             } => {
-                for bound in [&r.lo, &r.hi] {
+                for (bound, at) in [(&r.lo, r.at.0), (&r.hi, r.at.1)] {
                     let (name, needs_fixed) = match bound {
                         Bound::Name(n) => (n, true),
                         Bound::Len(n) => (n, false),
@@ -832,6 +898,10 @@ impl Resolver<'_> {
                             self.reads[id.0 as usize] += 1;
                             self.resolution.bounds.push(NamedBound {
                                 ty: t,
+                                at: Span {
+                                    end: at.start + name.len(),
+                                    ..at
+                                },
                                 len: !needs_fixed,
                                 binding: id,
                             });
@@ -864,14 +934,12 @@ impl Resolver<'_> {
         }
     }
 
-    /// Gives each `E0202` a fix that renames the second declaration and its uses.
+    /// Gives each `E0202` and each `E0220` a fix that renames the declaration and its uses, the
+    /// bounds of refinements among them.
     fn rename_duplicates(&mut self, tree: &Tree) {
         for (id, at) in std::mem::take(&mut self.duplicates) {
             let b = self.binding(id).clone();
-            let fresh = (2..)
-                .map(|n| format!("{}{}", b.name, n))
-                .find(|n| !self.declared.contains_key(n) && !self.functions.contains_key(n))
-                .unwrap_or_default();
+            let fresh = self.resolution.unused_name_besides(&b.name, &[]);
             let mut edits = vec![Edit {
                 span: b.span,
                 replacement: fresh.clone(),
@@ -884,6 +952,14 @@ impl Resolver<'_> {
                     });
                 }
             }
+            for bound in &self.resolution.bounds {
+                if bound.binding == id {
+                    edits.push(Edit {
+                        span: bound.at,
+                        replacement: fresh.clone(),
+                    });
+                }
+            }
             self.errors[at].fixes.push(Fix {
                 message: format!("rename this `{}` and its uses to `{}`", b.name, fresh),
                 applicability: Applicability::Suggestion,
@@ -891,6 +967,56 @@ impl Resolver<'_> {
             });
         }
     }
+}
+
+/// Whether a value bound with the type `ty`, or with none, may be checked where it lands: any but
+/// a literal that lands in an integer type, or in an array of one, and, with no type written, an
+/// operation, whose value is checked in its operands' type.
+fn narrows(tree: &Tree, ty: Option<TypeId>, init: ExprId) -> bool {
+    let operates = match &tree.expr(init).kind {
+        ExprKind::Int { .. } | ExprKind::Bool(_) => return false,
+        ExprKind::Unary { op, .. } => match op {
+            UnaryOp::Neg | UnaryOp::BitNot => true,
+            UnaryOp::Not => false,
+        },
+        ExprKind::Binary { op, .. } => match op {
+            BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::BitAnd
+            | BinaryOp::Shl
+            | BinaryOp::Shr
+            | BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Rem => true,
+            BinaryOp::Or
+            | BinaryOp::And
+            | BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => false,
+        },
+        ExprKind::Match { .. }
+        | ExprKind::Array(_)
+        | ExprKind::Repeat { .. }
+        | ExprKind::If { .. } => true,
+        ExprKind::Name(_)
+        | ExprKind::Todo(_)
+        | ExprKind::Unreachable(_)
+        | ExprKind::Index { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::Call { .. }
+        | ExprKind::Construct { .. }
+        | ExprKind::Variant { .. }
+        | ExprKind::Error => false,
+    };
+    ty.map_or(operates, |t| match &tree.ty(t).kind {
+        TypeKind::Int { .. } | TypeKind::Array { .. } => true,
+        TypeKind::Bool | TypeKind::Named(_) | TypeKind::Enum(_) | TypeKind::Error => false,
+    })
 }
 
 /// The candidate closest to `name`, within two edits and not more than a third of its length.
@@ -1134,7 +1260,7 @@ mod tests {
         let Some(g) = parsed[1].syntax.as_ref() else {
             panic!("g has a body");
         };
-        let (r, errors) = resolve(g, &names, &Structs::default());
+        let (r, errors) = resolve(g, &names, &[], &Structs::default());
         assert_eq!(errors, Vec::new());
         assert_eq!(r.bindings.len(), 1);
         assert_eq!(r.bindings[0].name, "y");

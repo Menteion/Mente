@@ -1,0 +1,253 @@
+//! What a program does after a fix is what it meant before (`spec/diagnostics.md`, item 4):
+//! every fix the checker offers for each program here is applied, and so is every fix offered
+//! for what that leaves, until a program checks, and each such program is run.
+//!
+//! The first program is refused and so never ran. Each call states what it means, worked out by
+//! hand from the text by `spec/core-calculus.md` as if the refused rule were absent, so that no
+//! part of the compiler can agree with itself. Where no fix is offered, the calls say what the
+//! wrong one would have changed. The fixes of `E0222` have an instrument of their own,
+//! `wide_fixes`.
+
+// A test's own file: a broken program or call should end the test.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use mente_interp::{call, parse_call, Limits, Stop};
+use mente_sema::check_program;
+use mente_syntax::diagnostics::{apply_fix, Diagnostic};
+
+/// The functions the programs call.
+const HELPERS: &str = "module kept
+pub fn bump(mut b: i64) -> i64 {
+  b = 7
+  5
+}
+pub fn take(n: i64) -> i64
+  requires n > 0
+= n
+pub fn small(n: i64[0..=9]) -> i64 = n
+pub fn sub(a: i64, b: i64) -> i64 = a - b
+pub fn put(mut out: i64, y: i64) {
+  out = 1
+  val r: i64[0..=9] = y
+  out = r
+}
+";
+
+/// The outcome of a call that a failed check stops, in the program refused and in any a fix
+/// leaves, whichever trap stops it.
+const TRAP: &str = "a trap";
+
+/// A program that is refused: the code it is refused with, what follows [`HELPERS`], how many
+/// chains of fixes lead to a program that checks, and what each call means.
+type Case = (
+    &'static str,
+    &'static str,
+    usize,
+    &'static [(&'static str, &'static str)],
+);
+
+/// The programs whose fix once changed what they mean, or left one that does not check, and
+/// beside them the nearest whose fix keeps it.
+const CASES: &[Case] = &[
+    // A `guard` before the statement stops a run that never reaches the check.
+    (
+        "E0504",
+        "pub fn f(c: bool, b: i64) -> bool {\n  val r: bool = c and take(b) > 1\n  r\n}\n",
+        0,
+        &[("f(false, 0)", "false")],
+    ),
+    (
+        "E0502",
+        "pub fn f(c: bool, b: i64) -> bool {\n  val r: bool = c and small(b) > 1\n  r\n}\n",
+        0,
+        &[("f(false, 10)", "false")],
+    ),
+    (
+        "E0504",
+        "pub fn f(c: bool, b: i64) -> bool {\n  val r: bool = take(b) > 1 and c\n  r\n}\n",
+        1,
+        &[("f(true, 2)", "true"), ("f(false, 0)", TRAP)],
+    ),
+    // One before an operand that writes what it reads.
+    (
+        "E0504",
+        "pub fn f(y: i64) -> i64 {\n  var b: i64 = y\n  val r: i64 = bump(mut b) + take(b)\n  r\n}\n",
+        0,
+        &[("f(0)", "12")],
+    ),
+    // One that leaves by `return` lets a run go on that the check would have stopped.
+    (
+        "E0502",
+        "pub fn f(y: i64) -> i64 {\n  var out: i64 = 0\n  put(mut out, y)\n  out\n}\n",
+        1,
+        &[("f(4)", "4"), ("f(10)", TRAP)],
+    ),
+    // One for a loop's measure, read only where a round runs.
+    (
+        "E0507",
+        "pub fn f(c: bool, n: i64) -> i64 {\n  while c decreases n {\n    return 1\n  }\n  2\n}\n",
+        0,
+        &[("f(false, -1)", "2")],
+    ),
+    (
+        "E0507",
+        "pub fn f(y: i64) -> i64 {\n  var i: i64 = 1\n  var j: i64 = 0\n  while i > 0 decreases j {\n    i = i - 1\n    j = j - 1\n  }\n  j + y\n}\n",
+        0,
+        &[("f(0)", "-1")],
+    ),
+    // One that opens a body as a block, after a comment that ends in an equals sign.
+    (
+        "E0504",
+        "pub fn f(b: i64) -> i64 = // the value =\n  (take(b)\n    + 1)\n",
+        1,
+        &[("f(3)", "4"), ("f(0)", TRAP)],
+    ),
+    // An `unreachable` in the place of an operand that leaves.
+    (
+        "E0508",
+        "pub fn f(x: i64) -> i64 = (if x > 3 { return 1 } else { x }) / 0\n",
+        0,
+        &[("f(4)", "1")],
+    ),
+    // A value nobody reads, whose working out writes, traps or does nothing.
+    (
+        "E0218",
+        "pub fn f(y: i64) -> i64 {\n  var b: i64 = y\n  val unused = bump(mut b)\n  b\n}\n",
+        1,
+        &[("f(1)", "7")],
+    ),
+    (
+        "E0218",
+        "pub fn f(y: i64) -> i64 {\n  val unused = 6 / y\n  y\n}\n",
+        1,
+        &[("f(1)", "1"), ("f(0)", TRAP)],
+    ),
+    (
+        "E0218",
+        "pub fn f(y: i64) -> i64 {\n  val unused = y\n  y\n}\n",
+        1,
+        &[("f(1)", "1")],
+    ),
+    // The arguments' names, out of the parameters' order and in it.
+    (
+        "E0227",
+        "pub fn f() -> i64 = sub(b: 1, a: 5)\n",
+        0,
+        &[("f()", "4")],
+    ),
+    (
+        "E0227",
+        "pub fn f() -> i64 = sub(a: 5, b: 1)\n",
+        1,
+        &[("f()", "4")],
+    ),
+    // What the parser's fixes take of an operand in parentheses.
+    (
+        "E0126",
+        "pub fn f(a: u8, b: u8) -> i64 = (a + b) as i64\n",
+        1,
+        &[("f(200, 100)", "300")],
+    ),
+    (
+        "E0124",
+        "pub fn f(a: bool, b: bool) -> bool = !(a and b)\n",
+        1,
+        &[("f(true, false)", "true"), ("f(true, true)", "false")],
+    ),
+    (
+        "E0113",
+        "pub fn f(a: u8, b: u8, c: u8, d: u8) -> bool = a < (b + c) < d\n",
+        1,
+        &[("f(1, 2, 3, 9)", "true"), ("f(1, 2, 3, 5)", "false")],
+    ),
+    // The middle of a chain, evaluated once, not twice.
+    (
+        "E0113",
+        "pub fn f(a: i64, d: i64) -> bool {\n  var b: i64 = 0\n  val r: bool = a < bump(mut b) < d\n  r and b == 7\n}\n",
+        0,
+        &[("f(1, 9)", "true")],
+    ),
+    // A name the bounds of a refinement read, renamed with its uses.
+    (
+        "E0220",
+        "pub fn f(take: i64, i: i64[take..=9]) -> i64 = i - take\n",
+        1,
+        &[("f(2, 9)", "7")],
+    ),
+    // A `var` passed without its `mut`.
+    (
+        "E0214",
+        "pub fn f(y: i64) -> i64 {\n  var b: i64 = y\n  val r: i64 = bump(b)\n  r + b\n}\n",
+        1,
+        &[("f(1)", "12")],
+    ),
+];
+
+/// How many fixes in a row a program here may need before it checks.
+const MOST: usize = 3;
+
+/// What `text` gives in the program `src`, which checks.
+fn outcome(src: &str, text: &str) -> String {
+    let module = check_program(src).expect("a program that checks");
+    let (name, args) = parse_call(text).expect("a call");
+    match call(&module, &name, args, Limits::default()) {
+        Ok(v) => v.to_string(),
+        Err(Stop::Trap(_)) => TRAP.to_string(),
+        Err(stop) => stop.to_string(),
+    }
+}
+
+/// Every program that checks and that a chain of the fixes offered for `src` leads to. A chain
+/// that ends in a program still refused, with no fix or past `most` of them, repaired nothing and
+/// is a problem.
+fn repaired(
+    src: &str,
+    found: &[Diagnostic],
+    most: usize,
+    problems: &mut Vec<String>,
+) -> Vec<String> {
+    let mut all = Vec::new();
+    for fix in found.iter().flat_map(|d| &d.fixes) {
+        let next = apply_fix(src, fix).expect("edits that apply");
+        match check_program(&next) {
+            Ok(_) => all.push(next),
+            Err(left) if most == 1 || left.iter().all(|d| d.fixes.is_empty()) => {
+                problems.push(format!("`{}` leaves {left:?}, in\n{next}", fix.message));
+            }
+            Err(left) => all.extend(repaired(&next, &left, most - 1, problems)),
+        }
+    }
+    all
+}
+
+#[test]
+fn test_every_fix_keeps_what_the_program_means() {
+    let mut problems = Vec::new();
+    for (code, body, chains, calls) in CASES {
+        // `put` has a check of its own that fails, which only the case that calls it is about.
+        let (before, put) = HELPERS.split_once("pub fn put").expect("a helper");
+        let head = if body.contains("put(") {
+            format!("{before}pub fn put{put}")
+        } else {
+            before.to_string()
+        };
+        let src = format!("{head}{body}");
+        let found = check_program(&src).err().unwrap_or_default();
+        if found.first().is_none_or(|d| d.code != *code) {
+            problems.push(format!("{code} first of {found:?}, in\n{body}"));
+        }
+        let all = repaired(&src, &found, MOST, &mut problems);
+        if all.len() != *chains {
+            problems.push(format!("{} programs that check, of\n{body}", all.len()));
+        }
+        for next in &all {
+            for (text, want) in *calls {
+                let got = outcome(next, text);
+                if got != *want {
+                    problems.push(format!("`{text}` gives {got}, and not {want}, in\n{next}"));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

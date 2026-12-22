@@ -16,14 +16,17 @@ pub mod always_traps;
 pub mod bounds;
 pub mod check;
 mod conditions;
+pub mod effects;
 pub mod ends;
 pub mod frames;
+mod guard;
 pub mod incremental;
 pub mod layout;
 pub mod literals;
 pub mod names;
 pub mod octagon;
 pub mod structs;
+mod text;
 pub mod tier1;
 pub mod types;
 pub mod wide;
@@ -436,7 +439,7 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
         errors.extend(p.errors.iter().cloned());
         let done = match (&p.syntax, p.errors.is_empty()) {
             (Some(syntax), true) => {
-                let (resolution, mut found) = names::resolve(syntax, &names, &structs);
+                let (resolution, mut found) = names::resolve(syntax, &names, &signatures, &structs);
                 let (typing, typed) = check::check(syntax, &resolution, &signatures, &structs, src);
                 found.extend(typed);
                 found.extend(wide::check(syntax, &resolution, &typing, src));

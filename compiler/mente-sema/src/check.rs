@@ -22,6 +22,7 @@ use mente_syntax::tree::{
 };
 use mente_syntax::Span;
 
+use crate::effects;
 use crate::ends::{self, block_ends, branch_ty, branches, Last};
 use crate::literals::{self, Taken};
 use crate::names::{closest, BindingId, BindingKind, Resolution};
@@ -609,7 +610,7 @@ impl Checker<'_> {
     ) {
         let constant_here = kept && whole && !many;
         let text = |x: ExprId| {
-            let s = self.span(x);
+            let s = self.whole(x);
             self.src.get(s.start..s.end).unwrap_or("").to_string()
         };
         // The comparison as `other op lit`.
@@ -882,6 +883,12 @@ impl Checker<'_> {
         self.tree.expr(e).span
     }
 
+    /// Where `e` is written, its parentheses included: what a fix quotes, replaces or writes
+    /// before.
+    fn whole(&self, e: ExprId) -> Span {
+        self.tree.expr(e).written
+    }
+
     fn as_result(&self) -> String {
         format!("as the result of `{}`", self.name)
     }
@@ -1059,6 +1066,7 @@ impl Checker<'_> {
             ),
         );
         let message = "discard it on purpose";
+        let span = self.whole(e);
         let d = match (in_arm, self.src.get(span.start..span.end)) {
             (true, Some(text)) => d.with_fix(
                 Applicability::Suggestion,
@@ -1310,11 +1318,21 @@ impl Checker<'_> {
             for f in fields {
                 self.value(f.value);
             }
+            // Values run as they stand, so the names go only where they name every parameter in
+            // its order: in another, the call would run its arguments in another order.
+            let in_order = self.resolution.calls[at.0 as usize]
+                .and_then(|i| self.signatures.get(i)?.as_ref())
+                .is_some_and(|s| {
+                    s.params
+                        .iter()
+                        .map(|p| &p.name)
+                        .eq(fields.iter().map(|f| &f.name))
+                });
             let edits = fields
                 .iter()
                 .map(|f| Edit {
                     span: Span {
-                        end: self.span(f.value).start,
+                        end: self.whole(f.value).start,
                         ..f.name_span
                     },
                     replacement: String::new(),
@@ -1328,11 +1346,13 @@ impl Checker<'_> {
                     name
                 ),
             );
-            d.fixes.push(Fix {
-                message: "pass the arguments by position, in the order of the parameters".into(),
-                applicability: Applicability::Suggestion,
-                edits,
-            });
+            if in_order {
+                d.fixes.push(Fix {
+                    message: "pass the arguments by position".into(),
+                    applicability: Applicability::Suggestion,
+                    edits,
+                });
+            }
             self.errors.push(d);
             return Ty::Any;
         }
@@ -1501,7 +1521,7 @@ impl Checker<'_> {
                             .iter()
                             .zip(&declared)
                             .map(|(a, (n, _))| Edit {
-                                span: insertion_point(self.span(a.value)),
+                                span: insertion_point(self.whole(a.value)),
                                 replacement: format!("{}: ", n),
                             })
                             .collect(),
@@ -1569,7 +1589,7 @@ impl Checker<'_> {
                     d = d.with_fix(
                         Applicability::MachineApplicable,
                         "mark the argument `mut`",
-                        insertion_point(span),
+                        insertion_point(self.whole(a.value)),
                         "mut ",
                     );
                 }
@@ -2408,7 +2428,7 @@ impl<'a> Checker<'a> {
                             .iter()
                             .zip(&declared)
                             .map(|(a, (n, _))| Edit {
-                                span: insertion_point(self.span(a.value)),
+                                span: insertion_point(self.whole(a.value)),
                                 replacement: format!("{}: ", n),
                             })
                             .collect(),
@@ -2981,7 +3001,7 @@ impl<'a> Checker<'a> {
         };
         let mut d = Diagnostic::error("E0231", arm.pattern.span, message);
         let body_span = match arm.body {
-            ArmBody::Expr(x) => self.span(x),
+            ArmBody::Expr(x) => self.whole(x),
             ArmBody::Block(b) => self.tree.block(b).span,
         };
         let body = self.src.get(body_span.start..body_span.end);
@@ -3199,11 +3219,7 @@ impl<'a> Checker<'a> {
         // The places each arm changes that the scrutinee's place holds or is part of.
         let mut found: Vec<Vec<ExprId>> = Vec::new();
         for arm in arms {
-            let mut changed = Vec::new();
-            match arm.body {
-                ArmBody::Expr(x) => changed_places(self.tree, x, &mut changed),
-                ArmBody::Block(b) => changed_places_block(self.tree, b, &mut changed),
-            }
+            let mut changed = effects::writes(self.tree, arm.body.into());
             changed.retain(|&place| {
                 self.root(place) == Some(root) && overlaps(&frozen, &self.path(place))
             });
@@ -3252,11 +3268,7 @@ impl<'a> Checker<'a> {
         // arm: so each index is a literal, or a name no arm changes, or there is no fix.
         let mut changed = Vec::new();
         for arm in arms {
-            let mut places = Vec::new();
-            match arm.body {
-                ArmBody::Expr(x) => changed_places(self.tree, x, &mut places),
-                ArmBody::Block(b) => changed_places_block(self.tree, b, &mut places),
-            }
+            let places = effects::writes(self.tree, arm.body.into());
             changed.extend(places.into_iter().filter_map(|p| self.root(p)));
         }
         let mut step = scrutinee;
@@ -3290,7 +3302,7 @@ impl<'a> Checker<'a> {
             }
             step = *base;
         }
-        let at = self.span(m);
+        let at = self.whole(m);
         let mut edits = vec![Edit {
             span: Span {
                 end: at.start,
@@ -3344,7 +3356,7 @@ impl<'a> Checker<'a> {
             if changed.as_slice() != [*place] || place_text != Some(text) {
                 return None;
             }
-            let value = self.span(*value);
+            let value = self.whole(*value);
             edits.push(Edit {
                 span: self.tree.stmt(last).span,
                 replacement: self.src.get(value.start..value.end)?.to_string(),
@@ -3427,120 +3439,6 @@ fn insertion_after(span: Span) -> Span {
     Span {
         start: span.end,
         ..span
-    }
-}
-
-/// Every place an expression changes: the place of each assignment, and of each `mut`
-/// argument, in it and in every block it holds.
-pub fn changed_places(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
-    match &tree.expr(e).kind {
-        ExprKind::Call { args, .. } => {
-            for a in args {
-                if a.is_mut {
-                    out.push(a.value);
-                }
-                changed_places(tree, a.value, out);
-            }
-        }
-        ExprKind::Variant { payload, .. } => match payload {
-            Payload::None => {}
-            Payload::Named(fields) => {
-                for f in fields {
-                    changed_places(tree, f.value, out);
-                }
-            }
-            Payload::Positional(args) => {
-                for a in args {
-                    if a.is_mut {
-                        out.push(a.value);
-                    }
-                    changed_places(tree, a.value, out);
-                }
-            }
-        },
-        ExprKind::Construct { fields, .. } => {
-            for f in fields {
-                changed_places(tree, f.value, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            changed_places(tree, *scrutinee, out);
-            for a in arms {
-                match a.body {
-                    ArmBody::Expr(x) => changed_places(tree, x, out),
-                    ArmBody::Block(b) => changed_places_block(tree, b, out),
-                }
-            }
-        }
-        ExprKind::Unary { operand, .. } => changed_places(tree, *operand, out),
-        ExprKind::Binary { lhs, rhs, .. } => {
-            changed_places(tree, *lhs, out);
-            changed_places(tree, *rhs, out);
-        }
-        ExprKind::Index { base, index } => {
-            changed_places(tree, *base, out);
-            changed_places(tree, *index, out);
-        }
-        ExprKind::Field { base, .. } => changed_places(tree, *base, out),
-        ExprKind::Array(items) => {
-            for &i in items {
-                changed_places(tree, i, out);
-            }
-        }
-        ExprKind::Repeat { value, .. } => changed_places(tree, *value, out),
-        ExprKind::If {
-            cond,
-            then,
-            otherwise,
-        } => {
-            changed_places(tree, *cond, out);
-            changed_places_block(tree, *then, out);
-            match otherwise {
-                Some(Else::Block(b)) => changed_places_block(tree, *b, out),
-                Some(Else::If(i)) => changed_places(tree, *i, out),
-                None => {}
-            }
-        }
-        ExprKind::Int { .. }
-        | ExprKind::Bool(_)
-        | ExprKind::Name(_)
-        | ExprKind::Todo(_)
-        | ExprKind::Unreachable(_)
-        | ExprKind::Error => {}
-    }
-}
-
-/// [`changed_places`] of every statement of a block.
-pub fn changed_places_block(tree: &Tree, b: BlockId, out: &mut Vec<ExprId>) {
-    for &s in &tree.block(b).stmts {
-        match &tree.stmt(s).kind {
-            StmtKind::Assign { place, value, .. } => {
-                out.push(*place);
-                changed_places(tree, *place, out);
-                changed_places(tree, *value, out);
-            }
-            StmtKind::Binding { init: e, .. }
-            | StmtKind::Discard(e)
-            | StmtKind::Expr(e)
-            | StmtKind::Return(Some(e)) => changed_places(tree, *e, out),
-            StmtKind::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-            } => {
-                changed_places(tree, *cond, out);
-                for &x in invariants.iter().chain(decreases) {
-                    changed_places(tree, x, out);
-                }
-                changed_places_block(tree, *body, out);
-            }
-            StmtKind::Guard { cond, otherwise } => {
-                changed_places(tree, *cond, out);
-                changed_places_block(tree, *otherwise, out);
-            }
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
-        }
     }
 }
 
@@ -3750,7 +3648,7 @@ mod tests {
         let parsed_structs = mente_syntax::parse_structs(&text, &module);
         let parsed_enums = mente_syntax::parse_enums(&text, &module);
         let (structs, _) = crate::structs::declare(&module, &parsed_structs, &parsed_enums);
-        let (resolution, _) = crate::names::resolve(&f, &names, &structs);
+        let (resolution, _) = crate::names::resolve(&f, &names, &signatures, &structs);
         let (typing, errors) = check(&f, &resolution, &signatures, &structs, &text);
         assert_eq!(errors, Vec::new());
         assert_eq!(typing.exprs.len(), f.tree.exprs.len());

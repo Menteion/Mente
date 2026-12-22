@@ -1249,8 +1249,8 @@ pub const CATALOGUE: &[CodeEntry] = &[
          time. The message names a valuation Tier 1 cannot rule out; octagons over-approximate, \
          so no run may reach it. When declaring a `var` refined lets Tier 1 prove the value, \
          the first fix does that, and leaves no run-time check. Otherwise the fix inserts a \
-         `guard` before the statement, whose `else` leaves by `todo` or `return`: decide what the \
-         function does there.",
+         `guard` before the statement, whose `else` is a `todo`: decide what the function \
+         does there. Where no `guard` can state it, the message says why.",
         "module m\npub fn next(x: u8) -> u8[1..=255] {\n  return x + 1\n}\n",
         "module m\npub fn next(x: u8) -> u8[1..=255] {\n  guard x < 255 else {\n    return 1\n  }\n  return x + 1\n}\n",
     ),

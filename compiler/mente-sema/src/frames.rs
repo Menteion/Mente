@@ -608,11 +608,12 @@ impl Count<'_> {
 
     /// Whether `e` holds, at any depth, a write of the binding `r`, as item 20 defines one: an
     /// assignment to a place whose root it is, or a `mut` argument whose place has it as its
-    /// root. The checker's own walk finds them, as it does for a frozen scrutinee (item 14).
+    /// root. The one definition of the places written finds them, as it does for a frozen
+    /// scrutinee (item 14).
     fn writes(&self, e: ExprId, r: BindingId) -> bool {
-        let mut changed = Vec::new();
-        crate::check::changed_places(self.tree, e, &mut changed);
-        changed.into_iter().any(|p| self.root(p) == Some(r))
+        crate::effects::writes(self.tree, Body::Expr(e))
+            .into_iter()
+            .any(|p| self.root(p) == Some(r))
     }
 }
 

@@ -17,18 +17,19 @@
 use std::rc::Rc;
 
 use mente_syntax::checks::Performer;
-use mente_syntax::diagnostics::{line_col, Applicability, Edit, Fix};
+use mente_syntax::diagnostics::{Applicability, Edit, Fix};
 use mente_syntax::tree::{
-    Arg, ArmBody, AssignOp, BinaryOp, ExprId, ExprKind, Holder, Holders, Payload, StmtId, StmtKind,
-    UnaryOp,
+    ArmBody, AssignOp, BinaryOp, Body, ExprId, ExprKind, Holder, Holders, Site, Step, StmtId,
+    StmtKind, UnaryOp,
 };
 use mente_syntax::Span;
 
-use super::{arithmetic, line_before, may_be_negative, Arith, Range, Wide};
+use super::{arithmetic, may_be_negative, Arith, Range, Wide};
 use crate::check::Typing;
-use crate::conditions::{extent, written};
+use crate::effects;
 use crate::ends::{self, Last, Typed};
 use crate::names::BindingId;
+use crate::text::{arm_block, body_block, line_before};
 use crate::types::checked::{self, Check};
 use crate::types::{Int, IntTy, Ty};
 
@@ -61,8 +62,8 @@ impl Wide<'_> {
         if !self.keeps_types(e, to) {
             return None;
         }
-        let bound = extent(self.tree, self.src, e);
-        let text = self.src.get(bound.0..bound.1)?;
+        let bound = self.tree.expr(e).span;
+        let text = self.src.get(bound.start..bound.end)?;
         let name = self.fresh(e);
         // A line break ends a statement outside parentheses.
         let value = if text.contains('\n') {
@@ -73,25 +74,26 @@ impl Wide<'_> {
         let line = format!("val {}: {} = {}", name, to.spelling(), value);
         let (edits, place) = match region {
             Region::Statement(s) => {
-                let insert = line_before(self.src, self.statement_start(s), &line)?;
-                (vec![insert, self.edit(bound, name.clone())], "first")
+                let insert = line_before(self.src, self.tree.stmt(s).span.start, &line)?;
+                let renamed = Edit {
+                    span: bound,
+                    replacement: name.clone(),
+                };
+                (vec![insert, renamed], "first")
             }
             Region::Arm(arm) => {
-                let at = written(self.tree, self.src, arm);
-                let before = self.src.get(..at.0)?;
-                let indent: String = before
-                    .get(before.rfind('\n').map_or(0, |i| i + 1)..)?
-                    .chars()
-                    .take_while(|c| *c == ' ' || *c == '\t')
-                    .collect();
-                let block = self.block(&indent, &line, at, bound, &name)?;
-                (vec![self.edit(at, block)], "in its arm")
+                let value = self.renamed(arm, bound, &name)?;
+                (
+                    vec![arm_block(self.tree, self.src, arm, &line, &value)],
+                    "in its arm",
+                )
             }
             Region::Body(body) => {
-                let at = written(self.tree, self.src, body);
-                let equals = self.src.get(..at.0)?.rfind('=')?;
-                let block = self.block("", &line, at, bound, &name)?;
-                (vec![self.edit((equals, at.1), block)], "first")
+                let value = self.renamed(body, bound, &name)?;
+                (
+                    vec![body_block(self.syntax, self.src, &line, &value)?],
+                    "first",
+                )
             }
         };
         let fix = Fix {
@@ -103,50 +105,12 @@ impl Wide<'_> {
         Some(fix)
     }
 
-    /// The block that declares `line` and then gives the source `at` with `bound` in it replaced
-    /// by `name`.
-    fn block(
-        &self,
-        indent: &str,
-        line: &str,
-        at: (usize, usize),
-        bound: (usize, usize),
-        name: &str,
-    ) -> Option<String> {
-        let before = self.src.get(at.0..bound.0)?;
-        let after = self.src.get(bound.1..at.1)?;
-        Some(format!(
-            "{{\n{indent}  {line}\n{indent}  {before}{name}{after}\n{indent}}}"
-        ))
-    }
-
-    fn edit(&self, (start, end): (usize, usize), replacement: String) -> Edit {
-        let (line, col) = line_col(self.src, start);
-        Edit {
-            span: Span {
-                start,
-                end,
-                line: line as u32,
-                col: col as u32,
-            },
-            replacement,
-        }
-    }
-
-    /// Where the statement `s` starts, the parentheses its expression starts with included.
-    fn statement_start(&self, s: StmtId) -> usize {
-        let stmt = self.tree.stmt(s);
-        match stmt.kind {
-            StmtKind::Expr(e) => written(self.tree, self.src, e).0,
-            StmtKind::Binding { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::While { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Discard(_) => stmt.span.start,
-        }
+    /// The text of `e`, its parentheses included, with `bound` in it replaced by `name`.
+    fn renamed(&self, e: ExprId, bound: Span, name: &str) -> Option<String> {
+        let at = self.tree.expr(e).written;
+        let before = self.src.get(at.start..bound.start)?;
+        let after = self.src.get(bound.end..at.end)?;
+        Some(format!("{before}{name}{after}"))
     }
 
     /// What holds each node of the tree, read once.
@@ -166,17 +130,20 @@ impl Wide<'_> {
         let mut x = e;
         loop {
             let (before, region) = match holders.exprs[x.0 as usize] {
-                None => return (self.body == Some(x)).then_some(Region::Body(x)),
+                None => {
+                    let whole = self.syntax.body == Some(Body::Expr(x));
+                    return whole.then_some(Region::Body(x));
+                }
                 Some(Holder::Expr(p)) => {
                     if self.arms(p).contains(&ArmBody::Expr(x)) {
                         return Some(Region::Arm(x));
                     }
-                    let before = self.before_in(p, x)?;
+                    let before = self.before(Site::Expr(p), x)?;
                     x = p;
                     (before, None)
                 }
                 Some(Holder::Stmt(s)) => {
-                    let before = self.before_in_statement(s, x)?;
+                    let before = self.before(Site::Stmt(s), x)?;
                     (before, Some(Region::Statement(s)))
                 }
             };
@@ -217,166 +184,37 @@ impl Wide<'_> {
     /// The bindings an evaluation of `e` may write: the root of each place it passes as `mut` or
     /// assigns.
     fn writes(&self, e: ExprId) -> Vec<BindingId> {
-        let inside = self.tree.subtree(e);
-        let mut places: Vec<ExprId> = Vec::new();
-        for x in inside.exprs {
-            places.extend(self.args(x).iter().filter(|a| a.is_mut).map(|a| a.value));
-        }
-        for s in inside.stmts {
-            match &self.tree.stmt(s).kind {
-                StmtKind::Assign { place, .. } => places.push(*place),
-                StmtKind::Binding { .. }
-                | StmtKind::While { .. }
-                | StmtKind::Guard { .. }
-                | StmtKind::Return(_)
-                | StmtKind::Break
-                | StmtKind::Continue
-                | StmtKind::Discard(_)
-                | StmtKind::Expr(_) => {}
-            }
-        }
-        places
+        effects::writes(self.tree, Body::Expr(e))
             .into_iter()
-            .filter_map(|p| {
-                let (root, _) = self.place(p);
-                self.resolution.names[root.0 as usize]
-            })
+            .filter_map(|p| self.resolution.names[self.tree.place(p).0 .0 as usize])
             .collect()
     }
 
-    /// The arguments of the call `x`; a variant built by position is an error of its own.
-    fn args(&self, x: ExprId) -> &[Arg] {
-        match &self.tree.expr(x).kind {
-            ExprKind::Call { args, .. } => args,
-            ExprKind::Int { .. }
-            | ExprKind::Bool(_)
-            | ExprKind::Name(_)
-            | ExprKind::Todo(_)
-            | ExprKind::Unreachable(_)
-            | ExprKind::Unary { .. }
-            | ExprKind::Binary { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Construct { .. }
-            | ExprKind::Variant { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Array(_)
-            | ExprKind::Repeat { .. }
-            | ExprKind::If { .. }
-            | ExprKind::Error => &[],
-        }
-    }
-
-    /// The root of the place `p`, and the indexes written in it, which an assignment to it
-    /// evaluates.
-    fn place(&self, p: ExprId) -> (ExprId, Vec<ExprId>) {
-        let mut indexes = Vec::new();
-        let mut at = p;
-        loop {
-            match &self.tree.expr(at).kind {
-                ExprKind::Index { base, index } => {
-                    indexes.push(*index);
-                    at = *base;
-                }
-                ExprKind::Field { base, .. } => at = *base,
-                ExprKind::Int { .. }
-                | ExprKind::Bool(_)
-                | ExprKind::Name(_)
-                | ExprKind::Todo(_)
-                | ExprKind::Unreachable(_)
-                | ExprKind::Unary { .. }
-                | ExprKind::Binary { .. }
-                | ExprKind::Call { .. }
-                | ExprKind::Construct { .. }
-                | ExprKind::Variant { .. }
-                | ExprKind::Match { .. }
-                | ExprKind::Array(_)
-                | ExprKind::Repeat { .. }
-                | ExprKind::If { .. }
-                | ExprKind::Error => return (at, indexes),
+    /// What the node `at` evaluates before the expression `x` it holds, each time it runs
+    /// ([`Tree::evaluated`]); none where it may not evaluate `x`, may do so more than once, or
+    /// may trap by itself before it does.
+    fn before(&mut self, at: Site, x: ExprId) -> Option<Vec<ExprId>> {
+        let mut before = Vec::new();
+        for step in self.tree.evaluated(at) {
+            match step {
+                Step::Operand(e) | Step::Indexes(e) if e == x => return Some(before),
+                Step::Operand(e) | Step::Reads(e) => before.push(e),
+                Step::Indexes(p) => before.extend(self.tree.place(p).1),
+                Step::Lands(e) if self.lands_whole(at, e) => {}
+                Step::Lands(_) | Step::Acts | Step::Writes(_) | Step::Region(_) => return None,
             }
         }
+        None
     }
 
-    /// What `p` evaluates before the expression `x` it holds (`core-calculus.md`, items 7 and
-    /// 10); none where it may not evaluate `x`, or may trap by itself before it does.
-    fn before_in(&mut self, p: ExprId, x: ExprId) -> Option<Vec<ExprId>> {
-        let first = |e: ExprId| (e == x).then(Vec::new);
-        match &self.tree.expr(p).kind {
-            ExprKind::Unary { .. } | ExprKind::Field { .. } | ExprKind::Repeat { .. } => {
-                Some(Vec::new())
+    /// Whether the value of `e`, an operand of the node `at`, lands there with no trap: an
+    /// element does in an array that keeps it.
+    fn lands_whole(&mut self, at: Site, e: ExprId) -> bool {
+        match at {
+            Site::Expr(p) => {
+                matches!(self.tree.expr(p).kind, ExprKind::Array(_)) && self.keeps_elements(p, &[e])
             }
-            ExprKind::Binary { op, lhs, .. } => match op {
-                // The right side may not run.
-                BinaryOp::And | BinaryOp::Or => first(*lhs),
-                BinaryOp::Eq
-                | BinaryOp::Ne
-                | BinaryOp::Lt
-                | BinaryOp::Le
-                | BinaryOp::Gt
-                | BinaryOp::Ge
-                | BinaryOp::BitOr
-                | BinaryOp::BitXor
-                | BinaryOp::BitAnd
-                | BinaryOp::Shl
-                | BinaryOp::Shr
-                | BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Rem => first(*lhs).or_else(|| Some(vec![*lhs])),
-            },
-            ExprKind::Index { base, .. } => first(*base).or_else(|| Some(vec![*base])),
-            // Every argument is evaluated before the first is narrowed.
-            ExprKind::Call { args, .. } => Some(
-                args.iter()
-                    .map(|a| a.value)
-                    .take_while(|a| *a != x)
-                    .collect(),
-            ),
-            // Each field is narrowed before the next is evaluated.
-            ExprKind::Construct { fields, .. } => first(fields.first()?.value),
-            ExprKind::Variant { payload, .. } => match payload {
-                Payload::Named(fields) => first(fields.first()?.value),
-                Payload::None | Payload::Positional(_) => None,
-            },
-            ExprKind::Array(items) => {
-                let before: Vec<ExprId> = items.iter().copied().take_while(|i| *i != x).collect();
-                self.keeps_elements(p, &before).then_some(before)
-            }
-            // An arm that is an expression is a region of its own, and one that is a block holds
-            // statements.
-            ExprKind::Match { .. } => Some(Vec::new()),
-            ExprKind::If { cond, .. } => first(*cond),
-            ExprKind::Int { .. }
-            | ExprKind::Bool(_)
-            | ExprKind::Name(_)
-            | ExprKind::Todo(_)
-            | ExprKind::Unreachable(_)
-            | ExprKind::Error => None,
-        }
-    }
-
-    /// What the statement `s` evaluates before the expression `x` it holds, each time it runs;
-    /// none for a loop, which evaluates its condition and its clauses every round.
-    fn before_in_statement(&self, s: StmtId, x: ExprId) -> Option<Vec<ExprId>> {
-        match &self.tree.stmt(s).kind {
-            StmtKind::Assign { place, op, .. } => Some(if *place == x {
-                Vec::new()
-            } else {
-                match op {
-                    // A plain assignment evaluates its place's indexes, and checks them after
-                    // the value; it does not read the place.
-                    AssignOp::Set => self.place(*place).1,
-                    AssignOp::Compound(_) => vec![*place],
-                }
-            }),
-            StmtKind::Binding { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Discard(_)
-            | StmtKind::Expr(_) => Some(Vec::new()),
-            StmtKind::While { .. } | StmtKind::Break | StmtKind::Continue => None,
+            Site::Stmt(_) => false,
         }
     }
 

@@ -1400,13 +1400,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-sema/src/tier1.rs",
-        "emit",
-        "wildcard arm",
-        "match (guard, anchor) { (g, _) }",
-        "a guard is withdrawn only before a loop that changes what it reads; every other place keeps it",
-    ),
-    (
-        "mente-sema/src/tier1.rs",
         "eval_kind",
         "if let",
         "if let Ty::Array(n, _) = &typing.exprs[base.0 as usize]",
@@ -1509,13 +1502,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "matches!",
         "matches!(b, Bound::Int { .. })",
         "only a literal bound is a literal",
-    ),
-    (
-        "mente-sema/src/tier1.rs",
-        "names_changed",
-        "matches!",
-        "matches!(&t.kind, mente_syntax::TokenKind::Ident(n) if self.named(n).is_some_and(|b| changed.contains(&b)))",
-        "only a name token can name a binding",
     ),
     (
         "mente-sema/src/tier1.rs",
@@ -1686,11 +1672,11 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "only a compound assignment computes an operation of its own; every other statement's are its expressions'",
     ),
     (
-        "mente-sema/src/wide.rs",
-        "check",
-        "wildcard arm",
-        "match f.body { _ }",
-        "a block body or none has no expression body",
+        "mente-sema/src/wide/hoist.rs",
+        "lands_whole",
+        "matches!",
+        "matches!(self.tree.expr(p).kind, ExprKind::Array(_))",
+        "only an array literal is asked whether it keeps its elements; what lands anywhere else may trap",
     ),
     (
         "mente-sema/src/wide.rs",
@@ -2468,6 +2454,20 @@ fn test_every_reading_of_whether_a_value_is_given_is_listed() {
             "stmts.last",
             1,
             "the branches a generated contract clause is routed through, read from its syntax to name the routes coverage counts; no value is decided",
+        ),
+        (
+            "mente-cli/src/mir_run/differential/order.rs",
+            "event",
+            "stmts.last",
+            1,
+            "the statement a run passed last in a block it ran to the end, whose effects are then judged; no value is decided",
+        ),
+        (
+            "mente-cli/src/mir_run/differential/order.rs",
+            "lands",
+            "Any",
+            1,
+            "whether the value that lands is an integer, the one kind the observed run shows",
         ),
         (
             "mente-codegen/src/lower.rs",
