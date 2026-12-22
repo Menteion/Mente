@@ -6,6 +6,7 @@ LC_ALL=C
 set -euo pipefail
 trial_script=$1
 trial_text=
+trial_env=()
 add() { trial_text+="$1 ${#2}"$'\n'"$2"; }
 case "$RUNNER_OS" in
   Linux)
@@ -19,18 +20,15 @@ case "$RUNNER_OS" in
     add TEMP 'C:\Users\runneradmin\AppData\Local\Temp'
     add TMP 'C:\Users\runneradmin\AppData\Local\Temp'
     add NODEFAULTCURRENTDIRECTORYINEXEPATH 1
-    if [ "${TRIAL_KIND:-}" = listed ]; then
-      add USERPROFILE 'C:\Users\runneradmin'
-      add COMSPEC 'C:\Windows\System32\cmd.exe'
-      add PATHEXT '.COM;.EXE;.BAT;.CMD'
-      add PROGRAMDATA 'C:\ProgramData'
-      add MSYSTEM UCRT64
-    fi
+    add COMSPEC 'C:\Windows\System32\cmd.exe'
+    add PATHEXT '.COM;.EXE;.BAT;.CMD'
+    # A name bash cannot set, so env sets it: a constant, never a value of the step's.
+    trial_env=('ProgramFiles(x86)=C:\Program Files (x86)')
     ;;
 esac
 add CI true
 add RUSTFLAGS "-D warnings"
 add CARGO_TERM_COLOR always
-add NODE_OPTIONS --disallow-code-generation-from-strings
+if [ "${TRIAL_KIND:-}" != noflag ]; then add NODE_OPTIONS --disallow-code-generation-from-strings; fi
 for trial_name in "${!GITHUB_@}" "${!RUNNER_@}"; do add "$trial_name" "${!trial_name}"; done
-exec -c /usr/bin/bash --noprofile --norc -p "${TRIAL_STAGE:-spikes/tier1-latency}/gate-stage-trial.sh" "$trial_script" 3<<< "$trial_text"
+exec -c /usr/bin/env "${trial_env[@]}" /usr/bin/bash --noprofile --norc -p "${TRIAL_STAGE:-spikes/tier1-latency}/gate-stage-trial.sh" "$trial_script" 3<<< "$trial_text"

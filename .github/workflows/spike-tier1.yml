@@ -22,18 +22,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: windows with the listed names
+          - name: windows rust
             os: windows-2025
-            kind: listed
+            kind: rust
             gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
-          - name: windows with the least names
+          - name: windows debuggers
             os: windows-2025
-            kind: least
+            kind: debuggers
             gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
-          - name: docs
-            os: ubuntu-24.04
-            kind: docs
-            gate-shell: /usr/bin/bash --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
+          - name: windows debuggers without the flag
+            os: windows-2025
+            kind: noflag
+            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -55,10 +55,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           bash spikes/tier1-latency/show-trial.sh
-      - name: The chain
-        if: ${{ !cancelled() && matrix.kind == 'docs' }}
-        run: |
-          bash spikes/tier1-latency/chain-trial.sh
       - name: Toolchain 1
         if: ${{ !cancelled() }}
         run: |
@@ -72,98 +68,34 @@ jobs:
         run: |
           node .github/scripts/build-time-code.mjs
       - name: nextest
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
         run: |
           bash .github/scripts/install-nextest.sh
-      - name: Record
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
-        run: |
-          /usr/bin/bash .github/scripts/tools.sh record
-      - name: Build
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
-        run: |
-          cargo test --locked --workspace --no-run
-      - name: Verify
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
-        run: |
-          /usr/bin/bash .github/scripts/tools.sh verify
-      - name: List
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
-        run: |
-          . .github/scripts/limits.sh; cargo-nextest nextest list --locked --workspace --run-ignored all --message-format json > "$RUNNER_TEMP/tests.json"
-      - name: Listed
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
-        run: |
-          node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"
       - name: Tests
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
         run: |
           . .github/scripts/limits.sh; cargo-nextest nextest run --locked --workspace --profile ci --no-fail-fast
-      - name: Doctests
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
-        run: |
-          . .github/scripts/limits.sh; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1
-      - name: Doctests listed
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
-        run: |
-          node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"
       - name: Gates
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
         run: |
           . .github/scripts/limits.sh; cargo test --locked -p mente-cli --test gates
-      - name: Spec
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
-        run: |
-          . .github/scripts/limits.sh; cargo run --locked --bin mn -- spec
       - name: Mutate
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
         run: |
           . .github/scripts/limits.sh; cargo run --locked --bin mn -- test --mutate
-      - name: View
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+      - name: Push tests
+        if: ${{ !cancelled() && matrix.kind != 'rust' }}
         run: |
-          . .github/scripts/limits.sh; cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn
+          node --test tools/push.test.mjs
       - name: Step fs
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        if: ${{ !cancelled() && matrix.kind != 'rust' }}
         run: |
           node --test benchmark/harness/step-fs.test.ts
       - name: Build mn
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        if: ${{ !cancelled() && matrix.kind != 'rust' }}
         run: |
           cargo build --locked --bin mn
       - name: Debuggers
-        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        if: ${{ !cancelled() && matrix.kind != 'rust' }}
         run: |
           bash compiler/mente-cli/tests/debuggers/check.sh target/debug/mn
-      - name: Push tests
-        if: ${{ !cancelled() }}
-        run: |
-          node --test tools/push.test.mjs
-      - name: npm ci
-        if: ${{ !cancelled() && matrix.kind == 'docs' }}
-        run: |
-          npm ci --ignore-scripts
-      - name: Docs
-        if: ${{ !cancelled() && matrix.kind == 'docs' }}
-        run: |
-          npm run verify:docs
-      - name: Guard
-        if: ${{ !cancelled() && matrix.kind == 'docs' }}
-        run: |
-          npm run test:guard
-      - name: Quick tests
-        if: ${{ !cancelled() && matrix.kind == 'docs' }}
-        run: |
-          node --test tools/quick.test.mjs
-      - name: Corpus
-        if: ${{ !cancelled() && matrix.kind == 'docs' }}
-        run: |
-          npm run check:benchmark
-      - name: Checker
-        if: ${{ !cancelled() && matrix.kind == 'docs' }}
-        run: |
-          npm run test:benchmark
-      - name: Harness
-        if: ${{ !cancelled() && matrix.kind == 'docs' }}
-        run: |
-          npm run test:harness
