@@ -14,8 +14,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mente_interp::{call, parse_call, Limits, Stop, TrapKind};
-use mente_sema::check_program;
+use mente_sema::{check_program, CheckedModule};
 use mente_syntax::diagnostics::{apply_fix, Diagnostic};
+
+#[path = "wide_fixes/generated.rs"]
+mod generated;
 
 /// What each call gives in the program as written: a value as the interpreter prints it, or
 /// `trap[kind]`; followed by [`AT_THE_OPERATOR`] where a fix may trap there instead.
@@ -474,8 +477,46 @@ const SHAPES: &[Shape] = &[
   t -= x * x * x
   t
 }",
-        fixes: &["bind `x * x` to `product: u128` first"],
+        // The binding would leave `t - product * x`, an `i128` and a `u128`, whose own fix may
+        // check it against a `u128`: a trap here.
+        fixes: &[],
         calls: &[("f(1, 2)", "-7")],
+    },
+    // So would this one, and lose a trap the first check has.
+    Shape {
+        of: "pub fn f(i: i64, b: u128) -> i128 = b + i * i * i",
+        fixes: &[],
+        calls: &[("f(-3, 1)", "trap[narrowing]"), ("f(-3, 28)", "1")],
+    },
+    // And so would binding the second `b` here, which is not offered.
+    Shape {
+        of: "pub fn f(a: i128, b: u128) -> i128 = b + (a + b)",
+        fixes: &["bind `a` to `wide: u128` first"],
+        calls: &[("f(1, 2)", "5"), ("f(-1, 0)", "trap[narrowing]")],
+    },
+    // The type of the whole `if` or `match` stays, and that of the branch the literals stand in
+    // does not.
+    Shape {
+        of: "pub fn f(c: bool, x: u64, w: u128) -> u128 = if c { x * x * x + (~0 >> 60) } else { w + x }",
+        fixes: &[],
+        calls: &[("f(true, 1, 0)", "16"), ("f(false, 1, 2)", "3")],
+    },
+    Shape {
+        of: "pub fn f(k: u8, x: u64, w: u128) -> bool {
+  val t: u128 = match k {
+    0 => w + x
+    1 => x * x * x + (~0 >> 60)
+    _ => 0
+  }
+  t > 20
+}",
+        fixes: &[],
+        calls: &[("f(1, 1, 0)", "false"), ("f(1, 2, 0)", "true")],
+    },
+    Shape {
+        of: "pub fn f(k: u8, x: u64, y: u64, w: u128) -> u128 = if k == 0 { w + x } else if k == 1 { x * y * x } else { ~0 >> 3 }",
+        fixes: &[],
+        calls: &[("f(2, 0, 0, 0)", "2305843009213693951"), ("f(1, 2, 3, 0)", "12")],
     },
     Shape {
         of: "pub fn f(x: u64) -> u128 {
@@ -1055,8 +1096,27 @@ const MOST_FIXES: usize = 6;
 /// The names the fixes so far declared, each with the type it states.
 type Bound = Vec<(String, String)>;
 
+/// How a program is checked: [`check_program`], or without Tier 1.
+type Check = fn(&str) -> Result<CheckedModule, Vec<Diagnostic>>;
+
 fn diagnostics(src: &str) -> Vec<Diagnostic> {
     check_program(src).err().unwrap_or_default()
+}
+
+/// What is wrong with the outcome of each of `calls` in `src`, which `module` is, as [`wrong`]
+/// says it.
+fn compare(
+    title: &str,
+    (module, src): (&CheckedModule, &str),
+    bound: &Bound,
+    calls: &[(&str, &str)],
+    problems: &mut Vec<String>,
+) {
+    for (call_text, want) in calls {
+        if let Some(why) = wrong((module, src), bound, call_text, want) {
+            problems.push(format!("{title}: {why}, in\n{src}"));
+        }
+    }
 }
 
 /// The name and the type a fix declares, from its message: ``bind `e` to `name: type` ...``.
@@ -1076,19 +1136,23 @@ fn outside(value: &str, ty: &str) -> bool {
     }
 }
 
-/// Runs `call_text` in `src`, a program every fix has been applied to, and says what is wrong
+/// Runs `call_text` in `module`, the program `src` every fix has been applied to, and says what is wrong
 /// with its outcome beside `want`, if anything. The outcome is accepted where it is `want`; where
 /// it is a narrowing trap inside a statement `val name: type = ...` that a fix declared, of a value
 /// that `type` does not hold; and, where `want` says so, where it is one of an operation over
 /// the name, of a value outside the type. Every other trap, and every other value, is wrong.
-fn wrong(src: &str, bound: &Bound, call_text: &str, want: &str) -> Option<String> {
+fn wrong(
+    (module, src): (&CheckedModule, &str),
+    bound: &Bound,
+    call_text: &str,
+    want: &str,
+) -> Option<String> {
     let (value, at_the_operator) = match want.strip_suffix(AT_THE_OPERATOR) {
         Some(value) => (value, true),
         None => (want, false),
     };
-    let module = check_program(src).expect("a program that checks");
     let (name, args) = parse_call(call_text).expect("a call");
-    let got = match call(&module, &name, args, Limits::default()) {
+    let got = match call(module, &name, args, Limits::default()) {
         Ok(v) => v.to_string(),
         Err(Stop::Trap(t)) => {
             if let TrapKind::Narrowing {
@@ -1115,31 +1179,40 @@ fn wrong(src: &str, bound: &Bound, call_text: &str, want: &str) -> Option<String
 }
 
 /// Applies every fix of each diagnostic of `src`, and of what each leaves, until a program
-/// checks, and runs each such program; `bound` holds what the fixes so far declared. A program a
-/// fix leaves either checks or has `E0222` alone, with fixes of its own or none.
-fn follow(title: &str, src: &str, bound: &Bound, calls: Calls, problems: &mut Vec<String>) {
-    let found = diagnostics(src);
-    if found.is_empty() {
-        for (call_text, want) in calls {
-            if let Some(why) = wrong(src, bound, call_text, want) {
-                problems.push(format!("{title}: {why}, in\n{src}"));
-            }
+/// passes `check`, and runs each such program; `bound` holds what the fixes so far declared. A program a
+/// fix leaves either checks or has `E0222` alone, with fixes of its own or none. Gives how many
+/// programs it ran.
+fn follow(
+    check: Check,
+    title: &str,
+    src: &str,
+    bound: &Bound,
+    calls: &[(&str, &str)],
+    problems: &mut Vec<String>,
+) -> usize {
+    let found = match check(src) {
+        Ok(module) => {
+            compare(title, (&module, src), bound, calls, problems);
+            return 1;
         }
-    }
+        Err(found) => found,
+    };
     if let Some(d) = found.iter().find(|d| d.code != "E0222") {
         problems.push(format!("{title}: {}: {}, in\n{src}", d.code, d.message));
-        return;
+        return 0;
     }
     if bound.len() > MOST_FIXES {
         problems.push(format!("{title}: fixes without an end, in\n{src}"));
-        return;
+        return 0;
     }
+    let mut ran = 0;
     for fix in found.iter().flat_map(|d| &d.fixes) {
         let next = apply_fix(src, fix).expect("edits that apply");
         let mut bound = bound.clone();
         bound.push(declared(&fix.message));
-        follow(title, &next, &bound, calls, problems);
+        ran += follow(check, title, &next, &bound, calls, problems);
     }
+    ran
 }
 
 /// Holds `src`, whose function `E0222` refuses, to `shape`: the fixes it offers are those
@@ -1160,7 +1233,14 @@ fn hold(shape: &Shape, src: &str, problems: &mut Vec<String>) {
     if !fixes.is_empty() && shape.calls.is_empty() {
         problems.push(format!("{}: a fix that no call runs", shape.of));
     }
-    follow(shape.of, src, &Vec::new(), shape.calls, problems);
+    follow(
+        check_program,
+        shape.of,
+        src,
+        &Vec::new(),
+        shape.calls,
+        problems,
+    );
 }
 
 /// Every conformance program, by its file's name.

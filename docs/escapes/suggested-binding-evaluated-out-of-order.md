@@ -28,8 +28,22 @@ operand writes; where each literal keeps its type and each operation its check, 
 by trying the new type; and where the type holds some value of the operand's range. The message
 names the bindings from the fixes offered, so the two cannot disagree.
 
-The guards, strongest first: that structure; the test of every fix of each shape listed, and the
-one of every fix the conformance programs produce, which apply each fix, run what it leaves on the
+The listed shapes then missed two more, which the verification of the pull request found with
+generated programs. In `if c { x * x * x + (~0 >> 60) } else { w + x }`, with `w: u128`, binding
+`x * x` leaves the type of the whole `if` as it was, and the walk stopped there, without asking
+about the literals of the branch, which took the binding's type: no row held a literal below a join
+whose type stays. And `b + i * i * i`, checked against a `u128`, became a pair of an `i128` and a
+`u128`, whose own fix may check it against an `i128`, so that two fixes in a row turned a trap into
+a value: no row began with an operation checked at its operator and lost that check to a pair. The
+walk now asks about the literals on every way out, and an operation checked against a type keeps
+that check or the fix is not offered. A person lists the shapes they think of, so the shapes are
+now generated too.
+
+The guards, strongest first: that structure;
+`test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means`, which follows every
+chain of fixes of generated programs to its end and compares what is left with the outcome its own
+evaluator works out from the text, and which fails without either of the last two mends; the test
+of every fix of each shape listed, and the one of every fix the conformance programs produce, which apply each fix, run what it leaves on the
 reference interpreter, and compare it with outcomes worked out by hand, a narrowing trap excepted,
 and which pin the fixes offered, so that a new one is read before it stands; and the conformance
 programs of an operand written beside its read and of one beside a typed literal.

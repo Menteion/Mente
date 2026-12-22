@@ -499,7 +499,8 @@ impl Wide<'_> {
                 }
             }
         }
-        true
+        // `x` has the type it had, and what is around it with it; the literals inside it may not.
+        !self.needs_a_literals_type(x)
     }
 
     /// Whether an operation inside `root` works in the type its literals take, which decides its
@@ -709,10 +710,10 @@ impl Wide<'_> {
         }
     }
 
-    /// Whether the arithmetic `by`, on `a` and `b`, or of `-a`, is checked at its operator under
-    /// the types `after` as it is now; or is an `E0222` of its own now or then; or is checked
-    /// where it was computed exactly, against an `i128`, or against a `u128` where its result is
-    /// never negative.
+    /// Whether the arithmetic `by`, on `a` and `b`, or of `-a`, gives what it gives now, or traps,
+    /// under the types `after` and under those of every fix that follows this one. Two facts hold
+    /// along such a chain: an operation once checked against a type stays checked against it, and
+    /// one computed exactly, or an `E0222` of its own, gives its exact value or traps.
     fn keeps_check(
         &mut self,
         e: ExprId,
@@ -723,9 +724,22 @@ impl Wide<'_> {
     ) -> bool {
         let now = checked::at_operator(self.tree, self.typing, by);
         match (now, checked::at_operator(self.tree, after, by)) {
-            (Check::Refused(_), _) | (_, Check::Refused(_)) | (Check::Not, Check::Not) => true,
+            // The same check of the same exact value: the same result, or the same trap.
             (Check::At(was), Check::At(is)) => was.against == is.against,
+            // The trap of a value outside the type would be lost.
             (Check::At(_), Check::Not) => false,
+            // So it would by the next fix, which chooses either type for the pair.
+            (Check::At(_), Check::Refused(_)) => false,
+            // A pair has no type of its own: a check against either gives the exact value or
+            // traps, and so does the pair another binding leaves, whichever fix ends it.
+            (Check::Refused(_), Check::At(_) | Check::Not | Check::Refused(_)) => true,
+            // The exact value, before and after.
+            (Check::Not, Check::Not) => true,
+            // The next fix chooses a type for the pair, whose check gives the exact value or
+            // traps.
+            (Check::Not, Check::Refused(_)) => true,
+            // The exact value, or a trap: refused here where the check could trap on a negative
+            // value, which a binding to an `i128` would keep.
             (Check::Not, Check::At(is)) => {
                 if is.against.signed {
                     return true;

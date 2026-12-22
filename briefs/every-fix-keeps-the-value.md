@@ -20,6 +20,7 @@ Measured at 12e9267b, the head of pull request 282 when this brief was written, 
 - **`E0218`'s "remove"** (`compiler/mente-sema/src/names.rs`) deletes the whole statement, the initializer included. With `var b: i64 = y`, `val unused = bump(mut b)` and then `b`, `f(1)` means 7. Once the statement is gone, and `E0219` has made `b` a `val` as it then asks, it gives 1.
 - **`E0227`'s "pass the arguments by position, in the order of the parameters"** (`construct` in `compiler/mente-sema/src/check.rs`) deletes the names and keeps the written order. With `sub(a, b)` giving `a - b`, `sub(b: 1, a: 5)` means 4 and becomes `sub(1, 5)`, which passes `mn check` and gives -4.
 - **`E0126`'s "remove the cast"** (`cast` in `compiler/mente-syntax/src/body.rs`) deletes from the end of the value's span, which leaves out its closing parenthesis. `(a + b) as i64` becomes `(a + b`, which is `E0111`; `a as i64` becomes `a`, as it should.
+- **`E0222`'s binding ahead of an expression body** (`fix` in `compiler/mente-sema/src/wide/hoist.rs`) finds the `=` before the body with `rfind('=')` over the text. Where a comment that holds an `=`, such as `// the cube = 3`, stands between the two, the edit starts inside the comment, and what it leaves is `E0111`. The place is to come from the tree or the tokens, never from a search of the text.
 
 ## Intent
 
@@ -29,7 +30,9 @@ One `Implemented` claim of item 4 is false on `main` today: "Every suggestion a 
 
 The instrument is `compiler/mente-interp/tests/wide_fixes.rs`, which does it for `E0222`: it applies each fix offered, runs the program it leaves, and compares the result with a value worked out by hand from the text. It is widened to every code, the `machine-applicable` fixes first, since item 4 already promises those.
 
-The round starts with a design page, reviewed before any code, which settles two questions:
+The round starts with a design page, reviewed before any code, which settles the two questions below.
+
+The design's first candidate makes the comparison in the compiler, for every code at once: apply the edit in memory, check the result with the checker itself, and offer the fix only where every literal's type, every operation's `Check` and every type an operation works in are what they were, but for the change the fix is meant to make. It is `self-verifying-fixes` asked of meaning. The walk of `hoist.rs` repeats the checker's typing rules, so each rule it lacks is a wrong fix, as the review of pull request 282 found twice; the candidate could delete `follow`, `goes_through`, `goes_from` and `met`. The page also says what the candidate cannot see, such as the order of evaluation, and what holds that.
 
 - **What a suggestion must keep, or must say it changes.** Item 4 then states the answer.
 - **What the test compares with** when the first program is refused and so never ran. A value worked out by hand is one answer. Another is the same program with only the refused rule taken out, such as `take` without its `requires`, which gave the 12 above.
@@ -39,7 +42,7 @@ The guard's place follows from the first answer: where the check is reached only
 ## Negative Scope
 
 - No change to which programs the checker accepts: only the fixes, their messages and their applicability.
-- `E0222`'s fixes, which already have the comparison, keep their rule.
+- What `E0222`'s fixes promise, in item 4 of `core-calculus.md`, stays as it is; how the checker holds to it may change.
 - `E0504`'s guard that repeats a clause that traps stays with the brief `checked-negation-followups`.
 
 ## Invariants
@@ -54,4 +57,5 @@ The guard's place follows from the first answer: where the check is reached only
 - [ ] A code that offers a fix and has no program in the instrument fails it, so that a new fix cannot come without its comparison.
 - [ ] Each case above is a program of the instrument, seen to fail before its fix is mended, and each fix then keeps the value, says what it changes, or is not offered.
 - [ ] Each case above has its record in `docs/escapes/`, with the instrument as its guard. The records of `E0126` and of the guard name `test_suggested_fixes_repair_the_module` as what missed them, and what it lacked.
+- [ ] No fix's edit is placed by a search of the source's text.
 - [ ] Item 4's claim that every suggestion is tested to repair its module is true, with the instrument as its evidence, or is reworded where the design page finds that it asks too much.
