@@ -1,0 +1,12 @@
+// expect: E0222 E0222 E0222 E0222
+module conformance
+// Every arithmetic operator over an `i128` and a `u128` operand is an error (core-calculus.md,
+// item 4), in either order.
+
+pub fn sub(a: i128, b: u128) -> i128 = a - b
+
+pub fn mul(a: i128, b: u128) -> i128 = b * a
+
+pub fn div(a: i128, b: u128) -> i128 = a / b
+
+pub fn rem(a: i128, b: u128) -> i128 = b % a

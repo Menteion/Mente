@@ -77,6 +77,8 @@ pub const UNENCODED: &[&str] = &[
     "an array of more elements than an encoding holds",
     "a call of a function without a body",
     "a function too large to encode",
+    exec::PAIR,
+    exec::UNTYPED,
 ];
 
 /// The most elements an array may hold, across its nesting, to be encoded element by element:
@@ -653,6 +655,85 @@ mod tests {
             ["a", "b", "c", "z"].map(|name| module.index(name)),
             [Some(0), Some(1), Some(2), None]
         );
+    }
+
+    /// A check at an operator is a site of its result's identity, as Tier 1 records the check
+    /// (`Role::Result`): a negation's on a 128-bit operand, and an arithmetic operation's on one,
+    /// on either side. An operation on an `i128` and a `u128` operand, whichever stands first,
+    /// which the checker refuses (`core-calculus.md`, item 4), the encoding lacks: it gives no
+    /// value and is no site.
+    #[test]
+    fn test_a_check_at_an_operator_is_a_site_of_its_result() {
+        use mente_syntax::checks::{CheckId, Performer, Role};
+        use mente_syntax::tree::{ExprId, ExprKind};
+        let src = "module m
+fn neg(a: i128) -> i128 = -a
+fn sum(a: i128, b: i64) -> i128 = b + a
+fn pair(a: i128, b: u128) -> i128 = a + b
+fn riap(a: i128, b: u128) -> u128 = b + a
+";
+        let file = mente_syntax::parse_module(src).unwrap();
+        let (functions, errors) = mente_syntax::parse_functions(src, &file);
+        assert!(errors.is_empty(), "{errors:?}");
+        // Each name of a parameter has the parameter's type, as the checker gives it.
+        let facts = |syntax: &FnSyntax| {
+            let tree = &syntax.tree;
+            let typed = |e: ExprId| {
+                let ExprKind::Name(name) = &tree.expr(e).kind else {
+                    return Shape::Other;
+                };
+                let p = syntax.params.iter().find(|p| &p.name == name).unwrap();
+                exec::shape_of(tree, p.ty)
+            };
+            Facts {
+                exprs: (0..tree.exprs.len() as u32)
+                    .map(ExprId)
+                    .map(typed)
+                    .collect(),
+                ..Facts::default()
+            }
+        };
+        let module = Module {
+            functions: functions
+                .iter()
+                .map(|syntax| {
+                    Some(Function {
+                        syntax,
+                        facts: facts(syntax),
+                        frame: 0,
+                    })
+                })
+                .collect(),
+            budget: 1 << 20,
+        };
+        // The sites of `name`'s results, and what its encoding lacks.
+        let encoded = |name: &str| {
+            let i = module.index(name).unwrap();
+            let enc = encode(&module, i);
+            let results: Vec<CheckId> = enc
+                .sites
+                .iter()
+                .filter_map(|s| s.id.filter(|id| id.role == Role::Result))
+                .collect();
+            let lacks: Vec<&str> = enc.unencoded.iter().map(|(_, what)| *what).collect();
+            (results, lacks)
+        };
+        // The one operation of `name`'s body, a negation or a binary operation.
+        let operation = |name: &str| {
+            let tree = &functions[module.index(name).unwrap()].tree;
+            let at = (0..tree.exprs.len() as u32).map(ExprId).find(|&e| {
+                matches!(
+                    tree.expr(e).kind,
+                    ExprKind::Unary { .. } | ExprKind::Binary { .. }
+                )
+            });
+            CheckId::new(Performer::Expr(at.unwrap()), Role::Result, None)
+        };
+        assert_eq!(encoded("neg"), (vec![operation("neg")], vec![]));
+        assert_eq!(encoded("sum"), (vec![operation("sum")], vec![]));
+        for name in ["pair", "riap"] {
+            assert_eq!(encoded(name), (vec![], vec![exec::PAIR]), "{name}");
+        }
     }
 
     /// Each kind of check names itself in one word, as a query's comment writes it.

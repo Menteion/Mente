@@ -494,9 +494,16 @@ fn conjuncts(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
 /// lie outside the operand's span, so that `(a or b)` spans `a or b` and `(c) == 0` spans
 /// `c) == 0`. Advice that quotes a part of a condition quotes this, so that what the program
 /// groups stays grouped.
-fn written(tree: &Tree, src: &str, e: ExprId) -> (usize, usize) {
+pub(crate) fn written(tree: &Tree, src: &str, e: ExprId) -> (usize, usize) {
+    let (start, end) = extent(tree, src, e);
+    parenthesized(src, start, end)
+}
+
+/// Where `e` is written, the parentheses of its first and its last operand included and its own
+/// left out: a span may start or end inside an operand's.
+pub(crate) fn extent(tree: &Tree, src: &str, e: ExprId) -> (usize, usize) {
     let at = tree.expr(e).span;
-    let (start, end) = match &tree.expr(e).kind {
+    match &tree.expr(e).kind {
         ExprKind::Binary { lhs, rhs, .. } => (
             written(tree, src, *lhs).0.min(at.start),
             written(tree, src, *rhs).1.max(at.end),
@@ -519,8 +526,7 @@ fn written(tree: &Tree, src: &str, e: ExprId) -> (usize, usize) {
         | ExprKind::Repeat { .. }
         | ExprKind::If { .. }
         | ExprKind::Error => (at.start, at.end),
-    };
-    parenthesized(src, start, end)
+    }
 }
 
 /// `start..end` widened over each pair of parentheses around it alone. Parentheses balance, so

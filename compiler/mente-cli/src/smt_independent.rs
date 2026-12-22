@@ -2274,6 +2274,102 @@ mod tests {
         assert!(unmatched(&cf.obligations, &enc).is_empty());
     }
 
+    /// Every check the encoding makes of an operation's result, other than a shift's, is a check
+    /// at the operator as the checker defines it (`checked::at_operator`, `core-calculus.md`,
+    /// item 4), and an obligation Tier 1 records of the same kind and performer: the encoding's
+    /// own reading of which negations and arithmetic operations are checked at their operator,
+    /// which shares no code with the checker's, cannot check one the checker does not. The test
+    /// above holds the other way, an obligation with no site.
+    #[test]
+    fn test_every_check_at_an_operator_the_encoding_makes_is_an_obligation_of_tier1() {
+        use mente_sema::checked::{at_operator, Check};
+        use mente_syntax::tree::{AssignOp, BinaryOp, ExprKind, UnaryOp};
+        let mut wrong = Vec::new();
+        let (mut at, mut shifts) = (0, 0);
+        for (file, src) in corpus() {
+            let Ok(checked) = mente_sema::check_program(&src) else {
+                continue;
+            };
+            let module = module_of(&checked);
+            for (i, f) in checked.functions.iter().enumerate() {
+                let Some(cf) = f else {
+                    continue;
+                };
+                let tree = &cf.syntax.tree;
+                let enc = mente_smt::encode(&module, i);
+                for (kind, id) in enc.sites.iter().filter_map(|s| s.check()) {
+                    if id.role != Role::Result {
+                        continue;
+                    }
+                    let shift = |op: BinaryOp| matches!(op, BinaryOp::Shl | BinaryOp::Shr);
+                    let what = match at_operator(tree, &cf.typing, id.by) {
+                        Check::At(a) => {
+                            let recorded = cf.obligations.iter().any(|o| {
+                                kind_of(o.kind) == kind
+                                    && o.id.by == a.site.by
+                                    && o.id.role == a.site.role
+                            });
+                            at += usize::from(recorded && kind == Kind::Range);
+                            match (recorded, kind) {
+                                (true, Kind::Range) => continue,
+                                (false, _) => "no obligation of Tier 1's",
+                                (true, _) => "a check of another kind",
+                            }
+                        }
+                        Check::Not => {
+                            let shifted = match id.by {
+                                Performer::Expr(e) => match &tree.expr(e).kind {
+                                    ExprKind::Binary { op, .. } => shift(*op),
+                                    ExprKind::Unary { op, .. } => match op {
+                                        UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::Not => false,
+                                    },
+                                    _ => false,
+                                },
+                                Performer::Stmt(s) => match &tree.stmt(s).kind {
+                                    StmtKind::Assign { op, .. } => match op {
+                                        AssignOp::Compound(op) => shift(*op),
+                                        AssignOp::Set => false,
+                                    },
+                                    _ => false,
+                                },
+                                Performer::End => false,
+                            };
+                            shifts += usize::from(shifted);
+                            if shifted {
+                                continue;
+                            }
+                            "not checked at its operator"
+                        }
+                        Check::Refused(_) => "an operation the checker refuses",
+                    };
+                    wrong.push(format!(
+                        "{}: {} of `{}` {:?}: {}",
+                        file,
+                        kind.name(),
+                        cf.syntax.name,
+                        id,
+                        what
+                    ));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} sites of an operation's result are no check at its operator:\n{}",
+            wrong.len(),
+            wrong
+                .iter()
+                .take(60)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(
+            at > 100 && shifts > 20,
+            "only {at} checks at an operator and {shifts} of a shift"
+        );
+    }
+
     /// The encoding of every function of the conformance programs, the examples and the kernels
     /// agrees with the reference interpreter on every input it admits and does not cut off, its
     /// values included. How many of the corpus's checks are cut off is held by the CI job's
@@ -3555,6 +3651,29 @@ pub fn outer(x: u8) -> u8 = inner(x)
                 .iter()
                 .map(|u| u.1),
         );
+        // What the checker refuses (`E0222`) or gives a type, planted in the facts of a program.
+        let src = "module m
+pub fn pair(a: i128, b: i128) -> i128 = a + b
+pub fn shift() -> i64 = 1 << 2
+";
+        let checked = mente_sema::check_program_without_proofs(src).unwrap();
+        let mut module = module_of(&checked);
+        for f in module.functions.iter_mut().flatten() {
+            f.facts.literals.fill(None);
+            for (k, shape) in f.facts.exprs.iter_mut().enumerate() {
+                let span = f
+                    .syntax
+                    .tree
+                    .expr(mente_syntax::tree::ExprId(k as u32))
+                    .span;
+                if &src[span.start..span.end] == "b" {
+                    *shape = Shape::Int(IntType::named("u128").unwrap());
+                }
+            }
+        }
+        for i in 0..module.functions.len() {
+            seen.extend(mente_smt::encode(&module, i).unencoded.iter().map(|u| u.1));
+        }
         for s in &seen {
             assert!(
                 mente_smt::UNENCODED.contains(s),
@@ -3568,6 +3687,68 @@ pub fn outer(x: u8) -> u8 = inner(x)
                 "`{}` is listed but no program reaches it",
                 listed
             );
+        }
+    }
+
+    /// `~`, a bit operation, a shift and a `match`'s scrutinee work in a type, and the encoding
+    /// never chooses one: over the checker's facts each program is encoded whole, and with the
+    /// types its literals take left out of them, the operation is listed, as what the encoding
+    /// lacks, and its path is cut off there. Arithmetic works in no type, and an operand that
+    /// leaves needs none, so neither is listed whatever the facts leave out.
+    #[test]
+    fn test_an_operation_no_type_is_given_for_is_listed_and_given_none() {
+        const UNTYPED: &str = "an operation no type is given for";
+        let either = "(if c { 1 } else { 2 })";
+        let matched = |x: &str| format!("match {} {{\n  3 => 1\n  _ => 2\n}}", x);
+        let typed = [
+            (format!("~{}", either), format!("~{}", either)),
+            (format!("{} << 1", either), format!("{} << 1", either)),
+            (format!("{} >> 1", either), format!("{} >> 1", either)),
+            (format!("{} & 1", either), format!("{} & 1", either)),
+            (format!("{} | 1", either), format!("{} | 1", either)),
+            (format!("1 ^ {}", either), format!("1 ^ {}", either)),
+            (matched("3"), "3".to_string()),
+            (
+                matched(&format!("{} + 1", either)),
+                format!("{} + 1", either),
+            ),
+        ];
+        let untyped = [
+            format!("{} + 1", either),
+            "(w + i) / 1".to_string(),
+            "(w + i) * 1".to_string(),
+            "(w + i) % 2".to_string(),
+            "~todo(\"a\")".to_string(),
+            "todo(\"a\") << 1".to_string(),
+            "todo(\"a\") & 1".to_string(),
+        ];
+        let listed = |body: &str, clear: bool| -> (Vec<(String, &'static str)>, bool) {
+            let src = format!(
+                "module m\npub fn f(c: bool, w: u128[0..=9], i: i8[0..=9]) -> i64 = {}\n",
+                body
+            );
+            let checked =
+                mente_sema::check_program(&src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let mut module = module_of(&checked);
+            if clear {
+                let f = module.functions[0].as_mut().unwrap();
+                f.facts.literals.fill(None);
+            }
+            let enc = mente_smt::encode(&module, 0);
+            let what = enc.unencoded.iter().map(|(span, what)| {
+                let at = &src[span.start..span.end];
+                (at.to_string(), *what)
+            });
+            (what.collect(), enc.cut_at_lacked)
+        };
+        for (body, at) in &typed {
+            assert_eq!(listed(body, false), (vec![], false), "{}", body);
+            let lacks = (vec![(at.clone(), UNTYPED)], true);
+            assert_eq!(listed(body, true), lacks, "{}", body);
+        }
+        for body in &untyped {
+            assert_eq!(listed(body, false), (vec![], false), "{}", body);
+            assert_eq!(listed(body, true), (vec![], false), "{}", body);
         }
     }
 

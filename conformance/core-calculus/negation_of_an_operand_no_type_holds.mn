@@ -1,0 +1,12 @@
+// expect: E0222 E0222
+module conformance
+// A negation whose operand no standard type holds is not checked at its operator: its static
+// range may need more than 128 bits (core-calculus.md, item 4), and so may the operation inside
+// it over an `i128` and a `u128`.
+
+// `v + 3_u128` is checked against `u128` and may be any `u128`, so its negation may be below
+// `i128`'s smallest value.
+pub fn of_a_literal_mix(v: i8) -> i128 = -(v + 3_u128)
+
+// `a + w` is over an `i128` and a `u128`.
+pub fn of_a_pair(a: i128, w: u128) -> i128 = -(a + w)

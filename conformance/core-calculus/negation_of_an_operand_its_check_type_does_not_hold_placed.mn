@@ -1,0 +1,22 @@
+// expect: pass
+module conformance
+// A negation whose operand `i128` does not hold, wherever the negation stands: its check is of its
+// result alone, against `i128` (core-calculus.md, item 4), and it traps where its value leaves
+// `i128`, on every path alike.
+
+// Nested: the inner negation traps first.
+pub fn nested(x: u64, q: i64[3..6]) -> i128 = -(-(x * x + q))
+
+// In a branch, and of a branch.
+pub fn in_branch(c: bool, x: u64, q: i64[3..6]) -> i128 = if c { -(x * x + q) } else { 0 }
+
+pub fn of_branch(c: bool, x: u64, q: i64[3..6]) -> i128 = -(if c { x * x + q } else { 0 })
+
+// In an arm.
+pub fn in_arm(k: u8, x: u64, q: i64[3..6]) -> i128 = match k {
+  0 => -(x * x + q)
+  _ => 1
+}
+
+// As an operand of a comparison.
+pub fn compared(x: u64, q: i64[3..6], y: i128) -> bool = -(x * x + q) < y

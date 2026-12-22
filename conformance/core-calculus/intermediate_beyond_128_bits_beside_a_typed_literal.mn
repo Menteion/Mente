@@ -1,0 +1,13 @@
+// expect: E0222 E0222 E0222
+module conformance
+// A fix of E0222 binds an operand to a 128-bit type only where every literal keeps the type it
+// takes from the operands around it, and with it its value (core-calculus.md, items 4 and 5).
+
+/// `~3` is a `u64`; beside a `u128` it would be another value, so no fix binds `x * x`.
+pub fn beside_a_complement(x: u64, y: u64) -> u128 = x * x * (y + ~3)
+
+/// `&` and `~1` work in the product's type, `u64`; no fix makes it a `u128`, which changes `~1`.
+pub fn under_a_mask(x: u64) -> u64 = x * x * x & ~1
+
+/// A plain literal is exact in any type, so the product is bound.
+pub fn beside_a_plain_literal(x: u64) -> u128 = x * x * x + 3

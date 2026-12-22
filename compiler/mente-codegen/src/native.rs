@@ -118,7 +118,7 @@ fn kept_operands(m: &cfg::Module, f: &cfg::Function, v: NodeId) -> Vec<NodeId> {
         | Op::Int(_)
         | Op::Bool(_)
         | Op::Arith { .. }
-        | Op::Neg { .. }
+        | Op::Neg
         | Op::Bits(_)
         | Op::Not
         | Op::Shl { .. }
@@ -1019,15 +1019,7 @@ impl Translate {
                 };
                 checked_result(writer, rt, e, f, *site, (neg, mag, beyond), i, prefix)?
             }
-            Op::Neg { trap: None } => e.b.ins().ineg(args[0]),
-            Op::Neg { trap: Some(site) } => {
-                let i = int(rty)?;
-                let (s, m) = e.sign_mag(args[0], i);
-                let one = e.iconst(types::I8, 1);
-                let flipped = e.b.ins().bxor(s, one);
-                let no = e.iconst(types::I8, 0);
-                checked_result(writer, rt, e, f, *site, (flipped, m, no), i, prefix)?
-            }
+            Op::Neg => e.b.ins().ineg(args[0]),
             Op::Bits(op) => match op {
                 BitOp::And => e.b.ins().band(args[0], args[1]),
                 BitOp::Or => e.b.ins().bor(args[0], args[1]),
@@ -1328,7 +1320,7 @@ fn constant(f: &cfg::Function, v: NodeId) -> Option<Num> {
         Op::Param
         | Op::Bool(_)
         | Op::Arith { .. }
-        | Op::Neg { .. }
+        | Op::Neg
         | Op::Bits(_)
         | Op::Not
         | Op::Shl { .. }

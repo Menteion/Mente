@@ -1,0 +1,20 @@
+// expect: pass
+module conformance
+// The fixes `E0222` names for an operation over an `i128` and a `u128` operand: a binding of
+// either operand to the other's type before the statement, which narrows it and is checked there
+// (core-calculus.md, items 2 and 4). An unsuffixed literal takes the other operand's type, so
+// `a + 3` and `b + 3` hold no such pair.
+
+pub fn as_i128(a: i128, b: u128) -> i128 {
+  val c: i128 = b
+  a + c
+}
+
+pub fn as_u128(a: i128, b: u128) -> u128 {
+  val c: u128 = a
+  c + b
+}
+
+pub fn literal_beside_i128(a: i128) -> i128 = a + 3
+
+pub fn literal_beside_u128(b: u128) -> u128 = b + 3

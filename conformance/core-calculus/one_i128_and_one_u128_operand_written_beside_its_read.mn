@@ -1,0 +1,43 @@
+// expect: E0222 E0222 E0222 E0222 E0222 E0222
+module conformance
+// An `i128` and a `u128` operand where one of them changes, guards or skips the other: each is
+// E0222 (core-calculus.md, item 4), whose fix binds an operand before the statement only where
+// that keeps the program's value. The review of pull request 282 found the fix moving an operand
+// ahead of the call that writes it, and out of the guard that protects it.
+
+fn bump(mut x: u128) -> i128 {
+  x = 200
+  1
+}
+
+// The call writes what the second operand reads: only the call may be bound first.
+pub fn written_before(b0: u128) -> i128 {
+  var b: u128 = b0
+  bump(mut b) + b
+}
+
+// The second operand writes what the first reads: only the first may be bound first.
+pub fn written_after(b0: u128) -> i128 {
+  var b: u128 = b0
+  b + bump(mut b)
+}
+
+// A compound assignment reads its place first.
+pub fn written_in_the_right_side(b0: u128) -> u128 {
+  var b: u128 = b0
+  b += bump(mut b)
+  b
+}
+
+// The right side of `and` runs only where the left holds, and that of `or` where it does not.
+pub fn guarded(a: i128, b: u128) -> bool {
+  guard b < 5 and a + b < 10 else {
+    return false
+  }
+  true
+}
+
+pub fn skipped(a: i128, b: u128) -> bool = b >= 5 or a + b < 10
+
+// The left side always runs, and first.
+pub fn always(a: i128, b: u128) -> bool = a + b < 10 and b < 5

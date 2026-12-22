@@ -760,13 +760,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-codegen/src/lower.rs",
-        "binary",
-        "matches!",
-        "matches!(arith, ArithOp::Div | ArithOp::Rem)",
-        "only a quotient and a remainder have a divisor to check; every other arithmetic operator has none",
-    ),
-    (
-        "mente-codegen/src/lower.rs",
         "bound",
         "wildcard arm",
         "match slot(self, n).and_then(|i| self.s.locals[i].clone()) { _ }",
@@ -890,13 +883,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "wildcard arm",
         "match (v, from, to) { (v, _, _) }",
         "narrowing changes integers only, at every depth of arrays; a `bool`, a struct, an enum, `()` and no value land as they are",
-    ),
-    (
-        "mente-codegen/src/lower.rs",
-        "negate",
-        "if let",
-        "if let ExprKind::Int { value, .. } = self.tree().expr(operand).kind",
-        "only a literal's negation is a constant; every other operand is negated where it runs",
     ),
     (
         "mente-codegen/src/lower.rs",
@@ -1686,6 +1672,13 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "after the arms for integers, arrays and any type, two types are the same when they are equal",
     ),
     (
+        "mente-sema/src/types/checked.rs",
+        "negated_literal",
+        "let-else",
+        "let ExprKind::Int { value, .. } = tree.expr(x).kind",
+        "only a literal's negation is a constant; every other operand is negated where it runs",
+    ),
+    (
         "mente-sema/src/wide.rs",
         "check",
         "if let",
@@ -1705,20 +1698,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "let-else",
         "let TypeKind::Int { refinement: Some(r), .. } = &self.tree.ty(t).kind",
         "only a refined integer type declares a range",
-    ),
-    (
-        "mente-sema/src/wide.rs",
-        "insertion",
-        "matches!",
-        "matches!(s.kind, StmtKind::While { .. })",
-        "a binding cannot go before a loop's condition, which runs every round; any other statement takes it",
-    ),
-    (
-        "mente-sema/src/wide.rs",
-        "report_match",
-        "if let",
-        "if let ArmBody::Block(_) = body",
-        "a block arm takes the binding before its value; an expression arm is made a block first",
     ),
 ];
 
@@ -1983,8 +1962,9 @@ fn width_reads(code: &str) -> Vec<(String, String)> {
 }
 
 /// Whether an operation is checked at its operator against a 128-bit type (`core-calculus.md`,
-/// item 4) is one fact, defined once by `Int::checked_at_operator` in `mente-sema/src/types.rs`,
-/// and read by Tier 1, the static ranges of `wide.rs` and the lowering. A copy of it, or of any
+/// item 4) is one fact, defined once by `checked::at_operator` in
+/// `mente-sema/src/types/checked.rs`, and read by Tier 1, the static ranges of `wide.rs` and the
+/// lowering. A copy of it, or of any
 /// other fact of a type's width, is a reading of the width; so the width is closed twice:
 ///
 /// - by type: the width of the checker's `IntTy` is private to `types.rs`, and that of MIR's
@@ -2004,7 +1984,7 @@ fn width_reads(code: &str) -> Vec<(String, String)> {
 /// a copy that reads no width at all, such as one comparing a type's largest value, its name
 /// (`to_string`, `name`) or the type itself with a constant; and a near-copy through another
 /// question, such as operands searched by `Int::is_one_128_bit_type`, which differs from
-/// `Int::checked_at_operator` exactly on operands of mixed types.
+/// `checked::at_operator` exactly on operands of mixed types.
 #[test]
 fn test_every_reading_of_a_width_is_listed_with_its_question() {
     const LISTED: &[(&str, &str, &str, usize, &str)] = &[
@@ -2115,13 +2095,6 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
         ),
         (
             "mente-sema/src/types.rs",
-            "checked_at_operator",
-            "bits",
-            1,
-            "the one definition of the check at an operator",
-        ),
-        (
-            "mente-sema/src/types.rs",
             "holds",
             "bits",
             4,
@@ -2182,6 +2155,13 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
             "bits",
             1,
             "the bit that holds a value's sign",
+        ),
+        (
+            "mente-sema/src/types/checked.rs",
+            "against",
+            "bits",
+            1,
+            "the one definition of the check at an operator",
         ),
         (
             "mente-codegen/src/native.rs",
@@ -2315,7 +2295,7 @@ fn test_every_reading_of_a_width_is_listed_with_its_question() {
     assert!(
         problems.is_empty(),
         "a reading of a width outside the list: ask the method named for the question instead \
-         (`Int::checked_at_operator` for the check at an operator), or list it with its reason:\n{}",
+         (`checked::at_operator` for the check at an operator), or list it with its reason:\n{}",
         problems.join("\n")
     );
 }
@@ -2516,6 +2496,13 @@ fn test_every_reading_of_whether_a_value_is_given_is_listed() {
             "stmts.last",
             2,
             "where a fix's edit goes, and whether an arm's last statement assigns the place the fix rewrites",
+        ),
+        (
+            "mente-sema/src/wide/hoist.rs",
+            "goes_from",
+            "last",
+            1,
+            "whether an expression whose type a fix changes ends the block it stands in, read through `ends::last`; what the block then types is `ends::Branch::typed`",
         ),
         (
             "mente-sema/src/tier1.rs",

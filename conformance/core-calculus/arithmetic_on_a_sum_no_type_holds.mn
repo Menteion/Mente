@@ -1,0 +1,11 @@
+// expect: pass
+module conformance
+// Arithmetic is exact and works in no type (core-calculus.md, item 4), so an operation whose left
+// operand no standard type holds, a sum of a `u128` and an `i8`, needs none: its value is
+// narrowed where it lands. A bit operation, a shift, `~` and a `match`'s scrutinee over such a
+// sum are `E0212` or `E0216` instead.
+pub fn over(w: u128[0..=9], i: i8[0..=9]) -> i64 = (w + i) / 1
+
+pub fn times(w: u128[0..=9], i: i8[0..=9]) -> i64 = (w + i) * 1
+
+pub fn rest(w: u128[0..=9], i: i8[0..=9]) -> i64 = (w + i) % 2
