@@ -1021,8 +1021,9 @@ impl Cls {
 
     /// Whether arithmetic may join an operand of this class and one of `o`: not one taken as
     /// `i128` and one taken as `u128`, which no type holds and `E0222` rejects
-    /// (`core-calculus.md`, item 4). Every sum the generator writes of two operands whose types
-    /// it did not choose together asks this, in a body, a clause or a guard alike.
+    /// (`core-calculus.md`, item 4). Every place that writes arithmetic of two operands whose
+    /// types it did not choose together asks this: an expression of a body, a compound assignment,
+    /// whose place counts as its type, a clause and a guard.
     fn adds_to(self, o: Cls) -> bool {
         self.wide().zip(o.wide()).is_none_or(|(a, b)| a == b)
     }
@@ -5480,7 +5481,7 @@ impl Gen {
                                 .is_some_and(|r| r.hull(place_range).hull(v.r).fits());
                         // A 128-bit place beside a value taken as the other 128-bit type is
                         // `E0222` (`core-calculus.md`, item 4): the place counts as its type.
-                        let pair = t.bits == 128 && v.cls.wide().is_some_and(|w| w != *t);
+                        let pair = !Cls::One(*t).adds_to(v.cls);
                         // `p op= v` is one expression of the place and the value, whose type
                         // their literals take (`Gen::joined_lit`).
                         let typed = Self::joined_lit(Cls::One(*t).join(v.cls), None, v.lit);
@@ -7985,11 +7986,12 @@ pub fn claims_summary(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)]) 
     s
 }
 
-/// The program of `seed` that passes every check. A function with a narrowing Tier 1 proves
-/// always traps is refused (`E0508`): the reference interpreter first runs the function on
-/// generated arguments, and every value the narrowed expression takes must lie outside the type
-/// as Tier 1 claims, or the claim is reported as a problem; then the function's body is
-/// generated again, under the same signature. Nothing else may refuse a generated program.
+/// The program of `seed` that passes every check. A function with a narrowing or an operation
+/// Tier 1 proves always traps is refused (`E0508`): the reference interpreter first runs the
+/// function on generated arguments, and every value the narrowed expression or the operand takes
+/// must be one that traps, as Tier 1 claims, or the claim is reported as a problem; then the
+/// function's body is generated again, under the same signature. Nothing else may refuse a
+/// generated program.
 pub fn checked(seed: u64) -> Checked {
     checked_within(seed, MAX_FUNCTION_NODES)
 }
