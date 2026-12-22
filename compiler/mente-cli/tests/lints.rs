@@ -1713,20 +1713,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "let TypeKind::Int { refinement: Some(r), .. } = &self.tree.ty(t).kind",
         "only a refined integer type declares a range",
     ),
-    (
-        "mente-sema/src/wide.rs",
-        "insertion",
-        "matches!",
-        "matches!(s.kind, StmtKind::While { .. })",
-        "a binding cannot go before a loop's condition, which runs every round; any other statement takes it",
-    ),
-    (
-        "mente-sema/src/wide.rs",
-        "report_match",
-        "if let",
-        "if let ArmBody::Block(_) = body",
-        "a block arm takes the binding before its value; an expression arm is made a block first",
-    ),
 ];
 
 #[test]

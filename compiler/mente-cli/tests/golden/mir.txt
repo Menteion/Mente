@@ -22046,6 +22046,7 @@ t1: unreachable @3:8 ["unreachable reached: control left the code the checker al
 }
 == conformance/core-calculus/index_of_an_array_of_none.mn == (exit 2)
 == conformance/core-calculus/intermediate_beyond_128_bits.mn == (exit 2)
+== conformance/core-calculus/intermediate_beyond_128_bits_beside_a_typed_literal.mn == (exit 2)
 == conformance/core-calculus/later_error_type.mn == (exit 2)
 == conformance/core-calculus/later_for_loop.mn == (exit 2)
 == conformance/core-calculus/later_optional_pattern.mn == (exit 2)
@@ -26216,6 +26217,7 @@ block0(v0: u8, v1: effect):
 t0: stack-overflow @3:8 ["the call stack ran out"]
 t1: unreachable @3:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/core-calculus/negated_literal_past_i128.mn == (exit 2)
 == conformance/core-calculus/negated_loop_candidate_of_a_constant.mn ==
 mente-dump 3 mir
 f0: fn g(i128, effect) -> i128 frame 113 {
@@ -27827,6 +27829,7 @@ t1: unreachable @20:8 ["unreachable reached: control left the code the checker a
 == conformance/core-calculus/one_i128_and_one_u128_operand_each_operator.mn == (exit 2)
 == conformance/core-calculus/one_i128_and_one_u128_operand_in_a_compound_assignment.mn == (exit 2)
 == conformance/core-calculus/one_i128_and_one_u128_operand_taken_as_such.mn == (exit 2)
+== conformance/core-calculus/one_i128_and_one_u128_operand_written_beside_its_read.mn == (exit 2)
 == conformance/core-calculus/one_type_needed_over_integers_no_type_holds.mn == (exit 2)
 == conformance/core-calculus/operand_read_before_a_later_operand_changes_it.mn == (exit 2)
 == conformance/core-calculus/operand_that_leaves.mn ==

@@ -140,6 +140,23 @@ pub struct Subtree {
     pub blocks: Vec<BlockId>,
 }
 
+/// What holds an expression or a block directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Expr(ExprId),
+    Stmt(StmtId),
+}
+
+/// What holds each node of a tree ([`Tree::holders`]), by the node's index: none for a node no
+/// other holds, as a function's body or a contract clause's expression is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Holders {
+    pub exprs: Vec<Option<Holder>>,
+    pub blocks: Vec<Option<Holder>>,
+    /// Only a block holds a statement.
+    pub stmts: Vec<Option<BlockId>>,
+}
+
 impl Tree {
     /// How many nodes of each table it holds.
     pub fn counts(&self) -> Counts {
@@ -811,6 +828,39 @@ impl Tree {
             }
             self.children(n, &mut kids);
             stack.extend(kids.iter().copied());
+        }
+        out
+    }
+
+    /// What holds each expression, statement and block of the tree directly.
+    pub fn holders(&self) -> Holders {
+        let mut out = Holders {
+            exprs: vec![None; self.exprs.len()],
+            blocks: vec![None; self.blocks.len()],
+            stmts: vec![None; self.stmts.len()],
+        };
+        let mut kids = Vec::new();
+        for n in self.nodes() {
+            let holder = match n {
+                Node::E(i) => Some(Holder::Expr(ExprId(i))),
+                Node::S(i) => Some(Holder::Stmt(StmtId(i))),
+                Node::B(i) => {
+                    for s in &self.blocks[i as usize].stmts {
+                        out.stmts[s.0 as usize] = Some(BlockId(i));
+                    }
+                    None
+                }
+                Node::T(_) => None,
+            };
+            self.children(n, &mut kids);
+            for k in &kids {
+                match k {
+                    Node::E(i) => out.exprs[*i as usize] = holder,
+                    Node::B(i) => out.blocks[*i as usize] = holder,
+                    // A block's statements stand in it above, and a type holds none of these.
+                    Node::S(_) | Node::T(_) => {}
+                }
+            }
         }
         out
     }
@@ -1493,6 +1543,66 @@ mod tests {
             .exprs
             .iter()
             .any(|&e| src[tree.expr(e).span.start..].starts_with("P(q: a)")));
+    }
+
+    /// Each expression and block is held by the expression or statement directly around it, each
+    /// statement by its block, and the body's block by nothing.
+    #[test]
+    fn test_a_holder_is_the_node_directly_around_each() {
+        let (src, f) = parsed(
+            "{\n  val a: i32 = x + 1\n  if a > 0 {\n    x = -a\n  }\n  match a {\n    0 => f(a)\n    _ => {\n      2\n    }\n  }\n}",
+        );
+        let tree = &f.tree;
+        let held = tree.holders();
+        let text = |sp: crate::Span| src[sp.start..sp.end].lines().next().unwrap();
+        let around = |h: Option<super::Holder>| match h {
+            Some(super::Holder::Expr(e)) => format!("in {}", text(tree.expr(e).span)),
+            Some(super::Holder::Stmt(s)) => format!("of {}", text(tree.stmt(s).span)),
+            None => "alone".to_string(),
+        };
+        let mut exprs: Vec<(usize, usize, String)> = (0..tree.exprs.len())
+            .map(|i| {
+                let sp = tree.exprs[i].span;
+                (
+                    sp.start,
+                    usize::MAX - sp.end,
+                    format!("{}: {}", text(sp), around(held.exprs[i])),
+                )
+            })
+            .collect();
+        exprs.sort();
+        let exprs: Vec<String> = exprs.into_iter().map(|(_, _, t)| t).collect();
+        assert_eq!(
+            exprs,
+            [
+                "x + 1: of val a: i32 = x + 1",
+                "x: in x + 1",
+                "1: in x + 1",
+                "if a > 0 {: of if a > 0 {",
+                "a > 0: in if a > 0 {",
+                "a: in a > 0",
+                "0: in a > 0",
+                "x: of x = -a",
+                "-a: of x = -a",
+                "a: in -a",
+                "match a {: of match a {",
+                "a: in match a {",
+                "f(a): in match a {",
+                "a: in f(a)",
+                "2: of 2",
+            ]
+        );
+        let mut blocks: Vec<(usize, String)> = (0..tree.blocks.len())
+            .map(|i| (tree.blocks[i].span.start, around(held.blocks[i])))
+            .collect();
+        blocks.sort();
+        let blocks: Vec<String> = blocks.into_iter().map(|(_, t)| t).collect();
+        assert_eq!(blocks, ["alone", "in if a > 0 {", "in match a {"]);
+        for (b, block) in tree.blocks.iter().enumerate() {
+            for s in &block.stmts {
+                assert_eq!(held.stmts[s.0 as usize], Some(super::BlockId(b as u32)));
+            }
+        }
     }
 
     /// Each kind of node counts what it holds, an expression, a block or a type one level and a

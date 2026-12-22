@@ -1,0 +1,6 @@
+// expect: E0222
+module conformance
+// The literal is one past what `-` reaches in an `i128`, so no 128-bit type holds its negation;
+// an `i128` does not hold the literal either, so no fix binds it to one (core-calculus.md, item 4).
+
+pub fn f() -> i128 = -(170141183460469231731687303715884105729)

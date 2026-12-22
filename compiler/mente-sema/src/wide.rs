@@ -2,34 +2,40 @@
 //!
 //! Integer arithmetic is exact, and a value is narrowed only where it lands. An operation with an
 //! `i128` or `u128` operand is narrowed at the operator into that type, as [`checked::at_operator`]
-//! says, and one with an `i128` operand and a `u128` operand, one each, is `E0222`, whose fixes
-//! bind either operand to the other's type first. Every other arithmetic
-//! operation has a static range, computed from its operands' ranges: a literal's is its value,
-//! `.len`'s the array's length, a name's its declared refinement's when both bounds are literals,
-//! an `if`'s the hull of its branches', and any other integer's its type's range. An operation
-//! whose range does not lie within `u128` or within `i128` is `E0222`, whose fix binds an operand
-//! to a `u128` or an `i128` first; so is an `if` whose branches' hull does not, whose fix binds
-//! a branch's value to an `i128` inside that branch. The same holds wherever values meet in one
+//! says, and one with an `i128` operand and a `u128` operand, one each, is `E0222`, which a
+//! binding of either operand to the other's type repairs. Every other arithmetic operation has a
+//! static range, computed from its operands' ranges: a literal's is its value, `.len`'s the
+//! array's length, a name's its declared refinement's when both bounds are literals, an `if`'s
+//! the hull of its branches', and any other integer's its type's range. An operation whose range
+//! does not lie within `u128` or within `i128` is `E0222`, which binding an operand to a `u128`
+//! or an `i128` repairs; so is an `if` whose branches' hull does not, which binding a branch's
+//! value to an `i128` inside that branch repairs. The same holds wherever values meet in one
 //! machine type: an operation's operands with its result, and the elements of an array literal
 //! of integers of no one type. Every intermediate therefore fits one 128-bit machine type, in
 //! which native code computes it without a check.
 //!
+//! Such a binding is offered as a fix only where the program keeps its value (`hoist`).
+//!
 //! [`wide-intermediates`]: ../../docs/design-review.md#wide-intermediates
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 use mente_syntax::checks::Performer;
-use mente_syntax::diagnostics::{line_col, Applicability, Diagnostic, Edit, Fix};
+use mente_syntax::diagnostics::{line_col, Diagnostic, Edit};
 use mente_syntax::tree::{
-    ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Else, ExprId, ExprKind, FnSyntax, StmtId,
-    StmtKind, Tree, TypeKind, UnaryOp,
+    ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Else, ExprId, ExprKind, FnSyntax, Holders,
+    StmtId, StmtKind, Tree, TypeKind, UnaryOp,
 };
 use mente_syntax::Span;
 
 use crate::check::Typing;
+use crate::conditions::extent;
 use crate::names::Resolution;
 use crate::types::checked::{self, Check};
-use crate::types::{IntTy, Ty};
+use crate::types::{IntTy, Ty, I128, U128};
+
+mod hoist;
 
 /// An integer whose magnitude lies below 2^128.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +130,12 @@ impl Range {
             lo: self.lo.min(o.lo),
             hi: self.hi.max(o.hi),
         }
+    }
+
+    /// Whether every value is one of type `t`.
+    fn lies_in(self, t: IntTy) -> bool {
+        let of = Range::of(t);
+        of.lo <= self.lo && self.hi <= of.hi
     }
 
     /// Whether every value lies within `u128`, or every one within `i128`.
@@ -223,7 +235,9 @@ pub fn check(f: &FnSyntax, resolution: &Resolution, typing: &Typing, src: &str) 
         ranges: vec![None; tree.exprs.len()],
         unfit: vec![false; tree.exprs.len()],
         given: Vec::new(),
-        errors: Vec::new(),
+        refused: Vec::new(),
+        holders: None,
+        after: None,
     };
     for i in 0..tree.exprs.len() {
         w.range(ExprId(i as u32));
@@ -237,12 +251,17 @@ pub fn check(f: &FnSyntax, resolution: &Resolution, typing: &Typing, src: &str) 
         {
             if let Some(op) = Arith::of(*op) {
                 let by = Performer::Stmt(StmtId(i as u32));
-                w.operation(by, s.span, Some(op), *place, Some(*value), Some(*value));
+                w.operation(by, s.span, Some(op), *place, Some(*value));
             }
         }
     }
-    w.errors.sort_by_key(|d| d.primary.start);
-    w.errors
+    // Each fix reads the ranges around its operand, so none is built before all are known.
+    let mut errors: Vec<Diagnostic> = std::mem::take(&mut w.refused)
+        .into_iter()
+        .map(|r| w.report(r))
+        .collect();
+    errors.sort_by_key(|d| d.primary.start);
+    errors
 }
 
 /// A static range: the smallest and the largest value an integer expression can take, each as
@@ -284,7 +303,9 @@ pub fn intervals(f: &FnSyntax, resolution: &Resolution, typing: &Typing) -> Vec<
         ranges: vec![None; tree.exprs.len()],
         unfit: vec![false; tree.exprs.len()],
         given: Vec::new(),
-        errors: Vec::new(),
+        refused: Vec::new(),
+        holders: None,
+        after: None,
     };
     (0..tree.exprs.len())
         .map(|i| w.range(ExprId(i as u32)).map(Interval::from))
@@ -297,6 +318,17 @@ pub fn combine(op: BinaryOp, a: Interval, b: Interval) -> Option<Interval> {
     arithmetic(Arith::of(op)?, a.into(), b.into())
         .filter(|r| r.fits())
         .map(Interval::from)
+}
+
+/// An `E0222` found, before its fixes are built.
+struct Refused {
+    at: Span,
+    message: String,
+    /// The expressions a fix may bind, each with its type, the best first.
+    binds: Vec<(ExprId, Ty)>,
+    /// Whether each of them that may be bound is a fix of its own;
+    /// otherwise the first that may be bound is the one fix.
+    each: bool,
 }
 
 struct Wide<'a> {
@@ -312,7 +344,11 @@ struct Wide<'a> {
     unfit: Vec<bool>,
     /// The names the fixes reported so far declare, which a later fix does not declare again.
     given: Vec<String>,
-    errors: Vec<Diagnostic>,
+    refused: Vec<Refused>,
+    /// What holds each node of the tree, once a fix asks.
+    holders: Option<Rc<Holders>>,
+    /// A copy of `typing`, once a fix asks, in which it tries a new type and puts the old back.
+    after: Option<Box<Typing>>,
 }
 
 impl Wide<'_> {
@@ -362,18 +398,9 @@ impl Wide<'_> {
             ExprKind::Unary {
                 op: UnaryOp::Neg,
                 operand,
-            } => self.operation(
-                Performer::Expr(e),
-                span,
-                None,
-                *operand,
-                None,
-                Some(*operand),
-            ),
+            } => self.operation(Performer::Expr(e), span, None, *operand, None),
             ExprKind::Binary { op, lhs, rhs } => match Arith::of(*op) {
-                Some(op) => {
-                    self.operation(Performer::Expr(e), span, Some(op), *lhs, Some(*rhs), None)
-                }
+                Some(op) => self.operation(Performer::Expr(e), span, Some(op), *lhs, Some(*rhs)),
                 // A comparison or a logical operator gives a `bool`, and a bit operation stays in
                 // its operands' one type, or in the one their literals take.
                 None => typed.or(taken),
@@ -408,7 +435,7 @@ impl Wide<'_> {
                 let above = ranges.iter().find(|(_, r)| r.hi > top).map(|(t, _)| *t);
                 match (hull, above) {
                     (Some(h), Some(tail)) if !h.fits() => {
-                        self.report_if(span, e, tail);
+                        self.report_join(span, e, tail, "branches of this `if`");
                         None
                     }
                     _ => hull.or(typed),
@@ -416,31 +443,28 @@ impl Wide<'_> {
             }
             // A `match`'s arms meet in one machine type, as an `if`'s branches do.
             ExprKind::Match { arms, .. } => {
-                let tails: Vec<(Option<ExprId>, ArmBody)> = arms
+                let tails: Vec<Option<ExprId>> = arms
                     .iter()
                     .map(|a| match a.body {
-                        ArmBody::Expr(x) => (Some(x), a.body),
-                        ArmBody::Block(b) => (self.tail(b), a.body),
+                        ArmBody::Expr(x) => Some(x),
+                        ArmBody::Block(b) => self.tail(b),
                     })
                     .collect();
                 let mut hull: Option<Range> = None;
                 let mut ranges = Vec::new();
-                for (t, body) in tails {
-                    let Some(t) = t else {
-                        continue;
-                    };
+                for t in tails.into_iter().flatten() {
                     // An arm that gives no value holds no integer (item 6).
                     let Some(r) = self.hull_of(t)? else {
                         continue;
                     };
                     hull = Some(hull.map_or(r, |h| h.hull(r)));
-                    ranges.push((t, body, r));
+                    ranges.push((t, r));
                 }
                 let top = Num::new(false, i128::MAX.unsigned_abs());
-                let above = ranges.iter().find(|(_, _, r)| r.hi > top);
+                let above = ranges.iter().find(|(_, r)| r.hi > top).map(|(t, _)| *t);
                 match (hull, above) {
-                    (Some(h), Some(&(tail, body, _))) if !h.fits() => {
-                        self.report_match(span, e, tail, body);
+                    (Some(h), Some(tail)) if !h.fits() => {
+                        self.report_join(span, e, tail, "arms of this `match`");
                         None
                     }
                     _ => hull.or(typed),
@@ -457,51 +481,6 @@ impl Wide<'_> {
             | ExprKind::Repeat { .. }
             | ExprKind::Error => typed.or(taken),
         }
-    }
-
-    /// `E0222` for the `match` at `at`, whose arms' values fit no one 128-bit type together;
-    /// the fix binds `tail`, the value of the arm that reaches highest, to an `i128` inside that
-    /// arm, a block made of it when it is an expression, so that it is computed only when the
-    /// arm runs.
-    fn report_match(&mut self, at: Span, e: ExprId, tail: ExprId, body: ArmBody) {
-        let message = format!(
-            "the arms of this `match` give {} no one of `i128` and `u128` holds \
-             together, and they meet in one of them",
-            self.what_meets(e)
-        );
-        let place = self.tree.expr(tail).span;
-        let Some(machine) = self.binding_for(e, tail) else {
-            self.errors.push(Diagnostic::error("E0222", at, message));
-            return;
-        };
-        if let ArmBody::Block(_) = body {
-            self.report_with(at, place, tail, &machine, message);
-            return;
-        }
-        let mut d = Diagnostic::error("E0222", at, message);
-        let name = self.fresh(tail);
-        if let Some(value) = self.src.get(place.start..place.end) {
-            let line_start = self.src[..place.start].rfind('\n').map_or(0, |i| i + 1);
-            let indent: String = self.src[line_start..]
-                .chars()
-                .take_while(|c| *c == ' ' || *c == '\t')
-                .collect();
-            d.fixes.push(Fix {
-                message: format!("bind `{}` to `{}: {}` in its arm", value, name, machine),
-                applicability: Applicability::Suggestion,
-                edits: vec![Edit {
-                    span: place,
-                    replacement: format!(
-                        "{{\n{ind}  val {n}: {m} = {v}\n{ind}  {n}\n{ind}}}",
-                        ind = indent,
-                        n = name,
-                        m = machine,
-                        v = value
-                    ),
-                }],
-            });
-        }
-        self.errors.push(d);
     }
 
     /// `E0222` for an array literal at `at` whose elements, integers of no one type or literals
@@ -527,10 +506,11 @@ impl Wide<'_> {
                 let message = "the elements of this array literal give values that no one of \
                                `i128` and `u128` holds together, and they are kept in one of them"
                     .to_string();
-                match mixed {
-                    true => self.report_with(at, at, item, "i128", message),
-                    false => self.errors.push(Diagnostic::error("E0222", at, message)),
-                }
+                let binds = match mixed {
+                    true => vec![(item, Ty::int(I128))],
+                    false => Vec::new(),
+                };
+                self.refuse(at, message, binds);
                 self.unfit[e.0 as usize] = true;
                 return None;
             }
@@ -740,8 +720,9 @@ impl Wide<'_> {
 
     /// The range of the operation `by`, at `at`, on `a` and `b`, or of `-a` when `op` is `None`;
     /// `E0222` when it might leave both `i128` and `u128`, or when its operands are taken as
-    /// `i128` and `u128`, one each. `bind` is the operand the fix binds, when the operation is not
-    /// a binary one, whose larger operand it binds.
+    /// `i128` and `u128`, one each. The fix binds the operand of a negation, the right side of a
+    /// compound assignment, whose place no binding converts, or the larger operand of a binary
+    /// operation; the other one where that fix is not offered and the type holds it for certain.
     fn operation(
         &mut self,
         by: Performer,
@@ -749,34 +730,34 @@ impl Wide<'_> {
         op: Option<Arith>,
         a: ExprId,
         b: Option<ExprId>,
-        bind: Option<ExprId>,
     ) -> Option<Range> {
+        let compound = match by {
+            Performer::Stmt(_) => true,
+            Performer::Expr(_) | Performer::End => false,
+        };
         match checked::at_operator(self.tree, self.typing, by) {
             // Checked at its operator against a 128-bit type, it lies within that type.
             Check::At(checked) => return Some(Range::of(checked.against)),
             Check::Refused(pair) => {
-                // A compound assignment's place is converted by no binding.
-                let compound = match by {
-                    Performer::Stmt(_) => true,
-                    Performer::Expr(_) | Performer::End => false,
-                };
-                self.report_pair(at, pair, compound);
+                self.report_pair(by, at, pair, compound);
                 return None;
             }
             Check::Not => {}
         }
         let ra = self.range(a)?;
-        let (exact, larger, negative, operands) = match (op, b) {
+        let (exact, binds, negative, operands) = match (op, b) {
             (Some(op), Some(b)) => {
                 let rb = self.range(b)?;
-                let larger = if rb.magnitude() > ra.magnitude() {
-                    b
+                let binds = if compound {
+                    vec![(b, rb)]
+                } else if rb.magnitude() > ra.magnitude() {
+                    vec![(b, rb), (a, ra)]
                 } else {
-                    a
+                    vec![(a, ra), (b, rb)]
                 };
                 (
                     arithmetic(op, ra, rb),
-                    larger,
+                    binds,
                     may_be_negative(op, ra, rb),
                     vec![ra, rb],
                 )
@@ -790,7 +771,7 @@ impl Wide<'_> {
                     lo: ra.hi.negated(),
                     hi: ra.lo.negated(),
                 }),
-                a,
+                vec![(a, ra)],
                 true,
                 match self.tree.expr(a).kind {
                     ExprKind::Int { .. } => Vec::new(),
@@ -820,20 +801,58 @@ impl Wide<'_> {
                 return Some(r);
             }
             // The value fits; the operand bound must hold it as the result's type does.
-            let machine = if r.lo.neg { "i128" } else { "u128" };
-            let src = self.src;
             let message = format!(
                 "the operands of `{}` fit no one of `i128` and `u128` together with its value, \
                  and an operation computes in one of them",
-                src.get(at.start..at.end).unwrap_or("")
+                self.text_of(by, at)
             );
-            self.report_with(at, at, bind.unwrap_or(larger), machine, message);
+            self.report_operation(at, &binds, r.lo.neg, message);
             return None;
         }
         // The operand is bound to the 128-bit type the operation's result needs.
-        let machine = if negative { "i128" } else { "u128" };
-        self.report(at, bind.unwrap_or(larger), machine);
+        let message = format!(
+            "the exact value of `{}` might need more than 128 bits, and an intermediate is \
+             computed exactly only within `i128` or `u128`",
+            self.text_of(by, at)
+        );
+        self.report_operation(at, &binds, negative, message);
         None
+    }
+
+    /// The text of the operation `by`, whose span is `at`.
+    fn text_of(&self, by: Performer, at: Span) -> String {
+        match by {
+            Performer::Expr(e) => self.text(e),
+            Performer::Stmt(_) | Performer::End => {
+                self.src.get(at.start..at.end).unwrap_or("").to_string()
+            }
+        }
+    }
+
+    /// The text of `e`, the parentheses of its operands included.
+    fn text(&self, e: ExprId) -> String {
+        let (start, end) = extent(self.tree, self.src, e);
+        self.src.get(start..end).unwrap_or("").to_string()
+    }
+
+    /// `E0222` for the operation at `at`, whose result may be negative or not and whose fix
+    /// binds the first of `binds`, or, where that is not offered, the next one that the type
+    /// holds whatever its value: binding either gives the operation one 128-bit type.
+    fn report_operation(
+        &mut self,
+        at: Span,
+        binds: &[(ExprId, Range)],
+        negative: bool,
+        message: String,
+    ) {
+        let machine = if negative { I128 } else { U128 };
+        let binds: Vec<(ExprId, Ty)> = binds
+            .iter()
+            .enumerate()
+            .filter(|(i, (_, r))| *i == 0 || r.lies_in(machine))
+            .map(|(_, (e, _))| (*e, Ty::int(machine)))
+            .collect();
+        self.refuse(at, message, binds);
     }
 
     /// `E0222` for the operation at `at` whose operands are taken as `i128` and `u128`, one each
@@ -841,64 +860,45 @@ impl Wide<'_> {
     /// depend on their order. Its fixes bind either operand to the other's type before the
     /// statement, neither applied by default, since which one the author means only they know;
     /// a compound assignment's place, which no binding converts, is bound by none.
-    fn report_pair(&mut self, at: Span, pair: [(ExprId, IntTy); 2], compound: bool) {
-        let src = self.src;
-        let text = |e: ExprId| {
-            let s = self.tree.expr(e).span;
-            src.get(s.start..s.end).unwrap_or("").to_string()
-        };
+    fn report_pair(&mut self, by: Performer, at: Span, pair: [(ExprId, IntTy); 2], compound: bool) {
         let [(first, first_ty), (second, second_ty)] = pair;
+        let binds = if compound {
+            vec![(second, Ty::int(first_ty))]
+        } else {
+            vec![(first, Ty::int(second_ty)), (second, Ty::int(first_ty))]
+        };
         let message = format!(
             "`{}` has an operand of `{}` and one of `{}`, which no one type holds, and the \
              check of its result would depend on their order; convert one to the other's type \
              first: bind `{}` to a `{}`, or `{}` to a `{}`",
-            src.get(at.start..at.end).unwrap_or(""),
+            self.text_of(by, at),
             first_ty.name,
             second_ty.name,
-            text(second),
+            self.text(second),
             first_ty.name,
-            text(first),
+            self.text(first),
             second_ty.name,
         );
-        let mut d = Diagnostic::error("E0222", at, message);
-        let binds = if compound {
-            vec![(second, first_ty)]
-        } else {
-            vec![(second, first_ty), (first, second_ty)]
-        };
-        for (operand, ty) in binds {
-            if let Some(fix) = self.binding(at, at, operand, ty.name) {
-                d.fixes.push(fix);
-            }
-        }
-        self.errors.push(d);
+        self.refused.push(Refused {
+            at,
+            message,
+            binds,
+            each: true,
+        });
     }
 
-    fn report(&mut self, at: Span, bind: ExprId, machine: &str) {
-        let src = self.src;
-        let text = |s: Span| src.get(s.start..s.end).unwrap_or("").to_string();
+    /// `E0222` for the `if` or the `match` `e` at `at`, whose branches' or arms' values, named
+    /// `parts`, fit no one 128-bit type together; the fix binds `tail`, the value of the one that
+    /// reaches highest, to an `i128` inside it, so that it is computed only when it runs.
+    fn report_join(&mut self, at: Span, e: ExprId, tail: ExprId, parts: &str) {
         let message = format!(
-            "the exact value of `{}` might need more than 128 bits, and an intermediate is \
-             computed exactly only within `i128` or `u128`",
-            text(at)
-        );
-        self.report_with(at, at, bind, machine, message);
-    }
-
-    /// `E0222` for the `if` at `at`, whose branches' values fit no one 128-bit type together;
-    /// the fix binds `tail`, the value of the branch that reaches highest, to an `i128` inside
-    /// that branch, so that it is computed only when the branch is taken.
-    fn report_if(&mut self, at: Span, e: ExprId, tail: ExprId) {
-        let message = format!(
-            "the branches of this `if` give {} no one of `i128` and `u128` holds \
-             together, and they meet in one of them",
+            "the {} give {} no one of `i128` and `u128` holds together, and they meet in one of \
+             them",
+            parts,
             self.what_meets(e)
         );
-        let place = self.tree.expr(tail).span;
-        match self.binding_for(e, tail) {
-            Some(machine) => self.report_with(at, place, tail, &machine, message),
-            None => self.errors.push(Diagnostic::error("E0222", at, message)),
-        }
+        let binds = self.binding_for(e, tail).map(|to| (tail, to));
+        self.refuse(at, message, binds.into_iter().collect());
     }
 
     /// What the branches of the `if` or the arms of the `match` `e` give, as a report names it.
@@ -914,20 +914,12 @@ impl Wide<'_> {
     /// The type a branch's value `tail` of the `if` or the `match` `e` is bound to, to fit the
     /// others: an `i128`, or an array of them for an array literal or a repeat, whose elements
     /// narrow into it; none for any other array, which no binding narrows.
-    fn binding_for(&self, e: ExprId, tail: ExprId) -> Option<String> {
-        /// `t` with `i128` at the bottom of its arrays.
-        fn of_i128(t: &Ty) -> Option<String> {
-            match t {
-                Ty::Array(n, elem) => Some(format!("[{}]{}", n, of_i128(elem)?)),
-                Ty::Int(_) => Some("i128".to_string()),
-                Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
-            }
-        }
+    fn binding_for(&self, e: ExprId, tail: ExprId) -> Option<Ty> {
         let ty = &self.typing.exprs[e.0 as usize];
         match ty {
-            Ty::Int(_) => Some("i128".to_string()),
+            Ty::Int(_) => Some(Ty::int(I128)),
             Ty::Array(..) => match &self.tree.expr(tail).kind {
-                ExprKind::Array(_) | ExprKind::Repeat { .. } => of_i128(ty),
+                ExprKind::Array(_) | ExprKind::Repeat { .. } => Some(ty.with_int(I128)),
                 ExprKind::Int { .. }
                 | ExprKind::Bool(_)
                 | ExprKind::Name(_)
@@ -948,80 +940,37 @@ impl Wide<'_> {
         }
     }
 
-    /// `E0222` at `at`, whose fix binds `bind` to `machine` before the statement that holds
-    /// `place`.
-    fn report_with(&mut self, at: Span, place: Span, bind: ExprId, machine: &str, message: String) {
+    /// Keeps the `E0222` at `at`, whose fix is the first of `binds` that may be offered.
+    fn refuse(&mut self, at: Span, message: String, binds: Vec<(ExprId, Ty)>) {
+        self.refused.push(Refused {
+            at,
+            message,
+            binds,
+            each: false,
+        });
+    }
+
+    /// The diagnostic of `refused`, with its fixes.
+    fn report(&mut self, refused: Refused) -> Diagnostic {
+        let Refused {
+            at,
+            message,
+            binds,
+            each,
+        } = refused;
+        let most = if each { binds.len() } else { 1 };
+        let mut fixes = Vec::new();
+        for (e, to) in binds {
+            if fixes.len() == most {
+                break;
+            }
+            if let Some(fix) = self.binding(e, &to) {
+                fixes.push(fix);
+            }
+        }
         let mut d = Diagnostic::error("E0222", at, message);
-        if let Some(fix) = self.binding(at, place, bind, machine) {
-            d.fixes.push(fix);
-        }
-        self.errors.push(d);
-    }
-
-    /// The fix of an `E0222` at `at` that binds `bind` to `machine` before the statement that
-    /// holds `place`; none where no binding can be written there.
-    fn binding(&mut self, at: Span, place: Span, bind: ExprId, machine: &str) -> Option<Fix> {
-        let src = self.src;
-        let text = |s: Span| src.get(s.start..s.end).unwrap_or("").to_string();
-        let operand = self.tree.expr(bind).span;
-        let name = self.fresh(bind);
-        let line = format!("val {}: {} = {}", name, machine, text(operand));
-        // An arm of a `match` alone computes what it holds, so a binding for it goes into
-        // the arm, made a block, as a branch of an `if` keeps it in its block.
-        let edits = match self.arm_around(place) {
-            Some(body) => self.arm_block(body, operand, &line, &name).map(|e| vec![e]),
-            None => match self.insertion(place, &line) {
-                Some(insert) => Some(vec![
-                    insert,
-                    Edit {
-                        span: operand,
-                        replacement: name.clone(),
-                    },
-                ]),
-                None => self.block_body(at, operand, &line, &name).map(|e| vec![e]),
-            },
-        };
-        let edits = edits?;
-        let fix = Fix {
-            message: format!("bind `{}` to `{}: {}` first", text(operand), name, machine),
-            applicability: Applicability::Suggestion,
-            edits,
-        };
-        self.given.push(name);
-        Some(fix)
-    }
-
-    /// For an operation in a function's expression body, the edit that turns `= body` into a
-    /// block that declares `line` and then gives the body with the operand replaced by `name`.
-    fn block_body(&self, at: Span, operand: Span, line: &str, name: &str) -> Option<Edit> {
-        // An operation outside the body lies before it, in a contract clause.
-        let body = self.tree.expr(self.body?).span;
-        if at.start < body.start {
-            return None;
-        }
-        let equals = self.src.get(..body.start)?.rfind('=')?;
-        let value = format!(
-            "{}{}{}",
-            self.src.get(body.start..operand.start)?,
-            name,
-            self.src.get(operand.end..body.end)?
-        );
-        let (l, c) = line_col(self.src, equals);
-        Some(Edit {
-            span: Span {
-                start: equals,
-                end: body.end,
-                line: l as u32,
-                col: c as u32,
-            },
-            replacement: format!(
-                "{{
-  {}
-  {}
-}}",
-                line, value
-            ),
-        })
+        d.fixes = fixes;
+        d
     }
 
     /// A name for the binding the fix declares, which no binding of the function has.
@@ -1055,87 +1004,6 @@ impl Wide<'_> {
             | ExprKind::Error => "wide",
         };
         self.resolution.unused_name_besides(base, &self.given)
-    }
-
-    /// The edit that inserts `line` before the statement that holds `at`: none for a loop's
-    /// condition, which runs every round, and outside the body.
-    /// The body of the innermost arm of a `match` that holds `at` and is an expression, not a
-    /// block, when no statement inside it holds `at`: a binding `at` needs goes into it.
-    fn arm_around(&self, at: Span) -> Option<Span> {
-        let inside = |s: Span| s.start <= at.start && at.end <= s.end;
-        let body = self
-            .tree
-            .exprs
-            .iter()
-            .filter_map(|x| match &x.kind {
-                ExprKind::Match { arms, .. } => Some(arms),
-                ExprKind::Int { .. }
-                | ExprKind::Bool(_)
-                | ExprKind::Name(_)
-                | ExprKind::Todo(_)
-                | ExprKind::Unreachable(_)
-                | ExprKind::Unary { .. }
-                | ExprKind::Binary { .. }
-                | ExprKind::Index { .. }
-                | ExprKind::Field { .. }
-                | ExprKind::Call { .. }
-                | ExprKind::Construct { .. }
-                | ExprKind::Variant { .. }
-                | ExprKind::Array(_)
-                | ExprKind::Repeat { .. }
-                | ExprKind::If { .. }
-                | ExprKind::Error => None,
-            })
-            .flatten()
-            .filter_map(|a| match a.body {
-                ArmBody::Expr(x) => Some(self.tree.expr(x).span),
-                ArmBody::Block(_) => None,
-            })
-            .filter(|s| inside(*s))
-            .max_by_key(|s| s.start)?;
-        // A statement that holds `at` either holds the whole `match` or starts inside the arm.
-        let held = self
-            .tree
-            .stmts
-            .iter()
-            .any(|s| inside(s.span) && body.start <= s.span.start);
-        (!held).then_some(body)
-    }
-
-    /// The edit that makes the arm `body` a block declaring `line`, then giving the arm's
-    /// value with `operand` replaced by `name`.
-    fn arm_block(&self, body: Span, operand: Span, line: &str, name: &str) -> Option<Edit> {
-        let text = self.src.get(body.start..body.end)?;
-        let from = operand.start.checked_sub(body.start)?;
-        let to = operand.end.checked_sub(body.start)?;
-        let value = format!("{}{}{}", text.get(..from)?, name, text.get(to..)?);
-        let line_start = self.src.get(..body.start)?.rfind('\n').map_or(0, |i| i + 1);
-        let indent: String = self
-            .src
-            .get(line_start..)?
-            .chars()
-            .take_while(|c| *c == ' ' || *c == '\t')
-            .collect();
-        Some(Edit {
-            span: body,
-            replacement: format!(
-                "{{\n{ind}  {line}\n{ind}  {value}\n{ind}}}",
-                ind = indent,
-                line = line,
-                value = value
-            ),
-        })
-    }
-
-    fn insertion(&self, at: Span, line: &str) -> Option<Edit> {
-        let stmt = self
-            .tree
-            .stmts
-            .iter()
-            .filter(|s| s.span.start <= at.start && at.end <= s.span.end)
-            .max_by_key(|s| s.span.start)
-            .filter(|s| !matches!(s.kind, StmtKind::While { .. }))?;
-        line_before(self.src, stmt.span.start, line)
     }
 }
 
@@ -1290,6 +1158,15 @@ mod tests {
         assert!(check_source(&diff).is_ok(), "{}", diff);
     }
 
+    /// A value that is never used is `E0217`, whose own fix comes first: `E0222` offers none there.
+    #[test]
+    fn test_an_operation_whose_value_is_dropped_has_no_fix() {
+        let text = module("pub fn f(x: u64) -> u8 {\n  x * x * x\n  1\n}");
+        let d = check_source(&text).unwrap_err();
+        let fixes: Vec<(&str, usize)> = d.iter().map(|d| (d.code, d.fixes.len())).collect();
+        assert_eq!(fixes, [("E0217", 1), ("E0222", 0)]);
+    }
+
     /// A `match`'s arms meet in one machine type as an `if`'s branches do: arms whose values no
     /// one 128-bit type holds together are `E0222`, whose fix binds the value of the arm that
     /// reaches highest to an `i128` inside that arm, a block made of it where it was an
@@ -1313,7 +1190,7 @@ mod tests {
         // where the pattern's names are visible and the arm alone computes it; the fixed module
         // checks.
         let arm = "pub enum E {\n  A\n  B(n: u64)\n}\npub fn f(e: E) -> u128 = match e {\n  E.B(n: n) => n * n * n\n  E.A => 0\n}";
-        let text = fixed(arm, "bind `n * n` to `product: u128` first");
+        let text = fixed(arm, "bind `n * n` to `product: u128` in its arm");
         assert!(
             text.contains("  E.B(n: n) => {\n    val product: u128 = n * n\n    product * n\n  }"),
             "{}",
@@ -1323,7 +1200,7 @@ mod tests {
         // So in a statement's arm, where the element it reads, bound before the `match`, would
         // be read though the arm never runs.
         let stmt = "pub fn f(c: bool, xs: [2]u64, i: usize) -> u128 {\n  val r: u128 = match c {\n    true => xs[i] * xs[i] * xs[i]\n    false => 0\n  }\n  r\n}";
-        let text = fixed(stmt, "bind `xs[i] * xs[i]` to `product: u128` first");
+        let text = fixed(stmt, "bind `xs[i] * xs[i]` to `product: u128` in its arm");
         assert!(
             text.contains(
                 "    true => {\n      val product: u128 = xs[i] * xs[i]\n      product * xs[i]\n    }"
@@ -1716,9 +1593,13 @@ mod tests {
         );
         assert_eq!((d[0].primary.line, d[0].primary.col), (2, 38));
         let fixes: Vec<&str> = d[0].fixes.iter().map(|f| f.message.as_str()).collect();
-        assert_eq!(fixes.len(), 2, "{:?}", fixes);
-        assert!(fixes[0].starts_with("bind `b` to `") && fixes[0].ends_with(": i128` first"));
-        assert!(fixes[1].starts_with("bind `a` to `") && fixes[1].ends_with(": u128` first"));
+        assert_eq!(
+            fixes,
+            [
+                "bind `a` to `wide: u128` first",
+                "bind `b` to `wide2: i128` first"
+            ]
+        );
         for fix in &d[0].fixes {
             assert_eq!(fix.applicability, Applicability::Suggestion);
             let after = apply_fix(&text, fix).unwrap();

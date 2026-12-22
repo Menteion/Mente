@@ -729,7 +729,10 @@ pub const CATALOGUE: &[CodeEntry] = &[
          operation of narrower operands has a static range, from its operands' types, literal \
          values, `.len` and refinements with literal bounds; one that might leave both types \
          is an error. The fix binds an operand to a `u128` or an `i128` first: an operation \
-         with a 128-bit operand is checked at the operator, against that type. One with an \
+         with a 128-bit operand is checked at the operator, against that type. A fix is offered \
+         only where binding the operand first keeps the program's value: not where something \
+         before it could change it, trap or skip it, nor where a literal would take another \
+         type. One with an \
          `i128` and a `u128` operand, in either order, is an error too, since a check against \
          either would depend on their order; its fix binds one operand to the other's type \
          first. The branches of \

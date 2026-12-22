@@ -121,6 +121,9 @@ const I128_LEAST_MAGNITUDE: u128 = 1 << 127;
 
 /// The type an expression of literals alone takes.
 pub const I64: IntTy = int("i64", true, 64);
+/// The types a fix of `E0222` binds an operand to.
+pub const I128: IntTy = int("i128", true, 128);
+pub const U128: IntTy = int("u128", false, 128);
 /// The type of `a.len`.
 pub const USIZE: IntTy = int("usize", false, 64);
 
