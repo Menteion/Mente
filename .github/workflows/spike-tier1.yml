@@ -34,12 +34,6 @@ jobs:
           - name: fixed 2
             kind: fixed
             os: ubuntu-24.04
-          - name: GITHUB_ENV
-            kind: runner-files
-            os: ubuntu-24.04
-          - name: Windows
-            kind: windows
-            os: windows-2025
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -60,7 +54,7 @@ jobs:
       - name: A trace of the sandbox's root half
         if: matrix.kind == 'main' || matrix.kind == 'fixed'
         run: |
-          sed -i '0,/^PATH=/s||exec 7> "/var/tmp/trace.$$"; BASH_XTRACEFD=7; PS4='"'"'+$EPOCHREALTIME $BASHPID $LINENO '"'"'; set -x\nPATH=|' benchmark/harness/sandbox-root.sh
+          sed -i '0,/^PATH=/s||if [[ "${1:-}" == */runs/race.* ]]; then umask 022; exec 7> "/var/tmp/trace.${1##*/}"; BASH_XTRACEFD=7; PS4='"'"'+$EPOCHREALTIME $BASHPID $LINENO '"'"'; set -x; fi\nPATH=|' benchmark/harness/sandbox-root.sh
           sed -n 54,60p benchmark/harness/sandbox-root.sh
       - name: Take root from the runner's user, but for the two root halves
         if: matrix.kind == 'main' || matrix.kind == 'fixed'

@@ -17,7 +17,7 @@ show() {
   cat "$RUNNER_TEMP/send.err" "$RUNNER_TEMP/race.out"
   ls -lan -- "$d"
   ps -eo pid,ppid,pgid,sid,stat,time,args | grep -E 'PPID|mente-sandbox|unshare|perl' | grep -v grep | cut -c1-220 || true
-  f="$(ls -t /var/tmp/trace.* | head -n 1)"
+  f="/var/tmp/trace.race.$i"
   echo "$f"
   tail -n 90 "$f" | cut -c1-260
   sleep 2
@@ -55,6 +55,8 @@ for i in $(seq "$1"); do
     continue
   fi
   rm -rf -- "$d"
+  sudo_trace="/var/tmp/trace.race.$i"
+  [ -r "$sudo_trace" ] || { echo "no trace of round $i"; exit 1; }
   if [ $((i % 100)) = 0 ]; then echo "$i rounds, $bad bad, $((SECONDS - begin)) s: $early stopped, $late ended first, offset $off us, other:$other"; fi
 done
 echo "$i rounds, $bad bad: $early stopped, $late ended first, other:$other"
