@@ -25,7 +25,8 @@ One function builds every such fix, `Wide::binding` of `wide/hoist.rs`, and it n
 default. It offers a binding only where everything the region evaluates before the operand is of a
 kind known, by matches with no wildcard, to write nothing, always to end and to read nothing the
 operand writes; where each literal keeps its type and each operation its check, which it decides
-by trying the new type; and where the type holds some value of the operand's range.
+by trying the new type; and where the type holds some value of the operand's range. The message
+names the bindings from the fixes offered, so the two cannot disagree.
 
 The guards, strongest first: that structure; the test of every fix of each shape listed, and the
 one of every fix the conformance programs produce, which apply each fix, run what it leaves on the

@@ -326,7 +326,7 @@ struct Refused {
     message: String,
     /// The expressions a fix may bind, each with its type, the best first.
     binds: Vec<(ExprId, Ty)>,
-    /// Whether each of them that may be bound is a fix of its own;
+    /// Whether each of them that may be bound is a fix of its own, which the message names;
     /// otherwise the first that may be bound is the one fix.
     each: bool,
 }
@@ -859,7 +859,8 @@ impl Wide<'_> {
     /// (`pair`, in the order they stand): no type holds both, and a check against either would
     /// depend on their order. Its fixes bind either operand to the other's type before the
     /// statement, neither applied by default, since which one the author means only they know;
-    /// a compound assignment's place, which no binding converts, is bound by none.
+    /// a compound assignment's place, which no binding converts, is bound by none. The message
+    /// names the bindings offered, and no other.
     fn report_pair(&mut self, by: Performer, at: Span, pair: [(ExprId, IntTy); 2], compound: bool) {
         let [(first, first_ty), (second, second_ty)] = pair;
         let binds = if compound {
@@ -869,14 +870,9 @@ impl Wide<'_> {
         };
         let message = format!(
             "`{}` has an operand of `{}` and one of `{}`, which no one type holds, and the \
-             check of its result would depend on their order; convert one to the other's type \
-             first: bind `{}` to a `{}`, or `{}` to a `{}`",
+             check of its result would depend on their order",
             self.text_of(by, at),
             first_ty.name,
-            second_ty.name,
-            self.text(second),
-            first_ty.name,
-            self.text(first),
             second_ty.name,
         );
         self.refused.push(Refused {
@@ -950,23 +946,41 @@ impl Wide<'_> {
         });
     }
 
-    /// The diagnostic of `refused`, with its fixes.
+    /// The diagnostic of `refused`, with its fixes. A message that names the bindings names those
+    /// offered, and no other.
     fn report(&mut self, refused: Refused) -> Diagnostic {
         let Refused {
             at,
-            message,
+            mut message,
             binds,
             each,
         } = refused;
         let most = if each { binds.len() } else { 1 };
         let mut fixes = Vec::new();
+        let mut offered = Vec::new();
         for (e, to) in binds {
             if fixes.len() == most {
                 break;
             }
             if let Some(fix) = self.binding(e, &to) {
                 fixes.push(fix);
+                let article = if to == Ty::int(I128) { "an" } else { "a" };
+                offered.push(format!(
+                    "`{}` to {article} `{}`",
+                    self.text(e),
+                    to.spelling()
+                ));
             }
+        }
+        if each {
+            message.push_str(&if offered.is_empty() {
+                "; give both operands one type".to_string()
+            } else {
+                format!(
+                    "; convert one to the other's type first: bind {}",
+                    offered.join(", or ")
+                )
+            });
         }
         let mut d = Diagnostic::error("E0222", at, message);
         d.fixes = fixes;
@@ -1573,6 +1587,46 @@ mod tests {
         assert!(codes("pub fn f(x: i128, y: i128) -> i128 = -(x * y) - x").is_empty());
     }
 
+    /// The message of a pair names the bindings it offers as fixes and no other: both, the right
+    /// side's alone for a compound assignment, whose place no binding converts, the one that keeps
+    /// the program's value, or, where none does, a plain sentence.
+    #[test]
+    fn test_the_message_of_a_pair_names_the_bindings_offered_and_no_other() {
+        const BUMP: &str = "fn bump(mut b: u128) -> i128 {\n  b = 0\n  1\n}\n";
+        for (src, sentence) in [
+            (
+                "pub fn f(a: i128, b: u128) -> i128 = b + a",
+                "convert one to the other's type first: bind `b` to an `i128`, or `a` to a `u128`",
+            ),
+            (
+                "pub fn f(a0: i128, b: u128) -> i128 {\n  var a: i128 = a0\n  a += b\n  a\n}",
+                "convert one to the other's type first: bind `b` to an `i128`",
+            ),
+            (
+                "pub fn f(b0: u128) -> i128 {\n  var b: u128 = b0\n  b + bump(mut b)\n}",
+                "convert one to the other's type first: bind `b` to an `i128`",
+            ),
+            (
+                "pub fn f(a: i128, b: u128) -> u8 {\n  while a + b > 0 {\n    return 1\n  }\n  0\n}",
+                "give both operands one type",
+            ),
+            (
+                "pub fn f(b0: u128) -> u128 {\n  var b: u128 = b0\n  b += bump(mut b)\n  b\n}",
+                "give both operands one type",
+            ),
+        ] {
+            let d = check_source(&module(&format!("{BUMP}{src}"))).unwrap_err();
+            let messages: Vec<&str> = d
+                .iter()
+                .filter(|d| d.code == "E0222")
+                .map(|d| d.message.as_str())
+                .collect();
+            assert_eq!(messages.len(), 1, "{src}: {messages:?}");
+            let (_, said) = messages[0].split_once("; ").unwrap();
+            assert_eq!(said, sentence, "{src}");
+        }
+    }
+
     /// An operation whose operands are taken as `i128` and `u128`, one each, is `E0222`, in
     /// either order and by each operator (`core-calculus.md`, item 4, as Norman decided on
     /// 2026-12-19): its message names the conversion, and its two fixes bind either operand to
@@ -1589,7 +1643,7 @@ mod tests {
         assert_eq!(d[0].code, "E0222");
         assert_eq!(
             d[0].message,
-            "`a + b` has an operand of `i128` and one of `u128`, which no one type holds, and the check of its result would depend on their order; convert one to the other's type first: bind `b` to a `i128`, or `a` to a `u128`"
+            "`a + b` has an operand of `i128` and one of `u128`, which no one type holds, and the check of its result would depend on their order; convert one to the other's type first: bind `a` to a `u128`, or `b` to an `i128`"
         );
         assert_eq!((d[0].primary.line, d[0].primary.col), (2, 38));
         let fixes: Vec<&str> = d[0].fixes.iter().map(|f| f.message.as_str()).collect();
