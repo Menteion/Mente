@@ -1326,34 +1326,40 @@ fn too_few(least: &Floors, counted: &BTreeMap<&'static str, usize>) -> Vec<Strin
         .collect()
 }
 
-/// A test for each seed, so that none comes near the time a test may take. The seeds are here
-/// alone, and one written twice does not compile.
-macro_rules! a_test_for_each_seed {
-    ($(fn $name:ident() of $seed:literal;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                keeps_what_each_program_means($seed);
-            }
-        )*
-        #[deny(unreachable_patterns)]
-        const _: () = match 0u64 {
-            $($seed => (),)*
-            _ => (),
-        };
-    };
+/// The seeds, each with a test of its own, so that none comes near the time a test may take. Two
+/// that are equal do not compile, and nor does one that no test takes, so no test repeats another's.
+#[deny(dead_code)]
+#[repr(u64)]
+enum Seed {
+    One = 0x9E37_79B9,
+    Two = 0x2545_F491,
+    Three = 0xD1B5_4A32,
+    Four = 0x85EB_CA6B,
 }
 
-a_test_for_each_seed! {
-    fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_1_of_4() of 0x9E37_79B9;
-    fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_2_of_4() of 0x2545_F491;
-    fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_3_of_4() of 0xD1B5_4A32;
-    fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_4_of_4() of 0x85EB_CA6B;
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_1_of_4() {
+    keeps_what_each_program_means(Seed::One);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_2_of_4() {
+    keeps_what_each_program_means(Seed::Two);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_3_of_4() {
+    keeps_what_each_program_means(Seed::Three);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_4_of_4() {
+    keeps_what_each_program_means(Seed::Four);
 }
 
 /// Checks each program of `seed`, and that enough of them were compared.
-fn keeps_what_each_program_means(seed: u64) {
-    let counted = follow_each_program(seed);
+fn keeps_what_each_program_means(seed: Seed) {
+    let counted = follow_each_program(seed as u64);
     let as_written = counted.as_written;
     let mut few = too_few(LEAST, &counted.after_a_fix);
     few.extend(too_few(LEAST_PLACES, &counted.in_place));
