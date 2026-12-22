@@ -63,6 +63,7 @@ ci.yml#docs: npm run check:benchmark
 ci.yml#docs: npm run test:benchmark
 ci.yml#docs: npm run test:harness
 
+commits.yml#commits: node .github/scripts/gate-env.mjs
 commits.yml#commits: node .github/scripts/commits.mjs
 
 mutants.yml#plan: node .github/scripts/build-time-code.mjs --before-toolchain

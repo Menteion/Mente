@@ -169,6 +169,7 @@ benchmark/**
 # watches above.
 .github/scripts/policy/secrets.mjs
 .github/scripts/policy/starters.mjs
+.github/scripts/lib/tool-env.mjs
 .github/workflows/benchmark.yml
 .github/workflows/prelim.yml
 .github/workflows/probe.yml
