@@ -1725,7 +1725,7 @@ const INIT_ROOT = '    mente_exec_keyless /usr/bin/perl -e "$STEP_REAPER" -- "$S
 const LAUNCH_PRCTL = 'syscall($arch eq "x86_64" ? 157 : 167, 1, 9, 0, 0, 0) == 0 or die "mente-step: no parent-death signal: $!\\n"; ';
 const LAUNCH_PARENT = 'getppid() == $parent or die';
 const LAUNCH_START = '/usr/bin/perl -e "$LAUNCHER" -- "$$" unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \\';
-const CONT_UNSHARE = '    kill -CONT "$ns" 2> /dev/null || true';
+const CONT_UNSHARE = '    kill -CONT -- "$ns" 2> /dev/null || true';
 const EMPTY_GATE = "if ! $empty; then";
 const EMPTY_RETIRE = 'if $empty && exec 9<> "$RUN_UIDS" && flock 9; then';
 const EMPTY_INIT = '  [ "${f[19]}" != "$init_start" ] || [ "${f[0]}" = Z ] || [ "${f[0]}" = X ]';

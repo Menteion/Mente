@@ -23,8 +23,10 @@ once, before its root half has read its caller; and the shell's whole process gr
 every sudo of it. Each requires the runs ended, the grants given back, and no ledger and no root
 half left. lock-sudo.sh's control, before it locks sudo, runs the first under a copy whose watcher
 sends nothing and requires the run left alive, so that 13z is seen to fail where the watcher is
-missing. The whole group's kill has no such control: sudo dies with it, and the hangup of sudo's
-terminal ends the root half as well.
+missing. The whole group's kill has no such control: the step's own command, `sudo -n mente-sandbox`,
+runs in that group with the runner's real uid, so the kill ends it too, and the namespace then ends
+with its command, whatever the watcher sends. No process of the step has a terminal, so no hangup
+takes part.
 
 The third verification of PR 261 found two more ways the same link could fail, and they are closed
 in the same pull request (W1). First, the runner's user may send SIGTSTP to its sudo, which relays

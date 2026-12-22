@@ -5,7 +5,7 @@
 # no new privileges before the command runs. benchmark/harness/lock-sudo.sh installs a root-owned
 # copy of it at /usr/local/sbin/mente-sandbox, one of the two commands sudo still runs for the
 # runner's user once a job is set up, beside a secret step's root half (docs/design-review.md,
-# untrusted-test-isolation). So it takes nothing from its caller that would let the caller act as
+# untrusted-test-isolation). So it takes nothing from its caller that lets the caller act as
 # root:
 #   - the caller is the one sudo names (SUDO_UID, SUDO_GID), never root, and the home whose
 #     credential directories it masks is that user's in the password database; the command runs
@@ -57,7 +57,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d
+MOUNTS_SHA256=53b04b0d8423a745692dfbf991b4ad02b267caabbafc9c8cabc4a81ae94df72a
 # The runs' uids, one for each call, never one twice in a job: the next is in RUN_UIDS, root's,
 # which lock-sudo.sh writes with the first. lock-sudo.sh reads the range from these two lines.
 RUN_UIDS=/var/lib/mente/next-run-uid
@@ -187,26 +187,19 @@ exec 9>&-
 # limit kills sudo, which relays a SIGTERM to this script but cannot relay a SIGKILL, and the
 # runner's user cannot signal a process of root's; and unshare's --kill-child is no stop either,
 # since the kernel clears a process's parent-death signal when setpriv changes its user. So this
-# script, as root, ends the namespace itself: on a SIGTERM, SIGINT or SIGHUP, and at LIMIT seconds
-# whatever the caller does, which is longer than any run the harness gives a time limit
-# (BUILD_TIMEOUT_MS in build.ts, 180 seconds). It kills the namespace's first process, and the
-# kernel then kills every other process of the namespace with it, a program's own children and
-# sessions among them; benchmark/harness/no-sandbox-left.sh, after each run, finds any left.
+# script, as root, ends the namespace itself: on a signal sudo relays that would end it (SIGTERM,
+# SIGINT, SIGHUP, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), on a SIGALRM from anyone else,
+# and at LIMIT seconds whatever the caller does, which is longer than any run the harness gives a
+# time limit (BUILD_TIMEOUT_MS in build.ts, 180 seconds). sudo relays no SIGALRM: on its own it
+# sends this script SIGHUP and SIGTERM, and SIGKILL two seconds later. This script kills the
+# namespace's first process, and the kernel then kills every other process of the namespace with it,
+# a program's own children and sessions among them; benchmark/harness/no-sandbox-left.sh, after
+# each run, finds any left.
 LIMIT=240
 ns=""
 stopped=false
-# Whether the namespace's first process is still a running job of this script. The job table, not
-# kill -0, since once bash has reaped it its PID can name another process; and read whole through a
-# command substitution, never a pipe, since under pipefail a grep that stopped reading early could
-# make jobs die of SIGPIPE and this say no for a live namespace, which stop() would then leave
-# running past LIMIT (the Fable pass on PR 257, its finding 3).
-live() {
-  [ -n "$1" ] || return 1
-  local jobs_live
-  jobs_live="$(jobs -rp)"
-  [[ $'\n'"$jobs_live"$'\n' == *$'\n'"$1"$'\n'* ]]
-}
-running() { live "$ns"; }
+# Whether unshare is still there, by the kernel's word (mounts.sh).
+running() { mente_child_lives "$ns"; }
 # The namespace's first process alone, which unshare then reaps before it ends, so that no process
 # of the run's uid is left a zombie where no one reaps it, as in a step whose init is its command
 # (the first review of PR 258, its finding L2); unshare itself only if that process is not yet
@@ -214,7 +207,7 @@ running() { live "$ns"; }
 stop() {
   stopped=true
   if running; then
-    pkill -KILL -P "$ns" 2> /dev/null || kill -KILL "$ns" 2> /dev/null || true
+    pkill -KILL -P "$ns" 2> /dev/null || kill -KILL -- "$ns" 2> /dev/null || true
   fi
 }
 # Whatever ends this script once the namespace may have started, the run's end, a stop, a refusal or
@@ -223,16 +216,22 @@ stop() {
 # error after a stop ended the script before it gave the directory back).
 give_back() {
   local code=$?
+  # From here on a signal has nothing left to stop that this does not end by itself, and a handler
+  # could break it: a trapped signal that comes as bash expands a command substitution leaves its
+  # parser inside it, and this function then ended before the chown, with the run's own status
+  # (docs/escapes/give-back-cut-by-a-trapped-signal.md). So they are ignored, by the programs it
+  # starts too, and with them SIGPIPE: a caller that stopped reading its standard error ends nothing
+  # here before the chown.
+  trap '' TERM INT HUP ALRM USR1 USR2 PIPE
   trap - EXIT
-  # A caller that stopped reading its standard error ends nothing here before the chown.
-  trap '' PIPE
-  if running; then
+  # Waited again while the kernel still holds unshare.
+  while running; do
     stop
     wait "$ns" 2> /dev/null
-  fi
-  # The timer only while it is a running job, never a PID bash has reaped (the first review of PR
-  # 258, its finding L4).
-  if live "${timer:-}"; then kill "$timer" 2> /dev/null; fi
+  done
+  # The timer only while it is this script's child, never a PID handed out again (the first review
+  # of PR 258, its finding L4).
+  if mente_child_lives "${timer:-}"; then kill "$timer" 2> /dev/null; fi
   # The working directory the caller's again, of what the run uid owns in it, following no link,
   # once no process of that uid, which no other call is given, is left to write in it. unshare has
   # ended, but after a stop the kernel ends the namespace's processes on its own time: a program
@@ -258,24 +257,10 @@ give_back() {
   fi
   exit "$code"
 }
-trap stop TERM INT HUP
-trap give_back EXIT
-set +e
-
-# Enter fresh namespaces; arrange the mounts, still as root, by looking paths up and opening none;
-# close every descriptor above 2; then drop to the caller with no new privileges and run the
-# command. Everything the mounts need is made inside the namespace, on its private /tmp, so that
-# nothing is left on the host whatever happens to this call, a kill among it. A path the caller
-# renames while this runs moves a mount within this namespace alone, which changes what the
-# command, running as the caller, sees of the caller's own files, and nothing on the host; a swap of
-# the working directory's path before its bind is refused by its device and inode below, but for a
-# component swapped in, out and in again across the readings, the window the header names.
-unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
-  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
-  "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" "BENCH_RUN_UID=$run_uid" \
-  "BENCH_WORKDIR=$workdir" "BENCH_WORKDIR_ID=$workdir_id" "BENCH_PARENT=$parent" \
-  "BENCH_REL=${workdir#"$parent"/}" "BENCH_HIDDEN=$(printf '%s\n' "${hidden[@]:-}")" \
-  /bin/bash -c '
+hidden_lines="$(printf '%s\n' "${hidden[@]:-}")"
+workdir_rel="${workdir#"$parent"/}"
+# What the namespace's first shell runs, in which nothing is trapped.
+INSIDE='
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh
     source "$MENTE_MOUNTS"
@@ -345,23 +330,45 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
       if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
     mente_exec_keyless setpriv --reuid "$BENCH_RUN_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
-  ' bench "$@" <&0 &
+'
+# While stop is set, this shell expands no command or process substitution, here or in a function it
+# calls, until give_back ignores the signals: a handler breaks one it comes in (give_back's note).
+trap stop TERM INT HUP ALRM USR1 USR2
+trap give_back EXIT
+set +e
+
+# Enter fresh namespaces; arrange the mounts, still as root, by looking paths up and opening none;
+# close every descriptor above 2; then drop to the caller with no new privileges and run the
+# command. Everything the mounts need is made inside the namespace, on its private /tmp, so that
+# nothing is left on the host whatever happens to this call, a kill among it. A path the caller
+# renames while this runs moves a mount within this namespace alone, which changes what the
+# command, running as the caller, sees of the caller's own files, and nothing on the host; a swap of
+# the working directory's path before its bind is refused by its device and inode below, but for a
+# component swapped in, out and in again across the readings, the window the header names.
+unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
+  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
+  "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" "BENCH_RUN_UID=$run_uid" \
+  "BENCH_WORKDIR=$workdir" "BENCH_WORKDIR_ID=$workdir_id" "BENCH_PARENT=$parent" \
+  "BENCH_REL=$workdir_rel" "BENCH_HIDDEN=$hidden_lines" \
+  /bin/bash -c "$INSIDE" bench "$@" <&0 &
 ns=$!
-if $stopped; then stop; fi
+if [ "$stopped" = true ]; then stop; fi
 sleep "$LIMIT" < /dev/null > /dev/null 2>&1 &
 timer=$!
 ended=""
-wait -n -p ended "$ns" "$timer"
+wait -n -p ended -- "$ns" "$timer"
 # A trap that interrupts wait leaves ended unset, not empty.
 if [ "${ended:-}" != "$ns" ]; then stop; fi
-if [ "${ended:-}" != "$timer" ]; then kill "$timer" 2> /dev/null; fi
+if [ "${ended:-}" != "$timer" ] && mente_child_lives "$timer"; then kill -TERM -- "$timer" 2> /dev/null; fi
+# Waited again while the kernel still holds unshare. The status of an exit a trapped signal made bash
+# drop is lost, and not needed: the signal set stopped, so this script ends with 137.
 status=0
 while :; do
-  wait "$ns"
+  wait -- "$ns"
   status=$?
   running || break
 done
-wait "$timer" 2> /dev/null
+wait -- "$timer" 2> /dev/null
 timer=""
-if $stopped; then exit 137; fi
-exit "$status"
+if [ "$stopped" = true ]; then exit 137; fi
+exit -- "$status"

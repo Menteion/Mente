@@ -45,11 +45,11 @@
 //   name reads it with the global object as its receiver; one puts it on the prototype `process`
 //   shares with every stream, where node itself reads it (the final passes on 281). They are
 //   examples, not the class, and a denylist of them would be one more enumeration. The class is held
-//   by each file's pin and the code owner's review alone, in a job under the gate shell too: the
-//   flag that shell sets, --disallow-code-generation-from-strings, makes Function and eval throw,
-//   which stops the first of the three and neither of the others. The policy holds that this rule
-//   passes all three, and the run test what each does with the flag and without it, so that this
-//   statement is held by tests.
+//   by the code owner's review, and by a file's pin where it has one (this policy's own modules have
+//   none), in a job under the gate shell too: the flag that shell sets,
+//   --disallow-code-generation-from-strings, makes Function and eval throw, which stops the first of
+//   the three and neither of the others. The policy holds that this rule passes all three, and the
+//   run test what each does with the flag and without it, so that this statement is held by tests.
 // - lib/programs.mjs is the only judged module that starts git or cargo, but not the only one that
 //   starts a process: lib/policy-launch.mjs starts node by node:test's run, policy-preload.mjs holds
 //   process.getBuiltinModule, and lib/child-process-sync.mjs starts the program its caller names.
