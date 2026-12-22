@@ -1,7 +1,4 @@
-# The M0b Tier-1 latency spike (spikes/tier1-latency/README.md): the Tier-1 protocol of
-# ROADMAP.md, run on the generated module on each CI platform. Benchmarks run here, never on a
-# developer's machine. The result is data for the register; the job fails only when the spike
-# itself breaks, not when the target is missed.
+# Throwaway, never for main: page B1's shell on a Windows runner, and the Documentation job's lines under it.
 name: Tier-1 latency spike
 
 on:
@@ -25,35 +22,148 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86-64 Linux
-            os: ubuntu-24.04
-          - name: x86-64 Windows
+          - name: windows with the listed names
             os: windows-2025
-          - name: AArch64 Linux
-            os: ubuntu-24.04-arm
+            kind: listed
+            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
+          - name: windows with the least names
+            os: windows-2025
+            kind: least
+            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
+          - name: docs
+            os: ubuntu-24.04
+            kind: docs
+            gate-shell: /usr/bin/bash --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
-        shell: bash
+        shell: ${{ matrix.gate-shell }}
+    env:
+      TRIAL_KIND: ${{ matrix.kind }}
+      TRIAL_LEAK: this must not reach a line
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
-      - name: Record the machine
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: The environment
+        if: ${{ !cancelled() }}
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          else
-            lscpu | grep -E '^(Model name|CPU\(s\)|Architecture)'; uname -sr
-          fi
-          nproc
+          bash spikes/tier1-latency/show-trial.sh
+      - name: The chain
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        run: |
+          bash spikes/tier1-latency/chain-trial.sh
+      - name: Toolchain 1
+        if: ${{ !cancelled() }}
+        run: |
+          node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: Toolchain 2
+        if: ${{ !cancelled() }}
+        run: |
+          rustup toolchain install
+      - name: Toolchain 3
+        if: ${{ !cancelled() }}
+        run: |
+          node .github/scripts/build-time-code.mjs
+      - name: nextest
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          bash .github/scripts/install-nextest.sh
+      - name: Record
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          /usr/bin/bash .github/scripts/tools.sh record
       - name: Build
-        run: cargo build --release --locked -p spike-tier1-latency
-      - name: Run the protocol
-        env:
-          PLATFORM: ${{ matrix.name }}
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
         run: |
-          cargo run --release --locked -p spike-tier1-latency -- measure | tee result.txt
-          { echo "### $PLATFORM"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cargo test --locked --workspace --no-run
+      - name: Verify
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          /usr/bin/bash .github/scripts/tools.sh verify
+      - name: List
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          . .github/scripts/limits.sh; cargo-nextest nextest list --locked --workspace --run-ignored all --message-format json > "$RUNNER_TEMP/tests.json"
+      - name: Listed
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"
+      - name: Tests
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          . .github/scripts/limits.sh; cargo-nextest nextest run --locked --workspace --profile ci --no-fail-fast
+      - name: Doctests
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          . .github/scripts/limits.sh; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1
+      - name: Doctests listed
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"
+      - name: Gates
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          . .github/scripts/limits.sh; cargo test --locked -p mente-cli --test gates
+      - name: Spec
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          . .github/scripts/limits.sh; cargo run --locked --bin mn -- spec
+      - name: Mutate
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          . .github/scripts/limits.sh; cargo run --locked --bin mn -- test --mutate
+      - name: View
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          . .github/scripts/limits.sh; cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn
+      - name: Step fs
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          node --test benchmark/harness/step-fs.test.ts
+      - name: Build mn
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          cargo build --locked --bin mn
+      - name: Debuggers
+        if: ${{ !cancelled() && matrix.os == 'windows-2025' }}
+        run: |
+          bash compiler/mente-cli/tests/debuggers/check.sh target/debug/mn
+      - name: Push tests
+        if: ${{ !cancelled() }}
+        run: |
+          node --test tools/push.test.mjs
+      - name: npm ci
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        run: |
+          npm ci --ignore-scripts
+      - name: Docs
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        run: |
+          npm run verify:docs
+      - name: Guard
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        run: |
+          npm run test:guard
+      - name: Quick tests
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        run: |
+          node --test tools/quick.test.mjs
+      - name: Corpus
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        run: |
+          npm run check:benchmark
+      - name: Checker
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        run: |
+          npm run test:benchmark
+      - name: Harness
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        run: |
+          npm run test:harness
