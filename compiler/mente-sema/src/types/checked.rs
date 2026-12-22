@@ -176,22 +176,16 @@ enum Against<K> {
 /// An operand of a mix no type holds is taken as neither type, and literals alone as none. One
 /// operand taken as `i128` and another as `u128`, whichever stands first, is the pair item 4
 /// refuses. `K` names an operand, as the pair gives it back.
-fn against<K: Copy>(operands: impl IntoIterator<Item = (K, Option<Int>)>) -> Against<K> {
-    let wide: Vec<(K, IntTy)> = operands
+fn against<K>(operands: impl IntoIterator<Item = (K, Option<Int>)>) -> Against<K> {
+    let mut wide = operands
         .into_iter()
         .filter_map(|(k, i)| Some((k, i?.operand_type()?)))
-        .filter(|(_, t)| t.bits == 128)
-        .collect();
-    match wide.as_slice() {
-        [] => Against::None,
-        [(_, t)] => Against::Type(*t),
-        [a, b] if a.1 == b.1 => Against::Type(a.1),
-        [a, b] => Against::Pair([*a, *b]),
-        // An operation has at most two operands, so this is never reached; were it, the first
-        // pair of different types refuses it, and one type alone is checked against.
-        [a, rest @ ..] => match rest.iter().find(|b| b.1 != a.1) {
-            Some(b) => Against::Pair([*a, *b]),
-            None => Against::Type(a.1),
+        .filter(|(_, t)| t.bits == 128);
+    match wide.next() {
+        None => Against::None,
+        Some(first) => match wide.find(|other| other.1 != first.1) {
+            Some(other) => Against::Pair([first, other]),
+            None => Against::Type(first.1),
         },
     }
 }
