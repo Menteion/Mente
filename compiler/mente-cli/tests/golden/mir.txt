@@ -965,6 +965,195 @@ block0(v0: i8, v1: effect):
 t0: stack-overflow @18:8 ["the call stack ran out"]
 t1: unreachable @18:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/core-calculus/arithmetic_on_a_sum_no_type_holds.mn ==
+mente-dump 3 mir
+f0: fn over(u128, i8, effect) -> i64 frame 154 {
+block0(v0: u128, v1: i8, v2: effect):
+  v3: u128 = add t0 v0, v1, v2 @7:53
+  v4: i64 = int 1 @7:62
+  v5: u128 = cast v4 @7:52
+  v6: u128 = assume nonzero v5, v3 @7:52
+  v7: u128 = div v3, v6 @7:52
+  v8: u128 = assume within -9223372036854775808..=9223372036854775807 v7, v6 @7:52
+  v9: i64 = cast v8 @7:52
+  return v9 after v8
+block1(v10: effect):
+  trap t1 after v10
+t0: narrowing @7:53 ["", " does not fit in `u128`"]
+t1: unreachable @7:52 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn times(u128, i8, effect) -> i64 frame 154 {
+block0(v0: u128, v1: i8, v2: effect):
+  v3: u128 = add t0 v0, v1, v2 @9:54
+  v4: i64 = int 1 @9:63
+  v5: u128 = cast v4 @9:53
+  v6: u128 = mul v3, v5, v3 @9:53
+  v7: u128 = assume within -9223372036854775808..=9223372036854775807 v6, v3 @9:53
+  v8: i64 = cast v7 @9:53
+  return v8 after v7
+block1(v9: effect):
+  trap t1 after v9
+t0: narrowing @9:54 ["", " does not fit in `u128`"]
+t1: unreachable @9:53 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn rest(u128, i8, effect) -> i64 frame 154 {
+block0(v0: u128, v1: i8, v2: effect):
+  v3: u128 = add t0 v0, v1, v2 @11:53
+  v4: i64 = int 2 @11:62
+  v5: u128 = cast v4 @11:52
+  v6: u128 = assume nonzero v5, v3 @11:52
+  v7: u128 = rem v3, v6 @11:52
+  v8: u128 = assume within -9223372036854775808..=9223372036854775807 v7, v6 @11:52
+  v9: i64 = cast v8 @11:52
+  return v9 after v8
+block1(v10: effect):
+  trap t1 after v10
+t0: narrowing @11:53 ["", " does not fit in `u128`"]
+t1: unreachable @11:52 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn enter over(u128, i8, effect) -> i64 {
+block0(v0: u128, v1: i8, v2: effect):
+  v3: unit = enter f0 t0 v0, v1, v2 @7:8
+  v4: i64 = int 0 @7:8
+  v5: i64 = int 9 @7:8
+  v6: i64 = int 0 @7:8
+  v7: bool = lt v4, v6 @7:8
+  branch v7, block1(v3), block2(v3)
+block1(v8: effect):
+  v12: bool = bool true @7:8
+  jump block3(v12, v8)
+block2(v9: effect):
+  v13: i64 = assume within 0..=340282366920938463463374607431768211455 v4, v9 @7:8
+  v14: u128 = cast v13 @7:8
+  v15: bool = ge v0, v14 @7:8
+  jump block3(v15, v13)
+block3(v10: bool, v11: effect):
+  v16: i64 = int 0 @7:8
+  v17: bool = lt v5, v16 @7:8
+  branch v17, block4(v11), block5(v11)
+block4(v18: effect):
+  v22: bool = bool false @7:8
+  jump block6(v22, v18)
+block5(v19: effect):
+  v23: i64 = assume within 0..=340282366920938463463374607431768211455 v5, v19 @7:8
+  v24: u128 = cast v23 @7:8
+  v25: bool = le v0, v24 @7:8
+  jump block6(v25, v23)
+block6(v20: bool, v21: effect):
+  v26: bool = and v10, v20 @7:8
+  v27: unit = check t1 v26, v0, v4, v5, v21 @7:8
+  v28: i64 = int 0 @7:8
+  v29: i64 = int 9 @7:8
+  v30: i64 = cast v1 @7:8
+  v31: bool = ge v30, v28 @7:8
+  v32: i64 = cast v1 @7:8
+  v33: bool = le v32, v29 @7:8
+  v34: bool = and v31, v33 @7:8
+  v35: unit = check t2 v34, v1, v28, v29, v27 @7:8
+  v36: i64 = call f0 v0, v1, v35 @7:8
+  return v36 after v36
+t0: stack-overflow @7:8 ["the call stack ran out"]
+t1: refinement @7:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: refinement @7:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t3: unreachable @7:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn enter times(u128, i8, effect) -> i64 {
+block0(v0: u128, v1: i8, v2: effect):
+  v3: unit = enter f1 t0 v0, v1, v2 @9:8
+  v4: i64 = int 0 @9:8
+  v5: i64 = int 9 @9:8
+  v6: i64 = int 0 @9:8
+  v7: bool = lt v4, v6 @9:8
+  branch v7, block1(v3), block2(v3)
+block1(v8: effect):
+  v12: bool = bool true @9:8
+  jump block3(v12, v8)
+block2(v9: effect):
+  v13: i64 = assume within 0..=340282366920938463463374607431768211455 v4, v9 @9:8
+  v14: u128 = cast v13 @9:8
+  v15: bool = ge v0, v14 @9:8
+  jump block3(v15, v13)
+block3(v10: bool, v11: effect):
+  v16: i64 = int 0 @9:8
+  v17: bool = lt v5, v16 @9:8
+  branch v17, block4(v11), block5(v11)
+block4(v18: effect):
+  v22: bool = bool false @9:8
+  jump block6(v22, v18)
+block5(v19: effect):
+  v23: i64 = assume within 0..=340282366920938463463374607431768211455 v5, v19 @9:8
+  v24: u128 = cast v23 @9:8
+  v25: bool = le v0, v24 @9:8
+  jump block6(v25, v23)
+block6(v20: bool, v21: effect):
+  v26: bool = and v10, v20 @9:8
+  v27: unit = check t1 v26, v0, v4, v5, v21 @9:8
+  v28: i64 = int 0 @9:8
+  v29: i64 = int 9 @9:8
+  v30: i64 = cast v1 @9:8
+  v31: bool = ge v30, v28 @9:8
+  v32: i64 = cast v1 @9:8
+  v33: bool = le v32, v29 @9:8
+  v34: bool = and v31, v33 @9:8
+  v35: unit = check t2 v34, v1, v28, v29, v27 @9:8
+  v36: i64 = call f1 v0, v1, v35 @9:8
+  return v36 after v36
+t0: stack-overflow @9:8 ["the call stack ran out"]
+t1: refinement @9:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: refinement @9:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t3: unreachable @9:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn enter rest(u128, i8, effect) -> i64 {
+block0(v0: u128, v1: i8, v2: effect):
+  v3: unit = enter f2 t0 v0, v1, v2 @11:8
+  v4: i64 = int 0 @11:8
+  v5: i64 = int 9 @11:8
+  v6: i64 = int 0 @11:8
+  v7: bool = lt v4, v6 @11:8
+  branch v7, block1(v3), block2(v3)
+block1(v8: effect):
+  v12: bool = bool true @11:8
+  jump block3(v12, v8)
+block2(v9: effect):
+  v13: i64 = assume within 0..=340282366920938463463374607431768211455 v4, v9 @11:8
+  v14: u128 = cast v13 @11:8
+  v15: bool = ge v0, v14 @11:8
+  jump block3(v15, v13)
+block3(v10: bool, v11: effect):
+  v16: i64 = int 0 @11:8
+  v17: bool = lt v5, v16 @11:8
+  branch v17, block4(v11), block5(v11)
+block4(v18: effect):
+  v22: bool = bool false @11:8
+  jump block6(v22, v18)
+block5(v19: effect):
+  v23: i64 = assume within 0..=340282366920938463463374607431768211455 v5, v19 @11:8
+  v24: u128 = cast v23 @11:8
+  v25: bool = le v0, v24 @11:8
+  jump block6(v25, v23)
+block6(v20: bool, v21: effect):
+  v26: bool = and v10, v20 @11:8
+  v27: unit = check t1 v26, v0, v4, v5, v21 @11:8
+  v28: i64 = int 0 @11:8
+  v29: i64 = int 9 @11:8
+  v30: i64 = cast v1 @11:8
+  v31: bool = ge v30, v28 @11:8
+  v32: i64 = cast v1 @11:8
+  v33: bool = le v32, v29 @11:8
+  v34: bool = and v31, v33 @11:8
+  v35: unit = check t2 v34, v1, v28, v29, v27 @11:8
+  v36: i64 = call f2 v0, v1, v35 @11:8
+  return v36 after v36
+t0: stack-overflow @11:8 ["the call stack ran out"]
+t1: refinement @11:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t2: refinement @11:8 ["", " lies outside the refinement `[", "..=", "]`"]
+t3: unreachable @11:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/array_beyond_4_gib.mn == (exit 2)
 == conformance/core-calculus/array_length_assigned.mn == (exit 2)
 == conformance/core-calculus/array_length_passed_as_mut.mn == (exit 2)
@@ -26930,6 +27119,174 @@ block0(v0: i16, v1: i128, v2: effect):
   return v4 after v4
 t0: stack-overflow @16:8 ["the call stack ran out"]
 t1: unreachable @16:8 ["unreachable reached: control left the code the checker allows"]
+}
+== conformance/core-calculus/match_on_literals_alone.mn ==
+mente-dump 3 mir
+f0: fn lone(effect) -> i64 frame 88 {
+block0(v0: effect):
+  v1: i64 = int 3 @7:30
+  v4: i64 = int 3 @7:30
+  v5: bool = eq v1, v4 @7:30
+  branch v5, block2(v0), block3(v0)
+block1(v2: i64, v3: effect):
+  return v2 after v3
+block2(v6: effect):
+  v8: i64 = int 1 @8:8
+  jump block1(v8, v6)
+block3(v7: effect):
+  v9: i64 = int 2 @9:8
+  jump block1(v9, v7)
+block4(v10: effect):
+  trap t0 after v10
+t0: unreachable @9:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn summed(bool, effect) -> i64 frame 113 {
+block0(v0: bool, v1: effect):
+  branch v0, block1(v1), block2(v1)
+block1(v2: effect):
+  v6: i64 = int 1 @12:47
+  jump block3(v6, v2)
+block2(v3: effect):
+  v7: i64 = int 2 @12:58
+  jump block3(v7, v3)
+block3(v4: i64, v5: effect):
+  v8: i64 = int 1 @12:65
+  v9: i64 = add v4, v8, v5 @12:39
+  v12: i64 = int 2 @12:39
+  v13: bool = eq v9, v12 @12:39
+  branch v13, block5(v5), block6(v5)
+block4(v10: i64, v11: effect):
+  return v10 after v11
+block5(v14: effect):
+  v16: i64 = int 10 @13:8
+  jump block4(v16, v14)
+block6(v15: effect):
+  v17: i64 = int 3 @13:8
+  v18: bool = eq v9, v17 @13:8
+  branch v18, block7(v15), block8(v15)
+block7(v19: effect):
+  v21: i64 = int 20 @14:8
+  jump block4(v21, v19)
+block8(v20: effect):
+  v22: i64 = int 30 @15:8
+  jump block4(v22, v20)
+block9(v23: effect):
+  trap t0 after v23
+t0: unreachable @15:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn past_and_back(bool, effect) -> i64 frame 129 {
+block0(v0: bool, v1: effect):
+  branch v0, block1(v1), block2(v1)
+block1(v2: effect):
+  v6: i64 = int 9223372036854775807 @18:54
+  jump block3(v6, v2)
+block2(v3: effect):
+  v7: i64 = int 1 @18:83
+  jump block3(v7, v3)
+block3(v4: i64, v5: effect):
+  v8: i64 = int 1 @18:90
+  v9: i64 = assume within 0..=18446744073709551615 v4, v5 @18:46
+  v10: u64 = cast v9 @18:46
+  v11: u64 = cast v8 @18:46
+  v12: u64 = add v10, v11, v9 @18:46
+  v13: i64 = int 1 @18:94
+  v14: u64 = cast v13 @18:46
+  v15: u64 = sub v12, v14, v9 @18:46
+  v16: u64 = assume within -9223372036854775808..=9223372036854775807 v15, v9 @18:46
+  v17: i64 = cast v16 @18:46
+  v20: i64 = int 9223372036854775807 @18:46
+  v21: bool = eq v17, v20 @18:46
+  branch v21, block5(v16), block6(v16)
+block4(v18: i64, v19: effect):
+  return v18 after v19
+block5(v22: effect):
+  v24: i64 = int 1 @19:26
+  jump block4(v24, v22)
+block6(v23: effect):
+  v25: i64 = int 1 @19:26
+  v26: bool = eq v17, v25 @19:26
+  branch v26, block7(v23), block8(v23)
+block7(v27: effect):
+  v29: i64 = int 2 @20:8
+  jump block4(v29, v27)
+block8(v28: effect):
+  v30: i64 = int 3 @21:8
+  jump block4(v30, v28)
+block9(v31: effect):
+  trap t0 after v31
+t0: unreachable @21:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn negated(bool, effect) -> i64 frame 105 {
+block0(v0: bool, v1: effect):
+  branch v0, block1(v1), block2(v1)
+block1(v2: effect):
+  v6: i64 = int 1 @24:49
+  jump block3(v6, v2)
+block2(v3: effect):
+  v7: i64 = int 2 @24:60
+  jump block3(v7, v3)
+block3(v4: i64, v5: effect):
+  v8: i64 = neg v4, v5 @24:40
+  v11: i64 = int -1 @24:40
+  v12: bool = eq v8, v11 @24:40
+  branch v12, block5(v5), block6(v5)
+block4(v9: i64, v10: effect):
+  return v9 after v10
+block5(v13: effect):
+  v15: i64 = int 1 @25:9
+  jump block4(v15, v13)
+block6(v14: effect):
+  v16: i64 = int -2 @25:9
+  v17: bool = eq v8, v16 @25:9
+  branch v17, block7(v14), block8(v14)
+block7(v18: effect):
+  v20: i64 = int 2 @26:9
+  jump block4(v20, v18)
+block8(v19: effect):
+  v21: i64 = int 3 @27:8
+  jump block4(v21, v19)
+block9(v22: effect):
+  trap t0 after v22
+t0: unreachable @27:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn enter lone(effect) -> i64 {
+block0(v0: effect):
+  v1: unit = enter f0 t0 v0 @7:8
+  v2: i64 = call f0 v1 @7:8
+  return v2 after v2
+t0: stack-overflow @7:8 ["the call stack ran out"]
+t1: unreachable @7:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn enter summed(bool, effect) -> i64 {
+block0(v0: bool, v1: effect):
+  v2: unit = enter f1 t0 v0, v1 @12:8
+  v3: i64 = call f1 v0, v2 @12:8
+  return v3 after v3
+t0: stack-overflow @12:8 ["the call stack ran out"]
+t1: unreachable @12:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f6: fn enter past_and_back(bool, effect) -> i64 {
+block0(v0: bool, v1: effect):
+  v2: unit = enter f2 t0 v0, v1 @18:8
+  v3: i64 = call f2 v0, v2 @18:8
+  return v3 after v3
+t0: stack-overflow @18:8 ["the call stack ran out"]
+t1: unreachable @18:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f7: fn enter negated(bool, effect) -> i64 {
+block0(v0: bool, v1: effect):
+  v2: unit = enter f3 t0 v0, v1 @24:8
+  v3: i64 = call f3 v0, v2 @24:8
+  return v3 after v3
+t0: stack-overflow @24:8 ["the call stack ran out"]
+t1: unreachable @24:8 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/core-calculus/match_over_a_full_u8.mn ==
 mente-dump 3 mir

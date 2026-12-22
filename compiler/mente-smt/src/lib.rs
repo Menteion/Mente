@@ -77,6 +77,8 @@ pub const UNENCODED: &[&str] = &[
     "an array of more elements than an encoding holds",
     "a call of a function without a body",
     "a function too large to encode",
+    exec::PAIR,
+    exec::UNTYPED,
 ];
 
 /// The most elements an array may hold, across its nesting, to be encoded element by element:

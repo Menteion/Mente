@@ -103,6 +103,10 @@ struct Places {
 /// checker refuses and no path takes.
 pub(crate) const PAIR: &str = "an operation on an `i128` and a `u128` operand";
 
+/// What the encoding lacks where an operation that works in a type is given none, on a path a run
+/// may reach. The checker gives one or refuses the program, so no path takes it today.
+pub(crate) const UNTYPED: &str = "an operation no type is given for";
+
 struct Exec<'m> {
     module: &'m Module<'m>,
     entry: usize,
@@ -1534,25 +1538,6 @@ impl<'m> Exec<'m> {
                 let r = self.int(&r);
                 let lt = plain.int();
                 let rt = self.shape(value).int();
-                let work = match bop {
-                    BinaryOp::Shl | BinaryOp::Shr => lt,
-                    BinaryOp::Or
-                    | BinaryOp::And
-                    | BinaryOp::Eq
-                    | BinaryOp::Ne
-                    | BinaryOp::Lt
-                    | BinaryOp::Le
-                    | BinaryOp::Gt
-                    | BinaryOp::Ge
-                    | BinaryOp::BitOr
-                    | BinaryOp::BitXor
-                    | BinaryOp::BitAnd
-                    | BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Rem => lt.or(rt),
-                };
                 // The statement performs its operation and its landing, and checks its place's
                 // indexes again where it stores.
                 let places = Places {
@@ -1561,7 +1546,7 @@ impl<'m> Exec<'m> {
                     right: (at_value, value),
                     by: Performer::Stmt(s),
                 };
-                let new = self.arith(bop, current, r, (lt, rt), work, places);
+                let new = self.arith(bop, current, r, (lt, rt), None, places);
                 let src = Src {
                     by: Some(Performer::Stmt(s)),
                     ..Src::of(tree, value, false)
@@ -1841,18 +1826,18 @@ impl<'m> Exec<'m> {
                 V::Int(r)
             }
             UnaryOp::BitNot => {
-                let t = self
+                let v = self.eval(operand);
+                let x = self.int(&v);
+                let given = self
                     .shape(operand)
                     .int()
                     .or(self.literal(e))
-                    .or(self.literal(operand))
-                    .unwrap_or(I64);
-                let v = self.eval(operand);
-                let x = self.int(&v);
+                    .or(self.literal(operand));
+                let (tag, t) = self.worked_in(given, span);
                 let at_operand = self.span(operand);
                 let ok = self.in_range(x, t);
                 let at = self.here(at_operand, at_operand, None);
-                self.check(ok, Kind::Range, Tag::Into(t.name), at, "narrowing");
+                self.check(ok, Kind::Range, tag, at, "narrowing");
                 let u = self.t.bits(Bits::Not, t.bits, vec![x]);
                 V::Int(self.signed(u, t))
             }
@@ -1931,32 +1916,13 @@ impl<'m> Exec<'m> {
                 let lt = self.shape(lhs).int();
                 let rt = self.shape(rhs).int();
                 let taken = self.literal(lhs);
-                let work = match op {
-                    BinaryOp::Shl | BinaryOp::Shr => lt.or(taken),
-                    BinaryOp::Or
-                    | BinaryOp::And
-                    | BinaryOp::Eq
-                    | BinaryOp::Ne
-                    | BinaryOp::Lt
-                    | BinaryOp::Le
-                    | BinaryOp::Gt
-                    | BinaryOp::Ge
-                    | BinaryOp::BitOr
-                    | BinaryOp::BitXor
-                    | BinaryOp::BitAnd
-                    | BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Rem => lt.or(rt).or(taken),
-                };
                 let places = Places {
                     whole: self.span(e),
                     left: (self.span(lhs), lhs),
                     right: (self.span(rhs), rhs),
                     by: Performer::Expr(e),
                 };
-                V::Int(self.arith(op, l, r, (lt, rt), work, places))
+                V::Int(self.arith(op, l, r, (lt, rt), taken, places))
             }
         }
     }
@@ -2011,25 +1977,43 @@ impl<'m> Exec<'m> {
         }
     }
 
+    /// The type an operation at `span` works in, `given` by its operands' shapes or by what their
+    /// literals take, and the name its narrowings carry, that type's, as Tier 1 names them.
+    ///
+    /// `~`, a bit operation, a shift and a `match`'s scrutinee need one, asked for once their
+    /// operands are encoded. Where nothing gives it, control left in the operand that would have
+    /// (`core-calculus.md`, item 6), and the path is dead already: its narrowings name no type,
+    /// and no run reaches them, whatever they are encoded in. On a path a run may reach, a type
+    /// is missing from the checker's facts, and the encoding chooses none for it: the path is cut
+    /// off there and listed, as at any construct the encoding lacks.
+    fn worked_in(&mut self, given: Option<IntType>, span: Span) -> (Tag, IntType) {
+        if let Some(t) = given {
+            return (Tag::Into(t.name), t);
+        }
+        if live(&self.t, &[self.active]) {
+            self.lacks(span, UNTYPED);
+        }
+        (Tag::None, I64)
+    }
+
     /// An arithmetic, bit or shift operation on `l` and `r`, of the types `lt` and `rt` where
-    /// they have one; `work` is the type a bit operation or a shift works in, one of those or the
-    /// one its left operand's literals take, and its narrowings are named by it, as Tier 1 names
-    /// them. Where nothing gives it one, control leaves in the operand that would, so no run
-    /// reaches the operation: its narrowings name no type, and are encoded in `i64`.
+    /// they have one; `taken` is the type its left operand's literals take. A shift works in its
+    /// left operand's type and a bit operation in either's, or else in `taken`
+    /// ([`Self::worked_in`]). Arithmetic is exact and works in no type: one whose operands have
+    /// none of their own, such as `(w + i) / 1` over a `u128` and an `i8`, is encoded as any is.
     fn arith(
         &mut self,
         op: BinaryOp,
         l: T,
         r: T,
         (lt, rt): (Option<IntType>, Option<IntType>),
-        work: Option<IntType>,
+        taken: Option<IntType>,
         at: Places,
     ) -> T {
-        let tag = work.map_or(Tag::None, |t| Tag::Into(t.name));
-        let work = work.unwrap_or(I64);
         let whole = self.here(at.whole, at.whole, self.id(at.by, Role::Result));
         let v = match op {
             BinaryOp::Shl | BinaryOp::Shr => {
+                let (tag, work) = self.worked_in(lt.or(taken), at.whole);
                 let zero = self.t.int(0);
                 let width = self.t.num(Big::from_u128(u128::from(work.bits)));
                 let low = self.t.le(zero, r);
@@ -2043,6 +2027,7 @@ impl<'m> Exec<'m> {
                 return v;
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                let (tag, work) = self.worked_in(lt.or(rt).or(taken), at.whole);
                 let ok = self.in_range(l, work);
                 let at_left = self.here(at.left.0, at.left.0, self.id_of(at.left.1, Role::Lands));
                 self.check(ok, Kind::Range, tag, at_left, "narrowing");
@@ -2159,8 +2144,15 @@ impl<'m> Exec<'m> {
         let v = self.eval(scrutinee);
         let at_scrutinee = self.span(scrutinee);
         match self.shape(scrutinee) {
-            Shape::Int(t) => self.narrow_scrutinee(&v, t, (at_scrutinee, scrutinee)),
-            Shape::Untyped => self.narrow_scrutinee(&v, I64, (at_scrutinee, scrutinee)),
+            s @ (Shape::Int(_) | Shape::Untyped) => {
+                let given = s.int().or(self.literal(scrutinee));
+                let (tag, t) = self.worked_in(given, at_scrutinee);
+                let x = self.int(&v);
+                let ok = self.in_range(x, t);
+                let id = self.id_of(scrutinee, Role::Lands);
+                let at = self.here(at_scrutinee, at_scrutinee, id);
+                self.check(ok, Kind::Range, tag, at, "narrowing");
+            }
             Shape::Bool => {}
             Shape::Array(..) | Shape::Other => {
                 let span = self.span(e);
@@ -2214,13 +2206,6 @@ impl<'m> Exec<'m> {
             self.select_vars(&vars)
         };
         self.select(&ways, |(v, _)| v.clone())
-    }
-
-    fn narrow_scrutinee(&mut self, v: &V, t: IntType, (span, e): (Span, ExprId)) {
-        let x = self.int(v);
-        let ok = self.in_range(x, t);
-        let at = self.here(span, span, self.id_of(e, Role::Lands));
-        self.check(ok, Kind::Range, Tag::Into(t.name), at, "narrowing");
     }
 }
 

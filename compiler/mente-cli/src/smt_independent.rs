@@ -3651,6 +3651,29 @@ pub fn outer(x: u8) -> u8 = inner(x)
                 .iter()
                 .map(|u| u.1),
         );
+        // What the checker refuses (`E0222`) or gives a type, planted in the facts of a program.
+        let src = "module m
+pub fn pair(a: i128, b: i128) -> i128 = a + b
+pub fn shift() -> i64 = 1 << 2
+";
+        let checked = mente_sema::check_program_without_proofs(src).unwrap();
+        let mut module = module_of(&checked);
+        for f in module.functions.iter_mut().flatten() {
+            f.facts.literals.fill(None);
+            for (k, shape) in f.facts.exprs.iter_mut().enumerate() {
+                let span = f
+                    .syntax
+                    .tree
+                    .expr(mente_syntax::tree::ExprId(k as u32))
+                    .span;
+                if &src[span.start..span.end] == "b" {
+                    *shape = Shape::Int(IntType::named("u128").unwrap());
+                }
+            }
+        }
+        for i in 0..module.functions.len() {
+            seen.extend(mente_smt::encode(&module, i).unencoded.iter().map(|u| u.1));
+        }
         for s in &seen {
             assert!(
                 mente_smt::UNENCODED.contains(s),
@@ -3664,6 +3687,68 @@ pub fn outer(x: u8) -> u8 = inner(x)
                 "`{}` is listed but no program reaches it",
                 listed
             );
+        }
+    }
+
+    /// `~`, a bit operation, a shift and a `match`'s scrutinee work in a type, and the encoding
+    /// never chooses one: over the checker's facts each program is encoded whole, and with the
+    /// types its literals take left out of them, the operation is listed, as what the encoding
+    /// lacks, and its path is cut off there. Arithmetic works in no type, and an operand that
+    /// leaves needs none, so neither is listed whatever the facts leave out.
+    #[test]
+    fn test_an_operation_no_type_is_given_for_is_listed_and_given_none() {
+        const UNTYPED: &str = "an operation no type is given for";
+        let either = "(if c { 1 } else { 2 })";
+        let matched = |x: &str| format!("match {} {{\n  3 => 1\n  _ => 2\n}}", x);
+        let typed = [
+            (format!("~{}", either), format!("~{}", either)),
+            (format!("{} << 1", either), format!("{} << 1", either)),
+            (format!("{} >> 1", either), format!("{} >> 1", either)),
+            (format!("{} & 1", either), format!("{} & 1", either)),
+            (format!("{} | 1", either), format!("{} | 1", either)),
+            (format!("1 ^ {}", either), format!("1 ^ {}", either)),
+            (matched("3"), "3".to_string()),
+            (
+                matched(&format!("{} + 1", either)),
+                format!("{} + 1", either),
+            ),
+        ];
+        let untyped = [
+            format!("{} + 1", either),
+            "(w + i) / 1".to_string(),
+            "(w + i) * 1".to_string(),
+            "(w + i) % 2".to_string(),
+            "~todo(\"a\")".to_string(),
+            "todo(\"a\") << 1".to_string(),
+            "todo(\"a\") & 1".to_string(),
+        ];
+        let listed = |body: &str, clear: bool| -> (Vec<(String, &'static str)>, bool) {
+            let src = format!(
+                "module m\npub fn f(c: bool, w: u128[0..=9], i: i8[0..=9]) -> i64 = {}\n",
+                body
+            );
+            let checked =
+                mente_sema::check_program(&src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let mut module = module_of(&checked);
+            if clear {
+                let f = module.functions[0].as_mut().unwrap();
+                f.facts.literals.fill(None);
+            }
+            let enc = mente_smt::encode(&module, 0);
+            let what = enc.unencoded.iter().map(|(span, what)| {
+                let at = &src[span.start..span.end];
+                (at.to_string(), *what)
+            });
+            (what.collect(), enc.cut_at_lacked)
+        };
+        for (body, at) in &typed {
+            assert_eq!(listed(body, false), (vec![], false), "{}", body);
+            let lacks = (vec![(at.clone(), UNTYPED)], true);
+            assert_eq!(listed(body, true), lacks, "{}", body);
+        }
+        for body in &untyped {
+            assert_eq!(listed(body, false), (vec![], false), "{}", body);
+            assert_eq!(listed(body, true), (vec![], false), "{}", body);
         }
     }
 

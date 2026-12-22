@@ -3,6 +3,7 @@ core-calculus/aggregate_of_no_value.mn 5120 8 105 27
 core-calculus/and_operand_that_passes_mut.mn 3406 4 - -
 core-calculus/arguments_keep_their_values.mn 24269 32 330 31
 core-calculus/arguments_narrowed_once_all_are_evaluated.mn 13293 7 66 0
+core-calculus/arithmetic_on_a_sum_no_type_holds.mn 15148 8 143 0
 core-calculus/array_beyond_4_gib.mn 0 0 - -
 core-calculus/array_length_assigned.mn 0 0 - -
 core-calculus/array_length_passed_as_mut.mn 992 0 - -
@@ -152,6 +153,7 @@ core-calculus/match_on_a_bool_missing_a_value.mn 0 0 - -
 core-calculus/match_on_a_value_an_if_gives.mn 26838 40 475 52
 core-calculus/match_on_an_array.mn 0 0 - -
 core-calculus/match_on_an_operation_of_mixed_types_checked_at_its_operator.mn 13050 3 80 0
+core-calculus/match_on_literals_alone.mn 16282 8 105 6
 core-calculus/match_over_a_full_u8.mn 10297 4 56 0
 core-calculus/match_over_a_full_u8_without_wildcard.mn 0 0 - -
 core-calculus/match_over_a_refined_u8.mn 11763 5 74 0

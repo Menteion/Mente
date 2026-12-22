@@ -8,6 +8,8 @@
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/arguments_narrowed_once_all_are_evaluated.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
+== core-calculus/arithmetic_on_a_sum_no_type_holds.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/array_beyond_4_gib.mn ==
 {"version":1,"diagnostics":[{"code":"E0223","severity":"error","message":"an array of type `[4294967296]u8` holds 4294967296 bytes, more than the 4294967295 an array, a value kept in one piece, may hold","primary":{"file":"array_beyond_4_gib.mn","start":53,"end":67,"line":3,"column":18},"related":[],"fixes":[]}],"todos":[],"trusted":[]}
 == core-calculus/array_length_assigned.mn ==
@@ -305,6 +307,8 @@
 == core-calculus/match_on_an_array.mn ==
 {"version":1,"diagnostics":[{"code":"E0203","severity":"error","message":"`match` reads an enum, a `bool` or an integer, but this is `[2]u8`","primary":{"file":"match_on_an_array.mn","start":74,"end":76,"line":3,"column":39},"related":[],"fixes":[]}],"todos":[],"trusted":[]}
 == core-calculus/match_on_an_operation_of_mixed_types_checked_at_its_operator.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
+== core-calculus/match_on_literals_alone.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/match_over_a_full_u8.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
