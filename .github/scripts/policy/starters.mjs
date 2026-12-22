@@ -448,6 +448,7 @@ export const SHELL_FILES = new Map([
     ".github/scripts/fixtures/sandbox-env.sh",
     ".github/scripts/fixtures/source-limits.sh",
     ".github/scripts/fixtures/timeout.sh",
+    ".github/scripts/gate-shell.sh",
     ".github/scripts/install-mdbook.sh",
     ".github/scripts/install-nextest.sh",
     ".github/scripts/job-limits.ps1",

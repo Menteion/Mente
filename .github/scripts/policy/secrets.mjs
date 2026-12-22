@@ -40,12 +40,10 @@ export const SECRET_SHELL = "/usr/bin/bash --noprofile --norc -p -eo pipefail {0
 export const RUNTIME_CONFIG = "benchmark/harness/permission.json";
 export const PRELOAD = ".github/scripts/policy-preload.mjs";
 
-/// The pinned environments, read from lib/tool-env.mjs, the one definition gate-shell.sh shares:
-/// a secret job pins the names of ENV_NAMES literally in its file of JOB_ENV_DIR, and its node steps
-/// run with those lines alone and the passed names (PASSED_FILE) their scripts read.
-export { ENV_NAMES as JOB_ENV_NAMES, ENV_DIR as JOB_ENV_DIR, PASSED_FILE, parseEnvFile as parseJobEnv, parsePassed } from "../lib/tool-env.mjs";
 /// The pinned environment file of the job `key` (`workflow.yml#job`), on the runner the secret jobs
-/// run on.
+/// run on. lib/tool-env.mjs, the one definition gate-shell.sh shares, reads the pinned environments:
+/// a secret job pins the names of its ENV_NAMES literally in its file of ENV_DIR, and its node steps
+/// run with those lines alone and the passed names (PASSED_FILE) their scripts read.
 export const jobEnvFile = (key) => envFile(key);
 
 /// The steps that may read everywhere, with their reasons, and the one that may write everywhere:

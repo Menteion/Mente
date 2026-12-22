@@ -14,12 +14,12 @@ if (process.argv.slice(2).length > 0) {
 }
 const BASH_OWN = new Set(["PWD", "SHLVL", "_"]);
 const problems = [];
-const env = process.env;
+const env = { ...process.env };
 const workflow = (env.GITHUB_WORKFLOW_REF ?? "").split("@")[0].split("/").pop().replace(/\.yml$/, "");
 const file = envFile(`${workflow}.yml#${env.GITHUB_JOB}`, env.RUNNER_OS, env.RUNNER_ARCH);
 const pinned = new Map(parseEnvFile(fs.readFileSync(file, "utf8")));
 for (const [name, value] of pinned) {
-  if (env[name] !== value) problems.push(`${name} is ${JSON.stringify(env[name])}, not the pinned ${JSON.stringify(value)}`);
+  if (env[name] !== value) problems.push(`${name} is not the value ${file} pins`);
 }
 for (const name of Object.keys(env)) {
   if (pinned.has(name) || BASH_OWN.has(name) || [...PASSED_FAMILIES.keys()].some((f) => name.startsWith(f))) continue;
@@ -32,11 +32,12 @@ const stat = (pid) => {
   const close = text.lastIndexOf(")");
   return { comm: text.slice(text.indexOf("(") + 1, close), ppid: Number(text.slice(close + 2).split(" ")[1]) };
 };
-const cmdline = fs.readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").split("\0").filter((w) => w !== "");
+const parent = stat("self").ppid;
+const cmdline = fs.readFileSync(`/proc/${parent}/cmdline`, "utf8").split("\0").filter((w) => w !== "");
 if (JSON.stringify(cmdline.slice(0, 5)) !== JSON.stringify(["/usr/bin/bash", "--noprofile", "--norc", "-euo", "pipefail"])) {
   problems.push(`the shell that started the step is ${JSON.stringify(cmdline)}, not the inner bash`);
 }
-const worker = stat(stat(process.ppid).ppid).comm;
+const worker = stat(stat(parent).ppid).comm;
 if (worker !== "Runner.Worker") problems.push(`the step's shell is a child of ${worker}, not of the runner's worker: a hop of gate-shell.sh forked`);
 if (problems.length > 0) {
   for (const p of problems) console.log(`::error::${p}`);
