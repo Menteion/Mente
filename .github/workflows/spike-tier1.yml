@@ -22,15 +22,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: bash free
+          - name: trace
             kind: bash
-            pace: free
-          - name: bash pinned
-            kind: bash
-            pace: pinned
-          - name: bash hog
-            kind: bash
-            pace: hog
+          - name: look
+            kind: look
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -49,21 +44,12 @@ jobs:
           sudo --version | head -n 1
       - name: The race of bash alone
         if: matrix.kind == 'bash'
-        env:
-          PACE: ${{ matrix.pace }}
         run: |
-          command -v strace || true
-          bash spikes/tier1-latency/race-bash.sh table mark "$PACE" both 1500
-          bash spikes/tier1-latency/race-bash.sh table stop "$PACE" both 1500
-          bash spikes/tier1-latency/race-bash.sh kernel mark "$PACE" both 1500
-          bash spikes/tier1-latency/race-bash.sh kernel stop "$PACE" both 1500
-          bash spikes/tier1-latency/race-bash.sh table mark "$PACE" apart 300
-          bash spikes/tier1-latency/race-bash.sh table stop "$PACE" apart 300
+          bash spikes/tier1-latency/race-bash.sh table mark hog trace 100
+          bash spikes/tier1-latency/race-bash.sh table stop hog trace 100
       - name: Take root from the runner's user, but for the two root halves
         if: matrix.kind != 'bash'
         run: bash benchmark/harness/lock-sudo.sh
       - name: The kill of the whole group, in a loop
         if: matrix.kind != 'bash'
-        env:
-          KIND: ${{ matrix.kind }}
-        run: bash spikes/tier1-latency/race-group.sh "$KIND" 400
+        run: bash spikes/tier1-latency/race-look.sh

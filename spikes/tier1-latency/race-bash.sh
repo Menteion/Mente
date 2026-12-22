@@ -71,6 +71,20 @@ elif $over; then echo "stuck $status"
 elif $stopped; then echo "signal $status"
 else echo "quiet $status"
 fi'
+if [ "$when" = trace ]; then
+  for i in $(seq "$rounds"); do
+    at="$(mktemp)"
+    out="$(/usr/bin/timeout -k 1 20 /usr/bin/strace -r -o "$at.trace" -e trace=wait4,rt_sigreturn -e signal=TERM,CHLD /usr/bin/bash --noprofile --norc -c "$round" race "$pace" "$((RANDOM % 801 - 400))" "$at" 2> /dev/null || true)"
+    if [[ "$out" = LOST* ]]; then
+      echo "round $i: $out"
+      grep -n -m 1 -B 4 -A 14 "SIGTERM" "$at.trace"
+      echo "wait4 ending in ECHILD: $(grep -c ECHILD "$at.trace")"
+      exit 0
+    fi
+  done
+  echo "nothing lost under strace in $rounds rounds"
+  exit 0
+fi
 pin=()
 if [ "$pace" = pinned ]; then pin=(/usr/bin/taskset -c 0); fi
 at="$(mktemp)"
