@@ -480,6 +480,43 @@ impl V {
     }
 }
 
+/// An operand of an operator on integers, lowered and given.
+mod operand {
+    use super::{ExprId, IntTy, NodeId, V};
+
+    /// An integer an operator takes: control reached the end of its expression. Only
+    /// [`Given::of`] builds one, from the value the expression lowered to, and the type an
+    /// operator works in is asked for of one alone (`Lower::worked_in`, `Lower::binary`), so no
+    /// operator asks for a type before its operands are lowered, nor for one of an operand that
+    /// leaves, such as a `todo`, which has none (`core-calculus.md`, item 6).
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Given {
+        node: NodeId,
+        ty: IntTy,
+        expr: ExprId,
+    }
+
+    impl Given {
+        /// The operand `expr`, which lowered to `v`: none where control left there; any other
+        /// value than an integer is a lowering bug.
+        pub(super) fn of(v: V, expr: ExprId, what: &str) -> Result<Option<Given>, String> {
+            let given = v.int_node(what)?;
+            Ok(given.map(|(node, ty)| Given { node, ty, expr }))
+        }
+
+        /// The value and the machine type it is in.
+        pub(super) fn int(&self) -> (NodeId, IntTy) {
+            (self.node, self.ty)
+        }
+
+        pub(super) fn expr(&self) -> ExprId {
+            self.expr
+        }
+    }
+}
+
+use operand::Given;
+
 /// Where a binding's value is: an SSA value, or memory of a shape.
 #[derive(Clone, Debug)]
 enum Local {
@@ -1415,8 +1452,11 @@ impl<'a> Lower<'a> {
             AssignOp::Set => (self.expr(value)?, self.shape(value)?),
             AssignOp::Compound(op) => {
                 let at = self.address(root, &steps, Role::Index)?;
-                let current = self.load(at, &shape);
-                let rhs = self.expr(value)?;
+                let what = format!("an operand of `{}`", op.symbol());
+                let current = Given::of(self.load(at, &shape), place, &what)?;
+                let (Some(l), Some(r)) = (current, self.given(value, &what)?) else {
+                    return Ok(V::Never);
+                };
                 let iv = Self::place_interval(&shape);
                 let viv = self.interval(value);
                 let combined = match (iv, viv) {
@@ -1424,7 +1464,7 @@ impl<'a> Lower<'a> {
                     _ => None,
                 };
                 let at = (span, Performer::Stmt(s));
-                let v = self.binary(op, (current, iv, place), (rhs, viv, value), combined, at)?;
+                let v = self.binary(op, (l, iv), (r, viv), combined, at)?;
                 (v, shape.clone())
             }
         };
@@ -2525,11 +2565,11 @@ impl<'a> Lower<'a> {
                 },
                 UnaryOp::Neg => self.negate(e, *operand, span)?,
                 UnaryOp::BitNot => {
-                    let t = self.worked_in(self.int_of(*operand), *operand, "`~`")?;
-                    let v = self.expr(*operand)?;
-                    let Some((x, from)) = v.int_node("an operand of `~`")? else {
+                    let Some(x) = self.given(*operand, "an operand of `~`")? else {
                         return Ok(V::Never);
                     };
+                    let t = self.worked_in(&[x], "`~`")?;
+                    let (x, from) = x.int();
                     let x = self.narrow_int(x, from, t, tree.expr(*operand).span, None);
                     V::Int(self.inst(Op::Not, Ty::Int(mir(t)), &[x]), mir(t))
                 }
@@ -2586,12 +2626,15 @@ impl<'a> Lower<'a> {
                 | BinaryOp::Mul
                 | BinaryOp::Div
                 | BinaryOp::Rem => {
-                    let l = self.expr(*lhs)?;
-                    let r = self.expr(*rhs)?;
+                    let what = format!("an operand of `{}`", op.symbol());
+                    let (Some(l), Some(r)) = (self.given(*lhs, &what)?, self.given(*rhs, &what)?)
+                    else {
+                        return Ok(V::Never);
+                    };
                     let ctx = self.interval(e);
                     let (li, ri) = (self.interval(*lhs), self.interval(*rhs));
                     let at = (span, Performer::Expr(e));
-                    self.binary(*op, (l, li, *lhs), (r, ri, *rhs), ctx, at)?
+                    self.binary(*op, (l, li), (r, ri), ctx, at)?
                 }
             },
             ExprKind::Index { base, index } => {
@@ -2957,16 +3000,19 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The type an operation of `what` on `e` works in: its operand's, or what its literals
-    /// take; one that has none is `E0212`, and no type is chosen for it.
-    fn worked_in(
-        &self,
-        typed: Option<SemaIntTy>,
-        e: ExprId,
-        what: &str,
-    ) -> Result<SemaIntTy, String> {
+    /// The operand `e` of an operator on integers, lowered: none where control leaves in it, and
+    /// then the operator gives no value either.
+    fn given(&mut self, e: ExprId, what: &str) -> Result<Option<Given>, String> {
+        Given::of(self.expr(e)?, e, what)
+    }
+
+    /// The type an operation of `what` works in, over the operands that give it: the first's
+    /// that has one, or else what their literals take; one that has none is `E0212`, and no type
+    /// is chosen for it.
+    fn worked_in(&self, operands: &[Given], what: &str) -> Result<SemaIntTy, String> {
+        let typed = operands.iter().find_map(|o| self.int_of(o.expr()));
         typed
-            .or(self.taken(e))
+            .or_else(|| operands.iter().find_map(|o| self.taken(o.expr())))
             .ok_or_else(|| format!("{} of integers no standard type holds together", what))
     }
 
@@ -3280,10 +3326,10 @@ impl<'a> Lower<'a> {
                 return Ok(V::Int(self.int(m, n), m));
             }
         }
-        let v = self.expr(operand)?;
-        let Some((x, t)) = v.int_node("an operand of `-`")? else {
+        let Some(x) = self.given(operand, "an operand of `-`")? else {
             return Ok(V::Never);
         };
+        let (x, t) = x.int();
         if let Some(w) = self.checked_at_operator(&[operand]) {
             // On an i128 or u128, checked at the operator.
             let w = mir(w);
@@ -3331,30 +3377,23 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// An arithmetic, bit or shift operation on two lowered operands, each with its range and
-    /// expression; `ctx` is the operation's own static type and range.
+    /// An arithmetic, bit or shift operation on two operands, each given with its range; `ctx` is
+    /// the operation's own static type and range.
     fn binary(
         &mut self,
         op: BinaryOp,
-        (l, li, le): (V, Option<Interval>, ExprId),
-        (r, ri, re): (V, Option<Interval>, ExprId),
+        (l, li): (Given, Option<Interval>),
+        (r, ri): (Given, Option<Interval>),
         ctx: Option<Interval>,
         (span, by): (Span, Performer),
     ) -> Result<V, String> {
-        let what = format!("an operand of `{}`", op.symbol());
-        let Some((a, ta)) = l.int_node(&what)? else {
-            return Ok(V::Never);
-        };
-        let Some((b, tb)) = r.int_node(&what)? else {
-            return Ok(V::Never);
-        };
+        let ((a, ta), (b, tb)) = (l.int(), r.int());
+        let (le, re) = (l.expr(), r.expr());
         let tree = self.tree();
-        let lt = self.int_of(le);
-        let rt = self.int_of(re);
         self.at(span);
         match op {
             BinaryOp::Shl | BinaryOp::Shr => {
-                let t = self.worked_in(lt, le, "a shift")?;
+                let t = self.worked_in(&[l], "a shift")?;
                 let w = mir(t);
                 // The amount lies within the type's width: the shift takes the amount a guard
                 // lets through, or one Tier 1 proved does.
@@ -3400,7 +3439,7 @@ impl<'a> Lower<'a> {
                 }
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
-                let t = self.worked_in(lt.or(rt).or(self.taken(le)), re, "a bit operation")?;
+                let t = self.worked_in(&[l, r], "a bit operation")?;
                 let (ls, rs) = (tree.expr(le).span, tree.expr(re).span);
                 let x = self.narrow_int(a, ta, t, ls, self.id_of(le, Role::Lands));
                 let y = self.narrow_int(b, tb, t, rs, self.id_of(re, Role::Lands));

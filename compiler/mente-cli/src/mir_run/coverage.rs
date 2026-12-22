@@ -2397,6 +2397,105 @@ pub(super) fn compound_assignments() -> Vec<String> {
         .collect()
 }
 
+/// A place an operand stands in under an operator, by the name the tables above give the operator.
+#[derive(Clone, Debug)]
+pub(super) enum OperandPlace {
+    /// Under a unary operator.
+    Under(&'static str),
+    /// On the left of a binary one.
+    Left(&'static str),
+    /// On its right.
+    Right(&'static str),
+    /// The value of a compound assignment.
+    Assigned(String),
+}
+
+impl OperandPlace {
+    /// The row of an operand of no type that stands here: a `todo`, an `unreachable`, or an `if`
+    /// or a `match` whose every branch leaves (`core-calculus.md`, item 6).
+    pub(super) fn row(&self) -> String {
+        match self {
+            OperandPlace::Under(op) => format!("operand of no type, of `{}`", op),
+            OperandPlace::Left(op) => format!("operand of no type, left of `{}`", op),
+            OperandPlace::Right(op) => format!("operand of no type, right of `{}`", op),
+            OperandPlace::Assigned(op) => format!("operand of no type, the value of `{}`", op),
+        }
+    }
+
+    /// Whether the operator takes `bool`s, where every other takes integers.
+    pub(super) fn takes_bools(&self) -> bool {
+        match self {
+            OperandPlace::Under(op) | OperandPlace::Left(op) | OperandPlace::Right(op) => {
+                matches!(*op, "not x" | "and" | "or")
+            }
+            OperandPlace::Assigned(_) => false,
+        }
+    }
+
+    /// The statement that has `operand` here, beside `other` under a binary operator, assigning
+    /// to `z` where the operator assigns.
+    pub(super) fn statement(&self, operand: &str, other: &str) -> String {
+        match self {
+            OperandPlace::Under(op) => format!("_ = {}", op.replace('x', operand)),
+            OperandPlace::Left(op) => format!("_ = {} {} {}", operand, op, other),
+            OperandPlace::Right(op) => format!("_ = {} {} {}", other, op, operand),
+            OperandPlace::Assigned(op) => format!("z {} {}", op, operand),
+        }
+    }
+}
+
+/// Every place an operand stands in under every operator of the grammar: the tables name each
+/// operator, by a match the compiler holds exhaustive, and [`compound_assignments`] each that
+/// assigns.
+pub(super) fn operand_places() -> Vec<OperandPlace> {
+    let binary = |op: &&'static str| [OperandPlace::Left(op), OperandPlace::Right(op)];
+    UNARIES
+        .iter()
+        .map(|op| OperandPlace::Under(op))
+        .chain(BINARIES.iter().flat_map(binary))
+        .chain(
+            compound_assignments()
+                .into_iter()
+                .map(OperandPlace::Assigned),
+        )
+        .collect()
+}
+
+/// The rows of the operands of no type `f` holds, each in its place under its operator. What an
+/// operand gives is read from the checker (`mente_sema::ends`), never decided here.
+pub(super) fn reached_operands(f: &CheckedFn, seen: &mut BTreeSet<String>) {
+    let tree = &f.syntax.tree;
+    let mut mark = |e: ExprId, place: OperandPlace| match f.typing.gives(e) {
+        Gives::NoType => {
+            seen.insert(place.row());
+        }
+        Gives::Value | Gives::InAnOperand => {}
+    };
+    for e in &tree.exprs {
+        match &e.kind {
+            ExprKind::Unary { op, operand } => mark(*operand, OperandPlace::Under(unary_kind(op))),
+            ExprKind::Binary { op, lhs, rhs } => {
+                mark(*lhs, OperandPlace::Left(binary_kind(op)));
+                mark(*rhs, OperandPlace::Right(binary_kind(op)));
+            }
+            _ => {}
+        }
+    }
+    for s in &tree.stmts {
+        if let StmtKind::Assign {
+            op: AssignOp::Compound(op),
+            value,
+            ..
+        } = &s.kind
+        {
+            mark(
+                *value,
+                OperandPlace::Assigned(format!("{}=", binary_kind(op))),
+            );
+        }
+    }
+}
+
 /// Every construct of M1's grammar a function's tree can hold.
 fn grammar() -> BTreeSet<String> {
     let tables: &[&[&str]] = &[
@@ -2446,7 +2545,8 @@ fn grammar() -> BTreeSet<String> {
     }
     let compound = compound_assignments();
     assert!(!compound.is_empty(), "no compound assignment parses");
-    for name in compound {
+    let operands = operand_places().iter().map(OperandPlace::row).collect();
+    for name in [compound, operands].concat() {
         assert!(all.insert(name.clone()), "`{}` is named twice", name);
     }
     all
@@ -2506,6 +2606,7 @@ fn test_generated_programs_reach_every_construct_of_the_grammar() {
                 reached_comparisons(f, &mut seen);
                 reached_expressions(f, &mut seen);
                 reached_values(f, &mut seen);
+                reached_operands(f, &mut seen);
                 reached_shifts(f, &mut seen);
                 for wrong in reached_relations(module, f, &mut seen) {
                     problems.push(format!("seed {}: {}", seed, wrong));
@@ -2843,6 +2944,80 @@ fn test_literals_beside_a_branch_that_leaves_in_an_operand_count_under_a_bit_ope
     ] {
         assert!(!reaches(body), "{}", body);
     }
+}
+
+/// An operand counts as one of no type only where it leaves itself, in the place it stands in: a
+/// `todo`, an `unreachable`, or an `if` or a `match` whose every branch leaves; not one that keeps
+/// its operation's type, not an `if` one branch of which gives a value, and not a `todo` that is
+/// assigned or bound with no operator over it. Each operator has its place: a row for a unary one,
+/// two for a binary one and one for a compound assignment.
+#[test]
+fn test_an_operand_counts_as_of_no_type_only_where_it_leaves() {
+    let reached = |statement: &str| {
+        let source = format!(
+            "module m\npub fn f(c: bool, x: i32) -> i32 {{\n  var z = x\n  if c {{ z = 0 }}\n  {}\n  z\n}}\n",
+            statement
+        );
+        let module = mente_sema::check_program(&source).unwrap();
+        let mut seen = BTreeSet::new();
+        module
+            .functions
+            .iter()
+            .flatten()
+            .for_each(|f| reached_operands(f, &mut seen));
+        Vec::from_iter(seen)
+    };
+    for (statement, row) in [
+        ("_ = ~todo(\"a\")", "operand of no type, of `~x`"),
+        (
+            "_ = not unreachable(\"b\")",
+            "operand of no type, of `not x`",
+        ),
+        (
+            "_ = (if c { return 1 } else { todo(\"a\") }) << x",
+            "operand of no type, left of `<<`",
+        ),
+        (
+            "_ = x - (match c {\n    true => todo(\"a\")\n    false => { return 1 }\n  })",
+            "operand of no type, right of `-`",
+        ),
+        ("z |= todo(\"a\")", "operand of no type, the value of `|=`"),
+    ] {
+        assert_eq!(reached(statement), [row], "{}", statement);
+    }
+    for statement in [
+        "_ = ~(x + 1)",
+        "_ = ~(if c { x } else { todo(\"a\") })",
+        "z = todo(\"a\")",
+        "val y: i32 = todo(\"a\")\n  z = y",
+    ] {
+        assert_eq!(reached(statement), [""; 0], "{}", statement);
+    }
+    // The operation over a `todo` keeps its type: only the `todo` is an operand of none.
+    assert_eq!(
+        reached("_ = ~(x + todo(\"a\"))"),
+        ["operand of no type, right of `+`"]
+    );
+    let places = operand_places();
+    assert_eq!(
+        places.len(),
+        UNARIES.len() + 2 * BINARIES.len() + compound_assignments().len()
+    );
+    let logical: Vec<String> = places
+        .iter()
+        .filter(|p| p.takes_bools())
+        .map(OperandPlace::row)
+        .collect();
+    assert_eq!(
+        logical,
+        [
+            "operand of no type, of `not x`",
+            "operand of no type, left of `or`",
+            "operand of no type, right of `or`",
+            "operand of no type, left of `and`",
+            "operand of no type, right of `and`",
+        ]
+    );
 }
 
 /// The seeds the test reads: the first programs of each mode.

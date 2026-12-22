@@ -38,7 +38,7 @@ use mente_syntax::diagnostics::Diagnostic;
 use mente_syntax::tree::{AssignOp, Bound, ExprKind, StmtKind, Tree, TypeId, TypeKind};
 use mente_syntax::Span;
 
-use super::CallArgs;
+use super::{coverage, CallArgs};
 
 /// SplitMix64: a small random source, the same on every platform for a seed.
 #[derive(Clone, Debug)]
@@ -1090,8 +1090,9 @@ pub enum Written {
     /// The function whose arrays meet in one shape (`meeting_arrays`), from a source of its own:
     /// never generated again, and not counted.
     Meeting,
-    /// The function of values that leave in an operand (`leaving_values`), from a source of its
-    /// own: never generated again, and not counted.
+    /// The function of values that leave in an operand (`leaving_values`), or the one of operands
+    /// of no type (`leaving_operands`), each from a source of its own: never generated again, and
+    /// not counted.
     Leaving,
     /// A function of the recursion the stack budget ends (`deep_recursion`), from a source of its
     /// own: never generated again, and not counted.
@@ -1742,6 +1743,16 @@ impl Gen {
         let mut rng = stream(self.seed, count, 2);
         if rng.chance(LEAVING_CHANCE) {
             let (name, text) = leaving_values(&mut rng, count + 3);
+            out.push('\n');
+            let start = out.len();
+            out.push_str(&text);
+            functions.push((name, start..out.len(), Written::Leaving));
+        }
+        // And now and then operands of no type under the operators, from another source of its
+        // own, written after them (`leaving_operands`).
+        let mut rng = stream(self.seed, count, 3);
+        if rng.chance(LEAVING_CHANCE) {
+            let (name, text) = leaving_operands(&mut rng, count + 4);
             out.push('\n');
             let start = out.len();
             out.push_str(&text);
@@ -7092,8 +7103,8 @@ fn meeting_arrays(rng: &mut Rng, k: usize) -> (String, String) {
 }
 
 /// How often, in a hundred, a program also holds a function of values that leave in an operand
-/// ([`leaving_values`]).
-const LEAVING_CHANCE: u64 = 30;
+/// ([`leaving_values`]), and how often one of operands of no type ([`leaving_operands`]).
+const LEAVING_CHANCE: u64 = 40;
 
 /// A public function `f{k}` holding a value that gives none though it keeps its operation's type,
 /// from a random source of its own, so that the functions before it stay as they are: an operation
@@ -7112,7 +7123,8 @@ const LEAVING_CHANCE: u64 = 30;
 /// branch's value and refused such a program (the second review of PR 272). And a branch of
 /// literals alone beside a typed branch that leaves, under an operation that works in a type,
 /// into a wider place: the reference interpreter once took a branch that leaves in an operand
-/// for one of no type, and evaluated the literals in none (the final review of PR 272).
+/// for one of no type, and evaluated the literals in none (the final review of PR 272): beside a
+/// `u8` and beside an `i8`, which holds neither 200 nor a sum of two 127s.
 fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     let name = format!("f{}", k);
     // An operand that leaves: a `todo`, which traps, or an `if` that returns both ways, which
@@ -7165,7 +7177,8 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
         format!("{{\n    {}\n    {}\n  }}", stmt, last)
     };
     let signature = format!("pub fn {}(x: u8, c: bool, d: bool) -> u8", name);
-    let text = match rng.below(12) {
+    // The last case, which has the most forms, comes for a third of the functions.
+    let text = match rng.below(16) {
         // Every branch or arm leaves in an operand, in each position.
         0 => format!("{} {{\n  val y: u8 = {}\n  y\n}}\n", signature, both(rng)),
         1 => format!(
@@ -7216,22 +7229,26 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
         ),
         // A branch of literals alone beside a typed branch that leaves, in an operand or before
         // its last expression, under an operation that works in a type, into a wider place:
-        // beside one that leaves in an operand the literals take its `u8`, beside one that leaves
-        // before its last expression they take no type (item 6). The literals stand at the edge
-        // of `u8` for the operation: `~` of a `u8` is `255 - l` and of literals alone `-l - 1`,
-        // past 127 a `u8` shifted left overflows, and past 255 a bit operation's operand does
-        // not fit a `u8`, where a right shift's result fits one again.
+        // beside one that leaves in an operand the literals take its `u8` or `i8`, beside one that
+        // leaves before its last expression they take no type (item 6). The literals stand at the
+        // edge of that type for the operation: `~` of a `u8` is `255 - l` and of literals alone
+        // `-l - 1`, past 127 a `u8` shifted left overflows, and past 255 a bit operation's operand
+        // does not fit a `u8`, where a right shift's result fits one again; an `i8` holds 127 and
+        // not 200, which traps beside one, and shifts 127 left past itself.
         _ => {
             let op = rng.below(7);
+            let signed = rng.chance(50);
             // As an operand itself, or as an element of an indexed array literal, which narrows
-            // it to the leaving branch's `u8`: there a literal past `u8` always traps, which the
-            // checker refuses (`E0508`).
+            // it to the leaving branch's type: there a literal past that type always traps, which
+            // the checker refuses (`E0508`).
             let element = rng.chance(25);
-            let edge: &[u64] = match (op, element) {
-                (0 | 6, _) => &[0, 1, 127, 255],
-                (1, _) => &[128, 200, 255],
-                (_, true) => &[254, 255],
-                (_, false) => &[255, 256, 300],
+            let edge: &[u64] = match (signed, op, element) {
+                (false, 0 | 6, _) => &[0, 1, 127, 255],
+                (false, 1, _) => &[128, 200, 255],
+                (false, _, true) => &[254, 255],
+                (false, _, false) => &[255, 256, 300],
+                (true, 6, _) | (true, _, true) => &[0, 1, 127],
+                (true, _, false) => &[127, 200],
             };
             let first = *rng.pick(edge);
             let literals = if rng.chance(25) {
@@ -7264,22 +7281,63 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
             } else {
                 join
             };
+            // The type beside the literals, a mask it holds, and the wider place.
+            let (ty, mask, wide) = match signed {
+                true => ("i8", 127, "i16"),
+                false => ("u8", 255, "u16"),
+            };
             let (place, value) = match op {
                 0 => ("i16", format!("~({})", operand)),
-                1 => ("u16", format!("({}) << 1", operand)),
-                2 => ("u16", format!("({}) >> 1", operand)),
-                3 => ("u16", format!("({}) ^ 255", operand)),
-                4 => ("u16", format!("({}) & 255", operand)),
-                5 => ("u16", format!("({}) | 255", operand)),
+                1 => (wide, format!("({}) << 1", operand)),
+                2 => (wide, format!("({}) >> 1", operand)),
+                3 => (wide, format!("({}) ^ {}", operand, mask)),
+                4 => (wide, format!("({}) & {}", operand, mask)),
+                5 => (wide, format!("({}) | {}", operand, mask)),
+                _ if signed => ("bool", format!("~({}) == -{}", operand, first + 1)),
                 _ => ("bool", format!("~({}) == {}", operand, 255 - first)),
             };
             let result = if op == 6 { "if y { 1 } else { 0 }" } else { "y" };
             format!(
-                "pub fn {}(x: u8, c: bool, d: bool) -> i32 {{\n  val y: {} = {}\n  {}\n}}\n",
-                name, place, value, result
+                "pub fn {}(x: {}, c: bool, d: bool) -> i32 {{\n  val y: {} = {}\n  {}\n}}\n",
+                name, ty, place, value, result
             )
         }
     };
+    (name, text)
+}
+
+/// A public function `f{k}` with an operand of no type under some of the operators, each in a
+/// branch of its own, which the lowering reads whether a call takes it or not: a `todo`, an
+/// `unreachable` or an `if` that leaves both ways, under a unary operator, on either side of a
+/// binary one, beside a parameter or a literal, or as the value of a compound assignment
+/// (`coverage::operand_places`). The lowering once asked `~` for the type it works in before it
+/// knew that its operand leaves, and refused `~todo("")` (the nightly fuzz run of 2026-12-22).
+fn leaving_operands(rng: &mut Rng, k: usize) -> (String, String) {
+    let name = format!("f{}", k);
+    let mut text = format!(
+        "pub fn {}(k: u8, x: i16, c: bool) -> i16 {{\n  var z = x\n  if c {{ z = 0 }}\n",
+        name
+    );
+    for (i, place) in coverage::operand_places().iter().enumerate() {
+        if !rng.chance(30) {
+            continue;
+        }
+        let operand = *rng.pick(&[
+            "todo(\"not handled\")",
+            "unreachable(\"ruled out\")",
+            "(if c { return 1 } else { return x })",
+            "(if c { todo(\"not handled\") } else { unreachable(\"ruled out\") })",
+        ]);
+        let other = match (place.takes_bools(), rng.below(2)) {
+            (true, 0) => "c",
+            (true, _) => "(x < 1)",
+            (false, 0) => "x",
+            (false, _) => "1",
+        };
+        let statement = place.statement(operand, other);
+        text.push_str(&format!("  if k == {} {{ {} }}\n", i, statement));
+    }
+    text.push_str("  z\n}\n");
     (name, text)
 }
 
@@ -9113,8 +9171,9 @@ mod tests {
     /// values ([`Gen::relates`]): each that recurses, each small one and each routed one, and no
     /// other. Seed 17's `f0` recurses, `f1` is small, `f2` and `f3` are neither, and `r4` and
     /// `r5` are routed; seed 101's `f1` recurses, and `r3` and `r4` are routed, `r3` not small;
-    /// the function of values that leave in an operand both end with, `f7` and `f6`, relates
-    /// nothing; a program of another mode holds none.
+    /// the function of values that leave in an operand both hold, `f7` and `f6`, and the one of
+    /// operands of no type that seed 17 ends with, `f8`, relate nothing; a program of another mode
+    /// holds none.
     #[test]
     fn test_relating_holds_each_kind_of_function_that_relates() {
         let names = |seed: u64| -> Vec<String> {
@@ -9124,7 +9183,7 @@ mod tests {
                 .map(|(name, _, _)| name)
                 .collect()
         };
-        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5", "f7"]);
+        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5", "f7", "f8"]);
         assert_eq!(program(17).relating, [0, 1, 4, 5]);
         assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4", "f6"]);
         assert_eq!(program(101).relating, [1, 3, 4]);
@@ -9220,7 +9279,8 @@ mod tests {
                     ("f2", Deep),
                     ("f3", Deep),
                     ("r4", Routed),
-                    ("r5", Routed)
+                    ("r5", Routed),
+                    ("f6", Leaving)
                 ]),
                 4
             )
@@ -10502,7 +10562,8 @@ pub fn f(xs: [4]u8, c: bool) -> i16
     /// lowering refused these where it decided by the type alone (the review of PR 272). And a
     /// branch of literals alone beside a typed branch that leaves, in an operand or before its
     /// last expression, under each operation that works in a type, which the reference
-    /// interpreter once evaluated in no type (the final review of PR 272).
+    /// interpreter once evaluated in no type (the final review of PR 272), beside a `u8` and
+    /// beside an `i8`.
     #[test]
     fn test_values_that_leave_in_an_operand_are_generated() {
         let texts: Vec<String> = (0..600)
@@ -10564,6 +10625,11 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             ") ^ 255\n",
             ") & 255\n",
             ") | 255\n",
+            ") ^ 127\n",
+            ") & 127\n",
+            ") | 127\n",
+            "(x: u8, ",
+            "(x: i8, ",
             "][0]",
             "if c { if d {",
             " else if d {",
@@ -10580,6 +10646,18 @@ pub fn f(xs: [4]u8, c: bool) -> i16
                 form
             );
         }
+        // Beside an `i8` that types them, literals its operation cannot hold: 200 itself, and
+        // 127 shifted left.
+        let beside = |held: &dyn Fn(&str) -> bool| {
+            typed.iter().any(|t| {
+                t.contains("(x: i8, ") && t.contains("x + ") && !t.contains("][0]") && held(t)
+            })
+        };
+        assert!(beside(&|t| t.contains("200 }")), "no 200 beside an `i8`");
+        assert!(
+            beside(&|t| t.contains("127 }") && t.contains(") << 1\n")),
+            "no 127 shifted left beside an `i8`"
+        );
         let returns = |t: &&String| {
             let lines: Vec<&str> = t.lines().collect();
             lines
@@ -10587,6 +10665,46 @@ pub fn f(xs: [4]u8, c: bool) -> i16
                 .any(|w| w[0].starts_with("    return ") && w[1] == "    x")
         };
         assert!(typed.iter().any(returns), "no branch returns before x");
+    }
+
+    /// `leaving_operands` writes an operand of no type under every operator, in each place of
+    /// `coverage::operand_places`, by each of its forms, beside a variable and beside a literal,
+    /// and every function of them checks and lowers.
+    #[test]
+    fn test_operands_of_no_type_are_generated_under_every_operator() {
+        let mut seen = BTreeSet::new();
+        let mut texts = String::new();
+        for s in 0..60 {
+            let (name, text) = leaving_operands(&mut Rng::new(s), 3);
+            assert_eq!(name, "f3");
+            let module = match mente_sema::check_program(&format!("module m\n{}", text)) {
+                Ok(m) => m,
+                Err(d) => panic!("{}: {:?}\n{}", s, d, text),
+            };
+            if let Err(why) = mente_codegen::lower::lower(&module) {
+                panic!("{}: {}\n{}", s, why, text);
+            }
+            let f = module.functions.iter().flatten().next().unwrap();
+            coverage::reached_operands(f, &mut seen);
+            texts.push_str(&text);
+        }
+        let places = coverage::operand_places();
+        let rows: BTreeSet<String> = places.iter().map(|p| p.row()).collect();
+        assert_eq!(rows.len(), places.len());
+        assert_eq!(seen, rows);
+        for form in [
+            " { _ = ~todo(\"not handled\") }",
+            " unreachable(\"ruled out\") }",
+            " (if c { return 1 } else { return x }) }",
+            " (if c { todo(\"not handled\") } else { unreachable(\"ruled out\") }) }",
+            " { _ = x ",
+            " { _ = 1 ",
+            " { _ = c ",
+            " { _ = (x < 1) ",
+            " { z <<= ",
+        ] {
+            assert!(texts.contains(form), "no generated text holds {:?}", form);
+        }
     }
 
     #[test]
@@ -10645,7 +10763,7 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         );
         // In a program, before the recursion, named past it, and followed only by the recursion, the
         // routed function a refined program ends with, the functions the loops' conjuncts call, and
-        // the function of values that leave in an operand, which end a program.
+        // those of values that leave in an operand and of operands of no type, which end a program.
         let mut seen = 0;
         for seed in 0..300 {
             let p = program(seed);
@@ -10661,15 +10779,12 @@ pub fn f(xs: [4]u8, c: bool) -> i16
                 seen += 1;
                 assert_eq!(*name, format!("f{}", k + 2), "seed {}", seed);
                 assert!(
-                    p.functions[k + 1..]
-                        .iter()
-                        .all(|(name, at, _)| name.starts_with("pin")
-                            || p.text[at.clone()].contains("4294967295")
-                            || p.text[at.clone()].contains("(n: u32")
-                            || p.text[at.clone()].contains("(x: u8, c: bool, d: bool)")
-                            || p.text[at.clone()].starts_with("@checked")
-                            || p.text[at.clone()].starts_with("@prove")),
-                    "seed {}: only the recursion, the routed function, the loops' functions and the values that leave follow",
+                    p.functions[k + 1..].iter().all(|(_, _, kind)| match kind {
+                        Written::Deep | Written::Routed | Written::Helper | Written::Leaving =>
+                            true,
+                        Written::Own | Written::Meeting => false,
+                    }),
+                    "seed {}: only the recursion, the routed function, the loops' functions and what leaves follow",
                     seed
                 );
             }

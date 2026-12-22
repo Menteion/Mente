@@ -183,6 +183,7 @@ core-calculus/operation_in_a_routed_ensures_on_some_returns.mn 41380 17 188 20
 core-calculus/operation_past_a_narrowing_that_traps_at_one_return.mn 47132 22 476 16
 core-calculus/operation_refused_past_a_narrowing_that_traps_at_one_return.mn 8049 5 - -
 core-calculus/operation_that_always_traps.mn 25239 9 - -
+core-calculus/operator_over_an_operand_that_leaves.mn 30509 46 271 37
 core-calculus/or_operand_that_passes_mut_inside_an_and.mn 6812 8 - -
 core-calculus/pattern_binding_assigned.mn 0 0 - -
 core-calculus/pattern_binding_named_like_an_enum.mn 0 0 - -
