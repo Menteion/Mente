@@ -10,7 +10,8 @@ import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullR
 import { globToRegExp } from "../lib/watch.mjs";
 import { JS_MODULE } from "./js.mjs";
 import { GATE_EXEMPT, GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, exemptTakes, isPolicy, isScriptFile, jobDigest, owns, vendoredFiles, vendoredHeld } from "./pins.mjs";
-import { FACTS, ROOT, digest, filesUnder, gitHead, read, readFacts, tracked, workspace } from "./repo.mjs";
+import { FACTS, ROOT, digest, filesUnder, gitHead, indexProblems, read, readFacts, tracked, workspace } from "./repo.mjs";
+import { indexEntries } from "../lib/git-index.mjs";
 import { admittedFiles } from "../lib/policy-runtime.mjs";
 import { BROKER_STEP, SECRET_JOBS, isStep, secretStepsEnd } from "./secrets.mjs";
 import { PERMISSION } from "./toolchain.mjs";
@@ -338,11 +339,11 @@ check("the policy reads the commit checked out from .git, in each form git keeps
   // And the policy reads its facts only at the commit checked out, and whole: facts of another
   // commit, none at all, with a part missing or of another type, are refused.
   assert.equal(FACTS.head, gitHead(ROOT));
-  const whole = { head: "a".repeat(40), tracked: ["README.md", "a.ts"], base: "b".repeat(40), tags: ["m0a"], baseRoadmap: "# Roadmap\n", stripped: { "a.ts": "const a       = 1;\n" } };
+  const whole = { head: "a".repeat(40), tracked: ["README.md", "a.ts"], modes: { "README.md": "100644 0", "a.ts": "100755 0" }, base: "b".repeat(40), tags: ["m0a"], baseRoadmap: "# Roadmap\n", stripped: { "a.ts": "const a       = 1;\n" } };
   assert.deepEqual(readFacts(JSON.stringify(whole), "a".repeat(40)), whole);
   assert.throws(() => readFacts(JSON.stringify(whole), "c".repeat(40)), /not of c+, the commit checked out/);
   assert.throws(() => readFacts(null, "a".repeat(40)), /no facts from the collector/);
-  for (const part of ["tracked", "base", "tags", "baseRoadmap", "stripped"]) {
+  for (const part of ["tracked", "modes", "base", "tags", "baseRoadmap", "stripped"]) {
     const { [part]: _, ...rest } = whole;
     assert.throws(() => readFacts(JSON.stringify(rest), "a".repeat(40)), /not whole/, part);
   }
@@ -365,8 +366,60 @@ check("the policy reads the commit checked out from .git, in each form git keeps
     "a stripped text of no tracked TypeScript file": { stripped: { "a.ts": "", "b.ts": "" } },
     "a stripped text that is not a string": { stripped: { "a.ts": 7 } },
     "stripped texts as a list": { stripped: [""] },
+    "modes as a list": { modes: [] },
+    "modes that are null": { modes: null },
   };
   for (const [what, part] of Object.entries(misshapen)) {
     assert.throws(() => readFacts(JSON.stringify({ ...whole, ...part }), "a".repeat(40)), /not whole/, what);
   }
+  // And the index the facts hold is one regular file per path, named so that every checkout writes
+  // it as that one file (the design of 274's S1, A1, D1 and V1). This repository's index is.
+  assert.deepEqual(indexProblems(FACTS.tracked, FACTS.modes), []);
+  const R = "100644 0";
+  const regular = (...paths) => Object.fromEntries(paths.map((p) => [p, R]));
+  // Planted kinds: a link, which fs and node follow; a submodule; a conflict; modes of other paths.
+  const id = "e".repeat(40);
+  const linked = indexEntries(`120000 ${id} 0\t.github/scripts/lib/x.mjs\x00100644 ${id} 0\tREADME.md\x00`);
+  assert.deepEqual(linked, { tracked: [".github/scripts/lib/x.mjs", "README.md"], modes: { ".github/scripts/lib/x.mjs": "120000 0", "README.md": R } });
+  assert.match(indexProblems(linked.tracked, linked.modes).join("\n"), /^\.github\/scripts\/lib\/x\.mjs: 120000 0, not a regular file at stage 0/m);
+  const conflicted = indexEntries(`100644 ${id} 1\ta.mjs\x00100644 ${id} 2\ta.mjs\x00100644 ${id} 3\ta.mjs\x00`);
+  assert.deepEqual(conflicted, { tracked: ["a.mjs"], modes: { "a.mjs": "100644 1,100644 2,100644 3" } });
+  assert.match(indexProblems(conflicted.tracked, conflicted.modes).join("\n"), /^a\.mjs: 100644 1,100644 2,100644 3, not a regular file at stage 0/m);
+  assert.throws(() => indexEntries(`100644 ${id}\ta.mjs\x00`), /an entry the collector does not read/);
+  assert.equal(indexEntries(`100644 ${id} 0\t__proto__\x00`).modes.__proto__, R, "a path named __proto__ is a key like any other");
+  for (const [what, list, modes, why] of [
+    ["a link", ["a.mjs"], { "a.mjs": "120000 0" }, /^a\.mjs: 120000 0, not a regular file/m],
+    ["a submodule", ["sub"], { sub: "160000 0" }, /^sub: 160000 0, not a regular file/m],
+    ["an entry at stage 1", ["a.mjs"], { "a.mjs": "100644 1" }, /^a\.mjs: 100644 1, not a regular file/m],
+    ["a mode of no tracked path", ["a.mjs"], { ...regular("a.mjs"), "b.mjs": R }, /^b\.mjs: a mode of no tracked path$/m],
+    ["a tracked path with no mode", ["a.mjs", "b.mjs"], regular("a.mjs"), /^b\.mjs: no mode in the index$/m],
+    ["a path tracked twice", ["a.mjs", "a.mjs"], regular("a.mjs"), /^a path tracked twice$/m],
+    ["modes as a list", ["a.mjs"], [], /^the index's modes are not an object$/m],
+    // Planted names: what a case-insensitive checkout with 8.3 short names, or Windows, writes as
+    // another file than the index names.
+    ["a case twin", ["README.md", "readme.md"], regular("README.md", "readme.md"), /^readme\.md and README\.md: equal but for case/m],
+    ["a directory in two cases", ["docs/a.md", "Docs/b.md"], regular("docs/a.md", "Docs/b.md"), /^Docs and docs: equal but for case/m],
+    ["a file beside a directory of its name in another case", ["d/A", "d/a/x.mjs"], regular("d/A", "d/a/x.mjs"), /^d\/a and d\/A: equal but for case/m],
+    ["a directory beside a file of its name in another case", ["e/B/y.mjs", "e/b"], regular("e/B/y.mjs", "e/b"), /^e\/b and e\/B: equal but for case/m],
+    ["an 8.3 short name", ["github~1/scripts/x.mjs"], regular("github~1/scripts/x.mjs"), /^github~1\/scripts\/x\.mjs: a path outside/m],
+    ["a name not ASCII", ["docs/caf\u00e9.md"], regular("docs/caf\u00e9.md"), /: a path outside/m],
+    ["a space", ["docs/a b.md"], regular("docs/a b.md"), /: a path outside/m],
+    ["a segment ending in .", ["docs./a.md"], regular("docs./a.md"), /^docs\.\/a\.md: a path outside/m],
+    ["a file ending in .", ["a.mjs."], regular("a.mjs."), /^a\.mjs\.: a path outside/m],
+    ["an empty segment", ["docs//a.md"], regular("docs//a.md"), /^docs\/\/a\.md: a path outside/m],
+    ["a device name", [".github/scripts/con.mjs"], regular(".github/scripts/con.mjs"), /^\.github\/scripts\/con\.mjs: a reserved device name/m],
+    ["a device name in capitals", ["docs/Aux.md"], regular("docs/Aux.md"), /^docs\/Aux\.md: a reserved device name/m],
+    ["a device name as a directory", ["lpt9/a.md"], regular("lpt9/a.md"), /^lpt9\/a\.md: a reserved device name/m],
+    ["a device name with two extensions", ["nul.tar.gz"], regular("nul.tar.gz"), /^nul\.tar\.gz: a reserved device name/m],
+  ]) {
+    assert.match(indexProblems(list, modes).join("\n"), why, what);
+    if (!Array.isArray(modes)) assert.throws(() => readFacts(JSON.stringify({ ...whole, tracked: list, modes, stripped: {} }), "a".repeat(40)), /the index holds what the policy cannot read as one file on every checkout/, what);
+  }
+  // The controls: near misses that every checkout writes as the index names them.
+  for (const list of [
+    ["docs/a/x.md", "docs/ab/y.md"],
+    ["docs/a.md", "docs/a.md.bak", "docs/A-b.md"],
+    ["console.md", "com10.md", "lpt.md", "conx/a.md", "auxiliary.md", "a/nul-x.md"],
+    [".github/x.yml", "a/.b/c", "a/_b-c.d/e"],
+  ]) assert.deepEqual(indexProblems(list, { ...regular(...list), [list[0]]: "100755 0" }), [], list.join(" "));
 });

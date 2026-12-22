@@ -1,16 +1,16 @@
 // The workflow policy's collector (policy-runtime-judge in docs/design-review.md): the facts the
-// policy reads from git, gathered here, so that the policy itself starts no process. It runs git
-// alone, with arguments fixed here, and writes target/policy-facts.json, which
+// policy reads from git, gathered here, so that the policy itself starts no process. It reads git
+// only by lib/programs.mjs's fixed reads, and writes target/policy-facts.json, which
 // the policy's modules (.github/scripts/policy/) read and refuse when they are of another commit than the one
 // checked out.
 //
 //   node .github/scripts/policy-collect.mjs
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { GIT_ISOLATION, gitEnv } from "./lib/git-isolation.mjs";
+import { indexEntries } from "./lib/git-index.mjs";
+import { blob, commitOf, lsFilesStaged, mergeBaseOfMain, tags } from "./lib/programs.mjs";
 
 // It takes no arguments, and refuses one before it reads anything.
 if (process.argv.slice(2).length > 0) {
@@ -19,9 +19,6 @@ if (process.argv.slice(2).length > 0) {
 }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-/// git isolated from every program the repository's configuration names and from any fetch
-/// (lib/git-isolation.mjs, which .github/scripts/mutants-floor.mjs imports too).
-const git = (args) => execFileSync("git", [...GIT_ISOLATION, ...args], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: gitEnv(process.env) });
 
 /// The base the pull request or merge group is checked against: the event's, or the merge base
 /// with origin/main.
@@ -35,24 +32,27 @@ function policyBase() {
     if (base && !/^0+$/.test(base)) return base;
   }
   try {
-    return git(["merge-base", "HEAD", "origin/main"]).trim();
+    return mergeBaseOfMain(ROOT);
   } catch {
     return "HEAD";
   }
 }
 
 // The base as a full commit id, whatever form named it.
-const base = git(["rev-parse", "--verify", `${policyBase()}^{commit}`]).trim();
+const base = commitOf(ROOT, policyBase());
+// The index, read once: its paths and the mode and stage of each, which policy/repo.mjs's
+// indexProblems judges, so that every path the policy reads is one regular file on every checkout.
+const index = indexEntries(lsFilesStaged(ROOT));
 const facts = {
   // The commit the facts are of, which the policy compares with the one checked out.
-  head: git(["rev-parse", "HEAD"]).trim(),
-  // The files of the repository, as git's index holds them.
-  tracked: git(["ls-files", "-z"]).split("\0").filter(Boolean),
+  head: commitOf(ROOT, "HEAD"),
+  // The files of the repository, as git's index holds them, and the mode and stage of each.
+  tracked: index.tracked,
+  modes: index.modes,
   // The milestones' tags, and ROADMAP.md as the base holds it.
   base,
-  tags: git(["tag", "-l"]).split(/\r?\n/).filter(Boolean),
-  // The blob as stored: cat-file runs no textconv filter, which `git show` may.
-  baseRoadmap: git(["cat-file", "blob", `${base}:ROADMAP.md`]),
+  tags: tags(ROOT),
+  baseRoadmap: blob(ROOT, base, "ROADMAP.md"),
 };
 // Each tracked TypeScript file as node runs it, its types stripped to blanks that keep every line and
 // column, which the policy's reading of modules (policy/js.mjs) parses: the policy runs under hooks
