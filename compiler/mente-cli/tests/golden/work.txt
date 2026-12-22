@@ -95,6 +95,7 @@ core-calculus/field_narrowing_that_always_traps.mn 128 0 - -
 core-calculus/field_read_keeps_its_value.mn 10965 15 210 12
 core-calculus/field_the_struct_lacks.mn 0 0 - -
 core-calculus/frames_of_branches.mn 27842 33 451 23
+core-calculus/frames_of_branches_that_leave.mn 4114 17 176 19
 core-calculus/frames_of_calls_and_parameters.mn 26159 25 246 3
 core-calculus/frames_of_clauses.mn 102867 21 184 2000011  # interp: two countdowns from their argument's extreme run to the interpreter's step limit
 core-calculus/frames_of_statements.mn 62773 50 688 1000057  # interp: a loop as long as its argument runs to the interpreter's step limit on the type's extreme

@@ -39,7 +39,7 @@ needed the type then read it for itself, from the value or from the last stateme
 branch `ends::branches` gives holds both, `Branch::value` and `Branch::typed`, read from one
 classification of what the branch gives, `Branch::gives`, whose fields are private, so that no
 reader builds a branch of its own facts; the checker's join, the interpreter's derivation, the
-literal table's walk and the coverage table read them. What a branch gives is read from its
+literal table's walk, the frame's count and the coverage table read them. What a branch gives is read from its
 syntax alone, as item 6 states it, never from its type: an array literal with an element that
 leaves, `[todo("a")]`, leaves in an operand and is typed by itself, and an arm that names a
 binding of no type gives that binding. The lint that lists every reading of the fact outside `ends.rs`

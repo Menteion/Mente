@@ -1,0 +1,68 @@
+// expect: pass
+// frame: dead 289
+// frame: discarded 181
+// frame: trapped 181
+// frame: operand 273
+// frame: arm 182
+// frame: linked 182
+module conformance
+// Item 25: a block that leaves, as item 6 says which do, holds what its statements hold and gives
+// nothing, so its last expression, which nothing runs, counts as a statement; and a block that only
+// holds an operand that leaves counts as one its last expression gives the value of, since that
+// expression types it.
+fn make() -> [100]u8 = [0_u8; 100]
+
+fn look(xs: [100]u8) {
+  _ = xs[0]
+}
+
+fn fill(mut xs: [100]u8) {
+  xs[0] = 1_u8
+}
+
+// The 208 of the binding: `y`'s 100, the address of `big` and the 100 the `if` makes. The dead
+// `make()` holds 100 while it stands, and none after it, nor is the `if`'s value made from it.
+pub fn dead(c: bool, big: [100]u8, x: [100]u8) -> [100]u8 {
+  val y: [100]u8 = if c { big } else {
+    return x
+    make()
+  }
+  y
+}
+
+pub fn discarded(c: bool, big: [100]u8) -> [100]u8 = if c { big } else {
+  _ = todo("a")
+  make()
+}
+
+// The block holds `z` and the address passed, 108, and makes no value beside `z`.
+pub fn trapped(c: bool, big: [100]u8) -> [100]u8 = if c { big } else {
+  var z = big
+  fill(mut z)
+  look(z)
+  todo("a")
+}
+
+// The same block with an operand that leaves in place of a discard that does: its `make()` counts
+// as its value, 100, from which the `if` makes its own.
+pub fn operand(c: bool, big: [100]u8) -> [100]u8 = if c { big } else {
+  _ = 0_u64 + todo("a")
+  make()
+}
+
+// The scrutinee's 1, held to the end of the statement, beside the address and the value.
+pub fn arm(k: u8, big: [100]u8) -> [100]u8 = match k {
+  0 => big
+  _ => {
+    return big
+    make()
+  }
+}
+
+// An `else if` whose every branch leaves is a block that leaves.
+pub fn linked(c: bool, d: bool, big: [100]u8) -> [100]u8 = if c { big } else if d {
+  return big
+  make()
+} else {
+  unreachable("b")
+}

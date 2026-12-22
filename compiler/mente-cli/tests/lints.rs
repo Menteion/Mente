@@ -2546,13 +2546,6 @@ fn test_every_reading_of_whether_a_value_is_given_is_listed() {
             "the states in which a body's last `if` ends, read only while the state is not empty, so never past a statement that leaves",
         ),
         (
-            "mente-sema/src/frames.rs",
-            "branch_block",
-            "stmts.len",
-            1,
-            "the stack bytes a block's value holds, counted from its last expression, which counts more where control never reaches it, on the safe side",
-        ),
-        (
             "mente-codegen/src/lower.rs",
             "body_here",
             "stmts.len",

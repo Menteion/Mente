@@ -7255,7 +7255,7 @@ block5(v14: effect):
 t0: unreachable @62:3 ["unreachable reached: control left the code the checker allows"]
 }
 
-f6: fn arr(bool, addr, effect) -> u8 frame 109 {
+f6: fn arr(bool, addr, effect) -> u8 frame 107 {
 block0(v0: bool, v1: addr, v2: effect):
   branch v0, block1(v2), block2(v2)
 block1(v3: effect):
@@ -7281,7 +7281,7 @@ block5(v18: effect):
 t0: unreachable @70:3 ["unreachable reached: control left the code the checker allows"]
 }
 
-f7: fn op(bool, u8, effect) -> u8 frame 85 {
+f7: fn op(bool, u8, effect) -> u8 frame 84 {
 block0(v0: bool, v1: u8, v2: effect):
   branch v0, block1(v2), block2(v2)
 block1(v3: effect):
@@ -7311,7 +7311,7 @@ t0: narrowing @74:11 ["", " does not fit in `u8`"]
 t1: unreachable @78:3 ["unreachable reached: control left the code the checker allows"]
 }
 
-f8: fn cmp(bool, u8, effect) -> bool frame 78 {
+f8: fn cmp(bool, u8, effect) -> bool frame 75 {
 block0(v0: bool, v1: u8, v2: effect):
   branch v0, block1(v2), block2(v2)
 block1(v3: effect):
@@ -7353,7 +7353,7 @@ block5(v13: effect):
 t0: unreachable @96:3 ["unreachable reached: control left the code the checker allows"]
 }
 
-f10: fn bits(bool, u8, effect) -> u8 frame 85 {
+f10: fn bits(bool, u8, effect) -> u8 frame 84 {
 block0(v0: bool, v1: u8, v2: effect):
   branch v0, block1(v2), block2(v2)
 block1(v3: effect):
@@ -14772,7 +14772,7 @@ t1: unreachable @8:8 ["unreachable reached: control left the code the checker al
 == conformance/core-calculus/dead_complement_after_an_operand_that_leaves.mn == (exit 2)
 == conformance/core-calculus/dead_complement_of_its_own_type.mn ==
 mente-dump 3 mir
-f0: fn returned(bool, u8, effect) -> u8 frame 84 {
+f0: fn returned(bool, u8, effect) -> u8 frame 83 {
 block0(v0: bool, v1: u8, v2: effect):
   branch v0, block1(v2), block2(v2)
 block1(v3: effect):
@@ -14794,7 +14794,7 @@ block5(v14: effect):
 t0: unreachable @13:3 ["unreachable reached: control left the code the checker allows"]
 }
 
-f1: fn trapped(bool, u8, effect) -> u8 frame 85 {
+f1: fn trapped(bool, u8, effect) -> u8 frame 84 {
 block0(v0: bool, v1: u8, v2: effect):
   branch v0, block2(v2), block3(v2)
 block1(v3: i64, v4: effect):
@@ -14814,7 +14814,7 @@ t0: todo @20:11 ["todo reached: a"]
 t1: unreachable @24:3 ["unreachable reached: control left the code the checker allows"]
 }
 
-f2: fn chained(bool, bool, u8, effect) -> u8 frame 85 {
+f2: fn chained(bool, bool, u8, effect) -> u8 frame 84 {
 block0(v0: bool, v1: bool, v2: u8, v3: effect):
   branch v0, block1(v3), block2(v3)
 block1(v4: effect):
@@ -20536,6 +20536,275 @@ block0(v0: addr, v1: bool, v2: addr, v3: effect):
   return after v5
 t0: stack-overflow @127:8 ["the call stack ran out"]
 t1: unreachable @127:8 ["unreachable reached: control left the code the checker allows"]
+}
+== conformance/core-calculus/frames_of_branches_that_leave.mn ==
+mente-dump 3 mir
+f0: fn make(addr, effect) frame 165 {
+block0(v0: addr, v1: effect):
+  v2: i64 = int 0 @13:25
+  v3: i64 = assume within 0..=255 v2, v1 @13:25
+  v4: u8 = cast v3 @13:25
+  v5: addr = slot 100 @13:25
+  v10: u64 = int 0 @13:25
+  jump block1(v10, v3)
+block1(v6: u64, v7: effect):
+  v11: u64 = int 100 @13:25
+  v12: bool = lt v6, v11 @13:25
+  branch v12, block2(v7), block3(v7)
+block2(v8: effect):
+  v13: u64 = assume within 0..=99 v6, v8 @13:25
+  v14: addr = elem 1 v5, v13 @13:25
+  v15: unit = store v14, v4, v13 @13:25
+  v16: u64 = int 1 @13:25
+  v17: u64 = add v6, v16, v15 @13:25
+  jump block1(v17, v15)
+block3(v9: effect):
+  v18: unit = copy 100 v0, v5, v9 @13:24
+  return after v18
+block4(v19: effect):
+  trap t0 after v19
+t0: unreachable @13:24 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn look(addr, effect) frame 82 {
+block0(v0: addr, v1: effect):
+  v2: i64 = int 0 @16:10
+  v3: i64 = assume within 0..=99 v2, v1 @16:7
+  v4: u64 = cast v3 @16:7
+  v5: addr = elem 1 v0, v4 @16:7
+  v6: u8 = load v5, v3 @16:7
+  return after v6
+block1(v7: effect):
+  trap t0 after v7
+t0: unreachable @16:7 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn fill(addr, effect) frame 81 {
+block0(v0: addr, v1: effect):
+  v2: i64 = int 0 @20:6
+  v3: i64 = int 1 @20:11
+  v4: i64 = assume within 0..=255 v3, v1 @20:11
+  v5: u8 = cast v4 @20:11
+  v6: i64 = assume within 0..=99 v2, v4 @20:3
+  v7: u64 = cast v6 @20:3
+  v8: addr = elem 1 v0, v7 @20:3
+  v9: unit = store v8, v5, v6 @20:3
+  return after v9
+block1(v10: effect):
+  trap t0 after v10
+t0: unreachable @20:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn dead(addr, bool, addr, addr, effect) frame 289 {
+block0(v0: addr, v1: bool, v2: addr, v3: addr, v4: effect):
+  branch v1, block1(v4), block2(v4)
+block1(v5: effect):
+  jump block3(v2, v5)
+block2(v6: effect):
+  v9: unit = copy 100 v0, v3, v6 @27:12
+  return after v9
+block3(v7: addr, v8: effect):
+  v11: addr = slot 100 @27:12
+  v12: unit = copy 100 v11, v7, v8 @27:12
+  v13: unit = copy 100 v0, v11, v12 @30:3
+  return after v13
+block4(v10: effect):
+  trap t0 after v10
+block5(v14: effect):
+  trap t0 after v14
+t0: unreachable @30:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn discarded(addr, bool, addr, effect) frame 181 {
+block0(v0: addr, v1: bool, v2: addr, v3: effect):
+  branch v1, block1(v3), block2(v3)
+block1(v4: effect):
+  jump block3(v2, v4)
+block2(v5: effect):
+  trap t0 after v5
+block3(v6: addr, v7: effect):
+  v9: unit = copy 100 v0, v6, v7 @33:54
+  return after v9
+block4(v8: effect):
+  trap t1 after v8
+block5(v10: effect):
+  trap t1 after v10
+t0: todo @34:7 ["todo reached: a"]
+t1: unreachable @33:54 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn trapped(addr, bool, addr, effect) frame 181 {
+block0(v0: addr, v1: bool, v2: addr, v3: effect):
+  branch v1, block1(v3), block2(v3)
+block1(v4: effect):
+  jump block3(v2, v4)
+block2(v5: effect):
+  v8: addr = slot 100 @40:11
+  v9: unit = copy 100 v8, v2, v5 @40:11
+  v10: unit = enter f2 t0 v8, v9 @41:3
+  v11: unit = call f2 v8, v10 @41:3
+  v12: unit = enter f1 t1 v8, v11 @42:3
+  v13: unit = call f1 v8, v12 @42:3
+  trap t2 after v13
+block3(v6: addr, v7: effect):
+  v15: unit = copy 100 v0, v6, v7 @39:52
+  return after v15
+block4(v14: effect):
+  trap t3 after v14
+block5(v16: effect):
+  trap t3 after v16
+t0: stack-overflow @41:3 ["the call stack ran out"]
+t1: stack-overflow @42:3 ["the call stack ran out"]
+t2: todo @43:3 ["todo reached: a"]
+t3: unreachable @39:52 ["unreachable reached: control left the code the checker allows"]
+}
+
+f6: fn operand(addr, bool, addr, effect) frame 273 {
+block0(v0: addr, v1: bool, v2: addr, v3: effect):
+  branch v1, block1(v3), block2(v3)
+block1(v4: effect):
+  jump block3(v2, v4)
+block2(v5: effect):
+  v8: i64 = int 0 @49:7
+  trap t0 after v5
+block3(v6: addr, v7: effect):
+  v10: unit = copy 100 v0, v6, v7 @48:52
+  return after v10
+block4(v9: effect):
+  trap t1 after v9
+block5(v11: effect):
+  trap t1 after v11
+t0: todo @49:15 ["todo reached: a"]
+t1: unreachable @48:52 ["unreachable reached: control left the code the checker allows"]
+}
+
+f7: fn arm(addr, u8, addr, effect) frame 182 {
+block0(v0: addr, v1: u8, v2: addr, v3: effect):
+  v6: i64 = int 0 @54:52
+  v7: i64 = cast v1 @54:52
+  v8: bool = eq v7, v6 @54:52
+  branch v8, block2(v3), block3(v3)
+block1(v4: addr, v5: effect):
+  v13: unit = copy 100 v0, v4, v5 @54:46
+  return after v13
+block2(v9: effect):
+  jump block1(v2, v9)
+block3(v10: effect):
+  v11: unit = copy 100 v0, v2, v10 @57:12
+  return after v11
+block4(v12: effect):
+  trap t0 after v12
+block5(v14: effect):
+  trap t0 after v14
+t0: unreachable @54:46 ["unreachable reached: control left the code the checker allows"]
+}
+
+f8: fn linked(addr, bool, bool, addr, effect) frame 182 {
+block0(v0: addr, v1: bool, v2: bool, v3: addr, v4: effect):
+  branch v1, block1(v4), block2(v4)
+block1(v5: effect):
+  jump block3(v3, v5)
+block2(v6: effect):
+  branch v2, block4(v6), block5(v6)
+block3(v7: addr, v8: effect):
+  v15: unit = copy 100 v0, v7, v8 @63:60
+  return after v15
+block4(v9: effect):
+  v12: unit = copy 100 v0, v3, v9 @64:10
+  return after v12
+block5(v10: effect):
+  trap t0 after v10
+block6(v11: effect):
+  trap t1 after v11
+block7(v13: effect):
+  trap t1 after v13
+block8(v14: effect):
+  trap t1 after v14
+block9(v16: effect):
+  trap t1 after v16
+t0: unreachable @67:3 ["unreachable reached: b"]
+t1: unreachable @63:60 ["unreachable reached: control left the code the checker allows"]
+}
+
+f9: fn enter make(addr, effect) {
+block0(v0: addr, v1: effect):
+  v2: unit = enter f0 t0 v0, v1 @13:4
+  v3: unit = call f0 v0, v2 @13:4
+  return after v3
+t0: stack-overflow @13:4 ["the call stack ran out"]
+t1: unreachable @13:4 ["unreachable reached: control left the code the checker allows"]
+}
+
+f10: fn enter look(addr, effect) {
+block0(v0: addr, v1: effect):
+  v2: unit = enter f1 t0 v0, v1 @15:4
+  v3: unit = call f1 v0, v2 @15:4
+  return after v3
+t0: stack-overflow @15:4 ["the call stack ran out"]
+t1: unreachable @15:4 ["unreachable reached: control left the code the checker allows"]
+}
+
+f11: fn enter fill(addr, effect) {
+block0(v0: addr, v1: effect):
+  v2: unit = enter f2 t0 v0, v1 @19:4
+  v3: unit = call f2 v0, v2 @19:4
+  return after v3
+t0: stack-overflow @19:4 ["the call stack ran out"]
+t1: unreachable @19:4 ["unreachable reached: control left the code the checker allows"]
+}
+
+f12: fn enter dead(addr, bool, addr, addr, effect) {
+block0(v0: addr, v1: bool, v2: addr, v3: addr, v4: effect):
+  v5: unit = enter f3 t0 v0, v1, v2, v3, v4 @25:8
+  v6: unit = call f3 v0, v1, v2, v3, v5 @25:8
+  return after v6
+t0: stack-overflow @25:8 ["the call stack ran out"]
+t1: unreachable @25:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f13: fn enter discarded(addr, bool, addr, effect) {
+block0(v0: addr, v1: bool, v2: addr, v3: effect):
+  v4: unit = enter f4 t0 v0, v1, v2, v3 @33:8
+  v5: unit = call f4 v0, v1, v2, v4 @33:8
+  return after v5
+t0: stack-overflow @33:8 ["the call stack ran out"]
+t1: unreachable @33:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f14: fn enter trapped(addr, bool, addr, effect) {
+block0(v0: addr, v1: bool, v2: addr, v3: effect):
+  v4: unit = enter f5 t0 v0, v1, v2, v3 @39:8
+  v5: unit = call f5 v0, v1, v2, v4 @39:8
+  return after v5
+t0: stack-overflow @39:8 ["the call stack ran out"]
+t1: unreachable @39:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f15: fn enter operand(addr, bool, addr, effect) {
+block0(v0: addr, v1: bool, v2: addr, v3: effect):
+  v4: unit = enter f6 t0 v0, v1, v2, v3 @48:8
+  v5: unit = call f6 v0, v1, v2, v4 @48:8
+  return after v5
+t0: stack-overflow @48:8 ["the call stack ran out"]
+t1: unreachable @48:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f16: fn enter arm(addr, u8, addr, effect) {
+block0(v0: addr, v1: u8, v2: addr, v3: effect):
+  v4: unit = enter f7 t0 v0, v1, v2, v3 @54:8
+  v5: unit = call f7 v0, v1, v2, v4 @54:8
+  return after v5
+t0: stack-overflow @54:8 ["the call stack ran out"]
+t1: unreachable @54:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f17: fn enter linked(addr, bool, bool, addr, effect) {
+block0(v0: addr, v1: bool, v2: bool, v3: addr, v4: effect):
+  v5: unit = enter f8 t0 v0, v1, v2, v3, v4 @63:8
+  v6: unit = call f8 v0, v1, v2, v3, v5 @63:8
+  return after v6
+t0: stack-overflow @63:8 ["the call stack ran out"]
+t1: unreachable @63:8 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/core-calculus/frames_of_calls_and_parameters.mn ==
 mente-dump 3 mir
