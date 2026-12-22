@@ -67,9 +67,9 @@ RUN_UIDS="$RUN_UIDS_DIR/next-run-uid"
 # The steps' ledgers of run uids, STEP_LEDGERS in sandbox-root.sh (V3 of the gate classes' design,
 # the Fable final pass of PR 260): one directory, root's, 0700, for each step's root half, named
 # <key>.<tag>: the key is the inode of the step's PID namespace, which the kernel gives and no
-# process of the step can choose, and the tag is its root half's own, the suffix of a file of
-# root's that mktemp made, so that a name, which the kernel's reuse of an inode cannot make twice,
-# names the ledger of one root half alone (V2 of the verification of PR 261). The sandbox's root
+# process of the step can choose, and the tag is its root half's own, a random UUID of
+# the kernel's, so that a name, which the kernel's reuse of an inode cannot make twice, names the
+# ledger of one root half alone (V2 of the verification of PR 261). The sandbox's root
 # half, called inside a step, writes there the uid it takes, under the counter's lock, before any
 # process runs as it; a step's root half writes there the name of a root half it starts inside
 # itself. So a step's take-back kills and gives back the run uids of its own runs alone, never
@@ -132,9 +132,10 @@ fi
 #     namespace, those of nested ones included, has ended (D1).
 # One premise is trusted: a watcher held stopped, which only root can do (it has its own session,
 # and F4 keeps its cgroup from this user), notices nothing until it is continued.
-# Until the stop below is set, a SIGTERM ends this root half, which has started nothing yet, by the
-# kernel's own default: a handler would run in the command substitutions of the checks below, and
-# one that comes in them can be lost (docs/escapes/give-back-cut-by-a-trapped-signal.md).
+# Until the stop below is set, a SIGTERM ends this root half by the kernel's own default. It has
+# started its watcher alone by then, which ends with it, and has made nothing that outlives it. A
+# handler would run in the command substitutions of the checks below, and break the one it comes in
+# (docs/escapes/give-back-cut-by-a-trapped-signal.md).
 [ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \"\$\$\" first, the shell its line runs in, with which it ends"
 caller="$2"
 shift 2
@@ -247,17 +248,16 @@ for g in "${grants[@]}"; do
 done
 
 # The ledger's directory and the counter, root's alone, as lock-sudo.sh made them; the key of the
-# namespace this root half is called in, a parent step's if it is called inside one. Once the stop
-# below is set, a file of root's alone, outside any directory a step can write, through which the
-# namespace hands back its own key once it has made its ledger.
+# namespace this root half is called in, a parent step's if it is called inside one.
 [ -d "$LEDGERS" ] && ! [ -L "$LEDGERS" ] && [ "$(stat -c %u:%a -- "$LEDGERS")" = "0:755" ] || refuse "$LEDGERS is missing or not root's alone; benchmark/harness/lock-sudo.sh makes it"
 [ -f "$RUN_UIDS" ] && ! [ -L "$RUN_UIDS" ] && [ "$(stat -c %u:%a -- "$RUN_UIDS")" = "0:600" ] || refuse "$RUN_UIDS is missing or not root's alone; benchmark/harness/lock-sudo.sh writes it"
 parent_key="$(stat -L -c %i /proc/self/ns/pid)"
 [[ "$parent_key" =~ ^[0-9]+$ ]] || refuse "its PID namespace names no inode"
 
-# No process of the command outlives the step: on a SIGTERM, SIGINT or SIGHUP, which sudo relays,
-# this kills the namespace's first process, and the kernel every other with it. It has no time limit
-# of its own: the step's timeout-minutes is that.
+# No process of the command outlives the step: on a signal sudo relays that would end this root half
+# (SIGTERM, SIGINT, SIGHUP, SIGALRM, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), this kills
+# the namespace's first process, and the kernel every other with it. It has no time limit of its
+# own: the step's timeout-minutes is that.
 ns=""
 stopped=false
 # Whether unshare is still there, by the kernel's word (mounts.sh).
@@ -298,13 +298,16 @@ ns_empty() {
   [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1
   [ "${f[19]}" != "$init_start" ] || [ "${f[0]}" = Z ] || [ "${f[0]}" = X ]
 }
-key_file="$(mktemp /run/mente-step-key.XXXXXXXXXX)" || refuse "no file of root's for the step's tag"
-tag="${key_file##*.}"
-[[ "$tag" =~ ^[A-Za-z0-9]+$ ]] || refuse "mktemp gave the step no tag of letters and digits"
+# This step's tag, no other's: a random UUID of the kernel's, for which no file is made that a signal
+# before the stop is set would leave behind.
+tag=""
+read -r tag < /proc/sys/kernel/random/uuid || refuse "the kernel gave the step no tag"
+tag="${tag//-/}"
+[[ "$tag" =~ ^[0-9a-f]{32}$ ]] || refuse "the kernel gave the step no tag of 32 hexadecimal digits"
 # While stop is set, this shell expands no command or process substitution, here or in a function it
 # calls: a trapped signal that comes as bash expands one leaves its parser inside it, and what
 # follows is lost (docs/escapes/give-back-cut-by-a-trapped-signal.md).
-trap stop TERM INT HUP
+trap stop TERM INT HUP ALRM USR1 USR2
 set +e
 
 # The namespace's init, root's to its end (the first review of PR 258, its finding L2; A1 of PR
@@ -473,7 +476,7 @@ while :; do
 done
 # unshare has ended, so a signal has nothing left to stop, and a handler could break the take-back,
 # which is full of command substitutions: ignored to the end, by the programs it starts too.
-trap '' TERM INT HUP
+trap '' TERM INT HUP ALRM USR1 USR2
 empty=false
 for _ in $(seq 100); do
   if ns_empty; then
@@ -675,6 +678,5 @@ if ! $empty; then
 elif ! take_back && [ "$status" = 0 ]; then
   status=2
 fi
-rm -f -- "$key_file"
 if $stopped; then exit 137; fi
 exit "$status"

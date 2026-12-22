@@ -18,9 +18,9 @@ const SIGNAL_TRAPS = {
     `trap 'signal=2; printf "\\n" >&9 2> /dev/null' INT`,
     `trap 'signal=1; printf "\\n" >&9 2> /dev/null' HUP`,
   ],
-  "benchmark/harness/lock-sudo.sh": ["TRAP_STOP='trap stop TERM INT HUP'", "TRAP_DEAF='trap : TERM INT HUP'"],
-  "benchmark/harness/sandbox-root.sh": ["trap '' TERM INT HUP PIPE", "trap stop TERM INT HUP"],
-  "benchmark/harness/step-root.sh": ["trap stop TERM INT HUP", "trap '' TERM INT HUP"],
+  "benchmark/harness/lock-sudo.sh": ["TRAP_STOP='trap stop TERM INT HUP ALRM USR1 USR2'", "TRAP_DEAF='trap : TERM INT HUP ALRM USR1 USR2'"],
+  "benchmark/harness/sandbox-root.sh": ["trap '' TERM INT HUP ALRM USR1 USR2 PIPE", "trap stop TERM INT HUP ALRM USR1 USR2"],
+  "benchmark/harness/step-root.sh": ["trap stop TERM INT HUP ALRM USR1 USR2", "trap '' TERM INT HUP ALRM USR1 USR2"],
 };
 /// A shell text without its comments and what stands in single quotes, which this shell does not
 /// expand; null where a quote does not close, so that a text it cannot read passes no rule.
@@ -48,7 +48,7 @@ const expandedText = (text) => {
 /// while a signal has a handler: up to the line that ignores the signals, and in every function of
 /// the script or of `library` that is named there or in such a function, up to its own such line.
 const SUBSTITUTION = /`|\$\((?!\()|[<>]\(/;
-const IGNORES = /^[ \t]*trap '' TERM INT HUP(?: PIPE)?$/m;
+const IGNORES = /^[ \t]*trap '' TERM INT HUP ALRM USR1 USR2(?: PIPE)?$/m;
 export function expandedWhileTrapped(script, from, library = "") {
   const parts = script.split(`\n${from}\n`);
   if (parts.length !== 2) return [`"${from}" does not stand once`];
@@ -343,13 +343,13 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     let text = read(f).replace(/\r\n/g, "\n");
     // test-sandbox.sh sets its traps in a function that ends the script itself.
     if (f in inside) text = text.slice(0, text.indexOf('\n  exit "$status"\n}\n', text.indexOf(inside[f])));
-    assert.deepEqual(expandedWhileTrapped(text, inside[f] ?? "trap stop TERM INT HUP", mounts), [], `${f} expands a substitution while a signal has a handler`);
+    assert.deepEqual(expandedWhileTrapped(text, inside[f] ?? "trap stop TERM INT HUP ALRM USR1 USR2", mounts), [], `${f} expands a substitution while a signal has a handler`);
   }
-  const planted = (body, from = "trap s TERM") => expandedWhileTrapped(`f() {\n  g\n}\ng() { x="$(b)"; }\nh() {\n  trap '' TERM INT HUP PIPE\n  y="$(c)"\n}\nz="$(a)"\ntrap s TERM\n${body}\n`, from);
+  const planted = (body, from = "trap s TERM") => expandedWhileTrapped(`f() {\n  g\n}\ng() { x="$(b)"; }\nh() {\n  trap '' TERM INT HUP ALRM USR1 USR2 PIPE\n  y="$(c)"\n}\nz="$(a)"\ntrap s TERM\n${body}\n`, from);
   assert.deepEqual(planted("f"), ['x="$(b)";']);
   assert.deepEqual(planted("trap h EXIT\nn=$((1 + 2))\n# $(d)\nbash -c '$(e)' \"it's\"\nf-x"), []);
   assert.deepEqual(planted('a "$(b)"\nc=`d`\nread x < <(e)\nt > >(u)'), ['a "$(b)"', "c=`d`", "read x < <(e)", "t > >(u)"]);
-  assert.deepEqual(planted("a\ntrap '' TERM INT HUP\nb=\"$(c)\""), []);
+  assert.deepEqual(planted("a\ntrap '' TERM INT HUP ALRM USR1 USR2\nb=\"$(c)\""), []);
   assert.deepEqual(planted("a 'b"), ["a quote does not close"]);
   assert.deepEqual(planted("a", "trap t TERM"), ['"trap t TERM" does not stand once']);
   assert.deepEqual(trapLines("x=1\n  # trap a TERM\n  y; trap 'z' USR1\ntrap '' PIPE\ntrap f EXIT\ntrap f EXIT TERM\n"), ["y; trap 'z' USR1", "trap f EXIT TERM"]);

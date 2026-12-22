@@ -187,7 +187,8 @@ exec 9>&-
 # limit kills sudo, which relays a SIGTERM to this script but cannot relay a SIGKILL, and the
 # runner's user cannot signal a process of root's; and unshare's --kill-child is no stop either,
 # since the kernel clears a process's parent-death signal when setpriv changes its user. So this
-# script, as root, ends the namespace itself: on a SIGTERM, SIGINT or SIGHUP, and at LIMIT seconds
+# script, as root, ends the namespace itself: on a signal sudo relays that would end it (SIGTERM,
+# SIGINT, SIGHUP, SIGALRM, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), and at LIMIT seconds
 # whatever the caller does, which is longer than any run the harness gives a time limit
 # (BUILD_TIMEOUT_MS in build.ts, 180 seconds). It kills the namespace's first process, and the
 # kernel then kills every other process of the namespace with it, a program's own children and
@@ -219,7 +220,7 @@ give_back() {
   # (docs/escapes/give-back-cut-by-a-trapped-signal.md). So they are ignored, by the programs it
   # starts too, and with them SIGPIPE: a caller that stopped reading its standard error ends nothing
   # here before the chown.
-  trap '' TERM INT HUP PIPE
+  trap '' TERM INT HUP ALRM USR1 USR2 PIPE
   trap - EXIT
   # Waited again while the kernel still holds unshare.
   while running; do
@@ -257,7 +258,7 @@ give_back() {
 hidden_lines="$(printf '%s\n' "${hidden[@]:-}")"
 # While stop is set, this shell expands no command or process substitution, here or in a function it
 # calls, until give_back ignores the signals: a handler breaks one it comes in (give_back's note).
-trap stop TERM INT HUP
+trap stop TERM INT HUP ALRM USR1 USR2
 trap give_back EXIT
 set +e
 

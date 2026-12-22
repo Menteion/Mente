@@ -2828,6 +2828,8 @@ const cutOf = (file: string, what: RegExp): string => {
   assert.equal(found.length, 1, `${file} holds ${what} once`);
   return found[0]![0];
 };
+/// The shell the two tests of a trapped signal run, whose version decides whether their controls lose.
+const BASH_VERSION = () => spawnSync("/usr/bin/bash", ["--version"], { encoding: "utf8" }).stdout.split("\n")[0];
 const CHILD_LIVES = () => cutOf("mounts.sh", /^mente_child_lives\(\) \{\n[\s\S]*?\n\}\n/gm);
 const RUNNING = (half: string) => cutOf(half, /^running\(\) \{ mente_child_lives "\$ns"; \}\n/gm);
 const STOP = (half: string) => cutOf(half, /^stop\(\) \{\n[\s\S]*?\n\}\n/gm);
@@ -2945,7 +2947,7 @@ fi`,
 }
 `;
   const control = words(table, "step-root.sh");
-  assert.ok(control.includes("lost"), `no round of the control lost its child's exit, so this test shows nothing: ${control.join(", ")}`);
+  assert.ok(control.includes("lost"), `no round of the control lost its child's exit under ${BASH_VERSION()}, so this test shows nothing: ${control.join(", ")}`);
   for (const half of ROOT_HALVES) {
     const seen = words(`${CHILD_LIVES()}${RUNNING(half)}`, half);
     // A signal that comes once the loop has ended stops nothing, so a round may end unsignalled.
@@ -2961,7 +2963,7 @@ test("sandbox-root.sh gives the working directory back under a storm of trapped 
   // that a round is quick and is counted by its chown. The control is the same text with SIGPIPE
   // alone ignored, as it was, and must break once: without that this test shows nothing.
   const giveBack = cutOf("sandbox-root.sh", /^give_back\(\) \{\n[\s\S]*?\n\}\n/gm);
-  const ignores = "  trap '' TERM INT HUP PIPE\n";
+  const ignores = "  trap '' TERM INT HUP ALRM USR1 USR2 PIPE\n";
   assert.equal(giveBack.split(ignores).length, 2, "give_back ignores the signals once");
   const round = (fn: string): string => {
     const r = spawnSync(
@@ -2978,9 +2980,9 @@ chown() { given_back=$((given_back + 1)); }
 exit() { :; }
 /usr/bin/perl -e 'use Time::HiRes qw(usleep); while (kill 15, $ARGV[0]) { usleep(100 + int(rand(400))) }' "$$" &
 storm=$!
-until $stopped; do trap stop TERM INT HUP; done
+until $stopped; do trap stop TERM INT HUP ALRM USR1 USR2; done
 for ((i = 0; i < 100; i++)); do
-  trap stop TERM INT HUP
+  trap stop TERM INT HUP ALRM USR1 USR2
   give_back
 done
 trap '' TERM
@@ -2995,7 +2997,7 @@ echo "given back $given_back times"`,
   };
   const words = (fn: string) => Array.from({ length: 20 }, () => round(fn));
   const control = words(giveBack.replace(ignores, "  trap '' PIPE\n"));
-  assert.ok(control.some((w) => /unexpected EOF/.test(w)), `no round of the control broke, so this test shows nothing: ${control.join("; ")}`);
+  assert.ok(control.some((w) => /unexpected EOF/.test(w)), `no round of the control broke under ${BASH_VERSION()}, so this test shows nothing: ${control.join("; ")}`);
   assert.deepEqual(words(giveBack).filter((w) => w !== "given back 100 times"), []);
 });
 
