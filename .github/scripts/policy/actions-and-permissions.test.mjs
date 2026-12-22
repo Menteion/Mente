@@ -13,6 +13,7 @@ import { GATE_FILES, VENDORED, isScriptFile, owns, textProblem } from "./pins.mj
 import { ROOT, read, tracked } from "./repo.mjs";
 import { RUNNERS, runnersOf } from "./sandbox.mjs";
 import { BROKER_STEP, HELD_OUT_STEP, SECRET_SHELL, isStep } from "./secrets.mjs";
+import { GATE_SHELL, GATE_SHELL_JOBS } from "./gate-shell.mjs";
 import { REQUIRED_EVENTS, SHELLS, WORKFLOWS, allJobs, checkNames, isPlain, needsOf, permissionProblems, requiredChecks, requiredJobs, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -447,8 +448,9 @@ check("every step runs in a shell named bare", () => {
     const shell = doc.defaults?.run?.shell;
     if (shell !== undefined) assert.ok(SHELLS.has(shell), `${file}: defaults.run.shell: ${shell}`);
     for (const [id, job] of Object.entries(doc.jobs ?? {})) {
+      // GATE_SHELL, exactly, as the default of a job under it (gate-shell.mjs holds the rest).
       const jobShell = job.defaults?.run?.shell;
-      if (jobShell !== undefined) assert.ok(SHELLS.has(jobShell), `${file}, job ${id}: defaults.run.shell: ${jobShell}`);
+      if (jobShell !== undefined) assert.ok(SHELLS.has(jobShell) || (jobShell === GATE_SHELL && GATE_SHELL_JOBS.has(`${file}#${id}`)), `${file}, job ${id}: defaults.run.shell: ${jobShell}`);
       for (const s of steps(job)) {
         if ("shell" in s) assert.ok(stepShellOk(s), `${stepKey(file, id, s)}: shell: ${s.shell}`);
       }

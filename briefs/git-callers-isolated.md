@@ -3,7 +3,7 @@ id: git-callers-isolated
 status: deferred
 trigger: when pull request 274, the Commits check's reader and the rule of the gate modules' processes, has merged
 type: chore
-affectedFiles: [.github/scripts/lib/git-isolation.mjs, .github/scripts/commit-on-main.sh, .github/scripts/publish-tag.sh, benchmark/harness/fetch-held-out.sh, .github/scripts/policy/starters.mjs, .github/scripts/policy/mutation.test.mjs, .github/scripts/policy/pins.mjs, .github/scripts/policy-run.test.mjs, .github/scripts/policy-judge.mjs, .github/scripts/policy/repo.mjs, .github/scripts/lib/policy-launch.mjs, tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs, briefs/git-callers-isolated.md, briefs/archive/git-callers-isolated.md]
+affectedFiles: [.github/scripts/lib/git-isolation.mjs, .github/scripts/commit-on-main.sh, .github/scripts/publish-tag.sh, benchmark/harness/fetch-held-out.sh, .github/scripts/policy/starters.mjs, .github/scripts/policy/mutation.test.mjs, .github/scripts/policy/pins.mjs, .github/scripts/policy-run.test.mjs, .github/scripts/policy-judge.mjs, .github/scripts/policy/repo.mjs, .github/scripts/lib/policy-launch.mjs, .github/scripts/mutants-floor.mjs, .github/scripts/lib/git-index.mjs, tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs, briefs/git-callers-isolated.md, briefs/archive/git-callers-isolated.md]
 protectedFiles: [spec/**, CLAUDE.md]
 ---
 
@@ -26,16 +26,49 @@ Each gets an isolated function of its own, held as `heldOutCommitProblems` holds
 
 ## Left for the gate shell
 
-Two facts the gate shell (B0 of the gate classes) takes, beside `env -i`, `PATH=/usr/bin:/bin` and
-`--disallow-code-generation-from-strings`:
+Two facts the gate shell (B0 of the gate classes) takes, beside `env -i`, the `PATH` of the job's
+pinned file and `--disallow-code-generation-from-strings`:
 
 - `NoDefaultCurrentDirectoryInExePath=1` on Windows, so that a start by a bare name outside
   `lib/programs.mjs` (`lib/policy-launch.mjs`, `lib/child-process-sync.mjs`) does not look in the
   working directory first (the verification of 274, V2). `lib/programs.mjs` needs it no more: it
   starts each program by an absolute path.
-- Under Git Bash on Windows, `PATH=/usr/bin:/bin` holds no `git.exe`, which lives in `/cmd` and
+- Under Git Bash on Windows, a `PATH` of `/usr/bin:/bin` holds no `git.exe`, which lives in `/cmd` and
   `/mingw64/bin`, so `locate` would refuse to start git: the Windows jobs need their own fixed PATH
   (the design review of 274's redesign, F6).
+
+For the page of B1, the next set of jobs under the gate shell, whose design is reviewed before its
+code (the verification of 281 and its two final passes):
+
+- Prove on a runner that the sandbox keeps the change's code from writing the runner's
+  `$GITHUB_ENV` file, before any text says that the sandbox holds that route. The next step's outer
+  bash loads what the file sets, a variable of the dynamic loader included, before `env -i`.
+- Make the key sets of `policy/gate-shell.mjs` per job, as `GATE_STEP_ENV` is, so that a key B1
+  adds for one job is not allowed on another.
+- Require `HOME`, `CARGO_HOME` and `RUSTUP_HOME` in a pinned file to be absolute, in both readers:
+  with `HOME=.` git reads a `.gitconfig` of the checkout. An absolute entry inside the checkout, such
+  as `/proc/self/cwd/tools` or one with `..`, passes both readers too: give `PATH` a closed list of
+  directories per platform (F3 of the first final pass).
+- Require `CI=true` in the pinned file of a job whose lines read `CI`: without it
+  `benchmark/harness/sandbox-check.ts` skips where in CI it must throw (F3).
+- State where a listed action may stand among a job's steps, and refuse a name pinned on one platform
+  of a job and not on another, or say why it may differ (F4).
+- Let the rules that know only `bash` as a Linux job's shell read `GATE_SHELL` from
+  `policy/gate-shell.mjs`: the `timeout` rule of `policy/required-checks.test.mjs`,
+  `policy/sandbox.test.mjs` and `policy/test-runs.test.mjs`. Today they refuse such a job (H2 of the
+  second final pass).
+- Take the passed values off the command line of `gate-shell.sh`'s env, where `/proc` shows a mapped
+  token to any user, by a second stage that reads them from a file descriptor (F2).
+- In a job of `LEFT_OUTSIDE` (`policy/sandbox.mjs`), refuse a gate line after the first line that
+  runs the change's code, or declare each with its reason: that code can write `$GITHUB_ENV`, which
+  the next step's outer bash loads.
+- Weigh a guard at run time for the class of reflection `policy/starters.mjs` states:
+  `--frozen-intrinsics` stops the getter on `Object.prototype` and not the one on the prototype
+  `process` shares with every stream, for which the secret steps have the preload's allowlist over
+  `process`'s members, and `--permission` suits only a node that starts no program.
+
+A tracked `.npmrc` at the repository's root is refused by one check alone,
+`test_the_documentation_job_runs_the_workflow_policy` of `compiler/mente-cli/tests/gates.rs`: it stays.
 
 ## Outside the rule of the gate modules
 
@@ -65,6 +98,19 @@ through, refuses device names, and A2 takes one spelling of each specifier.
   hooks admit a file by its real path. Give the facts one reader by routing it through readFacts,
   or state there why it need not.
 
+The verification of 274's code (at d749d534) left four lows, each a test or a text to tighten:
+
+- L1: plant `import.meta[url]`, with `url` a variable holding "resolve", among the A3 plants of
+  `policy/mutation.test.mjs`, so that the `!p.computed` guard of the import.meta rule in
+  `policy/starters.mjs` is held by a test.
+- L2: `.github/scripts/mutants-floor.mjs` reads `git ls-files -s -z` through `lib/git-index.mjs`'s
+  parser, so that the index's text has one reader.
+- L3: the header of `policy/starters.mjs` says "held by the pins test's classes" (pinned, a file of
+  the policy held by its list and owner, or vendored) where it says "pins", and states the residual
+  write onto a directory of PATH once.
+- L4: `policy/mutation.test.mjs` plants a write of a `.mjs` file under the scripts beside its write
+  onto a directory of PATH, or widens that assert's message to the whole row of the residual.
+
 ## Invariants
 
 - [ ] No entry of `SHELL_FILES` is of kind `raw`.
@@ -72,6 +118,7 @@ through, refuses device names, and A2 takes one spelling of each specifier.
 - [ ] No module of `tools/` starts git by its bare name.
 - [ ] Every grant of an operation, `launch` and `run` included, is callee-only (R2-T1).
 - [ ] `policy-judge.mjs` reads the facts only through readFacts, or says why not (R4-L1).
+- [ ] The lows L1 to L4 of 274's verification are each a test or a fixed text.
 
 ## Negative Scope
 

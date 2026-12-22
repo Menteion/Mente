@@ -9,9 +9,11 @@ import { JS_MODULE, isReference, jsImports, nodes, readModule } from "./js.mjs";
 import { GATE_FILES, PINNED_FILES, PINNED_JOBS, owns } from "./pins.mjs";
 import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { PROCESS_KEPT, grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
-import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, STEP_CALLER, HOST_NS, SHARD_LOOP, isSharded, unsharded, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
+import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, KEEP_STATUS, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, STEP_CALLER, HOST_NS, SHARD_LOOP, isSharded, unsharded, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { GIT_ISOLATION, gitEnv } from "../lib/git-isolation.mjs";
+import { GATE_SHELL_JOBS, jobEnvFiles } from "./gate-shell.mjs";
+import { ENV_DIR as JOB_ENV_DIR, PASSED_FILE, parseEnvFile as parseJobEnv, parsePassed } from "../lib/tool-env.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -1995,9 +1997,11 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   }
   for (const [n, reason] of PASSED) assert.ok(!SECRET_NAME.test(n) && !n.startsWith("NODE_") && !n.startsWith("MENTE_RUNTIME") && reason !== "", `${PASSED_FILE} passes ${n}`);
   assert.deepEqual([...SECRET_NODE_LINES.keys()].sort(), [...SECRET_JOBS.keys()].sort(), "SECRET_NODE_LINES does not name every job of SECRET_JOBS");
-  // Each pinned file stands for a secret job, and each secret job has one.
+  // Each pinned file stands for a secret job or a job under GATE_SHELL on one of its platforms, and
+  // each of those has its files.
   const envFiles = [...tracked()].filter((f) => f.startsWith(`${JOB_ENV_DIR}/`) && f !== PASSED_FILE).sort();
-  assert.deepEqual(envFiles, [...SECRET_JOBS.keys()].map(jobEnvFile).sort(), `the files of ${JOB_ENV_DIR} are not one per secret job`);
+  const gateFiles = [...GATE_SHELL_JOBS.keys()].flatMap((key) => jobEnvFiles(key, allJobs().find(({ file, id }) => `${file}#${id}` === key)?.job) ?? []);
+  assert.deepEqual(envFiles, [...new Set([...SECRET_JOBS.keys()].map(jobEnvFile).concat(gateFiles))].sort(), `the files of ${JOB_ENV_DIR} are not one per secret job and per platform of a job under GATE_SHELL`);
   // The harness runs, beside the sandbox check and the corpus checker, a plan of each line that
   // calls the API and that line itself, against the stub, each derived from SECRET_NODE_LINES; the
   // probe's real run, or its plan, taken out is planted.

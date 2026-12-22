@@ -18,7 +18,11 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
+import { chainProblems, environmentProblems, gateEnvFile, readStat } from "./lib/gate-env.mjs";
+import { SHELL_SETS, parseEnvFile } from "./lib/tool-env.mjs";
 import { logicalLines, nodeStarts, requiredJobs, scriptTexts } from "./policy/workflows.mjs";
+import { GATE_SHELL, GATE_SHELL_SCRIPT } from "./policy/gate-shell.mjs";
+import { REFLECTION_ROUTES } from "./policy/starters.mjs";
 import { BUILTINS, CHILD_PROCESS_SYNC, PROCESS_KEPT, PROCESS_POSIX, PROCESS_WRITABLE, REFUSED_STATUS, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions, substitution } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -126,7 +130,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 32;
+const FLOOR = 36;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -629,6 +633,32 @@ check("node refuses to generate code from strings under the flag the secret jobs
   }
 });
 
+// The residual of reflection starters.mjs states: the flag the gate shell sets stops the route
+// through Function and neither of the two that reach `process` by a getter (the escape
+// flag-claimed-to-close-reflection). Should a node or a flag stop one of them, or let the first by,
+// restate the header of starters.mjs, SHELL_SETS and the register's entry gate-shell-every-gate-job.
+check("a module the starters rule passes still reaches process under the gate shell's flag, but by Function", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reflection-"));
+  try {
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    assert.ok([...REFLECTION_ROUTES.values()].some((r) => r.stopped) && [...REFLECTION_ROUTES.values()].some((r) => !r.stopped));
+    for (const [route, { text, stopped }] of REFLECTION_ROUTES) {
+      const file = path.join(dir, "plant.mjs");
+      fs.writeFileSync(file, text);
+      const run = (set) => spawnSync(process.execPath, [file], { cwd: dir, env: { ...env, ...set }, encoding: "utf8", timeout: 60000 });
+      // Control: without the flag every route starts its program.
+      const free = run({});
+      assert.ok(free.status === 0 && free.stdout === "a program ran\n", `${route}: no program ran without the flag, so the plant proves nothing: ${free.stdout}${free.stderr}`);
+      const held = run(Object.fromEntries(SHELL_SETS));
+      if (stopped) assert.ok(held.status !== 0 && held.stdout === "" && /Code generation from strings disallowed/.test(held.stderr), `${route}: the gate shell's flag no longer stops it: ${held.stdout}${held.stderr}`);
+      else assert.ok(held.status === 0 && held.stdout === "a program ran\n", `${route}: it no longer runs under the gate shell's flag; restate the residual: ${held.stdout}${held.stderr}`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 check("acorn parses a tracked module exactly when V8 does, finds the static imports V8 finds, and runs with no code generated from strings", () => {
   // Every tracked .mjs and .js, and every .ts as the collector strips it, by node's own stripper.
   // V8's module parse is the one `node --check` runs on a module; one child reads them all, by
@@ -700,6 +730,7 @@ const LINK_RUNS = new Map([
   [".github/scripts/action-pins.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/action-pins.mjs, which takes no arguments" }],
   [".github/scripts/build-time-code.mjs", { args: ["--no-such-option"], status: 2, says: "::error::usage: node .github/scripts/build-time-code.mjs [--before-toolchain]" }],
   [".github/scripts/commits.mjs", { args: ["--no-such-option"], status: 1, says: "error: GITHUB_EVENT_PATH is not set" }],
+  [".github/scripts/gate-env.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/gate-env.mjs, which takes no arguments" }],
   [".github/scripts/fuzz-summary.mjs", { args: ["--no-such-option"], status: 2, says: "usage: fuzz-summary.mjs <fuzz output> <title> <mn fuzz's status>" }],
   [".github/scripts/graph-whole.mjs", { args: ["--no-such-option"], status: 1, says: "spec-graph's report on standard input is not JSON: Unexpected end of JSON input" }],
   [".github/scripts/guard-whole.mjs", { args: ["--no-such-option"], status: 1, says: "spec-guard's report on standard input is not JSON: Unexpected end of JSON input" }],
@@ -3470,4 +3501,287 @@ check("a secret step's start is refused outside its root half's namespaces, by e
   const options = stepOptions({ reads: ["$GITHUB_WORKSPACE/*"], writes: [], spawners: [] }, (a) => `$${a}`);
   assert.deepEqual(options.filter((o) => o.startsWith("--allow-fs-read=/proc")), STEP_PROC_READS.map((p) => `--allow-fs-read=${p}`));
   assert.ok(options.indexOf(`--allow-fs-read=${STEP_PROC_READS[0]}`) < options.indexOf("--allow-fs-read=$GITHUB_WORKSPACE/*"));
+});
+
+// Page B's GATE_SHELL and page C's built environment, by what gate-shell.sh does: the step's script
+// sees exactly the job's pinned lines, the names gate-shell.sh sets, the passed families and bash's
+// own names, over the names planted here as an earlier step's writes to $GITHUB_ENV and
+// $GITHUB_PATH would leave them (a variable of the dynamic loader, which acts before gate-shell.sh's
+// first line, is not among them: its header says what holds one); and on Linux every hop is
+// an exec, so the script runs as the process the runner started (D4-2). Each beside a control
+// that shows the route real. A job's pinned file has two readers, since bash reads it before any
+// node runs: ENV_TEXTS goes through both, gate-shell.sh and parseEnvFile, which judge each text
+// alike: taken by both, as the same names and values, or refused by both, in the same words.
+const NO_LINE = /is no NAME=value with a literal value/;
+const NO_NAME = /is none of the names a job pins \(ENV_NAMES\)/;
+const TWICE = /stands twice/;
+const NUL = /it holds a NUL byte/;
+const NOT_ABSOLUTE = /PATH has an entry that is empty or not absolute/;
+const NO_PATH = /it pins no PATH/;
+const ENV_TEXTS = [
+  ["PATH alone", "PATH=/usr/bin:/bin\n", null],
+  ["every name", "PATH=/usr/bin:/bin\nHOME=/home/runner\nCARGO_HOME=/c\nRUSTUP_HOME=/r\nCI=true\n", null],
+  ["a last line with no newline", "PATH=/usr/bin:/bin\nCI=true", null],
+  ["blank lines between", "\nPATH=/usr/bin:/bin\n\n\nCI=true\n\n", null],
+  ["PATH last", "CI=true\nPATH=/usr/bin:/bin\n", null],
+  ["an empty file", "", NO_PATH],
+  ["blank lines alone", "\n\n", NO_PATH],
+  ["no PATH", "HOME=/home/runner\nCI=true\n", NO_PATH],
+  ["an empty PATH", "PATH=\n", NOT_ABSOLUTE],
+  ["a relative entry first", "PATH=.:/usr/bin\n", NOT_ABSOLUTE],
+  ["a relative entry last", "PATH=/usr/bin:bin\n", NOT_ABSOLUTE],
+  ["an empty entry first", "PATH=:/usr/bin\n", NOT_ABSOLUTE],
+  ["an empty entry between", "PATH=/usr/bin::/bin\n", NOT_ABSOLUTE],
+  ["an empty entry last", "PATH=/usr/bin:\n", NOT_ABSOLUTE],
+  ["the loader's variable", "PATH=/usr/bin:/bin\nLD_PRELOAD=/x.so\n", NO_NAME],
+  ["bash's own file", "PATH=/usr/bin:/bin\nBASH_ENV=/x\n", NO_NAME],
+  ["a name of the GitHub family", "PATH=/usr/bin:/bin\nGITHUB_TOKEN=x\n", NO_NAME],
+  ["a name of the runner's family", "PATH=/usr/bin:/bin\nRUNNER_TEMP=/x\n", NO_NAME],
+  ["the name gate-shell.sh sets", "PATH=/usr/bin:/bin\nNODE_OPTIONS=--no-warnings\n", NO_NAME],
+  ["a longer name than one listed", "PATH=/usr/bin:/bin\nCI_X=1\n", NO_NAME],
+  ["PATH twice", "PATH=/usr/bin:/bin\nPATH=/x\n", TWICE],
+  ["another name twice", "PATH=/usr/bin:/bin\nCI=true\nCI=true\n", TWICE],
+  ["a NUL byte in a name", "PA\0TH=/usr/bin:/bin\n", NUL],
+  ["a NUL byte at the end", "PATH=/usr/bin:/bin\n\0", NUL],
+  ["a value that expands", "PATH=$HOME/bin:/usr/bin\n", NO_LINE],
+  ["a value of two words", "PATH=/usr/bin /bin\n", NO_LINE],
+  ["a quoted value", 'PATH="/usr/bin"\n', NO_LINE],
+  ["a second = sign", "PATH=/usr/bin:/bin\nCI=a=b\n", NO_LINE],
+  ["a name in lower case", "path=/usr/bin\n", NO_LINE],
+  ["a letter outside ASCII in a name", "PATH=/usr/bin:/bin\nC\u00cd=x\n", NO_LINE],
+  ["a letter outside ASCII in a value", "PATH=/usr/bin:/b\u00edn\n", NO_LINE],
+  ["a byte order mark", "\ufeffPATH=/usr/bin:/bin\n", NO_LINE],
+  ["a carriage return", "PATH=/usr/bin:/bin\r\n", NO_LINE],
+  ["a space before the name", " PATH=/usr/bin:/bin\n", NO_LINE],
+  ["a comment", "# why\nPATH=/usr/bin:/bin\n", NO_LINE],
+  ["a name with no value", "PATH\n", NO_LINE],
+  ["a value with no name", "=/usr/bin\n", NO_LINE],
+];
+check("a step under GATE_SHELL runs its script in the built environment alone, as the process the runner started", () => {
+  const linux = process.platform === "linux";
+  const bash = linux ? "/usr/bin/bash" : "C:/Program Files/Git/usr/bin/bash.exe";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-shell-"));
+  try {
+    const shellScript = path.join(ROOT, ".github/scripts/gate-shell.sh");
+    fs.mkdirSync(path.join(dir, ".github/tool-env"), { recursive: true });
+    const envText = "PATH=/usr/bin:/bin\nHOME=/home/runner\nCI=true\n";
+    fs.writeFileSync(path.join(dir, ".github/tool-env/w.j.Linux-X64.env"), envText);
+    // The planted names, as an earlier step's writes to $GITHUB_ENV and $GITHUB_PATH would leave them.
+    const marker = path.join(dir, "ran").replace(/\\/g, "/");
+    const fake = path.join(dir, "fake");
+    fs.mkdirSync(fake);
+    fs.writeFileSync(path.join(fake, "git"), `#!/bin/sh\necho fake-git >> "${marker}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "bash-env.sh"), `echo bash-env >> "${marker}"\n`);
+    const outer = {
+      GITHUB_WORKFLOW_REF: "Owner/Repo/.github/workflows/w.yml@refs/heads/x",
+      GITHUB_JOB: "j",
+      GITHUB_TOKEN: "t",
+      // A name GitHub does not set, which passes by its prefix as the others do.
+      GITHUB_PLANTED: "x",
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      RUNNER_TEMP: dir,
+      PATH: `${fake.replace(/\\/g, "/")}:/usr/bin:/bin`,
+      BASH_ENV: path.join(dir, "bash-env.sh").replace(/\\/g, "/"),
+      "BASH_FUNC_git%%": `() { echo func-git >> "${marker}"; }`,
+      NODE_OPTIONS: "--require=/planted.js",
+      // bash's option variables, which `-p` keeps gate-shell.sh from taking: with nocasematch it
+      // would take `path=` as a pinned name, and with noexec it would run nothing and pass.
+      BASHOPTS: "nocasematch",
+      SHELLOPTS: "noexec",
+      RUSTC_WRAPPER: "/bin/true",
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "/bin/true",
+      HOME: "/planted-home",
+    };
+    if (!linux) Object.assign(outer, { SYSTEMROOT: process.env.SYSTEMROOT, WINDIR: process.env.WINDIR });
+    const step = path.join(dir, "step.sh");
+    fs.writeFileSync(step, `git --version > /dev/null 2>&1 || true\n/usr/bin/env -0 > "${path.join(dir, "env").replace(/\\/g, "/")}"\necho "$$" > "${path.join(dir, "pid").replace(/\\/g, "/")}"\n`);
+    const run = (args, env = outer) => {
+      for (const f of ["ran", "env", "pid"]) fs.rmSync(path.join(dir, f), { force: true });
+      const r = spawnSync(bash, args, { cwd: dir, env, encoding: "utf8" });
+      const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8") : "");
+      return { status: r.status, stderr: r.stderr, pid: r.pid, ran: read("ran"), env: read("env"), shellPid: read("pid").trim() };
+    };
+    // GATE_SHELL's own words, so that a change to its options is run here: its program (Git's bash on
+    // Windows), its options, its script by its full path, and the step's script in the place of {0}.
+    const words = GATE_SHELL.split(" ");
+    assert.ok(words[0] === "/usr/bin/bash" && words.at(-2) === GATE_SHELL_SCRIPT && words.at(-1) === "{0}", `GATE_SHELL is no bash with options, gate-shell.sh and {0}: ${GATE_SHELL}`);
+    const underGate = (args, script = shellScript) => run([...words.slice(1, -2), script, ...args]);
+    const gated = underGate([step]);
+    assert.equal(gated.status, 0, `the step under gate-shell.sh failed: ${gated.stderr}`);
+    assert.equal(gated.ran, "", "BASH_ENV, an imported function or a PATH an earlier step wrote ran in the step under gate-shell.sh");
+    // The step's environment, bash's own names aside, and what it must be for the pinned pairs.
+    const bashOwn = new Set(["PWD", "SHLVL", "_", ...(linux ? [] : ["SYSTEMROOT", "WINDIR", "MSYSTEM"])]);
+    const given = (r) => r.env.split("\0").filter((l) => l !== "").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]).filter(([n]) => !bashOwn.has(n)).sort();
+    const expected = (pairs) => [
+      ...pairs,
+      ...Object.entries(outer).filter(([n]) => /^(GITHUB|RUNNER)_/.test(n)),
+      ["NODE_OPTIONS", "--disallow-code-generation-from-strings"],
+    ].sort();
+    assert.deepEqual(given(gated), expected([["PATH", "/usr/bin:/bin"], ["HOME", "/home/runner"], ["CI", "true"]]), "the step's environment is not exactly the pinned file and the passed families");
+    // Control: the same step, the same names, under the runner's own shell, where they reach it.
+    // SHELLOPTS aside, under which that shell runs nothing and passes.
+    const { SHELLOPTS: noexec, ...runs } = outer;
+    const unrun = run(["--noprofile", "--norc", "-e", step]);
+    assert.ok(noexec === "noexec" && unrun.status === 0 && unrun.env === "", "SHELLOPTS=noexec did not reach the runner's own shell, so the plant proves nothing");
+    const bare = run(["--noprofile", "--norc", "-e", step], runs);
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.ok(/func-git|fake-git/.test(bare.ran) && bare.env.includes("NODE_OPTIONS=--require=/planted.js"), `the planted names did not reach the step under the runner's own shell, so the plant proves nothing: ${bare.ran}`);
+    // Each text of ENV_TEXTS as the job's file, through gate-shell.sh and through parseEnvFile.
+    const envPath = path.join(dir, ".github/tool-env/w.j.Linux-X64.env");
+    const refused = (r, what, message) => assert.ok(r.status === 1 && r.env === "" && r.stderr.startsWith("::error::gate-shell.sh: ") && message.test(r.stderr), `${what}: gate-shell.sh ended with ${r.status}, not refused by ${message}: ${r.stderr}`);
+    for (const [what, text, message] of ENV_TEXTS) {
+      fs.writeFileSync(envPath, text);
+      const r = underGate([step]);
+      if (message === null) {
+        assert.equal(r.status, 0, `${what}: gate-shell.sh refused it: ${r.stderr}`);
+        assert.deepEqual(given(r), expected(parseEnvFile(text)), `${what}: gate-shell.sh and parseEnvFile read other names or values`);
+      } else {
+        refused(r, what, message);
+        assert.throws(() => parseEnvFile(text), { message }, `${what}: parseEnvFile`);
+      }
+    }
+    // Control: gate-shell.sh without `-p` takes nocasematch and with it a name no file may pin.
+    fs.writeFileSync(envPath, "PATH=/usr/bin:/bin\nhome=/planted\n");
+    refused(underGate([step]), "a name in another case", NO_LINE);
+    const { BASH_ENV: _, ...noEnvFile } = runs;
+    const open = run([...words.slice(1, -2).filter((w) => w !== "-p"), shellScript, step], noEnvFile);
+    assert.ok(words.includes("-p") && open.status === 0 && open.env.includes("home=/planted"), `nocasematch did not reach gate-shell.sh without -p, so the plant proves nothing: ${open.stderr}`);
+    fs.writeFileSync(envPath, envText);
+    // What gate-shell.sh alone refuses, each in its words, before the step runs.
+    for (const [what, planted, args, message] of [
+      ["a job with no file", { GITHUB_JOB: "other" }, [step], /no pinned environment \.github\/tool-env\/w\.other\.Linux-X64\.env for this job/],
+      ["a workflow's name that is no plain word", { GITHUB_WORKFLOW_REF: "Owner/Repo/.github/workflows/w.j.yml@x" }, [step], /is no plain word/],
+      ["a job's name that leaves the directory", { GITHUB_JOB: "../j" }, [step], /is no plain word/],
+      ["no runner OS", { RUNNER_OS: "" }, [step], /is no plain word/],
+      ["no script", {}, [], /takes exactly the step's script/],
+      ["a word after the script", {}, [step, "x"], /takes exactly the step's script/],
+    ]) {
+      const was = { ...outer };
+      Object.assign(outer, planted);
+      refused(underGate(args), what, message);
+      Object.assign(outer, was);
+    }
+    if (!linux) return;
+    // D4-2: the step's shell is the process the runner started, reached by an exec at every hop.
+    assert.equal(gated.shellPid, String(gated.pid), "the step's shell is not the process started as the step's shell: a hop of gate-shell.sh forked");
+    // Control: gate-shell.sh with the exec of env dropped forks there, and the pids differ.
+    const forked = path.join(dir, "gate-shell-forked.sh");
+    const text = fs.readFileSync(shellScript, "utf8");
+    assert.ok(text.includes("\nexec /usr/bin/env -i "), "gate-shell.sh no longer execs env");
+    fs.writeFileSync(forked, text.replace("\nexec /usr/bin/env -i ", "\n/usr/bin/env -i "));
+    const control = underGate([step], forked);
+    assert.equal(control.status, 0, control.stderr);
+    assert.notEqual(control.shellPid, String(control.pid), "a gate-shell.sh that forks kept the pid, so the plant proves nothing");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// gate-env.mjs, the first run step of a job under GATE_SHELL: each refusal of its judgment
+// (lib/gate-env.mjs), planted in an environment and a chain it takes, and the script itself, with
+// /proc answered by a preload, so that its verdict is its status on every system. The Commits job
+// runs it on the real /proc.
+check("gate-env.mjs refuses each name, value and process gate-shell.sh would not leave", () => {
+  const good = {
+    PATH: "/usr/local/bin:/usr/bin:/bin",
+    HOME: "/home/runner",
+    CI: "true",
+    ...Object.fromEntries(SHELL_SETS),
+    GITHUB_WORKFLOW_REF: "Owner/Repo/.github/workflows/commits.yml@refs/heads/x.yml",
+    GITHUB_JOB: "commits",
+    RUNNER_OS: "Linux",
+    RUNNER_ARCH: "X64",
+    PWD: "/w",
+    SHLVL: "0",
+    _: "/usr/bin/node",
+  };
+  const file = ".github/tool-env/commits.commits.Linux-X64.env";
+  assert.equal(gateEnvFile(good), file);
+  assert.deepEqual(environmentProblems(good, file, read(file)), [], "the environment gate-shell.sh builds is refused");
+  const inner = ["/usr/bin/bash", "--noprofile", "--norc", "-euo", "pipefail", "/t/step.sh"];
+  assert.deepEqual(chainProblems(inner, "Runner.Worker"), [], "the chain gate-shell.sh leaves is refused");
+  const without = (name) => Object.fromEntries(Object.entries(good).filter(([n]) => n !== name));
+  const environments = [
+    ["another PATH", { ...good, PATH: "/evil:/usr/bin:/bin" }, /^PATH is not the value/],
+    ["a pinned name missing", without("CI"), /^CI is not the value/],
+    ["another NODE_OPTIONS", { ...good, NODE_OPTIONS: "--no-warnings" }, /^NODE_OPTIONS is not the value/],
+    ["no NODE_OPTIONS", without("NODE_OPTIONS"), /^NODE_OPTIONS is not the value/],
+    ["the loader's variable", { ...good, LD_PRELOAD: "/x.so" }, /^LD_PRELOAD reached the step/],
+    ["a name a job may pin and this one does not", { ...good, CARGO_HOME: "/x" }, /^CARGO_HOME reached the step/],
+  ];
+  const chains = [
+    ["a shell with other options", ["/usr/bin/bash", "-e", "/t/step.sh"], "Runner.Worker", /^the shell that started the step is .*, not the inner bash$/],
+    ["another program", ["/usr/bin/env", "node"], "Runner.Worker", /^the shell that started the step is .*, not the inner bash$/],
+    ["a hop that forked", inner, "bash", /^the step's shell is a child of bash, not of the runner's worker/],
+  ];
+  const alone = (what, found, message) => assert.ok(found.length === 1 && message.test(found[0]), `${what}: the judgment says ${JSON.stringify(found)}, not ${message} alone`);
+  for (const [what, env, message] of environments) alone(what, environmentProblems(env, file, read(file)), message);
+  for (const [what, cmdline, worker, message] of chains) alone(what, chainProblems(cmdline, worker), message);
+  // A process's name may hold a parenthesis and a space, which stat does not escape.
+  assert.deepEqual(readStat("12 (a) S 9 (b) S 34 12 12 0\n"), { comm: "a) S 9 (b", ppid: 34 });
+  // The script: this process is 3, its shell 2 and the shell's parent 1.
+  const run = (env, cmdline, worker) => {
+    const proc = {
+      "/proc/self/stat": "3 (node) S 2 3 3 0",
+      "/proc/2/stat": "2 (bash) S 1 3 3 0",
+      "/proc/2/cmdline": cmdline.map((w) => `${w}\0`).join(""),
+      "/proc/1/stat": `1 (${worker}) S 0 3 3 0`,
+    };
+    const preload = `import fs from "node:fs";
+      const proc = ${JSON.stringify(proc)};
+      const real = fs.readFileSync;
+      fs.readFileSync = (p, ...rest) => (Object.hasOwn(proc, p) ? proc[p] : real(p, ...rest));
+      // Windows gives every process names of its own.
+      for (const n of Object.keys(process.env)) if (!${JSON.stringify(Object.keys(env))}.includes(n)) delete process.env[n];`;
+    const r = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, ".github/scripts/gate-env.mjs"], { cwd: ROOT, env, encoding: "utf8" });
+    return { status: r.status, lines: r.stdout.trim().split("\n"), stderr: r.stderr };
+  };
+  const passed = run(good, inner, "Runner.Worker");
+  assert.equal(passed.status, 0, `gate-env.mjs refuses what gate-shell.sh leaves: ${passed.lines.join("\n")}${passed.stderr}`);
+  for (const [what, r, message] of [
+    ["the loader's variable", run({ ...good, LD_PRELOAD: "/x.so" }, inner, "Runner.Worker"), /^::error::LD_PRELOAD reached the step/],
+    ["a hop that forked", run(good, inner, "bash"), /^::error::the step's shell is a child of bash/],
+  ]) {
+    assert.ok(r.status === 1 && r.lines.length === 1 && message.test(r.lines[0]), `${what}: gate-env.mjs ended with ${r.status}: ${r.lines.join("\n")}${r.stderr}`);
+  }
+});
+
+// The escape runner-path-claimed-unwritable: gate files stated that the gate shell's PATH holds only
+// directories out of the reach of a job's user, and so closes a program planted there: a claim about
+// the runner that review accepted and nothing on a runner checked. What starters.mjs states now, in
+// one place, rests on a fact of GitHub's hosted runners, checked here on one (the Documentation
+// job's): should the runner's user lose sudo, the statement is to be revisited.
+/// The withdrawn wordings in a file's text, its comments' line breaks read as spaces.
+const withdrawnClaims = (text) => {
+  const flat = text.replace(/\r?\n[ \t]*(?:\/\/+|#+|\*)?[ \t]*/g, " ");
+  return [/director(?:y|ies) (?:that )?no job's user (?:can )?writes?/, /PATH=\S+ (?:closes)\b/].filter((p) => p.test(flat)).map(String);
+};
+/// Whether this run is on a hosted Linux runner, where the fact is checked. In CI on Linux it must
+/// be: a runner that is none, or does not say, fails, so that the check cannot pass unrun there.
+const onHostedLinux = (platform, env) => {
+  if (platform !== "linux" || env.GITHUB_ACTIONS !== "true") return false;
+  assert.equal(env.RUNNER_ENVIRONMENT, "github-hosted", "a Linux run in CI is on no hosted runner, so whether its user has sudo is not checked");
+  return true;
+};
+check("starters.mjs holds a program planted on PATH by the sandbox, and a hosted Linux runner's user has sudo", () => {
+  const stated = read(".github/scripts/policy/starters.mjs").replace(/\n\/\/ {3}/g, " ");
+  assert.ok(
+    stated.includes("the job's user has sudo without a password, so no directory, /usr/bin included, is out of reach of code that runs outside the sandbox"),
+    "starters.mjs no longer states that the runner's user reaches every directory of PATH; this check holds that statement",
+  );
+  const files = git(["ls-files", "-z", "--", ".github/scripts"]).split("\0").filter(Boolean);
+  const claims = files.flatMap((f) => withdrawnClaims(read(f)).map((c) => `${f}: ${c}`));
+  assert.ok(files.includes(".github/scripts/policy/mutation.test.mjs"), "the guard does not read the gate scripts");
+  assert.deepEqual(claims, [], "a gate file states again that PATH closes the route, which starters.mjs states as held by the sandbox");
+  // Planted: the two wordings main held, as each stood across its comment's lines.
+  for (const old of [["whose PATH names directories", "no job's user writes, closes it"], ["node:fs, which B0's PATH=/usr/bin:/bin", "closes on Linux."]]) {
+    assert.equal(withdrawnClaims(`// ${old.join("\n  // ")}\n`).length, 1, `the withdrawn wording passes: ${old.join(" ")}`);
+  }
+  // Planted: a run in CI on Linux that is on no hosted runner, or does not say.
+  for (const e of [{}, { RUNNER_ENVIRONMENT: "self-hosted" }]) assert.throws(() => onHostedLinux("linux", { GITHUB_ACTIONS: "true", ...e }), /on no hosted runner/);
+  assert.ok(onHostedLinux("linux", { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" }) && !onHostedLinux("linux", {}) && !onHostedLinux("win32", { GITHUB_ACTIONS: "true" }));
+  if (!onHostedLinux(process.platform, process.env)) return;
+  const r = spawnSync("/usr/bin/sudo", ["-n", "/usr/bin/true"], { encoding: "utf8", timeout: 60000 });
+  assert.equal(r.status, 0, `the hosted runner's user has no sudo without a password (${r.stderr}), which starters.mjs states it has`);
 });
