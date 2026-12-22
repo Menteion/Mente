@@ -1089,8 +1089,15 @@ enum E {
 }
 ";
 
-/// How many fixes in a row a shape may need before it checks: past it, they repair nothing.
-const MOST_FIXES: usize = 6;
+/// How many fixes in a row a program that has the errors `found` may need before it checks: past
+/// it, they repair nothing.
+fn most_fixes(found: &[Diagnostic]) -> usize {
+    MOST_PER_ERROR * found.len()
+}
+
+/// How many fixes in a row one refused operation may need, with those around it that its own
+/// error hides.
+const MOST_PER_ERROR: usize = 6;
 
 /// The names the fixes so far declared, each with the type it states.
 type Bound = Vec<(String, String)>;
@@ -1179,12 +1186,12 @@ fn wrong(
 
 /// Applies every fix of each diagnostic of `src`, and of what each leaves, until a program
 /// passes `check`, and runs each such program; `bound` holds what the fixes so far declared. A program a
-/// fix leaves either checks or has `E0222` alone, with fixes of its own or none. Gives how many
-/// programs it ran.
+/// fix leaves either checks or has `E0222` alone, with fixes of its own or none, and no chain is
+/// longer than `most`. Gives how many programs it ran.
 fn follow(
     check: Check,
     title: &str,
-    src: &str,
+    (src, most): (&str, usize),
     bound: &Bound,
     calls: &[(&str, &str)],
     problems: &mut Vec<String>,
@@ -1200,7 +1207,7 @@ fn follow(
         problems.push(format!("{title}: {}: {}, in\n{src}", d.code, d.message));
         return 0;
     }
-    if bound.len() > MOST_FIXES {
+    if bound.len() > most {
         problems.push(format!("{title}: fixes without an end, in\n{src}"));
         return 0;
     }
@@ -1209,7 +1216,7 @@ fn follow(
         let next = apply_fix(src, fix).expect("edits that apply");
         let mut bound = bound.clone();
         bound.push(declared(&fix.message));
-        ran += follow(check, title, &next, &bound, calls, problems);
+        ran += follow(check, title, (&next, most), &bound, calls, problems);
     }
     ran
 }
@@ -1235,7 +1242,7 @@ fn hold(shape: &Shape, src: &str, problems: &mut Vec<String>) {
     follow(
         check_program,
         shape.of,
-        src,
+        (src, most_fixes(&found)),
         &Vec::new(),
         shape.calls,
         problems,

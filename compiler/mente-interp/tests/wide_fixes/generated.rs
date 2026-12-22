@@ -6,15 +6,26 @@
 //! types literals take (item 5), `mut` arguments (item 7) and the order of evaluation (item 10).
 //! It reads nothing of the checker's or the interpreter's, and is itself held to the interpreter
 //! by each generated program that checks as it is written. An operation on an `i128` and a `u128`,
-//! which item 4 gives no meaning, is taken as exact: a fix may choose either type to check it.
+//! which item 4 refuses, is taken as exact: a fix may choose either type to check it.
 //!
 //! The lists of [`super`] hold the shapes a person thought of. Twice a review found one that
 //! nobody had, by programs such as these.
+//!
+//! The test accounts for what it leaves out: a program is dropped only for a code of [`DROPPED`],
+//! and [`LEAST`] says how often a compared call must evaluate each construct. An array literal of
+//! elements of different integer types is evaluated by no path as item 4 says, a question
+//! `briefs/array-literal-landing-one-definition.md` holds, so a call that reaches one is not
+//! compared. Not generated: `break`, `continue` and `unreachable`; contracts and invariants; an
+//! `if` with no `else` and a block of several statements in a branch or an arm; a compound
+//! assignment to an element; arrays of arrays, as arguments or results; records and strings; a
+//! `match` on anything but a name; and more than one statement of `first` in a program.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use mente_sema::check_program_without_proofs;
 use mente_syntax::diagnostics::apply_fix;
 
-use super::{compare, declared, follow, Check, AT_THE_OPERATOR};
+use super::{compare, declared, follow, most_fixes, Check, AT_THE_OPERATOR};
 
 /// An integer of up to 128 bits beside its sign; zero is never negative.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,8 +336,10 @@ enum E {
     If(Box<C>, Box<Arm>, Box<Arm>),
     /// `match k` with the arms `0`, `1` and `_`.
     Match(Box<[Arm; 3]>),
-    /// An array literal of two, indexed by a literal.
-    Pick(Box<[E; 2]>, usize),
+    /// An array literal of two, indexed.
+    Pick(Box<[E; 2]>, Box<E>),
+    /// An element of the local array `bs`.
+    Element(Box<E>),
     Add(Box<[E; 2]>),
     Low(Box<E>),
     Bump(usize),
@@ -336,6 +349,7 @@ enum E {
 enum Arm {
     Value(E),
     Return(u128),
+    Todo,
 }
 
 #[derive(Clone, Debug)]
@@ -353,11 +367,42 @@ enum S {
     Bind(T, E),
     /// `guard c else { return 3 }`.
     Guard(C),
+    /// `bs[at] = e`.
+    Store(E, E),
+    /// `name = e`, run twice at most, each time while the condition holds.
+    Loop(C, usize, E),
+}
+
+/// How `i` and `a` are refined, which changes the fixes offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refined {
+    No,
+    Small,
+    /// Of a signed type, and never negative.
+    FromZero,
+}
+
+impl Refined {
+    /// The ranges of `i` and of `a`, as written.
+    fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Refined::No => ("", ""),
+            Refined::Small => ("[-9..=9]", "[-9..=9]"),
+            Refined::FromZero => ("[0..=9223372036854775807]", "[0..=9]"),
+        }
+    }
+
+    fn takes(self, &(_, _, _, _, i, _, a, _): &Call) -> bool {
+        match self {
+            Refined::No => true,
+            Refined::Small => (-9..=9).contains(&i) && (-9..=9).contains(&a),
+            Refined::FromZero => i >= 0 && (0..=9).contains(&a),
+        }
+    }
 }
 
 struct Program {
-    /// Whether `i` and `a` are refined to `-9..=9`, which changes the fixes offered.
-    refined: bool,
+    refined: Refined,
     result: T,
     first: Option<S>,
     last: E,
@@ -367,7 +412,8 @@ struct Program {
 
 fn operand(e: &E, bare_from: u8) -> String {
     let bare = match e {
-        E::Lit(_) | E::Name(_) | E::Add(_) | E::Low(_) | E::Bump(_) | E::Pick(..) => true,
+        E::Lit(_) | E::Name(_) | E::Add(_) | E::Low(_) | E::Bump(_) => true,
+        E::Pick(..) | E::Element(_) => true,
         E::Bin(op, ..) => op.binds() >= bare_from,
         E::Neg(_) | E::Not(_) | E::If(..) | E::Match(_) => false,
     };
@@ -402,21 +448,32 @@ fn text(e: &E) -> String {
         E::If(c, l, r) => format!("if {} {{ {} }} else {{ {} }}", condition(c), arm(l), arm(r)),
         E::Match(arms) => format!(
             "match k {{\n    0 => {}\n    1 => {}\n    _ => {}\n  }}",
-            arm(&arms[0]),
-            arm(&arms[1]),
-            arm(&arms[2])
+            in_match(&arms[0]),
+            in_match(&arms[1]),
+            in_match(&arms[2])
         ),
-        E::Pick(of, at) => format!("[{}, {}][{at}]", text(&of[0]), text(&of[1])),
+        E::Pick(of, at) => format!("[{}, {}][{}]", text(&of[0]), text(&of[1]), text(at)),
+        E::Element(at) => format!("bs[{}]", text(at)),
         E::Add(of) => format!("add({}, {})", text(&of[0]), text(&of[1])),
         E::Low(e) => format!("low({})", text(e)),
         E::Bump(n) => format!("bump{}(mut {})", NAMES[*n].1.bits, NAMES[*n].0),
     }
 }
 
+/// A branch of an `if`, whose braces are written around it.
 fn arm(a: &Arm) -> String {
     match a {
         Arm::Value(e) => text(e),
         Arm::Return(v) => format!("return {v}"),
+        Arm::Todo => "todo(\"later\")".to_string(),
+    }
+}
+
+/// An arm of a `match`, where a statement needs a block of its own.
+fn in_match(a: &Arm) -> String {
+    match a {
+        Arm::Value(_) | Arm::Todo => arm(a),
+        Arm::Return(_) => format!("{{ {} }}", arm(a)),
     }
 }
 
@@ -431,9 +488,9 @@ fn condition(c: &C) -> String {
 
 impl Program {
     fn source(&self) -> String {
-        let of = if self.refined { "[-9..=9]" } else { "" };
+        let (of_i, of_a) = self.refined.text();
         let mut head = format!(
-            "{HELPERS}pub fn f(c: bool, k: u8, x: u64, y: u64, i: i64{of}, v: i8, a: i128{of}, b: u128) -> {}",
+            "{HELPERS}pub fn f(c: bool, k: u8, x: u64, y: u64, i: i64{of_i}, v: i8, a: i128{of_a}, b: u128) -> {}",
             self.result.name()
         );
         let last = text(&self.last);
@@ -447,14 +504,32 @@ impl Program {
             Some(S::Guard(c)) => {
                 format!("  guard {} else {{\n    return 3\n  }}\n", condition(c))
             }
+            Some(S::Store(at, e)) => format!("  bs[{}] = {}\n", text(at), text(e)),
+            Some(S::Loop(c, n, e)) => format!(
+                "  var n: u8 = 0\n  while (n < 2) and ({}) {{\n    n += 1\n    {} = {}\n  }}\n",
+                condition(c),
+                NAMES[*n].0,
+                text(e)
+            ),
         };
         let all = format!("{first}  {last}");
+        let reads = |name: &str| {
+            let mut words = all.split(|c: char| !c.is_ascii_alphanumeric());
+            words.any(|w| w == name)
+        };
         let mut locals = String::new();
+        if reads("bs") {
+            let var = matches!(&self.first, Some(S::Store(..)));
+            let word = if var { "var" } else { "val" };
+            locals.push_str(&format!("  {word} bs: [2]u128 = [b, 7]\n"));
+        }
         for (n, from) in LOCALS {
             let (name, t) = NAMES[n];
-            let mut words = all.split(|c: char| !c.is_ascii_alphanumeric());
-            if words.any(|w| w == name) {
-                let assigned = matches!(&self.first, Some(S::Assign(to, ..)) if *to == n);
+            if reads(name) {
+                let assigned = matches!(
+                    &self.first,
+                    Some(S::Assign(to, ..) | S::Loop(_, to, _)) if *to == n
+                );
                 let var = assigned || all.contains(&format!("mut {name}"));
                 locals.push_str(&format!(
                     "  {} {name}: {} = {}\n",
@@ -503,7 +578,7 @@ fn kind(e: &E) -> Kind {
             .iter()
             .fold(LITERALS, |all, a| all.join(kind_of_arm(a))),
         E::Pick(of, _) => kind(&of[0]).join(kind(&of[1])),
-        E::Add(_) => Kind::one(U128),
+        E::Add(_) | E::Element(_) => Kind::one(U128),
         E::Low(_) => Kind::one(U64),
         E::Bump(_) => Kind::one(I128),
     }
@@ -513,16 +588,93 @@ fn kind(e: &E) -> Kind {
 fn kind_of_arm(a: &Arm) -> Kind {
     match a {
         Arm::Value(e) => kind(e),
-        Arm::Return(_) => LITERALS,
+        Arm::Return(_) | Arm::Todo => LITERALS,
     }
 }
 
-/// One call of a program: its arguments, and its names' values now.
+/// What [`LEAST`] calls each construct: a new one has no name until it is given one here, and
+/// none may be evaluated that has no floor there.
+fn of_expression(e: &E) -> &'static str {
+    match e {
+        E::Lit(_) => "a literal",
+        E::Name(_) => "a name",
+        E::Neg(_) => "unary `-`",
+        E::Not(_) => "`~`",
+        E::Bin(op, ..) => op.text(),
+        E::If(..) => "`if`",
+        E::Match(_) => "`match`",
+        E::Pick(_, at) => match **at {
+            E::Lit(_) => "an array literal indexed by a literal",
+            _ => "an array literal indexed by a computed index",
+        },
+        E::Element(_) => "an element of a local array",
+        E::Add(_) => "a call of two arguments",
+        E::Low(_) => "a call of one argument",
+        E::Bump(_) => "a `mut` argument",
+    }
+}
+
+fn of_branch(a: &Arm) -> &'static str {
+    match a {
+        Arm::Value(_) => "a branch of an `if`",
+        Arm::Return(_) => "a branch of an `if` that returns",
+        Arm::Todo => "a branch of an `if` that is `todo`",
+    }
+}
+
+fn of_arm(a: &Arm) -> &'static str {
+    match a {
+        Arm::Value(_) => "an arm of a `match`",
+        Arm::Return(_) => "an arm of a `match` that returns",
+        Arm::Todo => "an arm of a `match` that is `todo`",
+    }
+}
+
+fn of_condition(c: &C) -> &'static str {
+    match c {
+        C::Flag => "a `bool` name",
+        C::Less(..) => "a comparison",
+        C::And(..) => "`and`",
+        C::Or(..) => "`or`",
+    }
+}
+
+fn of_statement(s: &S) -> &'static str {
+    match s {
+        S::Assign(_, None, _) => "an assignment",
+        S::Assign(_, Some(_), _) => "a compound assignment",
+        S::Bind(..) => "a binding",
+        S::Guard(_) => "`guard`",
+        S::Store(..) => "an element store",
+        S::Loop(..) => "`while`",
+    }
+}
+
+fn of_refinement(r: Refined) -> &'static str {
+    match r {
+        Refined::No => "no refinement",
+        Refined::Small => "a refinement around 0",
+        Refined::FromZero => "a refinement from 0 of a signed type",
+    }
+}
+
+/// One call of a program: its arguments, its names' values now, and what it evaluated so far.
 struct Run {
     flag: bool,
     k: usize,
     values: [Int; NAMES.len()],
+    bs: [Int; 2],
     result: T,
+    met: BTreeSet<&'static str>,
+}
+
+/// The element an index of value `v` names, of an array of two.
+fn within(v: Int) -> Result<usize, Stop> {
+    match (v.neg, v.mag) {
+        (false, 0) => Ok(0),
+        (false, 1) => Ok(1),
+        _ => Err(Stop::Trap("index-out-of-bounds")),
+    }
 }
 
 impl Run {
@@ -534,6 +686,7 @@ impl Run {
 
     /// The value of `e`, a part of an expression whose literals take the type of `whole`.
     fn eval(&mut self, e: &E, whole: Kind) -> Result<Int, Stop> {
+        self.met.insert(of_expression(e));
         match e {
             E::Lit(v) => Ok(Int::new(false, *v)),
             E::Name(n) => Ok(self.values[*n]),
@@ -553,25 +706,32 @@ impl Run {
             E::If(c, l, r) => {
                 let whole = kind(e).or(whole);
                 let taken = if self.holds(c)? { l } else { r };
+                self.met.insert(of_branch(taken));
                 self.arm(taken, whole)
             }
             E::Match(arms) => {
                 let whole = kind(e).or(whole);
-                self.arm(&arms[self.k.min(2)], whole)
+                let taken = &arms[self.k.min(2)];
+                self.met.insert(of_arm(taken));
+                self.arm(taken, whole)
             }
             E::Pick(of, at) => {
                 let own = kind(e);
+                if own.mixed {
+                    return Err(Stop::Unknown);
+                }
                 let mut built = Vec::new();
                 for x in of.iter() {
                     let v = self.start(x, own.or(whole))?;
                     // Elements of one integer type are narrowed into it as they are built.
                     built.push(match own.holder() {
-                        Some(t) if !own.mixed => t.narrow(v)?,
-                        Some(_) | None => v,
+                        Some(t) => t.narrow(v)?,
+                        None => v,
                     });
                 }
-                Ok(built[*at])
+                Ok(built[within(self.start(at, LITERALS)?)?])
             }
+            E::Element(at) => Ok(self.bs[within(self.start(at, LITERALS)?)?]),
             E::Add(of) => {
                 let l = self.start(&of[0], LITERALS)?;
                 let r = self.start(&of[1], LITERALS)?;
@@ -594,6 +754,7 @@ impl Run {
         match a {
             Arm::Value(e) => self.start(e, around),
             Arm::Return(v) => Err(Stop::Return(Int::new(false, *v))),
+            Arm::Todo => Err(Stop::Trap("todo")),
         }
     }
 
@@ -637,6 +798,7 @@ impl Run {
     }
 
     fn holds(&mut self, c: &C) -> Result<bool, Stop> {
+        self.met.insert(of_condition(c));
         match c {
             C::Flag => Ok(self.flag),
             C::Less(l, r) => {
@@ -650,6 +812,8 @@ impl Run {
     }
 
     fn body(&mut self, p: &Program) -> Result<Int, Stop> {
+        self.met.insert(of_refinement(p.refined));
+        self.met.extend(p.first.as_ref().map(of_statement));
         match &p.first {
             None => {}
             Some(S::Assign(n, op, e)) => {
@@ -674,6 +838,19 @@ impl Run {
                 let held = self.holds(c)?;
                 if !held {
                     return Err(Stop::Return(Int::of(3)));
+                }
+            }
+            Some(S::Store(at, e)) => {
+                let at = self.start(at, LITERALS)?;
+                let v = U128.narrow(self.start(e, LITERALS)?)?;
+                self.bs[within(at)?] = v;
+            }
+            Some(S::Loop(c, n, e)) => {
+                let mut rounds = 0;
+                while rounds < 2 && self.holds(c)? {
+                    rounds += 1;
+                    let v = self.start(e, LITERALS)?;
+                    self.values[*n] = NAMES[*n].1.narrow(v)?;
                 }
             }
         }
@@ -707,15 +884,18 @@ fn checked(op: Op, (a, of_a): (Int, Kind), (b, of_b): (Int, Kind)) -> Result<Int
     }
 }
 
-/// xorshift64.
-struct Rng(u64);
+/// xorshift64, and the refinement of the program being generated.
+struct Rng {
+    state: u64,
+    refined: Refined,
+}
 
 impl Rng {
     fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        usize::try_from((self.0 >> 33) % n as u64).expect("below a usize")
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        usize::try_from((self.state >> 33) % n as u64).expect("below a usize")
     }
 
     fn of<V: Copy>(&mut self, of: &[V]) -> V {
@@ -749,7 +929,13 @@ impl Rng {
 
     /// What stands beside the operation refused.
     fn beside(&mut self) -> E {
-        match self.below(8) {
+        match self.below(9) {
+            // An element that may leave the literal's type, which narrows it.
+            8 => {
+                let n = self.name();
+                let of = [bin(Op::Add, n.clone(), n), E::Lit(5)];
+                E::Pick(Box::new(of), Box::new(self.index()))
+            }
             0..=2 => self.literals(),
             3 => bin(self.of(&[Op::Add, Op::Sub]), self.name(), self.literals()),
             4 => {
@@ -768,6 +954,10 @@ impl Rng {
     /// An operation `E0222` refuses.
     fn core(&mut self) -> E {
         let cube = |n| bin(Op::Mul, bin(Op::Mul, E::Name(n), E::Name(n)), E::Name(n));
+        // Never negative, of a signed operand: `i128` holds its type, and `u128` its range.
+        if self.refined == Refined::FromZero && self.below(2) == 0 {
+            return bin(Op::Mul, bin(Op::Mul, E::Name(I), E::Name(I)), E::Name(X));
+        }
         match self.below(8) {
             0 | 1 => cube(X),
             2 | 3 => cube(I),
@@ -781,10 +971,29 @@ impl Rng {
         }
     }
 
+    /// A condition that traps where `y` is 2, which tells whether it ran: the one effect a
+    /// condition may have, which passes nothing as `mut`.
+    fn may_trap() -> Box<C> {
+        let by = bin(Op::Sub, E::Name(Y), E::Lit(2));
+        Box::new(C::Less(bin(Op::Div, E::Lit(5), by), E::Lit(3)))
+    }
+
     fn condition(&mut self) -> C {
-        match self.below(6) {
+        match self.below(8) {
             0 => C::Less(self.name(), self.beside()),
+            1 => C::Or(Box::new(C::Flag), Rng::may_trap()),
+            2 => C::And(Box::new(C::Flag), Rng::may_trap()),
             _ => C::Flag,
+        }
+    }
+
+    /// An index of an array of two, most often within it.
+    fn index(&mut self) -> E {
+        match self.below(8) {
+            0..=3 => E::Lit(self.of(&[0, 1])),
+            4 => E::Bump(self.of(&[XM, BM])),
+            5 => bin(Op::And, self.name(), E::Lit(1)),
+            _ => bin(Op::Rem, self.name(), E::Lit(2)),
         }
     }
 
@@ -792,6 +1001,7 @@ impl Rng {
     fn arm(&mut self) -> Arm {
         match self.below(10) {
             0 => Arm::Return(4),
+            4 => Arm::Todo,
             1..=3 => Arm::Value(bin(Op::Add, E::Name(self.of(&[B, A])), self.name())),
             _ => Arm::Value(self.beside()),
         }
@@ -800,24 +1010,46 @@ impl Rng {
     /// `e` in one more place.
     fn around(&mut self, e: E) -> E {
         let value = |e| Box::new(Arm::Value(e));
-        match self.below(16) {
+        match self.below(18) {
             0..=3 => bin(self.of(&[Op::Add, Op::Sub]), e, self.beside()),
             4..=6 => bin(self.of(&[Op::Add, Op::Sub]), self.beside(), e),
             7 => bin(self.of(&[Op::Mul, Op::Div, Op::Rem]), e, self.beside()),
             8 | 9 => E::If(Box::new(self.condition()), value(e), Box::new(self.arm())),
             10 => E::If(Box::new(self.condition()), Box::new(self.arm()), value(e)),
-            11 | 12 => E::Match(Box::new([
-                self.arm(),
-                Arm::Value(e),
-                Arm::Value(self.beside()),
-            ])),
+            11 | 12 => {
+                let first = match self.below(3) {
+                    0 => Arm::Return(4),
+                    1 => Arm::Todo,
+                    _ => self.arm(),
+                };
+                let last = Arm::Value(self.beside());
+                E::Match(Box::new([first, Arm::Value(e), last]))
+            }
             13 => {
-                let at = self.below(2);
-                let mut of = [e, self.beside()];
+                let other = match self.below(3) {
+                    0 => self.beside(),
+                    _ => E::Lit(5),
+                };
+                let mut of = [e, other];
                 if self.below(2) == 0 {
                     of.reverse();
                 }
-                E::Pick(Box::new(of), at)
+                E::Pick(Box::new(of), Box::new(self.index()))
+            }
+            17 => {
+                let less = Box::new(C::Less(e, self.beside()));
+                let c = match self.below(3) {
+                    0 => C::And(less, Rng::may_trap()),
+                    _ => C::Or(less, Rng::may_trap()),
+                };
+                E::If(Box::new(c), Box::new(self.arm()), Box::new(self.arm()))
+            }
+            16 => {
+                let at = Box::new(bin(Op::Rem, e, E::Lit(2)));
+                match self.below(2) {
+                    0 => E::Element(at),
+                    _ => E::Pick(Box::new([self.atom(), E::Lit(5)]), at),
+                }
             }
             14 => E::Neg(Box::new(e)),
             _ => match self.below(3) {
@@ -837,7 +1069,15 @@ impl Rng {
     }
 
     fn first(&mut self) -> Option<S> {
-        match self.below(10) {
+        match self.below(12) {
+            10 => Some(S::Store(self.index(), self.refused())),
+            11 => {
+                let c = match self.below(3) {
+                    0 => C::Less(self.beside(), self.refused()),
+                    _ => self.condition(),
+                };
+                Some(S::Loop(c, self.of(&[XM, AM, BM]), self.refused()))
+            }
             0 => {
                 let op = self.of(&[Op::Add, Op::Sub, Op::Mul, Op::Div]);
                 Some(S::Assign(self.of(&[XM, AM, BM]), Some(op), self.refused()))
@@ -847,9 +1087,11 @@ impl Rng {
             3 => {
                 let less = Box::new(C::Less(self.refused(), self.beside()));
                 let flag = Box::new(C::Flag);
-                Some(S::Guard(match self.below(4) {
+                Some(S::Guard(match self.below(6) {
                     0 => C::And(flag, less),
-                    1 => C::Or(less, flag),
+                    1 => C::And(less, Rng::may_trap()),
+                    2 => C::Or(flag, less),
+                    3 => C::Or(less, Rng::may_trap()),
                     _ => *less,
                 }))
             }
@@ -858,16 +1100,21 @@ impl Rng {
     }
 
     fn program(&mut self) -> Program {
+        self.refined = self.of(&[Refined::No, Refined::No, Refined::Small, Refined::FromZero]);
         let first = self.first();
         // What a first statement writes is read after it.
         let last = match &first {
-            Some(S::Assign(n, ..)) => bin(Op::Add, E::Name(*n), self.beside()),
+            Some(S::Assign(n, ..) | S::Loop(_, n, _)) => bin(Op::Add, E::Name(*n), self.beside()),
+            Some(S::Store(..)) => {
+                let at = Box::new(self.index());
+                bin(Op::Add, E::Element(at), self.beside())
+            }
             Some(S::Bind(..) | S::Guard(_)) => self.beside(),
             None => self.refused(),
         };
         Program {
-            refined: self.below(3) == 0,
-            result: self.of(&[U128, I128, I128, U64, I64]),
+            refined: self.refined,
+            result: self.of(&[U128, U128, I128, I128, U64]),
             first,
             last,
             returns: self.below(6) == 0,
@@ -888,6 +1135,7 @@ const CALLS: &[Call] = &[
     (false, 2, 0, 0, 0, 0, 0, 0),
     (true, 1, u64::MAX, 2, -9, i8::MIN, -9, 2),
     (false, 1, 7, u64::MAX, 9, i8::MAX, 9, u128::MAX),
+    (true, 1, 3, 2, i64::MAX, 1, 9, 2),
 ];
 
 fn values(&(flag, k, x, y, i, v, a, b): &Call, result: T) -> Run {
@@ -897,7 +1145,9 @@ fn values(&(flag, k, x, y, i, v, a, b): &Call, result: T) -> Run {
         flag,
         k,
         values: [x, y, Int::of(i.into()), Int::of(v.into()), a, b, x, a, b],
+        bs: [b, Int::of(7)],
         result,
+        met: BTreeSet::new(),
     }
 }
 
@@ -907,49 +1157,120 @@ const SEEDS: [u64; 4] = [0x9E37_79B9, 0x2545_F491, 0xD1B5_4A32, 0x85EB_CA6B];
 /// Without Tier 1, which refuses a program it proves to trap, and which `E0222` keeps from running:
 /// such a program runs here, and traps as its text says.
 const CHECK: Check = check_program_without_proofs;
-/// The least each kind of comparison is made, so that a change of the generator, or of the
-/// checker, that leaves the test with nothing to compare fails it.
-const LEAST_AS_WRITTEN: usize = 400;
-const LEAST_FIXED: usize = 1_000;
+/// The codes a program may be dropped for, beside `E0222` or alone: an operation over literals that
+/// no type is found for (`E0212`) or that traps in its type (`E0234`), a compared one outside the
+/// type of the other side (`E0233`), and a condition that passes a `mut` argument (`E0236`). Every other code is a fault of the generator, which means to write
+/// what the checker takes, or of the checker.
+const DROPPED: &[&str] = &["E0212", "E0233", "E0234", "E0236"];
+/// The least number of calls compared in programs as they are written.
+const LEAST_AS_WRITTEN: usize = 2_000;
+/// The least number of calls of programs that fixes left, each compared, that evaluate each
+/// construct: so a change of the generator, of the evaluator or of the checker that leaves one with
+/// nothing to compare fails the test.
+const LEAST: &[(&str, usize)] = &[
+    ("a literal", 3_000),
+    ("a name", 7_000),
+    ("unary `-`", 200),
+    ("`~`", 1_000),
+    ("+", 3_000),
+    ("-", 2_000),
+    ("*", 3_000),
+    ("/", 1_000),
+    ("%", 900),
+    ("&", 400),
+    ("|", 100),
+    ("^", 100),
+    ("<<", 300),
+    (">>", 600),
+    ("`if`", 2_000),
+    ("a branch of an `if`", 1_000),
+    ("a branch of an `if` that returns", 90),
+    ("a branch of an `if` that is `todo`", 90),
+    ("`match`", 800),
+    ("an arm of a `match`", 700),
+    ("an arm of a `match` that returns", 30),
+    ("an arm of a `match` that is `todo`", 30),
+    ("an array literal indexed by a literal", 40),
+    ("an array literal indexed by a computed index", 300),
+    ("an element of a local array", 500),
+    ("a call of two arguments", 300),
+    ("a call of one argument", 300),
+    ("a `mut` argument", 300),
+    ("a `bool` name", 1_000),
+    ("a comparison", 1_000),
+    ("`and`", 700),
+    ("`or`", 900),
+    ("an assignment", 800),
+    ("a compound assignment", 400),
+    ("a binding", 700),
+    ("`guard`", 200),
+    ("an element store", 300),
+    ("`while`", 500),
+    ("no refinement", 4_000),
+    ("a refinement around 0", 1_000),
+    ("a refinement from 0 of a signed type", 1_000),
+];
 
 #[test]
 fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means() {
     let mut problems = Vec::new();
     let mut as_written = 0;
-    let mut fixed = 0;
+    let mut after_a_fix: BTreeMap<&str, usize> = LEAST.iter().map(|(of, _)| (*of, 0)).collect();
     for seed in SEEDS {
-        let mut rng = Rng(seed);
+        let mut rng = Rng {
+            state: seed,
+            refined: Refined::No,
+        };
         for _ in 0..PROGRAMS / SEEDS.len() {
             let program = rng.program();
             let src = program.source();
             let checked = CHECK(&src);
-            let known = CALLS.iter().filter_map(|call| {
-                let (c, k, x, y, i, v, a, b) = call;
-                let want = values(call, program.result).outcome(&program)?;
-                Some((format!("f({c}, {k}, {x}, {y}, {i}, {v}, {a}, {b})"), want))
-            });
-            let known: Vec<(String, String)> = match &checked {
-                Ok(_) => known.collect(),
-                Err(found) if found.iter().all(|d| d.code == "E0222") => known
-                    .map(|(call, want)| (call, format!("{want}{AT_THE_OPERATOR}")))
-                    .collect(),
-                Err(_) => continue,
+            let errors = checked.as_ref().err().map_or(&[][..], Vec::as_slice);
+            let mut others = errors.iter().filter(|d| d.code != "E0222").peekable();
+            if others.peek().is_some() {
+                problems.extend(
+                    others
+                        .filter(|d| !DROPPED.contains(&d.code))
+                        .map(|d| format!("dropped: {}: {}, in\n{src}", d.code, d.message)),
+                );
+                continue;
+            }
+            let at_the_operator = if errors.is_empty() {
+                ""
+            } else {
+                AT_THE_OPERATOR
             };
+            let mut known: Vec<(String, String)> = Vec::new();
+            let mut met = Vec::new();
+            for call in CALLS.iter().filter(|call| program.refined.takes(call)) {
+                let mut run = values(call, program.result);
+                if let Some(want) = run.outcome(&program) {
+                    let (c, k, x, y, i, v, a, b) = call;
+                    let call = format!("f({c}, {k}, {x}, {y}, {i}, {v}, {a}, {b})");
+                    known.push((call, format!("{want}{at_the_operator}")));
+                    met.extend(run.met);
+                }
+            }
             let calls: Vec<(&str, &str)> = known
                 .iter()
                 .map(|(call, want)| (call.as_str(), want.as_str()))
                 .collect();
             match checked {
                 Ok(module) => {
-                    as_written += 1;
+                    as_written += calls.len();
                     let as_it_is = (&module, src.as_str());
                     compare("as written", as_it_is, &Vec::new(), &calls, &mut problems);
                 }
                 Err(found) => {
+                    let most = most_fixes(&found);
+                    let mut ran = 0;
                     for fix in found.iter().flat_map(|d| &d.fixes) {
                         let next = apply_fix(&src, fix).expect("edits that apply");
                         let bound = vec![declared(&fix.message)];
-                        fixed += follow(CHECK, &src, &next, &bound, &calls, &mut problems);
+                        ran += follow(CHECK, &src, (&next, most), &bound, &calls, &mut problems);
+                    }
+                    for of in met {
+                        *after_a_fix.get_mut(of).expect("a floor for each construct") += ran;
                     }
                 }
             }
@@ -963,8 +1284,13 @@ fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means() {
         problems.len(),
         shown.join("\n\n")
     );
+    let few: Vec<String> = LEAST
+        .iter()
+        .filter(|(of, least)| after_a_fix[of] < *least)
+        .map(|(of, least)| format!("{of}: {} calls, and not {least}", after_a_fix[of]))
+        .collect();
     assert!(
-        as_written >= LEAST_AS_WRITTEN && fixed >= LEAST_FIXED,
-        "{as_written} programs compared as written, and {fixed} that fixes left"
+        few.is_empty() && as_written >= LEAST_AS_WRITTEN,
+        "{as_written} calls compared as written, and too few after a fix of {few:#?}"
     );
 }
