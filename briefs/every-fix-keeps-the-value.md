@@ -34,6 +34,8 @@ The round starts with a design page, reviewed before any code, which settles the
 
 The design's first candidate makes the comparison in the compiler, for every code at once: apply the edit in memory, check the result with the checker itself, and offer the fix only where every literal's type, every operation's `Check` and every type an operation works in are what they were, but for the change the fix is meant to make. It is `self-verifying-fixes` asked of meaning. The walk of `hoist.rs` repeats the checker's typing rules, so each rule it lacks is a wrong fix, as the review of pull request 282 found twice; the candidate could delete `follow`, `goes_through`, `goes_from` and `met`. The page also says what the candidate cannot see, such as the order of evaluation, and what holds that.
 
+Where the walk stays, `follow` gets one way out that says yes, so that no third one can forget to ask whether a literal below loses its type; it has two today, and each asks. The first `needs_a_literals_type` question of `keeps_types` then goes: every yes of `follow` already asks it of an expression that holds the operand, so no program tells whether it stands.
+
 - **What a suggestion must keep, or must say it changes.** Item 4 then states the answer.
 - **What the test compares with** when the first program is refused and so never ran. A value worked out by hand is one answer. Another is the same program with only the refused rule taken out, such as `take` without its `requires`, which gave the 12 above.
 
