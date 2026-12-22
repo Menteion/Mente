@@ -28,5 +28,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: An EXIT-only trap under one signal and under a storm
+      - name: Whether the end of a script runs whole
         run: bash spikes/tier1-latency/exit-only.sh 100
