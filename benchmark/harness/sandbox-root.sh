@@ -377,4 +377,6 @@ done
 wait -- "$timer" 2> /dev/null
 timer=""
 if [ "$stopped" = true ]; then exit 137; fi
+# Bash takes the two dashes as the end of the options; the linter takes them as a second number.
+# shellcheck disable=SC2241
 exit -- "$status"

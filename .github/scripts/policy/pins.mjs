@@ -76,14 +76,14 @@ export const PINNED_FILES = new Map([
   [".github/scripts/nightly-alarm.mjs", "8143c8769943856b8563f370f118c7824d47416d0b7a9e3171b4f67931e0f900"],
   [".github/scripts/lib/nightly-alarm.mjs", "6ec77c6bcf004da4da9896d70839f1b843e7c0ba44f324c18231dc697741a5df"],
   [".github/scripts/install-mdbook.sh", "1bbc5b95423f7c849ab9e2e036108fc198120177beee4bf6d8d239bb7832eef6"],
-  [".github/scripts/lint-sh.sh", "bd1f7f3632a2433321127a4bbe73c505d20ec5e4fc3e6125242d2f26480f4cd5"],
+  [".github/scripts/lint-sh.sh", "bd159559c3fb1b669387d39ec42f00901d05ca4a5a0c49c7aee65dac73d626cb"],
   [".github/scripts/test-list.mjs", "6aa8a0c532adf0a5ccef1e65b9a4a0f05090929db3be40d667d9ebefc828df09"],
   [".github/scripts/lib/coverage-drops.mjs", "21357fa9b7506a5f0d6db9c2554c60c46a90e729b0bb361e3ddb37aba0c08e38"],
   [".github/scripts/lib/test-list.mjs", "9aab6d21844be4b964bcfa9e19257c4b2c61ce3cf40f03a0319b1a759bc05b6b"],
   [".github/scripts/lib/test-times.mjs", "3ca15a31f747f5125186af1648202803a2563f347a326a13c06642cc5a9bc372"],
   [".github/scripts/test-times.mjs", "7041e78b2628b34f1c6afc6b5eb69b7ace80fa90b221b28ffc195b0ed27a15a4"],
   [".github/scripts/tools.sh", "225879a047f3321bb29f8ea02f15d717093ad5990fa8c496f2cc09e8e0073778"],
-  [".github/scripts/test-sandbox.sh", "2c03b3896f4c049d054604a648bb3f171e92218216ff45d5934382c6910fbbfa"],
+  [".github/scripts/test-sandbox.sh", "7c8b721414f5b598c842f241decaf7a727c5b71f61011d490409b2c94bca7ebf"],
   // The sandbox's one program, cargo's runner and the namespace's first process, which
   // test-sandbox.sh builds at setup and every command runs through.
   [".github/scripts/test-sandbox.rs", "8ce1084352c530f615812a052dcbf527f92dafc098d1310e8b64888a42e19b80"],
@@ -141,7 +141,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
   ["benchmark/harness/lock-sudo.sh", "26d5623cc7bc250b83765ca1776bdbc143642a3cec212e1a77b58c707a53a87a"],
-  ["benchmark/harness/sandbox-root.sh", "ac3d8212b89b6ea75bb0beba0cb474791ed2f60c6b5fa559e63f5b22689a5a44"],
+  ["benchmark/harness/sandbox-root.sh", "9490b66955e737960b777644131d0f30ce7289dbc0bde2984bada5eb22e12ec2"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
   ["benchmark/harness/step-root.sh", "f8cc09e0fd94ac84a70dcd59bf65a62b91a54de9eefe47c0659b97c1c5b60a33"],

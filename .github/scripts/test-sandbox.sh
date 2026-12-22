@@ -255,9 +255,13 @@ wrap() {
     status=0
     wait -- "$child" || status=$?
   done
+  # Bash takes the two dashes as the end of the options; the linter takes them as a second number.
+  # shellcheck disable=SC2241
   if [ -n "$signal" ]; then exit -- "$signal"; fi
+  # shellcheck disable=SC2241
   exit -- "$status"
   # Bash 5.3 goes on after an exit whose value is no number (policy/handler-region.mjs).
+  # shellcheck disable=SC2317
   exit 2
 }
 

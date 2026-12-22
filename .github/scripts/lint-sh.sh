@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# shellcheck, as the Documentation job installed it, over every tracked .sh file. actionlint gives
-# shellcheck only the run scripts of the workflows, so the files those scripts start are read here.
+# Reads every tracked .sh file with the shellcheck the Documentation job installed. actionlint gives
+# it only the run scripts of the workflows, so the files those scripts start are read here.
 #
 #   --norc         no file of the tree turns a check off for the others; a directive with its reason
 #                  does so in its own file.
