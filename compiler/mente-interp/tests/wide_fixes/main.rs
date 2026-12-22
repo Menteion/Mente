@@ -1055,6 +1055,16 @@ const SHAPES: &[Shape] = &[
         fixes: &[],
         calls: &[("f(2)", "16")],
     },
+    // `+ 1` is checked against `i128`, and a binding of `u128` would move its check there: the
+    // same operator, checked, and a trap turned into a value.
+    Shape {
+        of: "pub fn f(x: u64, j: i64[0..=9223372036854775807]) -> u128 = j * j * x + 1",
+        fixes: &[],
+        calls: &[
+            ("f(3, 2)", "13"),
+            ("f(3, 9223372036854775807)", "trap[narrowing]"),
+        ],
+    },
 ];
 
 /// What the programs of [`SHAPES`] may name: calls that write their argument, calls that do not,
