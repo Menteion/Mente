@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: spike-tier1-third-${{ github.ref }}
+  group: spike-tier1-fourth-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,16 +22,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: plain bash, whole history
+          - name: names and times
             os: windows-2025
-            kind: plain
+            kind: times
             depth: 0
             gate-shell: bash
-          - name: trial shell, one commit
-            os: windows-2025
-            kind: debuggers
-            depth: 1
-            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -53,47 +48,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           bash spikes/tier1-latency/show-trial.sh
-      - name: Toolchain 1
-        if: ${{ !cancelled() }}
+      - name: Times
         run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-      - name: Toolchain 2
-        if: ${{ !cancelled() }}
-        run: |
-          rustup toolchain install
-      - name: Toolchain 3
-        if: ${{ !cancelled() }}
-        run: |
-          node .github/scripts/build-time-code.mjs
-      - name: nextest
-        if: ${{ !cancelled() && matrix.kind == 'rust' }}
-        run: |
-          bash .github/scripts/install-nextest.sh
-      - name: Tests
-        if: ${{ !cancelled() && matrix.kind == 'rust' }}
-        run: |
-          . .github/scripts/limits.sh; cargo-nextest nextest run --locked --workspace --profile ci --no-fail-fast
-      - name: Gates
-        if: ${{ !cancelled() && matrix.kind == 'rust' }}
-        run: |
-          . .github/scripts/limits.sh; cargo test --locked -p mente-cli --test gates
-      - name: Mutate
-        if: ${{ !cancelled() && matrix.kind == 'rust' }}
-        run: |
-          . .github/scripts/limits.sh; cargo run --locked --bin mn -- test --mutate
-      - name: Push tests
-        if: ${{ !cancelled() && matrix.kind != 'rust' }}
-        run: |
-          node --test tools/push.test.mjs
-      - name: Step fs
-        if: ${{ !cancelled() && matrix.kind != 'rust' }}
-        run: |
-          node --test benchmark/harness/step-fs.test.ts
-      - name: Build mn
-        if: ${{ !cancelled() && matrix.kind != 'rust' }}
-        run: |
-          cargo build --locked --bin mn
-      - name: Debuggers
-        if: ${{ !cancelled() && matrix.kind != 'rust' }}
-        run: |
-          bash compiler/mente-cli/tests/debuggers/check.sh target/debug/mn
+          bash spikes/tier1-latency/env-times.sh
