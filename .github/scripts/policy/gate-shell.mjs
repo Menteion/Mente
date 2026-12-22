@@ -333,7 +333,8 @@ export function gateShellScriptProblems(text, stage) {
   const found = [];
   const pattern = GATE_LINE.source.replace(/[()]/g, "").replace(/\.\*\$$/, "");
   if (!text.includes(`[[ "$gate_line" =~ ${pattern} ]]`)) found.push(`it does not hold the line pattern ${pattern}`);
-  const table = ALLOWED_LINE.source.replace(/ /g, "\\ ");
+  // The pattern as bash spells it: each space escaped, and its own backslashes left as they are.
+  const table = ALLOWED_LINE.source.split(" ").join("\\ ");
   if (!text.includes(`[[ "$gate_line" =~ ${table} ]]`)) found.push(`it does not hold the table's pattern ${table}`);
   const names = [...ENV_NAMES.keys(), ...GATE_ENV_NAMES.keys()].join(" | ");
   if (!text.includes(`  case "$gate_pin" in\n    ${names}) ;;\n    *) gate_fail `)) found.push(`it does not take exactly the names ${names}`);
