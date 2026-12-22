@@ -3071,6 +3071,18 @@ test("no script the policy's handler rule passes expands a substitution under a 
       (s) => ({ script: `${inWrap(":", 'x=--help\n  exit -- "$x"\n  exit 2')}x=${s}`, traps: [] }),
       () => ({ script: inWrap("trap 'x=1' EXIT", 'exit -- "$?"\n  exit 2'), traps: ["trap 'x=1' EXIT"] }),
     ];
+    // A line that starts with "#" in open text, with each way to open a command there: below the
+    // region, or above it, where it defines a function the region calls a second time. With "#" in
+    // IFS such a line hands its words to the command the line above names. Bash runs "@{ ...; }" from
+    // 5.3 on; the rule refuses it in every bash.
+    const FUNSUB = spawnSync("/usr/bin/bash", ["-c", "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 503))"]).status === 0;
+    const TAKES = 'trap h TERM; : "$(mark)"';
+    const OPEN: ReadonlyArray<{ after?: string; define?: string }> = [
+      ...["$(" + TAKES + ")", "`" + TAKES + "`", sh("@{ " + TAKES + "; }")].flatMap((c) => [": <<E\n# " + c + "\nE", 'y="a\n# ' + c + '"', sh(": @{none:-\n# " + c + "\n}")]).map((after) => ({ after })),
+      ...["<", ">"].map((d) => ({ after: sh(": @{none:-\n# " + d + "(" + TAKES + ")\n}\nwait") })),
+      { after: sh("IFS=$' \\t\\n#'\n@{none:-command\n#trap h TERM\n}\nIFS=$' \\t\\n'\nx=$(mark)") },
+      ...['y="a\n# @{ fna() { x=$(mark); }; }"\n', ": <<E\n# @{ fna() { x=$(mark); }; }\nE\n"].map((define) => ({ define: sh(define) })),
+    ];
     const word = (): string => sh(pick(['"$x"', '"$y"', '"$z"', '"$1"', '"@{2:-}"', '"@{l[0]:-}"', '"@{m[1]}"', '"a $x"', '"@{x##*) }"', '"@{y#* }"', '"@{z%% *}"', '"$?"', "''", "a.b", "7"]));
     const name = (): string => pick(["x", "y", "z", "l", "m", "a", "b"]);
     // Each row of the table, over any value.
@@ -3143,9 +3155,10 @@ test("no script the policy's handler rule passes expands a substitution under a 
       return { marked: existsSync(log) && /trap -- '?h'? SIGTERM/.test(readFileSync(log, "utf8")), ended: r.stdout.endsWith("reached the end\n") };
     };
     const FUNCTIONS = () => `fna() {\n  local a=${word()} b=$?\n  ${pick(ROWS.slice(0, 7))()}\n  return ${word()}\n}\nfnb() { ${name()}=${word()}; }\n`;
+    const unmarked: string[] = [];
     const seen = { marked: 0, passed: 0, passedToTheEnd: 0, markedWithNoSpelling: 0 };
     const holes: string[] = [];
-    const look = (script: string, value?: string, traps = TRAPS): void => {
+    const look = (script: string, value?: string, traps = TRAPS): boolean => {
       const { marked, ended } = run(script, value);
       const passed = passes(script, traps);
       if (marked) seen.marked++;
@@ -3153,6 +3166,7 @@ test("no script the policy's handler rule passes expands a substitution under a 
       if (passed && ended) seen.passedToTheEnd++;
       if (marked && !/`|\$\((?!\()|[<>]\(/.test(script)) seen.markedWithNoSpelling++;
       if (marked && passed) holes.push(script);
+      return marked;
     };
     for (const value of PAYLOADS) {
       for (const line of HOSTILE) look(frame("", line), value);
@@ -3163,6 +3177,12 @@ test("no script the policy's handler rule passes expands a substitution under a 
         const { script, traps } = whole(s);
         look(script, undefined, ["trap h TERM", ...traps]);
       }
+    }
+    for (const { after, define = "" } of OPEN) {
+      const script = frame(`fna() {\n  :\n}\n${define}`, "fna", after);
+      if (look(script)) continue;
+      if (passes(script)) holes.push(script);
+      if (FUNSUB || !script.includes("${ ")) unmarked.push(script);
     }
     for (let i = 0; i < 1400; i++) {
       const lines: string[] = [];
@@ -3184,6 +3204,7 @@ test("no script the policy's handler rule passes expands a substitution under a 
       look(frame(define, lines.join("\n"), after));
     }
     assert.deepEqual(holes.slice(0, 3), [], `the rule passes ${holes.length} scripts that expand a substitution under a handler, under ${BASH_VERSION()}`);
+    assert.deepEqual(unmarked, [], `a "#" line in open text runs nothing under ${BASH_VERSION()}, so it shows nothing`);
     // Without these the test shows nothing: scripts that mark, scripts that pass and run to their
     // end, and marks that a search for the spellings of a substitution, the rule before this, misses.
     assert.ok(seen.marked >= 300 && seen.passedToTheEnd >= 300 && seen.markedWithNoSpelling >= 50, `the scripts show too little under ${BASH_VERSION()}: ${JSON.stringify(seen)}`);

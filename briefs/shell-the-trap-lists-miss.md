@@ -11,7 +11,7 @@ protectedFiles: [spec/**, CLAUDE.md]
 
 ## Intent
 
-The policy lists each line of the repository's shell that holds the word `trap`, a comment aside
+The policy lists each line it reads as shell that holds the word `trap`, a comment's too
 (`sandbox.test.mjs`): `TRAP_LINES` those the handler rule reads, `TRAP_TEXT` those that set nothing
 it has to read. The verification of pull request 283 left two gaps that review alone holds:
 

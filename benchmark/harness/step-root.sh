@@ -255,9 +255,10 @@ parent_key="$(stat -L -c %i /proc/self/ns/pid)"
 [[ "$parent_key" =~ ^[0-9]+$ ]] || refuse "its PID namespace names no inode"
 
 # No process of the command outlives the step: on a signal sudo relays that would end this root half
-# (SIGTERM, SIGINT, SIGHUP, SIGALRM, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), this kills
-# the namespace's first process, and the kernel every other with it. It has no time limit of its
-# own: the step's timeout-minutes is that.
+# (SIGTERM, SIGINT, SIGHUP, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), or on a SIGALRM from
+# anyone else, this kills the namespace's first process, and the kernel every other with it. sudo
+# relays no SIGALRM: on its own it sends this root half SIGHUP and SIGTERM, and SIGKILL two seconds
+# later. This root half has no time limit of its own: the step's timeout-minutes is that.
 ns=""
 stopped=false
 # Whether unshare is still there, by the kernel's word (mounts.sh).

@@ -25,6 +25,11 @@ unshare. Four things settled together in pull request 261 would have to be shown
 watcher watches, the chain of parent-death signals, the pipe init holds, and the process group that
 sudo relays a signal to.
 
+One stop is outside what the halves promise today. sudo relays no SIGALRM: when it gets one itself, it
+sends the half SIGHUP and SIGTERM, and SIGKILL two seconds later. A half that is still giving back
+then is killed, and leaves what it holds: `step-root.sh` its ledger and its grant, `sandbox-root.sh`
+the working directory in the run uid's name. Nothing in the repository sends sudo that signal.
+
 ## Invariants
 
 - [ ] A root half's ledger, grant and run uids are given back after every way it can be stopped that gives them back today, a SIGKILL of each process of its chain among them.
