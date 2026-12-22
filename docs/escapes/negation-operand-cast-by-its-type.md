@@ -1,6 +1,6 @@
 ---
 date: 2026-12-19
-fixed-by: https://github.com/Menteion/Mente/pull/275
+fixed-by: https://github.com/Menteion/Mente/pull/282
 area: MIR
 missed-by: The per-change Generated programs check, whose fixed window of seeds (400 programs on Linux and 150 on Windows, 12 calls each) held no negation of an operand past its check type and required none; the coverage table, whose rows name constructs and not the placements of an operand a rule tells apart, so any negation met its row of unary minus; and the conformance suite, which held no negation of an operand that is no literal. The nightly reached it with 64 calls on a fresh window.
 guard: fn test_every_checked_operator_takes_every_operand_placement_as_the_interpreter_does_part_2_of_3 in mente-cli
