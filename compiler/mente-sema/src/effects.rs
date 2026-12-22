@@ -11,7 +11,7 @@
 //! one changes. The tests here hold the rest, node by node.
 
 use mente_syntax::tree::{
-    BinaryOp, Body, Control, ExprId, ExprKind, Leave, Site, Step, StmtId, StmtKind, Tree, UnaryOp,
+    BinaryOp, Body, Control, ExprId, ExprKind, Leave, Site, Step, StmtId, Tree, UnaryOp,
 };
 
 /// What running some code does besides giving a value.
@@ -38,11 +38,8 @@ pub fn of_node(tree: &Tree, at: Site) -> Effects {
         match step {
             // What these evaluate are nodes of their own.
             Step::Operand(_) | Step::Indexes(_) | Step::Region(_) => {}
-            Step::Reads(place) => {
-                let (root, indexes) = tree.place(place);
-                out.reads.push(root);
-                out.traps |= !indexes.is_empty();
-            }
+            // An index of it may trap, as the write of the same place that follows does.
+            Step::Reads(place) => out.reads.push(tree.place(place).0),
             Step::Lands(_) => out.traps = true,
             Step::Writes(place) => {
                 out.writes.push(place);
@@ -50,7 +47,9 @@ pub fn of_node(tree: &Tree, at: Site) -> Effects {
             }
             Step::Acts => match at {
                 Site::Expr(e) => out.acts(tree, e),
-                Site::Stmt(s) => out.traps |= computes(&tree.stmt(s).kind),
+                // The operator of a compound assignment may trap, as its write does; no other
+                // statement computes one of its own.
+                Site::Stmt(_) => {}
             },
         }
     }
@@ -128,21 +127,6 @@ impl Effects {
     }
 }
 
-/// Whether a statement of this kind computes an operator of its own, which may trap.
-fn computes(kind: &StmtKind) -> bool {
-    match kind {
-        StmtKind::Assign { .. } => true,
-        StmtKind::Binding { .. }
-        | StmtKind::While { .. }
-        | StmtKind::Guard { .. }
-        | StmtKind::Return(_)
-        | StmtKind::Break
-        | StmtKind::Continue
-        | StmtKind::Discard(_)
-        | StmtKind::Expr(_) => false,
-    }
-}
-
 /// Each node that runs when `root` does, or may, with what it does by itself. The nodes of a
 /// place that is written are none of them: only its indexes are evaluated.
 fn nodes(tree: &Tree, root: Body) -> Vec<(Site, Effects)> {
@@ -210,6 +194,7 @@ pub fn of(tree: &Tree, root: Body, targets: &[Option<StmtId>]) -> Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mente_syntax::tree::StmtKind;
 
     /// The effects of the statement `body`, as one line: what it reads, what it writes, and
     /// `traps`, `leaves` and `endless` where it may.
@@ -293,6 +278,9 @@ mod tests {
             ("a[y] += x", "a y x | a[y] | traps"),
             ("guard x > y else { return 1 }", "x y |  | traps leaves"),
             ("return x", "x |  | traps leaves"),
+            ("return", " |  | leaves"),
+            ("break", " |  | leaves"),
+            ("continue", " |  | leaves"),
             ("while x > y { a = b }", "x y b | a | traps endless"),
             ("while x > y { break }", "x y |  | traps endless"),
             ("while x > y { return 1 }", "x y |  | traps leaves endless"),

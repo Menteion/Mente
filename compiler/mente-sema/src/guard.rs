@@ -216,3 +216,64 @@ fn add(out: &mut Effects, more: Effects) {
     out.writes.extend(more.writes);
     out.leaves |= more.leaves;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tree of the function whose body is `body`, and the statements of that body.
+    fn parsed(body: &str) -> (Tree, Vec<StmtId>) {
+        let src = format!("module m\npub fn d(x: i32) -> i32 {{\n{}\n}}\n", body);
+        let module = mente_syntax::parse_module(&src).unwrap();
+        let p = mente_syntax::parse_bodies(&src, &module).remove(0);
+        assert!(p.errors.is_empty(), "{}: {:?}", body, p.errors);
+        let f = p.syntax.unwrap();
+        let Some(Body::Block(b)) = f.body else {
+            panic!("{}", body)
+        };
+        let stmts = f.tree.block(b).stmts.clone();
+        (f.tree, stmts)
+    }
+
+    /// The value the statement `s` discards.
+    fn discarded(tree: &Tree, s: StmtId) -> ExprId {
+        let StmtKind::Discard(e) = tree.stmt(s).kind else {
+            panic!()
+        };
+        e
+    }
+
+    /// A `guard` before a statement stands for a check of that statement alone: one that names
+    /// another place is refused, whatever the way between them.
+    #[test]
+    fn test_a_guard_before_one_statement_states_no_check_of_another() {
+        let (tree, stmts) = parsed("_ = x\n_ = f(x)");
+        let targets = tree.loop_targets();
+        let when = Moment::Acts(discarded(&tree, stmts[1]));
+        let at = |anchor| between(&tree, &targets, anchor, when);
+        assert_eq!(at(Anchor::Before(stmts[1])), Ok(Effects::default()));
+        assert_eq!(at(Anchor::Before(stmts[0])), Err(Apart::Path));
+        assert_eq!(at(Anchor::Nowhere), Err(Apart::Path));
+    }
+
+    /// The write of a `mut` payload comes before the variant's own step, so it stands between a
+    /// `guard` before the statement and a check there.
+    #[test]
+    fn test_what_a_node_writes_before_its_own_step_stands_between() {
+        let (tree, stmts) = parsed("_ = Shape.Box(mut x, 1)");
+        let e = discarded(&tree, stmts[0]);
+        let out = between(
+            &tree,
+            &tree.loop_targets(),
+            Anchor::Before(stmts[0]),
+            Moment::Acts(e),
+        );
+        let ExprKind::Variant { payload, .. } = &tree.expr(e).kind else {
+            panic!()
+        };
+        let mente_syntax::tree::Payload::Positional(args) = payload else {
+            panic!()
+        };
+        assert_eq!(out.map(|o| o.writes), Ok(vec![args[0].value]));
+    }
+}

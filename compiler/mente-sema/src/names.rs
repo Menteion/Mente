@@ -898,10 +898,7 @@ impl Resolver<'_> {
                             self.reads[id.0 as usize] += 1;
                             self.resolution.bounds.push(NamedBound {
                                 ty: t,
-                                at: Span {
-                                    end: at.start + name.len(),
-                                    ..at
-                                },
+                                at,
                                 len: !needs_fixed,
                                 binding: id,
                             });

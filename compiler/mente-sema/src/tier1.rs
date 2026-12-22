@@ -8870,7 +8870,7 @@ mod tests {
     /// lets go on, a run it should not.
     #[test]
     fn test_no_guard_stands_apart_from_its_check() {
-        let decls = "fn low(x: u8[0..5]) -> u8 = x\nfn four(x: u8) -> u8\n  requires x < 5\n= x\nfn bump(mut x: u8) -> u8 {\n  x = 9\n  0\n}\nfn two(a: u8, b: u8) -> u8\n  requires b < 5\n= a\n";
+        let decls = "fn low(x: u8[0..5]) -> u8 = x\nfn four(x: u8) -> u8\n  requires x < 5\n= x\nfn bump(mut x: u8) -> u8 {\n  x = 9\n  0\n}\nfn two(a: u8, b: u8) -> u8\n  requires b < 5\n= a\nfn first(a: u8[0..5], b: u8) -> u8 = a / 2 + b / 2\nfn both(a: u8, b: u8) -> u8 = a / 2 + b / 2\n";
         let apart = |only: &str| {
             format!("; it is checked only {}, so a `guard` before it would stop a run that is right, and none is offered", only)
         };
@@ -8890,7 +8890,8 @@ mod tests {
             ("pub fn f() -> u8 {\n  var x: u8 = 0\n  two(bump(mut x), x)\n}", early("`bump`", "x")),
             ("pub fn f() -> u8 {\n  var x: u8 = 0\n  bump(mut x) + low(x)\n}", early("`bump`", "x")),
             ("pub fn f(q: u8) -> u8 {\n  var x: u8 = 0\n  (if q > 3 {\n    x = q\n    1\n  } else {\n    0\n  }) + low(x)\n}", early("an assignment in it", "x")),
-            // What runs before the check may leave.
+            // What runs before the check may leave: a value lands once every argument is in.
+            ("pub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = first(x, if c {\n    return 1\n  } else {\n    0\n  })\n  y\n}", leaves.to_string()),
             ("pub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = (if c {\n    return 1\n  } else {\n    0\n  }) + low(x)\n  y\n}", leaves.to_string()),
         ] {
             let d = diagnostics(&format!("{decls}{f}"));
@@ -8898,11 +8899,18 @@ mod tests {
             assert!(d[0].fixes.is_empty(), "{}: {:?}", f, d[0].fixes);
             assert!(d[0].message.ends_with(&why), "{}: {}", f, d[0].message);
         }
+        // A line cannot repeat a value that holds an `if` over several, which is said.
+        let d = diagnostics(&format!("{decls}pub fn f(c: bool, x: u8[0..99]) -> u8 {{\n  low(x + (if c {{\n    1\n  }} else {{\n    2\n  }}))\n}}"));
+        assert_eq!(d.len(), 1, "{:?}", d);
+        assert!(d[0].fixes.is_empty(), "{:?}", d[0].fixes);
+        assert!(d[0].message.ends_with("; it holds an `if` or a `match` over several lines, which a `guard` of one line cannot repeat, so none is offered: bind its value to a `val`, and `guard` that"), "{}", d[0].message);
         // A write of another binding, and an operand that comes after the check, change nothing.
         for f in [
             "pub fn f(y: u8) -> u8 {\n  var x: u8 = 0\n  bump(mut x) + low(y)\n}",
             "pub fn f(y: u8) -> u8 {\n  var x: u8 = y\n  low(x) + bump(mut x)\n}",
             "pub fn f(c: bool, x: u8) -> bool = low(x) == 0 and c",
+            // A check inside an argument comes before the next argument, which may leave.
+            "pub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = both(low(x), if c {\n    return 1\n  } else {\n    0\n  })\n  y\n}",
             // A statement that shares its line.
             "pub fn f(c: bool, x: u8) -> u8 {\n  if c { return low(x) }\n  3\n}",
         ] {
