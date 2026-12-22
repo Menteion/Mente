@@ -18,12 +18,13 @@ use std::cmp::Ordering;
 
 use mente_syntax::diagnostics::{line_col, Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
-    ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Else, ExprId, ExprKind, FnSyntax, StmtKind,
-    Tree, TypeKind, UnaryOp,
+    ArmBody, AssignOp, BinaryOp, Body, Bound, ExprId, ExprKind, FnSyntax, StmtKind, Tree, TypeKind,
+    UnaryOp,
 };
 use mente_syntax::Span;
 
 use crate::check::Typing;
+use crate::ends;
 use crate::names::Resolution;
 use crate::types::{Int, IntTy, Ty};
 
@@ -367,19 +368,14 @@ impl Wide<'_> {
             ExprKind::Array(items) => self.array(span, e, items).or(typed),
             // A repeat of an exact array holds its value's integers, as the lowering keeps it.
             ExprKind::Repeat { value, .. } if self.exact(e).is_some() => self.held(*value),
-            ExprKind::If {
-                then, otherwise, ..
-            } => {
-                let mut tails = vec![self.tail(*then)];
-                match otherwise {
-                    Some(Else::Block(b)) => tails.push(self.tail(*b)),
-                    Some(Else::If(i)) => tails.push(Some(*i)),
-                    None => {}
-                }
+            ExprKind::If { .. } => {
                 let mut hull: Option<Range> = None;
                 let mut ranges = Vec::new();
-                for t in tails.into_iter().flatten() {
-                    // A branch that gives no value holds no integer (item 6).
+                // Only a branch that gives a value holds an integer (item 6).
+                let values = ends::branches(self.tree, e)
+                    .into_iter()
+                    .filter_map(|b| b.value());
+                for t in values {
                     let Some(r) = self.hull_of(t)? else {
                         continue;
                     };
@@ -401,21 +397,14 @@ impl Wide<'_> {
                 }
             }
             // A `match`'s arms meet in one machine type, as an `if`'s branches do.
-            ExprKind::Match { arms, .. } => {
-                let tails: Vec<(Option<ExprId>, ArmBody)> = arms
-                    .iter()
-                    .map(|a| match a.body {
-                        ArmBody::Expr(x) => (Some(x), a.body),
-                        ArmBody::Block(b) => (self.tail(b), a.body),
-                    })
-                    .collect();
+            ExprKind::Match { .. } => {
+                // Only an arm that gives a value holds an integer (item 6).
+                let values = ends::branches(self.tree, e)
+                    .into_iter()
+                    .filter_map(|b| Some((b.value()?, b.body)));
                 let mut hull: Option<Range> = None;
                 let mut ranges = Vec::new();
-                for (t, body) in tails {
-                    let Some(t) = t else {
-                        continue;
-                    };
-                    // An arm that gives no value holds no integer (item 6).
+                for (t, body) in values {
                     let Some(r) = self.hull_of(t)? else {
                         continue;
                     };
@@ -624,7 +613,7 @@ impl Wide<'_> {
     /// one that leaves through an operand, `x + todo("a")`, which keeps its operation's type but
     /// never ends. Such a branch once had no range, and dropped its join's whole hull.
     fn gives_no_value(&self, e: ExprId) -> bool {
-        self.typing.exprs[e.0 as usize].has_no_value() || !crate::check::expr_ends(self.tree, e)
+        self.typing.gives_no_value(e)
     }
 
     /// Collects into `ranges` the range of each integer the array literal elements `items`
@@ -707,21 +696,6 @@ impl Wide<'_> {
                 hi.add(Num::new(true, 1))?
             },
         })
-    }
-
-    /// The expression that gives block `b` its value, when it has one.
-    fn tail(&self, b: BlockId) -> Option<ExprId> {
-        match &self.tree.stmt(*self.tree.block(b).stmts.last()?).kind {
-            StmtKind::Expr(e) => Some(*e),
-            StmtKind::Binding { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::While { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Discard(_) => None,
-        }
     }
 
     /// The range of an operation at `at` on `a` and `b`, or of `-a` when `op` is `None`; `E0222`

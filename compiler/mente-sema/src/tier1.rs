@@ -5461,14 +5461,21 @@ impl<'a> Fx<'a> {
             StmtKind::Break | StmtKind::Continue => {
                 let snapshot = st.copy(self.steps);
                 let target = self.resolution.targets[s.0 as usize];
-                // Every frame is of a loop, so a jump that targets none finds none.
-                let frame = self.loops.iter_mut().rev().find(|f| f.at == target);
-                if let Some(f) = frame {
-                    if tree.stmt(s).kind == StmtKind::Break {
-                        f.breaks.push(snapshot);
-                    } else {
-                        f.continues.push(snapshot);
-                    }
+                // Every frame is of a loop, so a jump that targets none finds none. A checked
+                // function's jumps each target a loop of it (`E0208`), and none leaves a clause
+                // (`E0237`), so each finds its loop's frame here: one that does not would drop the
+                // state it leaves with, which Tier 1 would then prove nothing about.
+                let Some(f) = self.loops.iter_mut().rev().find(|f| f.at == target) else {
+                    let at = tree.stmt(s).span;
+                    panic!(
+                        "internal error: in `{}`, the jump at {}:{} reaches no loop Tier 1 is in, and every jump of a checked function reaches its loop (core-calculus.md, item 6); the checker refuses it (E0208, E0237)",
+                        self.syntax.name, at.line, at.col
+                    );
+                };
+                if tree.stmt(s).kind == StmtKind::Break {
+                    f.breaks.push(snapshot);
+                } else {
+                    f.continues.push(snapshot);
                 }
                 st.set_empty();
             }
@@ -11319,6 +11326,17 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
     )]
     fn test_a_clause_that_changes_state_stops_the_compile() {
         let src = "fn next(mut i: u8) -> u8 {\n  i = i / 2\n  i\n}\npub fn f(mut n: u8) -> u8\n  requires next(mut n) > 0\n= n";
+        with_fx(src, |fx, st| fx.body(&mut st.copy(&mut Steps::default())));
+    }
+
+    /// A jump that reaches no loop Tier 1 is in, here a `break` in a `requires` that the
+    /// checker refuses (`E0237`), stops the compile rather than dropping the state it leaves with.
+    #[test]
+    #[should_panic(
+        expected = "internal error: in `f`, the jump at 4:5 reaches no loop Tier 1 is in"
+    )]
+    fn test_a_jump_that_reaches_no_loop_stops_the_compile() {
+        let src = "pub fn f(b: bool, n: u8) -> u8\n  requires (if b {\n    break\n    true\n  } else {\n    true\n  })\n{\n  n\n}";
         with_fx(src, |fx, st| fx.body(&mut st.copy(&mut Steps::default())));
     }
 

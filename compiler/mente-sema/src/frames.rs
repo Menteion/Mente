@@ -18,11 +18,12 @@
 //! [`stack-budget`]: ../../docs/design-review.md#stack-budget
 
 use mente_syntax::tree::{
-    Arg, ArmBody, AssignOp, BinaryOp, BlockId, Body, ContractKind, Else, ExprId, ExprKind, Payload,
+    Arg, ArmBody, AssignOp, BinaryOp, BlockId, Body, ContractKind, ExprId, ExprKind, Payload,
     StmtId, StmtKind, Tree,
 };
 
 use crate::check::Typing;
+use crate::ends::{self, Typed};
 use crate::literals::{self, Taken};
 use crate::names::{BindingId, Resolution};
 use crate::structs::Structs;
@@ -369,17 +370,22 @@ impl Count<'_> {
         }
     }
 
-    /// A branch or an arm that is a block whose construct makes a value of `v` bytes from its
-    /// value: `(t(A), m(A))`. By the tail rule only the block's value outlives it. A block that
-    /// gives no value ends in no expression that has one, which would be `E0217`, so its last
-    /// expression, if any, holds nothing after it: `t(A)` is 0, as the equations have it.
-    fn branch_block(&self, b: BlockId, v: u128) -> (u128, u128) {
-        let stmts = &self.tree.block(b).stmts;
+    /// A branch or an arm that is a block, which `typed` types (`ends::Branch::typed`), whose
+    /// construct makes a value of `v` bytes from its value: `(t(A), m(A))`. By the tail rule only
+    /// the block's value outlives it. The expression that types a block gives its value, though
+    /// control may leave in an operand before it. A block that leaves, or that ends in a
+    /// statement, is typed by none: it holds what its statements do, a dead last expression as
+    /// one of them, and nothing after them, so `t(A)` is 0.
+    fn branch_block(&self, b: BlockId, typed: Typed, v: u128) -> (u128, u128) {
+        let value = match typed {
+            Typed::By(a) => Some(a),
+            Typed::Unit | Typed::None => None,
+        };
         let mut held = 0;
         let mut m = 0;
-        for (i, &s) in stmts.iter().enumerate() {
+        for &s in &self.tree.block(b).stmts {
             match self.tree.stmt(s).kind {
-                StmtKind::Expr(a) if i + 1 == stmts.len() => {
+                StmtKind::Expr(a) if Some(a) == value => {
                     let x = self.eval(a, false);
                     m = m.max(held + x.m).max(held + x.t + v);
                     return (x.v, m);
@@ -467,14 +473,14 @@ impl Count<'_> {
             ExprKind::Repeat { value, .. } => {
                 self.operands(&[(*value, false)], self.vsize(e), 0, true)
             }
-            ExprKind::Match { scrutinee, arms } => {
+            ExprKind::Match { scrutinee, .. } => {
                 let v = self.construct_value(e);
                 let s = self.eval(*scrutinee, false);
                 let (mut t_arms, mut m) = (0, s.m);
-                for arm in arms {
+                for arm in ends::branches(self.tree, e) {
                     let (ta, ma) = match arm.body {
                         ArmBody::Expr(a) => self.branch_expr(a),
-                        ArmBody::Block(b) => self.branch_block(b, v),
+                        ArmBody::Block(b) => self.branch_block(b, arm.typed(), v),
                     };
                     t_arms = t_arms.max(ta);
                     m = m.max(s.t + ma);
@@ -482,30 +488,26 @@ impl Count<'_> {
                 let t = s.t + t_arms + v;
                 Ev { t, m: m.max(t), v }
             }
-            ExprKind::If {
-                cond,
-                then,
-                otherwise,
-            } => {
+            ExprKind::If { cond, .. } => {
                 let v = self.construct_value(e);
-                let c = self.eval(*cond, false);
-                let (t1, m1) = self.branch_block(*then, v);
-                let (t2, m2) = match otherwise {
-                    None => (0, 0),
-                    Some(Else::Block(b)) => self.branch_block(*b, v),
-                    // `else if` is `else { if ... }`, a block whose last expression is that
-                    // `if` (item 12). As a statement, the inner `if` gives no value either.
-                    Some(Else::If(inner)) => {
-                        let x = self.eval(*inner, false);
-                        (x.v, x.m.max(x.t + v))
-                    }
-                };
-                let t = t1.max(t2) + v;
-                Ev {
-                    t,
-                    m: c.m.max(m1).max(m2).max(t),
-                    v,
+                let (mut t_branches, mut m) = (0, self.eval(*cond, false).m);
+                for branch in ends::branches(self.tree, e) {
+                    let (tb, mb) = match branch.body {
+                        ArmBody::Block(b) => self.branch_block(b, branch.typed(), v),
+                        // `else if` is `else { if ... }`, a block whose last expression is that
+                        // `if` (item 12). One that gives no value, a statement or one whose
+                        // every branch leaves, holds nothing after it: `x.t` and `x.v` are 0,
+                        // and `v` alone is within what the branch that gives the value holds.
+                        ArmBody::Expr(inner) => {
+                            let x = self.eval(inner, false);
+                            (x.v, x.m.max(x.t + v))
+                        }
+                    };
+                    t_branches = t_branches.max(tb);
+                    m = m.max(mb);
                 }
+                let t = t_branches + v;
+                Ev { t, m: m.max(t), v }
             }
         }
     }

@@ -1,0 +1,11 @@
+mn fuzz found
+phase: incremental
+kind: panic
+edit seed: 7848980345337123416
+found by: mn fuzz --seed 27 --jobs 4 --phase-seconds 10, job 0, run 2156
+checkout HEAD at run time: f926b4adc27ba2db12e315c0aabce27a36ec4eb8
+checkout dirty at run time: no
+input: 181 bytes, minimized to 22 bytes
+replay: mn fuzz --replay incremental-idiom-noted-while-recovering.mn
+key: panic [at compiler/mente-syntax/src/body.rs:364:9]
+message: an idiom noted while recovering [at compiler/mente-syntax/src/body.rs:364:9]

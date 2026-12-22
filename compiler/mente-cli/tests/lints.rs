@@ -760,20 +760,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-codegen/src/lower.rs",
-        "aliases",
-        "wildcard arm",
-        "match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) { _ }",
-        "a block whose last statement is no expression gives no value, so it aliases nothing",
-    ),
-    (
-        "mente-codegen/src/lower.rs",
-        "aliases",
-        "wildcard arm",
-        "match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) { _ }",
-        "a block whose last statement is no expression gives no value, so it aliases nothing",
-    ),
-    (
-        "mente-codegen/src/lower.rs",
         "binary",
         "matches!",
         "matches!(arith, ArithOp::Div | ArithOp::Rem)",
@@ -809,7 +795,7 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-codegen/src/lower.rs",
-        "expr",
+        "expr_here",
         "wildcard arm",
         "match (l, r) { _ }",
         "operands of different kinds in a comparison are a lowering bug, reported as an error",
@@ -2369,6 +2355,483 @@ fn test_the_scan_finds_each_reading_of_a_width() {
             ("g", "shift_amounts"),
             ("i", "bits"),
             ("i", "shift_amounts"),
+        ]
+    );
+}
+
+/// The words of `core-calculus.md`, item 6, that `mente-sema/src/ends.rs` defines, or once
+/// did: whether control reaches the end of an expression or a block, whether a value leaves
+/// itself, what a branch gives and the type its `if` or `match` joins for it, and whether a
+/// type has a value.
+const ENDS_WORDS: [&str; 11] = [
+    "expr_ends",
+    "block_ends",
+    "arm_ends",
+    "else_ends",
+    "block_leaves",
+    "value_leaves",
+    "arm_leaves",
+    "else_leaves",
+    "arm_gives",
+    "branch_ty",
+    "has_no_value",
+];
+
+/// The methods of a block's statements that read its last one: `stmts.last()` and
+/// `stmts.split_last()`.
+const LAST_METHODS: [&str; 2] = ["last", "split_last"];
+
+/// Each place `code`, a file's text, decides whether a value is given outside its tests: the
+/// function it is in, with what it reads. A word of [`ENDS_WORDS`] is read as a call or a
+/// definition, `expr_ends(` or `fn expr_ends(`, never as a method of the checker's tables,
+/// `typing.block_ends(b)`, which is the one public way to ask; `has_no_value` as any call. A
+/// type of no value is read as a match or a comparison on `Ty::Any` or `SemaTy::Any`. A
+/// block's last statement is read in each spelling of it: a method of [`LAST_METHODS`] on
+/// `stmts`, the count `stmts.len()` compared or counted down from, as in `i + 1 == stmts.len()`
+/// or `stmts.len() - 1`, and `ends::last`, called as a bare `last(`.
+fn fact_reads(code: &str) -> Vec<(String, String)> {
+    let b = without_tests(&code_only(code));
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !word_char(b[i]) || (i > 0 && word_char(b[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let end = (i..b.len()).find(|&k| !word_char(b[k])).unwrap_or(b.len());
+        let word: String = b[i..end].iter().collect();
+        let before = b[..i].iter().rev().find(|c| !c.is_whitespace()).copied();
+        let after = b[end..].iter().find(|c| !c.is_whitespace()).copied();
+        let on_stmts = before == Some('.') && after_stmts(&b, i);
+        let read = match word.as_str() {
+            "Any" => i >= 4 && b[i - 4..i] == ['T', 'y', ':', ':'],
+            "last" if before != Some('.') => after == Some('('),
+            w if LAST_METHODS.contains(&w) => after == Some('(') && on_stmts,
+            "len" => after == Some('(') && on_stmts && counted(&b, i, end),
+            "has_no_value" => after == Some('('),
+            w => ENDS_WORDS.contains(&w) && after == Some('(') && before != Some('.'),
+        };
+        if read {
+            let word = if on_stmts {
+                format!("stmts.{}", word)
+            } else {
+                word
+            };
+            out.push((function_at(&b, i), word));
+        }
+        i = end;
+    }
+    out
+}
+
+/// Whether `stmts.len()`, whose `len` is `code[at..end]`, is compared, `i + 1 == stmts.len()`,
+/// or counted down from, `stmts.len() - 1`: a read of which statement is a block's last.
+fn counted(code: &[char], at: usize, end: usize) -> bool {
+    let compares = |c: char| matches!(c, '=' | '<' | '>');
+    let before = code[..at]
+        .iter()
+        .rev()
+        .filter(|c| !c.is_whitespace())
+        .nth(6)
+        .copied();
+    let mut after = code[end..].iter().filter(|c| !c.is_whitespace()).skip(2);
+    before.is_some_and(compares) || after.next().is_some_and(|&c| compares(c) || c == '-')
+}
+
+/// Whether the `.` before `code[at]` follows the word `stmts`, across white space: a read of a
+/// block's last statement.
+fn after_stmts(code: &[char], at: usize) -> bool {
+    let mut before: Vec<char> = code[..at]
+        .iter()
+        .rev()
+        .filter(|c| !c.is_whitespace())
+        .take(6)
+        .copied()
+        .collect();
+    before.reverse();
+    before == ['s', 't', 'm', 't', 's', '.']
+}
+
+/// Whether a value is given (`core-calculus.md`, item 6) is one fact, defined once by
+/// `mente-sema/src/ends.rs`, whose words are private to `mente-sema`: every other crate asks the
+/// checker's tables, `Typing::ends`, `Typing::block_ends`, `Typing::gives_no_value` and
+/// `Typing::gives`, so a copy built from the words does not compile outside it. What holds the
+/// fact is not this test but the checks of agreement at the one entry of each path that computes
+/// it by running, the lowering's `Lower::expr` and `Lower::body` and the reference
+/// interpreter's `Machine::eval_as`, and the program generator's values that leave
+/// (`leaving_values`), which reach them. This test is a tripwire beside them, over a
+/// vocabulary: every read of a word of [`ENDS_WORDS`] in `mente-sema` outside `ends.rs`, and,
+/// in `mente-codegen`, `mente-interp` and `mente-cli`, every read of those words and every
+/// match or comparison on a type of no value (`Any`), is listed here by its file, its function
+/// and how many times, with why. So is every read of a block's last statement, in each of its
+/// spellings, `stmts.last()`, `stmts.split_last()`, `i + 1 == stmts.len()` and `ends::last`:
+/// which branches of an `if` or a `match` give a value, and which expression gives it or types
+/// it, is `ends::branches` alone, through `Branch::value` and `Branch::typed`; a reader that
+/// took a branch's last expression for its value where control never reaches it refused valid
+/// programs, five readers of it in the checker, the lowering and the interpreter (the review of
+/// PR 272), and one that read a branch's type from whether it gives a value gave another result
+/// than the other paths (the escape `branch-type-read-from-whether-it-gives-a-value`). A new
+/// one fails until it is reviewed and listed. `Branch::body` is public, for the readers that walk
+/// a branch's statements, so a walk of one's own still compiles: this test is its tripwire.
+///
+/// Held by review only: a copy that reads none of these, such as one matching on `todo`,
+/// `unreachable` and `return` to decide whether a value is given, of which the compiler's walks
+/// hold many that decide other facts; and `Tree::leaves` in `mente-syntax`, which decides
+/// another fact, whether a contract clause holds a statement that leaves (`E0237`).
+#[test]
+fn test_every_reading_of_whether_a_value_is_given_is_listed() {
+    const LISTED: &[(&str, &str, &str, usize, &str)] = &[
+        (
+            "mente-cli/src/mir_run/coverage.rs",
+            "routed_clauses",
+            "stmts.last",
+            1,
+            "the branches a generated contract clause is routed through, read from its syntax to name the routes coverage counts; no value is decided",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "function",
+            "stmts.last",
+            2,
+            "a function body's span and its result's shape at its end, which the agreement check of `Lower::body` holds where control never reaches it",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "end_of",
+            "stmts.last",
+            1,
+            "where a function body ends, a span for a report",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "body",
+            "stmts.last",
+            1,
+            "a function body's result, read only where `block_ends` says control reaches the body's end",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "transition",
+            "stmts.last",
+            2,
+            "where a fix's edit goes, and whether an arm's last statement assigns the place the fix rewrites",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "body",
+            "stmts.last",
+            1,
+            "where a function body's `ensures` is checked, its last statement's span",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "guard_edit",
+            "stmts.last",
+            1,
+            "where a suggested `guard` goes, a span",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "block",
+            "stmts.len",
+            1,
+            "Tier 1's walk of a block, its last statement evaluated as the block's value; a statement after which control never goes on empties the state, which stops the walk before a dead last expression",
+        ),
+        (
+            "mente-sema/src/tier1.rs",
+            "body_ends",
+            "stmts.len",
+            1,
+            "the states in which a body's last `if` ends, read only while the state is not empty, so never past a statement that leaves",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "body_here",
+            "stmts.len",
+            1,
+            "the lowering's walk of a block, its last statement lowered as the block's value; the walk stops at a statement that never ends, and `Lower::expr` checks that against `Typing::ends`",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "block_here",
+            "stmts.split_last",
+            1,
+            "the interpreter's walk of a block, its last statement run as the block's value in its context's kind; a statement that leaves stops the walk before it, and `Machine::eval_as` checks that against `Typing::ends`",
+        ),
+        (
+            "mente-cli/src/smt_independent.rs",
+            "one_typed",
+            "Any",
+            1,
+            "a type of no value is no one type the encoding reads",
+        ),
+        (
+            "mente-cli/src/smt_independent.rs",
+            "shape_of",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "exact",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "met",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "mixed_leaf",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "of",
+            "Any",
+            1,
+            "a type of no value has no shape: an error, since `Lower::shape` gives a value that gives none its own first",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "place_type",
+            "Any",
+            2,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "shape",
+            "Any",
+            2,
+            "the shape of a value that gives none, after `Typing::gives` decided it, and an arm of an exhaustive match of the shapes of the others",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "shape_of",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-codegen/src/lower.rs",
+            "with_leaf",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "array",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "construct",
+            "Any",
+            1,
+            "the type of a field its struct lacks, which the checker refuses",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "int_ty",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "match_value",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "narrow_plain_here",
+            "Any",
+            1,
+            "a broken run: a value narrowed into no type, which no run gives",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "place",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "place_type",
+            "Any",
+            2,
+            "a broken run: a place whose type is neither the array nor the struct it is read as",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "repeat",
+            "Any",
+            1,
+            "an arm of an exhaustive match that sets a type of no value beside the types it does not handle: it decides nothing of whether a value is given",
+        ),
+        (
+            "mente-interp/src/eval.rs",
+            "variant",
+            "Any",
+            1,
+            "the type of a field its variant lacks, which the checker refuses",
+        ),
+        (
+            "mente-interp/src/kinds.rs",
+            "of",
+            "Any",
+            1,
+            "the kind of an expression of no type, which gives no integer",
+        ),
+        (
+            "mente-interp/src/nesting.rs",
+            "of",
+            "Any",
+            1,
+            "the depth of a type of no value, which nests no array",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "body",
+            "block_ends",
+            1,
+            "a body with a result type gives it on every path that reaches its end (E0210)",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "if_expr",
+            "branch_ty",
+            2,
+            "the type each branch gives the join of its `if`, any type for one that leaves (item 6)",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "match_expr",
+            "branch_ty",
+            1,
+            "the type each arm gives the join of its `match`, any type for one that leaves (item 6)",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "block",
+            "last",
+            1,
+            "a block's type, its last statement's where that is an expression, read through `ends::last`",
+        ),
+        (
+            "mente-sema/src/check.rs",
+            "stmt",
+            "block_ends",
+            1,
+            "the else of a guard does not reach its end (E0211)",
+        ),
+        (
+            "mente-sema/src/types.rs",
+            "has_no_value",
+            "has_no_value",
+            2,
+            "the type half of the fact, defined over an array's element",
+        ),
+    ];
+    let mut found: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    let mut read = |dir: &str, skip: &str, any: bool| {
+        for (file, text) in sources(&compiler().join(dir)) {
+            if file == skip {
+                continue;
+            }
+            for (function, word) in fact_reads(&text) {
+                if word != "Any" || any {
+                    *found.entry((file.clone(), function, word)).or_default() += 1;
+                }
+            }
+        }
+    };
+    read("mente-sema/src", "mente-sema/src/ends.rs", false);
+    read("mente-codegen/src", "", true);
+    read("mente-interp/src", "", true);
+    read("mente-cli/src", "", true);
+    let listed: BTreeMap<(String, String, String), usize> = LISTED
+        .iter()
+        .map(|(f, func, w, n, _)| ((f.to_string(), func.to_string(), w.to_string()), *n))
+        .collect();
+    let mut problems = Vec::new();
+    for (key, n) in &found {
+        match listed.get(key) {
+            Some(m) if m == n => {}
+            Some(m) => problems.push(format!("{:?}: read {} times, listed {}", key, n, m)),
+            None => problems.push(format!("{:?}: read {} times, not listed", key, n)),
+        }
+    }
+    for key in listed.keys().filter(|k| !found.contains_key(*k)) {
+        problems.push(format!("{:?}: listed, not read", key));
+    }
+    assert!(
+        problems.is_empty(),
+        "a reading of whether a value is given outside the list: ask the checker's tables \
+         (`Typing::gives_no_value`, `Typing::gives`, `Typing::ends`) instead, or list it with \
+         its reason:\n{}",
+        problems.join("\n")
+    );
+}
+
+/// The scan finds a copy of the fact under another name that reads its words, as coverage's
+/// `gives_nothing` did, a match on a type of no value, as the lowering's `shape` did, a read of
+/// a block's last statement across lines, as wide's `tail` did, by its index, as the checker's
+/// `block` and the literals' walk did, by `split_last`, as the interpreter's `block_here` does,
+/// and by `ends::last`; and nothing in another `last` or `split_last`, a count of statements
+/// that is not compared, a method of the checker's tables, a comment, a string or a test.
+#[test]
+fn test_the_scan_finds_each_reading_of_whether_a_value_is_given() {
+    let src = "fn gives_nothing(tree: &Tree, e: ExprId) -> bool {\n    check::value_leaves(tree, e)\n}\n\
+               fn shape(t: &SemaTy) -> bool {\n    match t { SemaTy::Any => true, _ => false }\n}\n\
+               fn none(t: &Ty) -> bool { t.has_no_value() || *t == Ty::Any }\n\
+               fn ends(x: u32) -> bool { expr_ends(tree, x) && arm_leaves (tree, x) }\n\
+               fn table(t: &Typing, b: BlockId) -> bool { t.block_ends(b) && t.gives_no_value(e) }\n\
+               fn other(w: Want, p: &dyn std::any::Any) -> bool { w == Want::Any }\n\
+               // fn hidden() -> bool { value_leaves(tree, e) }\n\
+               fn tail(b: BlockId) -> Option<ExprId> { tree.block(b)\n    .stmts\n    .last()?; xs.last(); stmts.len() }\n\
+               fn index(b: BlockId) { for (i, &s) in stmts.iter().enumerate() { f(i + 1 == stmts.len()) } }\n\
+               fn down(b: BlockId) { g(stmts[stmts.len() - 1], vec![0; tree.stmts.len()], stmts.len() as u32) }\n\
+               fn split(b: BlockId) { tree.block(b).stmts.split_last(); path.split_last(); }\n\
+               fn read_last(b: BlockId) -> Ty { ends::last(tree, b); branch_ty(tree, a, t) }\n\
+               fn text() -> &'static str { \"expr_ends(tree, e)\" }\n\
+               #[cfg(test)]\nmod tests {\n    fn t() -> bool { expr_ends(tree, e) }\n}\n";
+    let found = fact_reads(src);
+    let pairs: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(f, w)| (f.as_str(), w.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("gives_nothing", "value_leaves"),
+            ("shape", "Any"),
+            ("none", "has_no_value"),
+            ("none", "Any"),
+            ("ends", "expr_ends"),
+            ("ends", "arm_leaves"),
+            ("tail", "stmts.last"),
+            ("index", "stmts.len"),
+            ("down", "stmts.len"),
+            ("split", "stmts.split_last"),
+            ("read_last", "last"),
+            ("read_last", "branch_ty"),
         ]
     );
 }

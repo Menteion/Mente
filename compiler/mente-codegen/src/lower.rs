@@ -28,6 +28,7 @@ use mente_mir::cfg::{
     Op, Term, Ty,
 };
 use mente_mir::NodeId;
+use mente_sema::ends::{self, Gives};
 use mente_sema::names::BindingKind;
 use mente_sema::structs::Structs;
 use mente_sema::tier1::{Obligation, ObligationKind};
@@ -294,11 +295,12 @@ impl Shape {
             SemaTy::Bool => Shape::Bool,
             SemaTy::Array(n, e) => Shape::Array(
                 u32::try_from(*n).map_err(|_| format!("an array of {} elements", n))?,
-                // An empty literal's elements have no type, and need none: it holds none.
-                Box::new(if *n == 0 && no_value(e) {
-                    Shape::Unit
-                } else {
-                    Shape::of(e, shapes)?
+                // An array of no element holds none, so its elements need no shape: an empty
+                // literal's have no type, nor have those of a repeat of no copies of a value
+                // that gives none.
+                Box::new(match *n {
+                    0 => Shape::of(e, shapes).unwrap_or(Shape::Unit),
+                    _ => Shape::of(e, shapes)?,
                 }),
             ),
             SemaTy::Struct(n) => Shape::Struct(
@@ -478,6 +480,45 @@ impl V {
     }
 }
 
+/// An operand of an operator on integers, lowered and given.
+mod operand {
+    use super::{ExprId, IntTy, NodeId, V};
+
+    /// An integer an operator takes: control reached the end of its expression. Only
+    /// [`Given::of`] builds one, from the value the expression lowered to. The functions that
+    /// choose the type an operator works in (`Lower::worked_in`, `Lower::binary`) take these
+    /// alone, so neither can choose one for an operand that leaves, such as a `todo`, which has
+    /// none (`core-calculus.md`, item 6). The questions they are made of still take a bare
+    /// expression, and that no arm asks one before it lowers its operands is held by the sweep
+    /// `test_an_operand_of_no_type_ends_the_call_under_every_operator` in mente-cli.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Given {
+        node: NodeId,
+        ty: IntTy,
+        expr: ExprId,
+    }
+
+    impl Given {
+        /// The operand `expr`, which lowered to `v`: none where control left there; any other
+        /// value than an integer is a lowering bug.
+        pub(super) fn of(v: V, expr: ExprId, what: &str) -> Result<Option<Given>, String> {
+            let given = v.int_node(what)?;
+            Ok(given.map(|(node, ty)| Given { node, ty, expr }))
+        }
+
+        /// The value and the machine type it is in.
+        pub(super) fn int(&self) -> (NodeId, IntTy) {
+            (self.node, self.ty)
+        }
+
+        pub(super) fn expr(&self) -> ExprId {
+            self.expr
+        }
+    }
+}
+
+use operand::Given;
+
 /// Where a binding's value is: an SSA value, or memory of a shape.
 #[derive(Clone, Debug)]
 enum Local {
@@ -651,14 +692,6 @@ fn reaches_never(steps: &[Step]) -> bool {
     steps
         .last()
         .is_some_and(|s| matches!(s, Step::Index(V::Never, _, _)))
-}
-
-/// Whether no value of type `t` exists (`Ty::has_no_value`). An expression of an array type
-/// of no element, which has the value `[]`, may still leave, as a repeat of no copies of a
-/// value that leaves does when it evaluates that value, which `V::Never` tells where it
-/// happens.
-fn no_value(t: &SemaTy) -> bool {
-    t.has_no_value()
 }
 
 /// One function's lowering.
@@ -1132,8 +1165,19 @@ impl<'a> Lower<'a> {
 
     // -- statements ------------------------------------------------------------------------
 
-    /// The value of a block: its last statement's, when that is an expression.
+    /// The value of a block: its last statement's, when that is an expression. Checked against
+    /// the checker's verdict on whether control reaches its end, as an expression's is.
     fn body(&mut self, b: AstBlock) -> Result<V, String> {
+        let v = self.body_here(b)?;
+        self.agrees(
+            v.never(),
+            self.s.f.typing.block_ends(b),
+            ("block", self.tree().block(b).span),
+        )?;
+        Ok(v)
+    }
+
+    fn body_here(&mut self, b: AstBlock) -> Result<V, String> {
         let tree = self.tree();
         let stmts = &tree.block(b).stmts;
         let mut last = V::Unit;
@@ -1368,6 +1412,11 @@ impl<'a> Lower<'a> {
     /// Whether `a` is smaller than `b` in lexicographic order, both of one length.
     fn lex_less(&mut self, a: &[V], b: &[V]) -> Result<NodeId, String> {
         let mut result = self.bool(false);
+        // A part that gave no value left where it was evaluated, by a trap (`core-calculus.md`,
+        // item 9), so the comparison stands in a block nothing reaches.
+        if a.iter().chain(b).any(V::never) {
+            return Ok(result);
+        }
         // From the last part back: a < b when a0 < b0, or a0 == b0 and the rest is smaller.
         for (x, y) in a.iter().zip(b).rev() {
             let measure = |v: &V| {
@@ -1405,8 +1454,11 @@ impl<'a> Lower<'a> {
             AssignOp::Set => (self.expr(value)?, self.shape(value)?),
             AssignOp::Compound(op) => {
                 let at = self.address(root, &steps, Role::Index)?;
-                let current = self.load(at, &shape);
-                let rhs = self.expr(value)?;
+                let what = format!("an operand of `{}`", op.symbol());
+                let current = Given::of(self.load(at, &shape), place, &what)?;
+                let (Some(l), Some(r)) = (current, self.given(value, &what)?) else {
+                    return Ok(V::Never);
+                };
                 let iv = Self::place_interval(&shape);
                 let viv = self.interval(value);
                 let combined = match (iv, viv) {
@@ -1414,7 +1466,7 @@ impl<'a> Lower<'a> {
                     _ => None,
                 };
                 let at = (span, Performer::Stmt(s));
-                let v = self.binary(op, (current, iv, place), (rhs, viv, value), combined, at)?;
+                let v = self.binary(op, (l, iv), (r, viv), combined, at)?;
                 (v, shape.clone())
             }
         };
@@ -2147,20 +2199,29 @@ impl<'a> Lower<'a> {
     ///   machine type of its branches' range: `if c { [x; 4] } else { [300; 4] }` with `x: u8`
     ///   is a `[4]u8` to the checker, and holds 300 until it lands.
     ///
-    /// An expression of no type, such as a `todo` or an `if` whose branches all leave, gives no
-    /// value, `V::Never`, and so does an array of such: its shape is never used, and is given as
-    /// `Unit`.
+    /// An expression that gives no value (`Typing::gives_no_value`) lowers to `V::Never`: one
+    /// of no type, such as a `todo` or an `if` whose branches all leave, an array of such, and
+    /// one whose control never reaches its end, as `0 + todo("a")` and `[0 + todo("a")]`. Its
+    /// shape holds no value, and is given as `Unit`, but for a struct or a variant that leaves
+    /// in a field: its fields are stored, each checked against its type, in its type's shape
+    /// until one leaves.
     fn shape(&self, e: ExprId) -> Result<Shape, String> {
         let t = &self.s.f.typing.exprs[e.0 as usize];
-        let none = match t {
-            SemaTy::Any => true,
-            SemaTy::Array(..) => no_value(t),
-            SemaTy::Int(_) | SemaTy::Bool | SemaTy::Struct(_) | SemaTy::Enum(_) | SemaTy::Unit => {
-                false
+        match (self.s.f.typing.gives(e), t) {
+            (Gives::Value, _) => {}
+            (Gives::InAnOperand, SemaTy::Struct(_) | SemaTy::Enum(_)) => {
+                return Shape::of(t, self.shapes)
             }
-        };
-        if none {
-            return Ok(Shape::Unit);
+            (
+                Gives::NoType | Gives::InAnOperand,
+                SemaTy::Int(_)
+                | SemaTy::Bool
+                | SemaTy::Array(..)
+                | SemaTy::Struct(_)
+                | SemaTy::Enum(_)
+                | SemaTy::Unit
+                | SemaTy::Any,
+            ) => return Ok(Shape::Unit),
         }
         let tree = self.tree();
         match &tree.expr(e).kind {
@@ -2214,7 +2275,6 @@ impl<'a> Lower<'a> {
                 for v in self.branch_values(e) {
                     shapes.push(self.shape(v)?);
                 }
-                shapes.retain(|s| *s != Shape::Unit);
                 match shapes.split_first() {
                     None => Ok(Shape::Unit),
                     Some((first, rest)) if rest.iter().all(|s| s == first) => Ok(first.clone()),
@@ -2259,49 +2319,11 @@ impl<'a> Lower<'a> {
     }
 
     /// The expressions whose values the branches of the `if` or the arms of the `match` `e`
-    /// give: each one's last expression, a nested `if` of an `else if` itself. A branch that
-    /// leaves gives none, and one of no type gives no value.
+    /// give, as the one definition says (`ends::Branch::value`): none of a branch that gives none.
     fn branch_values(&self, e: ExprId) -> Vec<ExprId> {
-        let tree = self.tree();
-        let tail = |b: AstBlock| self.tail(b);
-        let values: Vec<Option<ExprId>> = match &tree.expr(e).kind {
-            ExprKind::If {
-                then, otherwise, ..
-            } => vec![
-                tail(*then),
-                match otherwise {
-                    Some(Else::Block(b)) => tail(*b),
-                    Some(Else::If(i)) => Some(*i),
-                    None => None,
-                },
-            ],
-            ExprKind::Match { arms, .. } => arms
-                .iter()
-                .map(|arm| match arm.body {
-                    ArmBody::Expr(x) => Some(x),
-                    ArmBody::Block(b) => tail(b),
-                })
-                .collect(),
-            ExprKind::Int { .. }
-            | ExprKind::Bool(_)
-            | ExprKind::Name(_)
-            | ExprKind::Todo(_)
-            | ExprKind::Unreachable(_)
-            | ExprKind::Unary { .. }
-            | ExprKind::Binary { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Call { .. }
-            | ExprKind::Construct { .. }
-            | ExprKind::Variant { .. }
-            | ExprKind::Array(_)
-            | ExprKind::Repeat { .. }
-            | ExprKind::Error => Vec::new(),
-        };
-        values
+        ends::branches(self.tree(), e)
             .into_iter()
-            .flatten()
-            .filter(|v| !no_value(&self.s.f.typing.exprs[v.0 as usize]))
+            .filter_map(|b| b.value())
             .collect()
     }
 
@@ -2487,7 +2509,30 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// The value of `e`, checked against the checker's verdict on whether control reaches its
+    /// end (`mente_sema::ends`): lowering gives `V::Never` exactly where it does not, and a
+    /// disagreement is the compiler's fault, reported rather than lowered on. Every construct
+    /// is lowered through here, so no reader of `V::Never` decides the fact by itself unseen.
     fn expr(&mut self, e: ExprId) -> Result<V, String> {
+        let v = self.expr_here(e)?;
+        let span = self.tree().expr(e).span;
+        self.agrees(v.never(), self.s.f.typing.ends(e), ("expression", span))?;
+        Ok(v)
+    }
+
+    /// Whether lowering's `never`, that control left, agrees with the checker's `ends`, of the
+    /// `what`, a block or an expression, at `span`.
+    fn agrees(&self, never: bool, ends: bool, (what, span): (&str, Span)) -> Result<(), String> {
+        match never == !ends {
+            true => Ok(()),
+            false => Err(format!(
+                "lowering and the checker disagree on whether control reaches the end of the {} at bytes {}..{}",
+                what, span.start, span.end
+            )),
+        }
+    }
+
+    fn expr_here(&mut self, e: ExprId) -> Result<V, String> {
         let tree = self.tree();
         let span = tree.expr(e).span;
         self.at(span);
@@ -2522,11 +2567,11 @@ impl<'a> Lower<'a> {
                 },
                 UnaryOp::Neg => self.negate(e, *operand, span)?,
                 UnaryOp::BitNot => {
-                    let t = self.worked_in(self.int_of(*operand), *operand, "`~`")?;
-                    let v = self.expr(*operand)?;
-                    let Some((x, from)) = v.int_node("an operand of `~`")? else {
+                    let Some(x) = self.given(*operand, "an operand of `~`")? else {
                         return Ok(V::Never);
                     };
+                    let t = self.worked_in(&[x], "`~`")?;
+                    let (x, from) = x.int();
                     let x = self.narrow_int(x, from, t, tree.expr(*operand).span, None);
                     V::Int(self.inst(Op::Not, Ty::Int(mir(t)), &[x]), mir(t))
                 }
@@ -2583,12 +2628,15 @@ impl<'a> Lower<'a> {
                 | BinaryOp::Mul
                 | BinaryOp::Div
                 | BinaryOp::Rem => {
-                    let l = self.expr(*lhs)?;
-                    let r = self.expr(*rhs)?;
+                    let what = format!("an operand of `{}`", op.symbol());
+                    let (Some(l), Some(r)) = (self.given(*lhs, &what)?, self.given(*rhs, &what)?)
+                    else {
+                        return Ok(V::Never);
+                    };
                     let ctx = self.interval(e);
                     let (li, ri) = (self.interval(*lhs), self.interval(*rhs));
                     let at = (span, Performer::Expr(e));
-                    self.binary(*op, (l, li, *lhs), (r, ri, *rhs), ctx, at)?
+                    self.binary(*op, (l, li), (r, ri), ctx, at)?
                 }
             },
             ExprKind::Index { base, index } => {
@@ -2609,7 +2657,7 @@ impl<'a> Lower<'a> {
                 let at = self.element(a, len, elem, i, (span, self.id_of(*index, Role::Index)))?;
                 self.load(at, elem)
             }
-            ExprKind::Field { base, .. } if no_value(&self.s.f.typing.exprs[base.0 as usize]) => {
+            ExprKind::Field { base, .. } if self.s.f.typing.gives_no_value(*base) => {
                 return self.leaves_first(&[*base]);
             }
             ExprKind::Field { base, name } => match self.shape(*base)? {
@@ -2741,7 +2789,7 @@ impl<'a> Lower<'a> {
                 self.call(index, values, (span, self.here(e)), sret, recursive)?
             }
             ExprKind::Array(items) => {
-                if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
+                if self.s.f.typing.gives_no_value(e) {
                     return self.leaves_first(items);
                 }
                 let shape = self.shape(e)?;
@@ -2749,7 +2797,7 @@ impl<'a> Lower<'a> {
                 self.array_literal(items, &shape, exact, span)?
             }
             ExprKind::Repeat { value, .. } => {
-                if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
+                if self.s.f.typing.gives_no_value(e) {
                     return self.leaves_first(&[*value]);
                 }
                 let shape = self.shape(e)?;
@@ -2765,14 +2813,15 @@ impl<'a> Lower<'a> {
         })
     }
 
-    /// Evaluates `items`, each of no value, in order, until one leaves, as each of them does.
+    /// Evaluates `items`, the operands of a value that gives none, in order, until one leaves,
+    /// as one of them does.
     fn leaves_first(&mut self, items: &[ExprId]) -> Result<V, String> {
         for &x in items {
             if self.expr(x)?.never() {
                 return Ok(V::Never);
             }
         }
-        Err("a value of no type that gave one".into())
+        Err("a value that gives none gave one".into())
     }
 
     /// The value `v` of `e`, kept as it is now while `after` is evaluated: an array or struct
@@ -2801,44 +2850,19 @@ impl<'a> Lower<'a> {
                 out.extend(self.s.f.resolution.names[e.0 as usize].map(|b| b.0 as usize))
             }
             ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => self.aliases(*base, out),
-            ExprKind::If {
-                then, otherwise, ..
-            } => {
-                let tail =
-                    |b: AstBlock| match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) {
-                        Some(StmtKind::Expr(x)) => Some(*x),
-                        _ => None,
-                    };
-                if let Some(x) = tail(*then) {
+            // An `if` gives a branch's value, which may be a place: of each branch that gives
+            // one (`ends::branches`).
+            ExprKind::If { .. } => {
+                for x in self.branch_values(e) {
                     self.aliases(x, out);
-                }
-                match otherwise {
-                    Some(Else::Block(b)) => {
-                        if let Some(x) = tail(*b) {
-                            self.aliases(x, out);
-                        }
-                    }
-                    Some(Else::If(i)) => self.aliases(*i, out),
-                    None => {}
                 }
             }
             // A `match` gives an arm's value, which may be a place; a pattern's binding is a
             // place of its scrutinee, which every arm that binds keeps as it is.
-            ExprKind::Match { scrutinee, arms } => {
+            ExprKind::Match { scrutinee, .. } => {
                 self.aliases(*scrutinee, out);
-                for arm in arms {
-                    let x = match arm.body {
-                        ArmBody::Expr(x) => Some(x),
-                        ArmBody::Block(b) => {
-                            match tree.block(b).stmts.last().map(|s| &tree.stmt(*s).kind) {
-                                Some(StmtKind::Expr(x)) => Some(*x),
-                                _ => None,
-                            }
-                        }
-                    };
-                    if let Some(x) = x {
-                        self.aliases(x, out);
-                    }
+                for x in self.branch_values(e) {
+                    self.aliases(x, out);
                 }
             }
             // Every other value is a new one, in memory of its own or none.
@@ -2978,16 +3002,19 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The type an operation of `what` on `e` works in: its operand's, or what its literals
-    /// take; one that has none is `E0212`, and no type is chosen for it.
-    fn worked_in(
-        &self,
-        typed: Option<SemaIntTy>,
-        e: ExprId,
-        what: &str,
-    ) -> Result<SemaIntTy, String> {
+    /// The operand `e` of an operator on integers, lowered: none where control leaves in it, and
+    /// then the operator gives no value either.
+    fn given(&mut self, e: ExprId, what: &str) -> Result<Option<Given>, String> {
+        Given::of(self.expr(e)?, e, what)
+    }
+
+    /// The type an operation of `what` works in, over the operands that give it: the first's
+    /// that has one, or else what their literals take; one that has none is `E0212`, and no type
+    /// is chosen for it.
+    fn worked_in(&self, operands: &[Given], what: &str) -> Result<SemaIntTy, String> {
+        let typed = operands.iter().find_map(|o| self.int_of(o.expr()));
         typed
-            .or(self.taken(e))
+            .or_else(|| operands.iter().find_map(|o| self.taken(o.expr())))
             .ok_or_else(|| format!("{} of integers no standard type holds together", what))
     }
 
@@ -3044,6 +3071,11 @@ impl<'a> Lower<'a> {
         // The branches meet in the `if`'s shape: an integer in the machine type of its static
         // range, an array in the shape that holds every branch's (`shape`).
         let shape = self.shape(e)?;
+        let values: Vec<Option<ExprId>> = ends::branches(self.tree(), e)
+            .iter()
+            .map(|b| b.value())
+            .collect();
+        let value = |k: usize| values.get(k).copied().flatten();
         let join_ty = self.join_ty(&shape);
         let yes = self.block(&[]);
         let no = self.block(&[]);
@@ -3055,19 +3087,21 @@ impl<'a> Lower<'a> {
         });
         self.switch(yes);
         let v = self.body(then)?;
-        let v = self.joining(v, self.tail(then), &shape)?;
-        self.meet(v, join, join_ty);
+        let v = self.joining(v, value(0), &shape)?;
+        let mut reached = self.meet(v, join, join_ty);
         self.switch(no);
-        let (v, tail) = match otherwise {
-            Some(Else::Block(b)) => (self.body(b)?, self.tail(b)),
-            Some(Else::If(i)) => (self.expr(i)?, Some(i)),
-            None => (V::Unit, None),
+        let v = match otherwise {
+            Some(Else::Block(b)) => self.body(b)?,
+            Some(Else::If(i)) => self.expr(i)?,
+            None => V::Unit,
         };
-        let v = self.joining(v, tail, &shape)?;
-        self.meet(v, join, join_ty);
+        let v = self.joining(v, value(1), &shape)?;
+        reached |= self.meet(v, join, join_ty);
         self.switch(join);
-        // An `if` of no type has branches that all leave, so nothing reaches its end.
-        if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
+        // Nothing reaches the end of an `if` whose every branch leaves where it runs: one of
+        // no type, and one of a type whose branches leave in an operand, as `not todo("r")`
+        // does (`core-calculus.md`, item 6).
+        if !reached {
             return Ok(V::Never);
         }
         self.joined(join, join_ty)
@@ -3123,8 +3157,13 @@ impl<'a> Lower<'a> {
             (v, _) => v,
         };
         let shape = self.shape(e)?;
+        let values: Vec<Option<ExprId>> = ends::branches(self.tree(), e)
+            .iter()
+            .map(|b| b.value())
+            .collect();
         let join_ty = self.join_ty(&shape);
         let join = self.block(join_ty.as_slice());
+        let mut reached = false;
         for (k, arm) in arms.iter().enumerate() {
             let last = k + 1 == arms.len();
             let test = match (&arm.pattern.kind, tested) {
@@ -3186,20 +3225,21 @@ impl<'a> Lower<'a> {
                     self.s.locals[id.0 as usize] = Some(Local::Place(at, f.shape.clone()));
                 }
             }
-            let (v, tail) = match arm.body {
-                ArmBody::Expr(x) => (self.expr(x)?, Some(x)),
-                ArmBody::Block(b) => (self.body(b)?, self.tail(b)),
+            let v = match arm.body {
+                ArmBody::Expr(x) => self.expr(x)?,
+                ArmBody::Block(b) => self.body(b)?,
             };
-            let v = self.joining(v, tail, &shape)?;
-            self.meet(v, join, join_ty);
+            let v = self.joining(v, values.get(k).copied().flatten(), &shape)?;
+            reached |= self.meet(v, join, join_ty);
             match next {
                 Some(next) => self.switch(next),
                 None => break,
             }
         }
         self.switch(join);
-        // A `match` of no type has arms that all leave, so nothing reaches its end.
-        if no_value(&self.s.f.typing.exprs[e.0 as usize]) {
+        // Nothing reaches the end of a `match` whose every arm leaves where it runs, as of an
+        // `if`.
+        if !reached {
             return Ok(V::Never);
         }
         self.joined(join, join_ty)
@@ -3259,32 +3299,18 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The last expression of block `b`, whose value is the block's.
-    fn tail(&self, b: AstBlock) -> Option<ExprId> {
-        let tree = self.tree();
-        let last = tree.block(b).stmts.last()?;
-        match &tree.stmt(*last).kind {
-            StmtKind::Expr(x) => Some(*x),
-            StmtKind::Binding { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::While { .. }
-            | StmtKind::Guard { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Discard(_) => None,
-        }
-    }
-
-    /// Jumps from a branch of an `if` to `join` with its value.
-    fn meet(&mut self, v: V, join: BlockId, ty: Option<Ty>) {
+    /// Jumps from a branch of an `if` to `join` with its value. Whether it did: a branch
+    /// that leaves reaches no `join`.
+    #[must_use]
+    fn meet(&mut self, v: V, join: BlockId, ty: Option<Ty>) -> bool {
         let args = match (v, ty) {
-            (V::Never, _) => return,
+            (V::Never, _) => return false,
             (V::Int(n, t), Some(Ty::Int(to))) => vec![self.cast(n, t, to)],
             (V::Bool(n) | V::Mem(n), Some(_)) => vec![n],
             _ => vec![],
         };
         self.jump(join, args);
+        true
     }
 
     fn negate(&mut self, e: ExprId, operand: ExprId, span: Span) -> Result<V, String> {
@@ -3302,10 +3328,10 @@ impl<'a> Lower<'a> {
                 return Ok(V::Int(self.int(m, n), m));
             }
         }
-        let v = self.expr(operand)?;
-        let Some((x, t)) = v.int_node("an operand of `-`")? else {
+        let Some(x) = self.given(operand, "an operand of `-`")? else {
             return Ok(V::Never);
         };
+        let (x, t) = x.int();
         if let Some(w) = self.checked_at_operator(&[operand]) {
             // On an i128 or u128, checked at the operator.
             let w = mir(w);
@@ -3353,30 +3379,23 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// An arithmetic, bit or shift operation on two lowered operands, each with its range and
-    /// expression; `ctx` is the operation's own static type and range.
+    /// An arithmetic, bit or shift operation on two operands, each given with its range; `ctx` is
+    /// the operation's own static type and range.
     fn binary(
         &mut self,
         op: BinaryOp,
-        (l, li, le): (V, Option<Interval>, ExprId),
-        (r, ri, re): (V, Option<Interval>, ExprId),
+        (l, li): (Given, Option<Interval>),
+        (r, ri): (Given, Option<Interval>),
         ctx: Option<Interval>,
         (span, by): (Span, Performer),
     ) -> Result<V, String> {
-        let what = format!("an operand of `{}`", op.symbol());
-        let Some((a, ta)) = l.int_node(&what)? else {
-            return Ok(V::Never);
-        };
-        let Some((b, tb)) = r.int_node(&what)? else {
-            return Ok(V::Never);
-        };
+        let ((a, ta), (b, tb)) = (l.int(), r.int());
+        let (le, re) = (l.expr(), r.expr());
         let tree = self.tree();
-        let lt = self.int_of(le);
-        let rt = self.int_of(re);
         self.at(span);
         match op {
             BinaryOp::Shl | BinaryOp::Shr => {
-                let t = self.worked_in(lt, le, "a shift")?;
+                let t = self.worked_in(&[l], "a shift")?;
                 let w = mir(t);
                 // The amount lies within the type's width: the shift takes the amount a guard
                 // lets through, or one Tier 1 proved does.
@@ -3422,7 +3441,7 @@ impl<'a> Lower<'a> {
                 }
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
-                let t = self.worked_in(lt.or(rt).or(self.taken(le)), re, "a bit operation")?;
+                let t = self.worked_in(&[l, r], "a bit operation")?;
                 let (ls, rs) = (tree.expr(le).span, tree.expr(re).span);
                 let x = self.narrow_int(a, ta, t, ls, self.id_of(le, Role::Lands));
                 let y = self.narrow_int(b, tb, t, rs, self.id_of(re, Role::Lands));
@@ -4380,6 +4399,148 @@ pub fn g(c: bool) -> i32 {
             .filter(|b| matches!(b.term, Term::Return(..)))
             .count();
         assert_eq!(returns, 2, "{}", g);
+    }
+
+    /// Lowering checks each value against the checker's verdict on whether control reaches its
+    /// end (`mente_sema::ends`): a checked program whose `return`s are made expressions by hand,
+    /// so that the `if` gives the value of its branch though the checker says both left, is
+    /// refused as a disagreement, never lowered on.
+    #[test]
+    fn test_a_value_where_control_never_comes_is_refused() {
+        let source = "module m\npub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = x + (if c { return 1 } else { return 2 })\n  y\n}\n";
+        let mut module = mente_sema::check_program(source).unwrap();
+        assert!(lower(&module).is_ok());
+        for f in module.functions.iter_mut().flatten() {
+            for s in f.syntax.tree.stmts.iter_mut() {
+                if let StmtKind::Return(Some(v)) = s.kind {
+                    s.kind = StmtKind::Expr(v);
+                }
+            }
+        }
+        match lower(&module) {
+            Ok(_) => panic!("a value where control never comes was lowered"),
+            Err(e) => assert!(e.contains("disagree"), "{}", e),
+        }
+    }
+
+    /// A loop's measure, or a part of one, that reaches a trap gives no value: it traps where it
+    /// is evaluated, and its comparison with the measure before it stands in a block nothing
+    /// reaches, as an `invariant` that does (`core-calculus.md`, item 9).
+    #[test]
+    fn test_a_measure_of_no_value_traps_where_it_is_evaluated() {
+        let source = "module m
+pub fn first(n: u8) -> u8 {
+  var i: u8 = 0
+  while i < n decreases todo(\"m\") {
+    i += 1
+  }
+  i
+}
+pub fn second(n: u8) -> u8 {
+  var i: u8 = 0
+  while i < n decreases n - i decreases n - i + unreachable(\"m\") {
+    i += 1
+  }
+  i
+}
+";
+        let module = mente_sema::check_program(source).unwrap();
+        if let Err(e) = lower(&module) {
+            panic!("a measure of no value was refused: {}", e);
+        }
+    }
+
+    /// Each of the two exits of the lowering checks the fact on its own: a block's, which
+    /// `Lower::body` checks, where a block the checker says leaves ends in a statement that does
+    /// not; and an expression's, which `Lower::expr` checks, where an expression of no block the
+    /// checker says leaves gives a value.
+    #[test]
+    fn test_each_exit_refuses_a_value_where_control_never_comes() {
+        let refused = |source: &str, change: &dyn Fn(&mut mente_syntax::tree::Tree)| {
+            let mut module = mente_sema::check_program(source).unwrap();
+            assert!(lower(&module).is_ok());
+            for f in module.functions.iter_mut().flatten() {
+                change(&mut f.syntax.tree);
+            }
+            match lower(&module) {
+                Ok(_) => panic!("a value where control never comes was lowered"),
+                Err(e) => e,
+            }
+        };
+        let block = refused(
+            "module m\npub fn f(c: bool, x: u8) -> u8 {\n  if c {\n    return 1\n  }\n  x\n}\n",
+            &|tree| {
+                for s in tree.stmts.iter_mut() {
+                    if let StmtKind::Return(Some(v)) = s.kind {
+                        s.kind = StmtKind::Discard(v);
+                    }
+                }
+            },
+        );
+        assert!(
+            block.contains("disagree") && block.contains("of the block"),
+            "{}",
+            block
+        );
+        let expression = refused(
+            "module m\npub fn f(x: u8) -> u8 = x + todo(\"a\")\n",
+            &|tree| {
+                for e in tree.exprs.iter_mut() {
+                    if let ExprKind::Todo(_) = e.kind {
+                        e.kind = ExprKind::Int {
+                            value: 1,
+                            suffix: None,
+                        };
+                    }
+                }
+            },
+        );
+        assert!(
+            expression.contains("disagree") && expression.contains("of the expression"),
+            "{}",
+            expression
+        );
+    }
+
+    /// An `if` or a `match` whose every branch leaves where it runs gives no value, though a
+    /// branch that leaves only in an operand, as `not todo("b")` does, gives the type the others
+    /// share: nothing reaches its end, nor what follows it, which the checker does not hold to
+    /// the function's result type, since no path reaches it (`core-calculus.md`, item 6).
+    #[test]
+    fn test_branches_that_all_leave_in_their_operands_lower_to_no_value() {
+        let source = "module m
+enum E {
+  A
+  B
+}
+pub fn by_if(c: bool) -> u8 {
+  val y = if c { todo(\"a\") } else { not todo(\"b\") }
+  y
+}
+pub fn by_match(e: E) -> u8 {
+  val y = match e {
+    E.A => todo(\"a\")
+    E.B => not todo(\"b\")
+  }
+  y
+}
+";
+        let module = mente_sema::check_program(source).unwrap();
+        let lowered = lower(&module).unwrap();
+        for name in ["by_if", "by_match"] {
+            let f = lowered
+                .module
+                .functions
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap();
+            let returns = f
+                .blocks
+                .iter()
+                .filter(|b| matches!(b.term, Term::Return(..)))
+                .count();
+            assert_eq!(returns, 0, "{}", f);
+        }
     }
 
     /// An array of no type gives no value wherever it stands, and needs no shape there: as a

@@ -1,0 +1,136 @@
+// expect: pass
+module conformance
+// A branch whose control leaves before its last expression gives no value, though that
+// expression stands: by `return`, by a statement that leaves in an operand, `_ = todo("a")`,
+// and by one that leaves in an operand of an operation, `_ = 0 + todo("a")` (core-calculus.md,
+// item 6). So `-1` here is no value of the `if` or the `match`, and the `u128` holds the rest.
+// Which branches give a value is one fact, `mente_sema::ends::Branch::value`; the checker's hull and
+// the lowering's join each once took a branch's last expression for its value and refused
+// these with E0222 (the review of PR 272).
+
+pub fn ret_after(c: bool, x: u128) -> u128 {
+  val y: u128 = if c { x } else {
+    return 0
+    -1
+  }
+  y
+}
+
+pub fn todo_after(c: bool, x: u128) -> u128 {
+  val y: u128 = if c { x } else {
+    _ = todo("a")
+    -1
+  }
+  y
+}
+
+pub fn match_after(c: bool, x: u128) -> u128 {
+  val y: u128 = match c {
+    true => x
+    false => {
+      _ = 0 + todo("a")
+      -1
+    }
+  }
+  y
+}
+
+pub fn else_if_after(c: bool, d: bool, x: u128) -> u128 {
+  val y: u128 = if c { x } else if d {
+    return 1
+    -1
+  } else {
+    x + 1
+  }
+  y
+}
+
+// A literal the dead expression holds takes no part in the value's type, nor an array of them.
+pub fn lit_typed(c: bool, x: u8) -> u8 {
+  val y: u8 = if c { x } else {
+    return 0
+    300
+  }
+  y
+}
+
+pub fn lit_free(c: bool, x: u8) -> u8 {
+  val y = if c { x } else {
+    return 0
+    300
+  }
+  y
+}
+
+pub fn arr(c: bool, xs: [2]u8) -> u8 {
+  val y = if c { xs } else {
+    return 0
+    [300, 1]
+  }
+  y[0]
+}
+
+pub fn op(c: bool, x: u8) -> u8 {
+  val y = x + (if c { 1 } else {
+    return 0
+    -300
+  })
+  y
+}
+
+// Nor in the values a literal operand may take, which the checker compares in the other
+// operand's type: it once refused `cmp` with E0233 for the 300 no run reaches.
+pub fn cmp(c: bool, x: u8) -> bool {
+  val y = (if c { 1 } else {
+    return false
+    300
+  }) == x
+  y
+}
+
+pub fn lits(c: bool) -> u8 {
+  val y: u8 = if c { 1 } else {
+    return 0
+    300
+  }
+  y
+}
+
+pub fn bits(c: bool, x: u8) -> u8 {
+  val y: u8 = x + (if c { 1 } else {
+    return 0
+    ~3
+  })
+  y
+}
+
+// Nor does a branch's dead last expression give its type: a live literal beside it is an `i64` of
+// its own, whatever place it lands in (item 5), so `255 << 1` is 510 and `~200` is -201. What types
+// a branch is `mente_sema::ends::Branch::typed`, none for one that leaves; the interpreter once took
+// the dead expression's type, and trapped where MIR and native code gave 510 and -201.
+pub fn shl_ret(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 255 } else {
+    return 0
+    x
+  }) << 1
+  y
+}
+
+pub fn not_ret(c: bool, x: i8) -> i16 {
+  val y: i16 = ~(match c {
+    true => 200
+    false => {
+      return 0
+      x
+    }
+  })
+  y
+}
+
+pub fn todo_ret(c: bool, x: u8) -> u16 {
+  val y: u16 = (if c { 128 } else {
+    _ = todo("a")
+    x
+  }) << 1
+  y
+}

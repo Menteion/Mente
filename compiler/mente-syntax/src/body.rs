@@ -80,22 +80,36 @@ mod reported {
     /// parse, the class of issue 220. The list is private to this module, so a scan of it does
     /// not compile in the parser; what the parser knows of its parse it holds as state of its
     /// own, such as whether it stopped at the limit (`Parser::cut`). It gives the list up only
-    /// whole, when the parse is done.
+    /// whole, when the parse is done. Beside it, the first report the parser drops while it
+    /// recovers (`Reported::hold`).
     #[derive(Debug, Default)]
-    pub(super) struct Reported(Vec<Diagnostic>);
+    pub(super) struct Reported(Vec<Diagnostic>, Option<Diagnostic>);
 
     impl Reported {
         pub(super) fn push(&mut self, d: Diagnostic) {
             self.0.push(d);
         }
 
+        /// Holds `d`, a report the parser drops while it recovers from an error, the first such
+        /// only: it is given up when the parse reports nothing else, so that a dropped report
+        /// never leaves a parse with none, whatever route set the parser recovering without an
+        /// error of its own (the review of PR 272).
+        pub(super) fn hold(&mut self, d: Diagnostic) {
+            if self.1.is_none() {
+                self.1 = Some(d);
+            }
+        }
+
         pub(super) fn is_empty(&self) -> bool {
             self.0.is_empty()
         }
 
-        /// The reports, once the parse is done.
+        /// The reports, once the parse is done: the held one alone where there is no other.
         pub(super) fn into_vec(self) -> Vec<Diagnostic> {
-            self.0
+            match self.0.is_empty() {
+                true => self.1.into_iter().collect(),
+                false => self.0,
+            }
         }
     }
 }
@@ -358,12 +372,14 @@ impl Parser {
     }
 
     /// Reports `d` and goes on: for another language's idiom whose meaning is plain, so the
-    /// rest of the statement is still checked. An idiom is read only outside recovery, since
-    /// an error stops its statement's parse before any idiom after it.
+    /// rest of the statement is still checked. While the parser recovers from an error it says
+    /// nothing more, of an idiom as of an error: a statement whose head fails, as
+    /// `while { await x }` does, still reads its block, and a type read only to find its end
+    /// is read in recovery.
     fn note(&mut self, d: Diagnostic) {
-        debug_assert!(!self.recovering, "an idiom noted while recovering");
-        if !self.cut {
-            self.errors.push(d);
+        match !self.recovering && !self.cut {
+            true => self.errors.push(d),
+            false => self.errors.hold(d),
         }
     }
 
@@ -1310,8 +1326,10 @@ impl Parser {
                             )
                             .with_related(op_span, "assigned here");
                             self.error(d);
-                            // An error stops its statement's parse, as everywhere, so that no
-                            // idiom in the value is read while recovering.
+                            // The error ends this statement's parse here, and its value is not
+                            // read. Elsewhere a parse that recovers may read on, as a `while`
+                            // whose head fails reads its block, and `Parser::note` then reports
+                            // no idiom it meets.
                             return self
                                 .tree
                                 .push_stmt(StmtKind::Expr(target), self.span_from(start));
@@ -3778,6 +3796,52 @@ _ == b"
         let (_, mut errs) = parse(&src);
         assert_eq!(errs.len(), 1, "{}: {:?}", body, errs);
         (src, errs.remove(0))
+    }
+
+    /// An idiom met while the parser recovers from an error is not reported, as an error is
+    /// not: a `while` whose head fails still reads its block, which may hold one, and the parse
+    /// says what it says of the same block without it (found by `mn fuzz`). An `if` whose head
+    /// fails skips its block, and meets no idiom there.
+    #[test]
+    fn test_an_idiom_met_while_recovering_is_not_reported() {
+        for head in ["while", "while x <"] {
+            for idiom in ["await x", "let y = 1", "f(&mut x)", "val n = x as u8"] {
+                let with = codes(&format!("{} {{\n  {}\n}}", head, idiom));
+                let without = codes(&format!("{} {{\n  x\n}}", head));
+                assert!(!without.is_empty(), "{}", head);
+                assert_eq!(with, without, "{} {{ {} }}", head, idiom);
+            }
+        }
+    }
+
+    /// A report the parser drops while it recovers is held, the first only, and given up where
+    /// the parse reports nothing else, so a parse that dropped one never ends with none; where
+    /// another report stands, the held one is left out, as the error beside it says enough.
+    #[test]
+    fn test_a_dropped_report_is_given_where_no_other_stands() {
+        let (a, b) = (
+            too_deep(Span {
+                start: 1,
+                end: 2,
+                line: 1,
+                col: 2,
+            }),
+            too_deep(Span {
+                start: 3,
+                end: 4,
+                line: 1,
+                col: 4,
+            }),
+        );
+        let mut held = Reported::default();
+        held.hold(a.clone());
+        held.hold(b.clone());
+        assert_eq!(held.into_vec(), std::slice::from_ref(&a));
+        let mut both = Reported::default();
+        both.hold(a);
+        both.push(b.clone());
+        assert_eq!(both.into_vec(), [b]);
+        assert!(Reported::default().into_vec().is_empty());
     }
 
     #[test]

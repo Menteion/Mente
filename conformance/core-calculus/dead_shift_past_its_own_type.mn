@@ -1,0 +1,14 @@
+// expect: E0234
+module conformance
+// A branch that leaves takes no type from the other branches either (core-calculus.md, item 6):
+// the dead `1 << 100` is an expression of its own, whose literals are an `i64` (item 5), so it
+// shifts past its width, though the branch beside it gives a `u128`. The mirror of the case is
+// `dead_complement_of_its_own_type.mn`.
+
+pub fn f(c: bool, x: u128) -> u128 {
+  val y: u128 = if c { x } else {
+    return 0
+    1 << 100
+  }
+  y
+}

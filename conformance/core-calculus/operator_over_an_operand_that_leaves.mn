@@ -1,0 +1,56 @@
+// expect: pass
+module conformance
+// An operator whose operand leaves gives no value, whatever type its place has: the operand is
+// evaluated first, and control never reaches the operation (core-calculus.md, item 6). So `~`
+// over `todo` needs no type to work in. The lowering once asked for that type before it lowered
+// the operand, and refused `complement` with "`~` of integers no standard type holds together"
+// (`mn fuzz`, seed 38, 2026-12-21). Each operator stands here, with an operand that leaves
+// itself: a `todo`, an `unreachable`, or an `if` that leaves both ways.
+
+fn declined(k: u8) -> u8 {
+  ~ todo("a")
+}
+
+pub fn complement(k: u8) -> u8 = if k == 0 { declined(k) } else { k }
+
+pub fn complement_wide(x: u8) -> i16 {
+  val y: i16 = ~todo("a")
+  y
+}
+
+pub fn complement_unreachable(x: u8) -> u8 = ~unreachable("a")
+
+pub fn complement_returns(c: bool, x: u8) -> u8 = ~(if c { return x } else { return 1 })
+
+pub fn complement_guarded(x: u8) -> u8 {
+  guard x > 200 else { return ~(if x > 100 { return 7 } else { todo("a") }) }
+  x
+}
+
+pub fn complement_twice(x: u8) -> u8 = ~~todo("a")
+
+pub fn negation(c: bool) -> i16 = -(if c { return 1 } else { return 2 })
+
+pub fn negated_bool(c: bool) -> bool = not (if c { return true } else { return false })
+
+pub fn shifted(c: bool, x: u8) -> u8 = (if c { return x } else { return 1 }) << 1
+
+pub fn amount(c: bool, x: u8) -> u8 = x >> (if c { return x } else { return 1 })
+
+pub fn bits(c: bool, x: u8) -> u8 = (if c { return x } else { return 1 }) & (x | todo("a"))
+
+pub fn bits_after(c: bool, x: u8) -> u8 = x ^ (if c { return x } else { return 1 })
+
+pub fn sum(c: bool, x: u8) -> u8 = 1 + (if c { return x } else { return 1 })
+
+pub fn compared(c: bool, x: u8) -> bool = (if c { return true } else { return false }) < x
+
+pub fn both(c: bool, x: u8) -> bool = (if c { return true } else { return false }) and x > 1
+
+pub fn either(c: bool, x: u8) -> bool = x > 1 or (if c { return true } else { return false })
+
+pub fn compound(c: bool, x: u8) -> u8 {
+  var y: u8 = x
+  y <<= if c { return x } else { return 1 }
+  y
+}

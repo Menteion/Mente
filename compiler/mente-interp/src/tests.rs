@@ -2097,6 +2097,32 @@ fn test_a_tracer_sees_each_point_and_value_of_the_walk() {
     assert!(seen.contains(&"0 `i + 1` = 1".to_string()), "{:?}", seen);
 }
 
+/// An expression that gives a value where the checker says control never reaches its end is
+/// reported as a broken run, never run on: here each `return` of the checked program is made an
+/// expression by hand, so that the `if` gives the value of its branch, though both left.
+#[test]
+fn test_a_value_where_control_never_comes_is_a_broken_run() {
+    let src = "pub fn f(c: bool, x: u8) -> u8 {\n  val y: u8 = x + (if c { return 1 } else { return 2 })\n  y\n}";
+    assert_eq!(run(src, "f(true, 3)"), "1");
+    let mut m = module(src);
+    for f in m.functions.iter_mut().flatten() {
+        for s in f.syntax.tree.stmts.iter_mut() {
+            if let mente_syntax::tree::StmtKind::Return(Some(v)) = s.kind {
+                s.kind = mente_syntax::tree::StmtKind::Expr(v);
+            }
+        }
+    }
+    let Some((name, args)) = parse_call("f(true, 3)") else {
+        panic!("not a call");
+    };
+    let got = call(&m, &name, args, Limits::default());
+    assert!(
+        matches!(&got, Err(Stop::Broken(why)) if why.contains("control never reaches")),
+        "{:?}",
+        got
+    );
+}
+
 /// A jump goes to the loop the tree's one definition says it targets
 /// (`Resolution::targets`), which the interpreter checks where a loop takes it: a checked
 /// module whose targets are changed by hand, a jump given no loop or a loop other than its own,
@@ -2151,6 +2177,35 @@ fn test_a_jump_reaching_a_loop_it_does_not_target_is_a_broken_run() {
     );
     assert!(
         matches!(&got, Err(Stop::Broken(why)) if why.contains("left its function")),
+        "{:?}",
+        got
+    );
+}
+
+/// A `return` that leaves a contract clause is a broken run, as a jump that leaves its function
+/// is, never a call that gives `()` for a function of any result type: here the checked
+/// program's discarded value inside its `requires` is made a `return` by hand, a clause the
+/// checker refuses (`E0237`).
+#[test]
+fn test_a_return_leaving_a_clause_is_a_broken_run() {
+    use mente_syntax::tree::StmtKind;
+    let src = "pub fn f(x: u8) -> u8\n  requires (if x > 0 {\n    _ = x\n    true\n  } else {\n    true\n  })\n{\n  x\n}";
+    assert_eq!(run(src, "f(3)"), "3");
+    let mut m = module(src);
+    let f = m.functions[0].as_mut().expect("a function");
+    for s in f.syntax.tree.stmts.iter_mut() {
+        if matches!(s.kind, StmtKind::Discard(_)) {
+            s.kind = StmtKind::Return(None);
+        }
+    }
+    let got = call(
+        &m,
+        "f",
+        vec![Value::Int(Int::from_u128(3))],
+        Limits::default(),
+    );
+    assert!(
+        matches!(&got, Err(Stop::Broken(why)) if why.contains("a `return` left a contract clause")),
         "{:?}",
         got
     );
