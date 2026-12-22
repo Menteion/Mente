@@ -13,7 +13,7 @@ use mente_sema::CheckedModule;
 #[cfg(test)]
 mod containment;
 #[cfg(test)]
-mod coverage;
+pub(crate) mod coverage;
 #[cfg(test)]
 mod differential;
 #[cfg(test)]

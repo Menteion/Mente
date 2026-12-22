@@ -2399,7 +2399,7 @@ pub(super) fn compound_assignments() -> Vec<String> {
 
 /// A place an operand stands in under an operator, by the name the tables above give the operator.
 #[derive(Clone, Debug)]
-pub(super) enum OperandPlace {
+pub(crate) enum OperandPlace {
     /// Under a unary operator.
     Under(&'static str),
     /// On the left of a binary one.
@@ -2413,7 +2413,7 @@ pub(super) enum OperandPlace {
 impl OperandPlace {
     /// The row of an operand of no type that stands here: a `todo`, an `unreachable`, or an `if`
     /// or a `match` whose every branch leaves (`core-calculus.md`, item 6).
-    pub(super) fn row(&self) -> String {
+    pub(crate) fn row(&self) -> String {
         match self {
             OperandPlace::Under(op) => format!("operand of no type, of `{}`", op),
             OperandPlace::Left(op) => format!("operand of no type, left of `{}`", op),
@@ -2442,6 +2442,39 @@ impl OperandPlace {
             OperandPlace::Assigned(op) => format!("z {} {}", op, operand),
         }
     }
+}
+
+/// A program for each place an operand stands in ([`operand_places`]), with the place and the
+/// number of its functions: an operand of no type there in each of its forms, beside a variable,
+/// a literal and another operand of no type.
+pub(crate) fn operand_programs() -> Vec<(OperandPlace, String, usize)> {
+    let forms = [
+        "todo(\"a\")",
+        "unreachable(\"b\")",
+        "(if d { todo(\"a\") } else { unreachable(\"b\") })",
+    ];
+    operand_places()
+        .into_iter()
+        .map(|place| {
+            let others: &[&str] = match (&place, place.takes_bools()) {
+                (OperandPlace::Under(_) | OperandPlace::Assigned(_), _) => &[""],
+                (_, true) => &["d", "(z < 4)", forms[2]],
+                (_, false) => &["z", "1", forms[2]],
+            };
+            let mut functions = Vec::new();
+            for operand in forms {
+                for other in others {
+                    functions.push(format!(
+                        "pub fn f{}(d: bool) -> i16 {{\n  var z: i16 = 3\n  if d {{ z = 5 }}\n  {}\n  z\n}}\n",
+                        functions.len(),
+                        place.statement(operand, other)
+                    ));
+                }
+            }
+            let src = format!("module m\n{}", functions.concat());
+            (place, src, functions.len())
+        })
+        .collect()
 }
 
 /// Every place an operand stands in under every operator of the grammar: the tables name each

@@ -1308,36 +1308,15 @@ mod tests {
 
     /// An operand of no type, a `todo`, an `unreachable` or an `if` that leaves both ways, under
     /// every operator, on each side of a binary one and as the value of every compound assignment,
-    /// beside a variable and beside a literal: the operator has nothing to work on and no type to
-    /// work in, so the four paths trap alike where the operand does. The places are the grammar's
-    /// (`coverage::operand_places`), and each program holds the operand in the place it is named
-    /// for. The lowering refused `~todo("")`, whose type it asked for before it lowered the operand
+    /// beside a variable, a literal and another operand of no type: the operator has nothing to
+    /// work on and no type to work in, so the four paths trap alike where the operand does. The
+    /// places are the grammar's (`coverage::operand_places`), and each program holds the operand in
+    /// the place it is named for. The lowering refused `~todo("")`, whose type it asked for before it lowered the operand
     /// (the nightly fuzz run of 2026-12-22).
     #[test]
     fn test_an_operand_of_no_type_ends_the_call_under_every_operator() {
-        let problems = parallel(coverage::operand_places(), |place| {
-            let others: &[&str] = match (&place, place.takes_bools()) {
-                (coverage::OperandPlace::Under(_) | coverage::OperandPlace::Assigned(_), _) => {
-                    &[""]
-                }
-                (_, true) => &["d", "(z < 4)"],
-                (_, false) => &["z", "1"],
-            };
-            let mut functions = Vec::new();
-            for operand in [
-                "todo(\"a\")",
-                "unreachable(\"b\")",
-                "(if d { todo(\"a\") } else { unreachable(\"b\") })",
-            ] {
-                for other in others {
-                    functions.push(format!(
-                        "pub fn f{}(d: bool) -> i16 {{\n  var z: i16 = 3\n  if d {{ z = 5 }}\n  {}\n  z\n}}\n",
-                        functions.len(),
-                        place.statement(operand, other)
-                    ));
-                }
-            }
-            let src = format!("module m\n{}", functions.concat());
+        let mut problems = Vec::new();
+        for (place, src, functions) in coverage::operand_programs() {
             let dir = scratch("operands");
             let outcome = compare_source(&src, 0, FEW, Some(&dir));
             fs::remove_dir_all(&dir).ok();
@@ -1353,12 +1332,13 @@ mod tests {
             let alike = outcome.as_ref().is_ok_and(|o| {
                 o.findings.is_empty()
                     && o.trapped.keys().eq(["todo", "unreachable"])
-                    && o.calls == 2 * functions.len() as u64
+                    && o.calls == 2 * functions as u64
                     && (o.traps == o.calls) == always
             });
-            (!held || !alike).then(|| format!("{}: {:?}\n{}", place.row(), outcome, src))
-        });
-        let problems: Vec<String> = problems.into_iter().flatten().collect();
+            if !held || !alike {
+                problems.push(format!("{}: {:?}\n{}", place.row(), outcome, src));
+            }
+        }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
