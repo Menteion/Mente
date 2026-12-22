@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: spike-tier1-${{ github.ref }}
+  group: spike-tier1-third-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,17 +22,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: windows rust
+          - name: plain bash, whole history
             os: windows-2025
-            kind: rust
-            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
-          - name: windows debuggers
+            kind: plain
+            depth: 0
+            gate-shell: bash
+          - name: trial shell, one commit
             os: windows-2025
             kind: debuggers
-            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
-          - name: windows debuggers without the flag
-            os: windows-2025
-            kind: noflag
+            depth: 1
             gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p spikes/tier1-latency/gate-shell-trial.sh {0}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -46,7 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.depth }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.1
