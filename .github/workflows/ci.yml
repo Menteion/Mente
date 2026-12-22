@@ -481,6 +481,9 @@ jobs:
       - name: actionlint over every workflow, with shellcheck on every run script
         run: |
           "$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck" -pyflakes ""
+      - name: shellcheck over every tracked shell file
+        # The files the run scripts start or source, which actionlint does not open.
+        run: bash .github/scripts/lint-sh.sh
       - run: npm run check:benchmark
       - run: npm run test:benchmark
       - run: npm run test:harness

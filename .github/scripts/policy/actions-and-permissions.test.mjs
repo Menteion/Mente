@@ -20,7 +20,7 @@ import { REQUIRED_EVENTS, SHELLS, WORKFLOWS, allJobs, checkNames, isPlain, needs
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 14;
+const FLOOR = 15;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -277,6 +277,31 @@ check("the Documentation job lints every workflow with actionlint and shellcheck
   const runs = steps(job).map((s) => String(s.run ?? "")).join("\n");
   assert.equal((runs.match(/sha256sum -c -/g) ?? []).length, 2, "both downloads are checked against their checksums");
   assert.match(runs, /"\$RUNNER_TEMP\/lint\/actionlint" -color -shellcheck "\$RUNNER_TEMP\/lint\/shellcheck"/, "actionlint runs with the pinned shellcheck");
+});
+
+/// Why `lines`, the Documentation job's, do not give the pinned shellcheck every tracked shell file
+/// once it is installed. Its script is pinned, and the run tests run it.
+function shellFilesProblems(lines) {
+  const installed = lines.findIndex((l) => l.includes('"$bin/shellcheck"'));
+  const actionlint = lines.findIndex((l) => l.startsWith('"$RUNNER_TEMP/lint/actionlint" '));
+  const at = lines.indexOf("bash .github/scripts/lint-sh.sh");
+  const found = [];
+  if (installed < 0) found.push("nothing installs shellcheck");
+  if (at < 0) found.push("shellcheck does not read the shell files");
+  else if (at < installed || at < actionlint) found.push("the shell files are read before shellcheck is installed and has read the workflows");
+  return found;
+}
+
+check("the Documentation job gives the pinned shellcheck every tracked shell file, after its install", () => {
+  const lines = steps(workflows().find((w) => w.file === "ci.yml").doc.jobs.docs).map((s) => String(s.run ?? "").trim());
+  const line = "bash .github/scripts/lint-sh.sh";
+  assert.deepEqual(shellFilesProblems(lines), []);
+  // Planted: the line gone, first, softened, or in another script's words.
+  const rest = lines.filter((l) => l !== line);
+  assert.equal(shellFilesProblems(rest).length, 1, "no line");
+  assert.equal(shellFilesProblems([line, ...rest]).length, 1, "before the install");
+  assert.equal(shellFilesProblems([...rest, `${line} || true`]).length, 1, "softened");
+  assert.equal(shellFilesProblems([...rest, `echo ${line}`]).length, 1, "only named");
 });
 
 /// The jobs whose matrix a dispatch's input gives, each with its reason; every other matrix is a

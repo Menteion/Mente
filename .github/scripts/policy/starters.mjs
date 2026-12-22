@@ -476,6 +476,7 @@ export const SHELL_FILES = new Map([
   [".github/scripts/commit-on-main.sh", "raw"],
   [".github/scripts/publish-tag.sh", "raw"],
   ["benchmark/harness/fetch-held-out.sh", "raw"],
+  [".github/scripts/lint-sh.sh", "raw"],
   ...[
     ".github/scripts/fixtures/limits-flags.sh",
     ".github/scripts/fixtures/memory-guard-rounds.sh",

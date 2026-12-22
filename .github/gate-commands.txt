@@ -59,6 +59,7 @@ ci.yml#docs: npm run test:guard
 ci.yml#docs: node --test tools/quick.test.mjs
 ci.yml#docs: node --test tools/push.test.mjs
 ci.yml#docs: "$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck" -pyflakes ""
+ci.yml#docs: bash .github/scripts/lint-sh.sh
 ci.yml#docs: npm run check:benchmark
 ci.yml#docs: npm run test:benchmark
 ci.yml#docs: npm run test:harness
