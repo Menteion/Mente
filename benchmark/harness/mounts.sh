@@ -5,7 +5,8 @@
 # /usr/local/lib/mente/mounts.sh; each root half carries this file's SHA-256 in its own text and
 # refuses to source a copy whose digest differs, so sudo's digest of a root half covers this file
 # too (Step 3b, K1). It is sourced, as root, by each root half before it reads a path it is handed,
-# and inside the new mount namespace; it is never run.
+# and inside the new mount namespace; it is never run. It also holds the one reading of whether a
+# root half's child lives (mente_child_lives).
 #
 # The table is read whole, so that a table it cannot read stops the caller, in the order the mounts
 # were made: a mount is reachable by its path unless a later one lies on that path or on one above
@@ -28,6 +29,32 @@ mente_path_ok() {
     *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-]*) return 1 ;;
   esac
   return 0
+}
+
+# Whether $1, a process this shell started in the background, is still there, a zombie not yet reaped
+# included: read from the kernel, never from bash's job table. A trapped signal that comes as a child
+# ends can leave the table wrong for ever: bash's wait jumps out of the signal's handler with the
+# exit the kernel has just handed it and drops it, jobs -r lists the child from then on, and a loop
+# on that never ends (docs/escapes/child-exit-lost-to-a-trapped-signal.md).
+#   - Gone, where the kernel knows no process of this pid, and where the process of this pid has
+#     another parent than this shell: the child was reaped and its pid handed out again.
+#   - There, in every other case, one that could not be read among them (no descriptor left for the
+#     redirection or for /proc, no /proc), so that a loop on this waits again and gives nothing back
+#     early. The kill runs inside the redirection for that reason: a redirection that fails runs
+#     nothing and leaves gone empty. A root half may signal every process, so its kill fails only
+#     for a pid that names none.
+# $$ is the shell the script runs in, and so the child's parent, in a subshell of it too. Held by
+# review only: that /proc is that of the shell's own PID namespace.
+mente_child_lives() {
+  local gone="" s=""
+  [ -n "$1" ] || return 1
+  { kill -0 "$1" || gone=yes; IFS= read -r -d '' s < "/proc/$1/stat"; } 2> /dev/null || true
+  [ -z "$gone" ] || return 1
+  # The parent, the second field past the command's name, which may itself hold ") " and newlines.
+  s="${s##*) }"
+  s="${s#* }"
+  s="${s%% *}"
+  ! [[ "$s" =~ ^[0-9]+$ ]] || [ "$s" = "$$" ]
 }
 
 # Runs its arguments as a command with the kernel's keys shut to it and to every process it starts

@@ -57,7 +57,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d
+MOUNTS_SHA256=0c5953385ffe5621142c7958d788b5582cd8d6f142e3f2d755bb37c03fee7127
 # The runs' uids, one for each call, never one twice in a job: the next is in RUN_UIDS, root's,
 # which lock-sudo.sh writes with the first. lock-sudo.sh reads the range from these two lines.
 RUN_UIDS=/var/lib/mente/next-run-uid
@@ -195,18 +195,8 @@ exec 9>&-
 LIMIT=240
 ns=""
 stopped=false
-# Whether the namespace's first process is still a running job of this script. The job table, not
-# kill -0, since once bash has reaped it its PID can name another process; and read whole through a
-# command substitution, never a pipe, since under pipefail a grep that stopped reading early could
-# make jobs die of SIGPIPE and this say no for a live namespace, which stop() would then leave
-# running past LIMIT (the Fable pass on PR 257, its finding 3).
-live() {
-  [ -n "$1" ] || return 1
-  local jobs_live
-  jobs_live="$(jobs -rp)"
-  [[ $'\n'"$jobs_live"$'\n' == *$'\n'"$1"$'\n'* ]]
-}
-running() { live "$ns"; }
+# Whether unshare is still there, by the kernel's word (mounts.sh).
+running() { mente_child_lives "$ns"; }
 # The namespace's first process alone, which unshare then reaps before it ends, so that no process
 # of the run's uid is left a zombie where no one reaps it, as in a step whose init is its command
 # (the first review of PR 258, its finding L2); unshare itself only if that process is not yet
@@ -226,13 +216,14 @@ give_back() {
   trap - EXIT
   # A caller that stopped reading its standard error ends nothing here before the chown.
   trap '' PIPE
-  if running; then
+  # Waited again while the kernel still holds unshare, since a second signal cuts a wait short.
+  while running; do
     stop
     wait "$ns" 2> /dev/null
-  fi
-  # The timer only while it is a running job, never a PID bash has reaped (the first review of PR
-  # 258, its finding L4).
-  if live "${timer:-}"; then kill "$timer" 2> /dev/null; fi
+  done
+  # The timer only while it is this script's child, never a PID handed out again (the first review
+  # of PR 258, its finding L4).
+  if mente_child_lives "${timer:-}"; then kill "$timer" 2> /dev/null; fi
   # The working directory the caller's again, of what the run uid owns in it, following no link,
   # once no process of that uid, which no other call is given, is left to write in it. unshare has
   # ended, but after a stop the kernel ends the namespace's processes on its own time: a program
@@ -354,7 +345,9 @@ ended=""
 wait -n -p ended "$ns" "$timer"
 # A trap that interrupts wait leaves ended unset, not empty.
 if [ "${ended:-}" != "$ns" ]; then stop; fi
-if [ "${ended:-}" != "$timer" ]; then kill "$timer" 2> /dev/null; fi
+if [ "${ended:-}" != "$timer" ] && mente_child_lives "$timer"; then kill "$timer" 2> /dev/null; fi
+# Waited again while the kernel still holds unshare. The status of an exit a trapped signal made bash
+# drop is lost, and not needed: the signal set stopped, so this script ends with 137.
 status=0
 while :; do
   wait "$ns"

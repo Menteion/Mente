@@ -54,7 +54,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=1a90b1e6cbbe0148baf3752aa6b006e13566f6a7bca5e859734190d26cc42b4d
+MOUNTS_SHA256=0c5953385ffe5621142c7958d788b5582cd8d6f142e3f2d755bb37c03fee7127
 # The runs' uids, FIRST_RUN_UID to LAST_RUN_UID in sandbox-root.sh (the harness's tests hold the two
 # to one range): every process of a sandboxed run is one of them, and nothing else is.
 FIRST_RUN_UID=1900000000
@@ -259,12 +259,8 @@ parent_key="$(stat -L -c %i /proc/self/ns/pid)"
 # of its own: the step's timeout-minutes is that.
 ns=""
 stopped=false
-running() {
-  [ -n "$ns" ] || return 1
-  local live
-  live="$(jobs -rp)"
-  [[ $'\n'"$live"$'\n' == *$'\n'"$ns"$'\n'* ]]
-}
+# Whether unshare is still there, by the kernel's word (mounts.sh).
+running() { mente_child_lives "$ns"; }
 # The namespace's first process alone, which unshare then reaps before it ends, so that no process
 # of the namespace is left a zombie of the host; unshare itself only if that process is not yet
 # there, which its parent-death signal then ends. unshare is continued first, so that one held
@@ -462,7 +458,9 @@ if [ -z "$init_pid" ] && running; then
   echo "mente-step: the step's init was not found, so the step stops" >&2
   stop
 fi
-# A wait a trapped signal cuts short is waited again while the namespace runs.
+# A wait a trapped signal cuts short is waited again while the kernel still holds unshare. The status
+# of an exit such a signal made bash drop is lost, and not needed: the signal set stopped, so this
+# root half ends with 137.
 status=0
 while :; do
   wait "$ns"

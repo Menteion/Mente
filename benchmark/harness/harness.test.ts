@@ -2821,19 +2821,19 @@ test("step-root.sh's reaper runs the command as its child and ends with its stat
   assert.equal(lost.status, 137, "the reaper did not end once the watcher's pipe ended under a running command");
 });
 
-test("sandbox-root.sh's running() reads the job table through no pipe, and says whether the namespace's process is a running job", { skip: LINUX_ONLY }, () => {
-  // The Fable pass on PR 257: `jobs -rp | grep -qx` under pipefail could say no for a live
-  // namespace when jobs died of SIGPIPE. The function is taken from the script and run as it is.
-  const script = readFileSync(join(REPOSITORY, "benchmark", "harness", "sandbox-root.sh"), "utf8");
-  const liveFn = /^live\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0];
-  const runningFn = /^running\(\) \{ live "\$ns"; \}\n/m.exec(script)?.[0];
-  assert.ok(liveFn && runningFn, "sandbox-root.sh defines live() and running() by it");
-  const fn = `${liveFn}${runningFn}`;
-  // A pipe is a `|` alone; `||` is a list, which runs no subshell and no pipe.
-  const pipe = /(^|[^|])\|(?!\|)/m;
-  assert.match("jobs -rp | grep -qx", pipe, "the pipe pattern finds a pipe");
-  assert.doesNotMatch('[ -n "$ns" ] || return 1', pipe, "the pipe pattern takes a list for a pipe");
-  assert.doesNotMatch(fn.replace(/^\s*#.*$/gm, ""), pipe, "running() holds a pipe");
+// The functions and the wait loop of a root half, cut from its text and run as they are.
+const ROOT_HALVES = ["step-root.sh", "sandbox-root.sh"] as const;
+const cutOf = (file: string, what: RegExp): string => {
+  const found = [...readFileSync(join(REPOSITORY, "benchmark", "harness", file), "utf8").matchAll(what)];
+  assert.equal(found.length, 1, `${file} holds ${what} once`);
+  return found[0]![0];
+};
+const CHILD_LIVES = () => cutOf("mounts.sh", /^mente_child_lives\(\) \{\n[\s\S]*?\n\}\n/gm);
+const RUNNING = (half: string) => cutOf(half, /^running\(\) \{ mente_child_lives "\$ns"; \}\n/gm);
+const STOP = (half: string) => cutOf(half, /^stop\(\) \{\n[\s\S]*?\n\}\n/gm);
+const WAIT_LOOP = (half: string) => cutOf(half, /^while :; do\n  wait "\$ns"\n  status=\$\?\n  running \|\| break\ndone\n/gm);
+
+test("a root half's child lives by the kernel's word: a child, never another process, and there wherever /proc could not be read", { skip: LINUX_ONLY }, () => {
   const r = spawnSync(
     "/usr/bin/bash",
     [
@@ -2841,22 +2841,117 @@ test("sandbox-root.sh's running() reads the job table through no pipe, and says 
       "--norc",
       "-c",
       `set -euo pipefail
-${fn}ns=""
-if running; then echo "empty: yes"; else echo "empty: no"; fi
-for i in $(seq 1 40); do sleep 30 > /dev/null & done
+${CHILD_LIVES()}says() { if mente_child_lives "$2"; then echo "$1: there"; else echo "$1: gone"; fi; }
+says empty ""
 sleep 30 > /dev/null &
 ns=$!
-for i in $(seq 1 40); do sleep 30 > /dev/null & done
-if running; then echo "live: yes"; else echo "live: no"; fi
-kill "$ns"; wait "$ns" 2> /dev/null || true
-if running; then echo "ended: yes"; else echo "ended: no"; fi
-ns="\${ns}0"
-if running; then echo "other: yes"; else echo "other: no"; fi
-kill $(jobs -p)`,
+says child "$ns"
+(says "child, from a subshell" "$ns")
+says "parent" "$PPID"
+says itself "$$"
+says init 1
+# A program whose name holds the characters the fields are cut at.
+/usr/bin/perl -e '$0 = "a) S 1 ("; sleep 30' > /dev/null &
+name=$!
+until grep -q -F '(a) S 1 ()' "/proc/$name/stat"; do sleep 0.01; done
+says "child of an odd name" "$name"
+kill "$name"
+# No descriptor left, for /proc or for the redirection of the messages: the word is "there" even of
+# a child that has ended, so that nothing is given back on a reading that was not made.
+(ulimit -n 3; says "child, no descriptor left" "$ns")
+kill "$ns"
+wait "$ns" 2> /dev/null || true
+says ended "$ns"
+(ulimit -n 3; says "ended, no descriptor left" "$ns")`,
     ],
     { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
   );
-  assert.equal(r.stdout, "empty: no\nlive: yes\nended: no\nother: no\n", r.stderr);
+  assert.equal(
+    r.stdout,
+    [
+      "empty: gone",
+      "child: there",
+      "child, from a subshell: there",
+      "parent: gone",
+      "itself: gone",
+      "init: gone",
+      "child of an odd name: there",
+      "child, no descriptor left: there",
+      "ended: gone",
+      "ended, no descriptor left: there",
+      "",
+    ].join("\n"),
+    r.stderr,
+  );
+});
+
+test("a root half's wait ends though a trapped signal made bash drop its child's exit, and one that reads the job table does not", { skip: LINUX_ONLY }, () => {
+  // The race of docs/escapes/child-exit-lost-to-a-trapped-signal.md, with no sudo: the wait loop of
+  // each root half on a child, under its own stop(), and a process that is no child of the shell
+  // sends the shell SIGTERM and the child SIGKILL, up to 400 us apart in either order. The shell runs
+  // at idle priority on a CPU it shares with a busy loop, so that it wakes with both there. A round
+  // is lost where the loop came back 200 times for a child with no entry in /proc. The control reads
+  // the job table, as both halves did, and must lose a round: without that this test shows nothing.
+  const allowed = /^Cpus_allowed_list:\s*(\S+)$/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1] ?? "";
+  const cpus = allowed.split(",").flatMap((part) => {
+    const [from, to] = part.split("-").map(Number);
+    return Array.from({ length: (to ?? from!) - from! + 1 }, (_, i) => from! + i);
+  });
+  assert.ok(cpus.length >= 2, `the race needs two CPUs, and this process may use ${allowed || "none it can name"}`);
+  const signaller = `use Time::HiRes qw(usleep clock_gettime CLOCK_MONOTONIC);
+my ($shell, $child, $us, $cpu) = @ARGV;
+my $hog = fork // die;
+if (!$hog) { exec "/usr/bin/taskset", "-c", $cpu, "/usr/bin/perl", "-e", "alarm 20; 1 while 1" or die }
+usleep(30000);
+sub spin { my $t = clock_gettime(CLOCK_MONOTONIC) + $_[0] / 1e6; 1 while clock_gettime(CLOCK_MONOTONIC) < $t }
+if ($us >= 0) { kill 15, $shell; spin($us); kill 9, $child }
+else { kill 9, $child; spin(-$us); kill 15, $shell }
+usleep(20000); kill 9, $hog; waitpid $hog, 0;`;
+  const round = (reader: string, half: string, us: number): string => {
+    const loop = WAIT_LOOP(half).replace("  running || break\n", '  running || break\n  n=$((n + 1))\n  if [ "$n" -ge 200 ]; then over=true; break; fi\n');
+    const r = spawnSync(
+      "/usr/bin/bash",
+      [
+        "--noprofile",
+        "--norc",
+        "-c",
+        `${reader}${STOP(half)}stopped=false
+ns=""
+trap stop TERM
+/usr/bin/taskset -c ${cpus[1]} /usr/bin/sleep 60 > /dev/null 2>&1 &
+ns=$!
+( /usr/bin/taskset -c ${cpus[1]} /usr/bin/perl -e "$SIGNALLER" "$$" "$ns" ${us} ${cpus[0]} < /dev/null > /dev/null 2>&1 & )
+/usr/bin/taskset -c -p ${cpus[0]} $$ > /dev/null && /usr/bin/chrt -i -p 0 $$ || exit 3
+n=0
+over=false
+${loop}if $over && [ ! -e "/proc/$ns" ]; then echo lost
+elif $over; then echo stuck
+elif $stopped; then echo stopped
+else echo unsignalled
+fi`,
+      ],
+      { encoding: "utf8", env: { PATH: "/usr/bin:/bin", SIGNALLER: signaller }, timeout: 20_000, killSignal: "SIGKILL" },
+    );
+    return r.stdout.trim() || `none (${r.status ?? r.signal}): ${r.stderr}`;
+  };
+  const ROUNDS = 20;
+  // From 400 us before to 400 us after, evenly, so that no run depends on a random draw.
+  const words = (reader: string, half: string) =>
+    Array.from({ length: ROUNDS }, (_, i) => round(reader, half, Math.round(-400 + (800 * i) / (ROUNDS - 1))));
+  const table = `running() {
+  local live
+  live="$(jobs -rp)"
+  [[ $'\\n'"$live"$'\\n' == *$'\\n'"$ns"$'\\n'* ]]
+}
+`;
+  const control = words(table, "step-root.sh");
+  assert.ok(control.includes("lost"), `no round of the control lost its child's exit, so this test shows nothing: ${control.join(", ")}`);
+  for (const half of ROOT_HALVES) {
+    const seen = words(`${CHILD_LIVES()}${RUNNING(half)}`, half);
+    // A signal that comes once the loop has ended stops nothing, so a round may end unsignalled.
+    assert.deepEqual(seen.filter((word) => word !== "stopped" && word !== "unsignalled"), [], `${half}: ${seen.join(", ")}`);
+    assert.ok(seen.includes("stopped"), `${half}: no round's signal came before its loop ended`);
+  }
 });
 
 test("a sandboxed program that outlives its time limit leaves no process, its children's sessions included, and its run ends promptly", { skip: LINUX_ONLY || (existsSync("/usr/local/sbin/mente-sandbox") && process.getuid?.() !== 0 ? false : "the sandbox is not installed: lock-sudo.sh installs it") }, async () => {

@@ -603,9 +603,11 @@ lock() {
   # B of V3's guard, its control: a copy of the step's root half whose watcher sends no signal, its
   # shell killed right after its run starts (step-check.sh's orphan, 13z), leaves its run alive, which
   # the real entry ends: sudo lives on and relays nothing, so the watcher is the one route by which
-  # the root half ends. Its root half is then stopped here, as sudo still allows, and gives back. No
-  # control is run of 13z's kill of the shell's whole group: sudo dies with it, and the hangup of
-  # sudo's terminal then ends the root half too, as this control was seen to show on PR 261's runner.
+  # the root half ends. Its root half is then stopped here, as sudo still allows, and gives back, and
+  # what step-check.sh shows of a root half left must hold it, in both looks. No control is run of
+  # 13z's kill of the shell's whole group: the step's own command, sudo -n mente-sandbox, runs in that
+  # group with the runner's real uid, so the kill ends it too, and the namespace then ends with its
+  # command, whatever the watcher sends (measured; no process of the step has a terminal).
   control_text="$(sed -e 's/sub signal { syscall(424, \$_\[0\], \$_\[1\], 0, 0) }/sub signal { 0 }/' "$here/step-root.sh")"
   if [ "$(grep -c 'syscall(424' <<< "$control_text")" != 0 ] || [ "$(grep -o 'syscall(424' "$here/step-root.sh" | wc -l)" != 1 ]; then
     fail "B's control was not built: step-root.sh's watcher does not signal its root half where the control looks"
@@ -613,8 +615,8 @@ lock() {
   printf '%s\n' "$control_text" | sudo -n tee "$CONTROL" > /dev/null
   sudo -n chown root:root "$CONTROL"
   sudo -n chmod 0755 "$CONTROL"
-  local orphaned
-  orphaned="$(bash "$here/step-check.sh" --orphan "$CONTROL" 1 started)"
+  local orphaned shown="$RUNNER_TEMP/orphan-shown"
+  orphaned="$(bash "$here/step-check.sh" --orphan "$CONTROL" 1 started 2> "$shown")"
   sudo -n pkill -TERM -f -- "^/bin/bash $CONTROL --caller " || true
   for _ in $(seq 150); do
     if ! pgrep -f -- "$CONTROL --caller " > /dev/null; then break; fi
@@ -625,9 +627,11 @@ lock() {
     alive\ *) ;;
     *) fail "B's control: a root half whose watcher sends nothing did not outlive its killed shell ($orphaned), so 13z would show nothing" ;;
   esac
+  [ "$(grep -c -E "^  pid [0-9]+ .* state [A-Z] ticks [0-9]+\+[0-9]+: /bin/bash $CONTROL --caller " "$shown")" -ge 2 ] || fail "B's control: step-check.sh did not show the root half left, twice: $(cat "$shown")"
+  rm -f -- "$shown"
   ! pgrep -f -- "$CONTROL --caller " > /dev/null || fail "B's control: its root half did not end on SIGTERM"
   [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B's control: its root half left its ledger once stopped"
-  rm -rf "$RUNNER_TEMP/runs/orphan"
+  rm -rf -- "$RUNNER_TEMP/runs"/orphan.*
   echo "B control: a root half whose watcher sends nothing outlived its killed shell, its run alive"
   # W1 of the third verification of PR 261, the stop: a copy whose watcher sends no SIGCONT, its
   # root half stopped through its sudo by SIGTSTP and its shell then killed (step-check.sh's orphan,
@@ -646,7 +650,7 @@ lock() {
     *) fail "W1's control of the stop: a root half stopped through its sudo, whose watcher sends no SIGCONT, did not outlive its killed shell ($orphaned), so 13z would show nothing" ;;
   esac
   [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "W1's control of the stop: its root half left its ledger once stopped"
-  rm -rf "$RUNNER_TEMP/runs/orphan"
+  rm -rf -- "$RUNNER_TEMP/runs"/orphan.*
   echo "W1 control: a stopped root half whose watcher sends no SIGCONT outlived its killed shell, its run alive"
   # P6 (a), the watcher's loss: its watcher killed, SIGKILL, while its shell lives, init finds the
   # watcher's pipe ended and ends, the namespace with it, and the installed root half gives back

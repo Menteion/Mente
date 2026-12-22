@@ -11,6 +11,20 @@ import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runner
 import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
 import { allJobs, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
 
+/// Every line of a script or a workflow that sets a trap on a signal, by its file.
+const SIGNAL_TRAPS = {
+  ".github/scripts/test-sandbox.sh": [
+    `trap 'signal=15; printf "\\n" >&9 2> /dev/null' TERM`,
+    `trap 'signal=2; printf "\\n" >&9 2> /dev/null' INT`,
+    `trap 'signal=1; printf "\\n" >&9 2> /dev/null' HUP`,
+  ],
+  "benchmark/harness/lock-sudo.sh": ["TRAP_STOP='trap stop TERM INT HUP'", "TRAP_DEAF='trap : TERM INT HUP'"],
+  "benchmark/harness/sandbox-root.sh": ["trap stop TERM INT HUP"],
+  "benchmark/harness/step-root.sh": ["trap 'exit 143' TERM INT HUP", "trap stop TERM INT HUP"],
+};
+/// The lines of a script, trimmed, without the comment lines.
+const logicalText = (text) => text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
@@ -258,6 +272,23 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   assert.match(`  trap 'kill "$decoy" "$listener" 2> /dev/null || true' EXIT`, lateExitTrap);
   assert.doesNotMatch('  trap "kill $decoy $listener 2> /dev/null || true" EXIT', lateExitTrap);
   assert.doesNotMatch("  trap 'signal=15' TERM", lateExitTrap);
+  // A trap on a signal can make bash drop the exit of a child that ends as the signal comes, and its
+  // job table then lists the child for ever (docs/escapes/child-exit-lost-to-a-trapped-signal.md).
+  // So the scripts and workflows that set one are a closed list, each waiting on the kernel's word,
+  // and no script reads the job table. lock-sudo.sh's two are the text of step-root.sh's own, for
+  // the copies it plants. A trap on EXIT alone, or one that ignores SIGPIPE, runs no handler while
+  // the shell waits.
+  const trapLines = (text) => logicalText(text).filter((l) => /\btrap\s+\S/.test(l) && !/^trap (?:-|\w+|"[^"]*") EXIT$/.test(l) && l !== "trap '' PIPE");
+  const jobTable = (text) => logicalText(text).filter((l) => /(?:^|[^\w./-])jobs(?:$|[\s;|&)])/.test(l));
+  const scripts = [...tracked()].filter((f) => /^(?:\.github|benchmark)\/.*\.(?:sh|ya?ml)$/.test(f)).sort();
+  assert.deepEqual(Object.fromEntries(scripts.map((f) => [f, trapLines(read(f))]).filter(([, lines]) => lines.length > 0)), SIGNAL_TRAPS);
+  assert.deepEqual(scripts.filter((f) => f.endsWith(".sh") && jobTable(read(f)).length > 0), [], "a script reads bash's job table");
+  assert.match(read(".github/scripts/test-sandbox.sh"), /\n  wait "\$child" \|\| status=\$\?\n(?:  #.*\n)*  while \[ -e "\/proc\/\$child" \]; do\n/);
+  for (const f of ["benchmark/harness/step-root.sh", "benchmark/harness/sandbox-root.sh"]) {
+    assert.match(read(f), /\nrunning\(\) \{ mente_child_lives "\$ns"; \}\n/, `${f} reads whether its namespace's process lives otherwise than from the kernel`);
+  }
+  assert.deepEqual(trapLines("x=1\n  # trap a TERM\n  y; trap 'z' USR1\ntrap '' PIPE\ntrap f EXIT\ntrap f EXIT TERM\n"), ["y; trap 'z' USR1", "trap f EXIT TERM"]);
+  assert.deepEqual(jobTable('live="$(jobs -rp)"\n# jobs -r\njobs\nthe-jobs x\n'), ['live="$(jobs -rp)"', "jobs"]);
 });
 
 check("the sandbox's script, its one program and the floor name the one sandbox: its home, root, user and program", () => {
