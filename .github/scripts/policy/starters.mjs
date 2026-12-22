@@ -44,9 +44,9 @@
 //   refuses (the verification of 274's build, N2, which ran a program from a module this rule
 //   passed). A denylist of them would be one more enumeration. Held by each file's pin and the code
 //   owner's review until every gate node runs with --disallow-code-generation-from-strings, which
-//   makes a reached Function throw: the gate shell adds it beside env -i and PATH=/usr/bin:/bin, job
-//   by job (B0 of the gate classes onward), and the policy plants the route as passing this rule, so
-//   that this statement is held by a test.
+//   makes a reached Function throw: the gate shell adds it beside env -i and the PATH of the job's
+//   pinned file, job by job (B0 of the gate classes onward), and the policy plants the route as
+//   passing this rule, so that this statement is held by a test.
 // - lib/programs.mjs is the only judged module that starts git or cargo, but not the only one that
 //   starts a process: lib/policy-launch.mjs starts node by node:test's run, policy-preload.mjs holds
 //   process.getBuiltinModule, and lib/child-process-sync.mjs starts the program its caller names.

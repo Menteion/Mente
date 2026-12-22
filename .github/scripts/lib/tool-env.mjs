@@ -1,11 +1,12 @@
 // The pinned environments of the jobs that run under a built one, one definition read by the
 // policy (.github/scripts/policy/) and, for the gate jobs, by .github/scripts/gate-shell.sh, which
-// applies the same line rule in bash (the gate-classes design, page C). This module starts no
-// process and reads no file.
+// judges the same file in bash, before any node runs, by the same rule and with the same words (the
+// gate-classes design, page C): the run test puts one table of texts through both. This module
+// starts no process and reads no file.
 
 /// The names a job's file may pin, each with its reason: those whose value changes what runs. A
-/// closed list: no other name stands in a job's file, and no name of the GitHub or runner families,
-/// which a step passes as it has them.
+/// closed list, which gate-shell.sh holds too (the policy compares its text): no other name stands
+/// in a job's file, and none of a passed family or of SHELL_SETS may join the list.
 export const ENV_NAMES = new Map([
   ["PATH", "where the programs a step starts by name are found, rustc and node among them"],
   ["HOME", "the runner's user's home, which rustup, git and the sandbox check read"],
@@ -43,16 +44,22 @@ export function runnerPlatform(label) {
 /// A line of a pinned file: a name and a literal value no shell word splits or expands. gate-shell.sh
 /// holds the same pattern.
 export const ENV_LINE = /^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:+-]*)$/;
-/// The pinned file's text, as [name, value] pairs in its order, or an error naming what is wrong.
+/// The pinned file's text, as [name, value] pairs in its order, or an error naming what is wrong: a
+/// NUL byte, a line that is no NAME=value, a name outside ENV_NAMES or given twice, or no PATH, or
+/// one with an entry that is empty or not absolute, which would be looked up in the checkout. A
+/// file without PATH would leave the step to bash's own default, which no list names.
 export function parseEnvFile(text) {
+  if (text.includes("\0")) throw new Error("it holds a NUL byte");
   const pairs = [];
   for (const line of text.split("\n").filter((l) => l !== "")) {
     const m = ENV_LINE.exec(line);
     if (!m) throw new Error(`the line ${JSON.stringify(line)} is no NAME=value with a literal value`);
     if (!ENV_NAMES.has(m[1])) throw new Error(`${m[1]} is none of the names a job pins (ENV_NAMES)`);
     if (pairs.some(([n]) => n === m[1])) throw new Error(`${m[1]} stands twice`);
+    if (m[1] === "PATH" && m[2].split(":").some((e) => !e.startsWith("/"))) throw new Error("PATH has an entry that is empty or not absolute");
     pairs.push([m[1], m[2]]);
   }
+  if (!pairs.some(([n]) => n === "PATH")) throw new Error("it pins no PATH");
   return pairs;
 }
 /// The passed names' file, as a Map from each name to its reason, or an error.

@@ -1045,8 +1045,8 @@ check("every module node can load under .github/scripts starts git or cargo only
   // module this rule passes can start any program (the verification of 274's build, N2). No static
   // reading closes it; every gate node run with --disallow-code-generation-from-strings does, which
   // the gate shell adds job by job (B0 of the gate classes onward). And a program written onto a
-  // directory of PATH through node:fs, which B0's PATH=/usr/bin:/bin closes on Linux. Should the
-  // rule come to refuse either, move it to the plants above.
+  // directory of PATH through node:fs: policy/starters.mjs's header states, and nothing else does,
+  // what holds it. Should the rule come to refuse either, move it to the plants above.
   assert.equal(module('const F = Object.values(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(() => 0))).find((d) => d.value?.name === "Function").value;\nF("return process")().getBuiltinModule("node:child_process").execFileSync("node", ["-e", "0"]);\n'), "", "the residual route through reflection is no longer what the rule passes: restate the residual");
   assert.equal(module('import fs from "node:fs";\nfs.writeFileSync("/usr/local/bin/git", "#!/bin/sh\\n");\n'), "", "the residual route through a PATH directory is no longer what the rule passes: restate the residual");
 });

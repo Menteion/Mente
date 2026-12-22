@@ -1,45 +1,27 @@
 // The first run step of a job under GATE_SHELL (.github/scripts/policy/gate-shell.mjs). It fails the
 // job unless the step's environment, as gate-shell.sh built it, is exactly the job's pinned file
 // (each name with its value), the names gate-shell.sh sets with their values (SHELL_SETS), the
-// passed families and the three names bash itself exports (PWD, SHLVL, _); and unless the shell
-// that started it is the process the runner started, reached by an exec at
-// every hop (the gate-classes design, C-3 and D4-2): a fork anywhere in gate-shell.sh would leave a
-// shell between the runner and the step, and a root half's watcher, the `--caller` the harness
-// hands, and the runner's signals follow that pid.
+// passed families and the three names bash itself exports (PWD, SHLVL, _); and unless the shell that
+// started it is the process the runner started, reached by an exec at every hop (the gate-classes
+// design, C-3 and D4-2): a fork anywhere in gate-shell.sh would leave a shell between the runner and
+// the step, and a root half's watcher, the `--caller` the harness hands, and the runner's signals
+// follow that pid. lib/gate-env.mjs judges what this script reads.
 import fs from "node:fs";
-import { PASSED_FAMILIES, SHELL_SETS, envFile, parseEnvFile } from "./lib/tool-env.mjs";
+import { chainProblems, environmentProblems, gateEnvFile, readStat } from "./lib/gate-env.mjs";
 
 if (process.argv.slice(2).length > 0) {
   console.error("usage: node .github/scripts/gate-env.mjs, which takes no arguments");
   process.exit(2);
 }
-const BASH_OWN = new Set(["PWD", "SHLVL", "_"]);
-const problems = [];
 const env = { ...process.env };
-const workflow = (env.GITHUB_WORKFLOW_REF ?? "").split("@")[0].split("/").pop().replace(/\.yml$/, "");
-const file = envFile(`${workflow}.yml#${env.GITHUB_JOB}`, env.RUNNER_OS, env.RUNNER_ARCH);
-const pinned = new Map([...parseEnvFile(fs.readFileSync(file, "utf8")), ...SHELL_SETS]);
-for (const [name, value] of pinned) {
-  if (env[name] !== value) problems.push(`${name} is not the value ${file} or gate-shell.sh gives it`);
-}
-for (const name of Object.keys(env)) {
-  if (pinned.has(name) || BASH_OWN.has(name) || [...PASSED_FAMILIES.keys()].some((f) => name.startsWith(f))) continue;
-  problems.push(`${name} reached the step, which neither ${file} pins nor a passed family holds`);
-}
-// The chain: this process's parent is the inner bash, which runs the step's script, and that bash's
-// parent is the runner's worker; a fork would put gate-shell.sh's bash or env between them.
-const stat = (pid) => {
-  const text = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-  const close = text.lastIndexOf(")");
-  return { comm: text.slice(text.indexOf("(") + 1, close), ppid: Number(text.slice(close + 2).split(" ")[1]) };
-};
+const file = gateEnvFile(env);
+const stat = (pid) => readStat(fs.readFileSync(`/proc/${pid}/stat`, "utf8"));
 const parent = stat("self").ppid;
 const cmdline = fs.readFileSync(`/proc/${parent}/cmdline`, "utf8").split("\0").filter((w) => w !== "");
-if (JSON.stringify(cmdline.slice(0, 5)) !== JSON.stringify(["/usr/bin/bash", "--noprofile", "--norc", "-euo", "pipefail"])) {
-  problems.push(`the shell that started the step is ${JSON.stringify(cmdline)}, not the inner bash`);
-}
-const worker = stat(stat(parent).ppid).comm;
-if (worker !== "Runner.Worker") problems.push(`the step's shell is a child of ${worker}, not of the runner's worker: a hop of gate-shell.sh forked`);
+const problems = [
+  ...environmentProblems(env, file, fs.readFileSync(file, "utf8")),
+  ...chainProblems(cmdline, stat(stat(parent).ppid).comm),
+];
 if (problems.length > 0) {
   for (const p of problems) console.log(`::error::${p}`);
   process.exit(1);

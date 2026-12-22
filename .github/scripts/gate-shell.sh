@@ -9,13 +9,21 @@
 # itself (SHELL_SETS in lib/tool-env.mjs), and nothing else (the gate-classes design, pages B and
 # C). So no variable an earlier step wrote to $GITHUB_ENV, no BASH_ENV, imported function, option
 # variable or PATH reaches the script or a tool it starts, and NODE_OPTIONS is only the one set
-# here. `-p` keeps this shell from reading BASH_ENV, imported functions and the option variables;
-# the dynamic loader's variables still reach it, which the rule's default-deny of a gate job's
-# steps holds (B-4).
+# here. `-p` keeps this shell from reading BASH_ENV, imported functions and the option variables.
+# The dynamic loader's variables would still reach it, and /usr/bin/env after it, so the rule leaves
+# no place to set one (B-4): no `env:` of the workflow, the job or a step but the entries
+# GATE_STEP_ENV declares, and nothing before the first run step, gate-env.mjs, but the actions
+# GATE_ACTIONS lists.
+#
+# The file is judged as parseEnvFile of lib/tool-env.mjs judges it, with the same words: bash must
+# read it before any node runs, so the format has two readers, and the run test puts one table of
+# texts through both.
 #
 # Every hop is an exec, and nothing here forks: the script runs as the process the runner started,
 # whose pid a root half's watcher and the runner's signals of a timeout or a cancel follow.
 PATH=/usr/bin:/bin
+# The ranges of the patterns below are bytes, whatever locale the step was given.
+LC_ALL=C
 set -euo pipefail
 gate_fail() {
   printf '::error::gate-shell.sh: %s\n' "$1" >&2
@@ -38,16 +46,36 @@ for gate_part in "$gate_workflow" "$gate_job" "$gate_os" "$gate_arch"; do
 done
 gate_file=.github/tool-env/$gate_workflow.$gate_job.$gate_os-$gate_arch.env
 [ -f "$gate_file" ] || gate_fail "no pinned environment $gate_file for this job"
+# read drops a NUL byte without a word; reading up to one succeeds only where the file holds one.
+if IFS= read -r -d '' gate_line < "$gate_file"; then
+  gate_fail "$gate_file: it holds a NUL byte"
+fi
 gate_env=()
+gate_seen=" "
 while IFS= read -r gate_line || [ -n "$gate_line" ]; do
   [ -n "$gate_line" ] || continue
   [[ "$gate_line" =~ ^[A-Z][A-Z0-9_]*=[A-Za-z0-9_./:+-]*$ ]] || gate_fail "$gate_file: the line '$gate_line' is no NAME=value with a literal value"
-  case "$gate_line" in
-    GITHUB_* | RUNNER_*) gate_fail "$gate_file: '$gate_line' pins a name the step passes as it has it" ;;
-    NODE_OPTIONS=*) gate_fail "$gate_file: '$gate_line' pins a name this script sets" ;;
+  gate_pin=${gate_line%%=*}
+  # Exactly ENV_NAMES of lib/tool-env.mjs, which holds no name passed or set below.
+  case "$gate_pin" in
+    PATH | HOME | CARGO_HOME | RUSTUP_HOME | CI) ;;
+    *) gate_fail "$gate_file: $gate_pin is none of the names a job pins (ENV_NAMES)" ;;
   esac
+  case "$gate_seen" in
+    *" $gate_pin "*) gate_fail "$gate_file: $gate_pin stands twice" ;;
+  esac
+  if [ "$gate_pin" = PATH ]; then
+    case ":${gate_line#*=}:" in
+      *:[!/]*) gate_fail "$gate_file: PATH has an entry that is empty or not absolute" ;;
+    esac
+  fi
+  gate_seen+="$gate_pin "
   gate_env+=("$gate_line")
 done < "$gate_file"
+case "$gate_seen" in
+  *" PATH "*) ;;
+  *) gate_fail "$gate_file: it pins no PATH" ;;
+esac
 # The GitHub and runner families as the step has them: where the job's files are and who it runs
 # for, read by name, so that a value is one value whatever it holds. This script sets no name of
 # either family, so each is one the step was given.

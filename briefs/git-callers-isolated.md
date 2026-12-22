@@ -3,7 +3,7 @@ id: git-callers-isolated
 status: deferred
 trigger: when pull request 274, the Commits check's reader and the rule of the gate modules' processes, has merged
 type: chore
-affectedFiles: [.github/scripts/lib/git-isolation.mjs, .github/scripts/commit-on-main.sh, .github/scripts/publish-tag.sh, benchmark/harness/fetch-held-out.sh, .github/scripts/policy/starters.mjs, .github/scripts/policy/mutation.test.mjs, .github/scripts/policy/pins.mjs, .github/scripts/policy-run.test.mjs, .github/scripts/policy-judge.mjs, .github/scripts/policy/repo.mjs, .github/scripts/lib/policy-launch.mjs, tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs, briefs/git-callers-isolated.md, briefs/archive/git-callers-isolated.md]
+affectedFiles: [.github/scripts/lib/git-isolation.mjs, .github/scripts/commit-on-main.sh, .github/scripts/publish-tag.sh, benchmark/harness/fetch-held-out.sh, .github/scripts/policy/starters.mjs, .github/scripts/policy/mutation.test.mjs, .github/scripts/policy/pins.mjs, .github/scripts/policy-run.test.mjs, .github/scripts/policy-judge.mjs, .github/scripts/policy/repo.mjs, .github/scripts/lib/policy-launch.mjs, .github/scripts/mutants-floor.mjs, .github/scripts/lib/git-index.mjs, tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs, briefs/git-callers-isolated.md, briefs/archive/git-callers-isolated.md]
 protectedFiles: [spec/**, CLAUDE.md]
 ---
 
@@ -26,14 +26,14 @@ Each gets an isolated function of its own, held as `heldOutCommitProblems` holds
 
 ## Left for the gate shell
 
-Two facts the gate shell (B0 of the gate classes) takes, beside `env -i`, `PATH=/usr/bin:/bin` and
-`--disallow-code-generation-from-strings`:
+Two facts the gate shell (B0 of the gate classes) takes, beside `env -i`, the `PATH` of the job's
+pinned file and `--disallow-code-generation-from-strings`:
 
 - `NoDefaultCurrentDirectoryInExePath=1` on Windows, so that a start by a bare name outside
   `lib/programs.mjs` (`lib/policy-launch.mjs`, `lib/child-process-sync.mjs`) does not look in the
   working directory first (the verification of 274, V2). `lib/programs.mjs` needs it no more: it
   starts each program by an absolute path.
-- Under Git Bash on Windows, `PATH=/usr/bin:/bin` holds no `git.exe`, which lives in `/cmd` and
+- Under Git Bash on Windows, a `PATH` of `/usr/bin:/bin` holds no `git.exe`, which lives in `/cmd` and
   `/mingw64/bin`, so `locate` would refuse to start git: the Windows jobs need their own fixed PATH
   (the design review of 274's redesign, F6).
 
@@ -70,8 +70,8 @@ The verification of 274's code (at d749d534) left four lows, each a test or a te
 - L1: plant `import.meta[url]`, with `url` a variable holding "resolve", among the A3 plants of
   `policy/mutation.test.mjs`, so that the `!p.computed` guard of the import.meta rule in
   `policy/starters.mjs` is held by a test.
-- L2: `policy/mutants-floor.mjs` reads `git ls-files -s -z` through `lib/git-index.mjs`'s parser, so
-  that the index's text has one reader.
+- L2: `.github/scripts/mutants-floor.mjs` reads `git ls-files -s -z` through `lib/git-index.mjs`'s
+  parser, so that the index's text has one reader.
 - L3: the header of `policy/starters.mjs` says "held by the pins test's classes" (pinned, a file of
   the policy held by its list and owner, or vendored) where it says "pins", and states the residual
   write onto a directory of PATH once.
