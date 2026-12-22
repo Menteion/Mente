@@ -67,7 +67,7 @@ async function main(patterns) {
       const files = named.map((f) => path.join(root, f));
       const expected = new Map(named.map((f) => [path.join(root, f), checks[f]]));
       const preload = pathToFileURL(path.join(root, ".github/scripts/policy-preload.mjs")).href;
-      const result = await launch({ root, temp, reads: gitDirs(root), preload, files, expected, admitted, config, env: process.env, platform: process.platform });
+      const result = await launch({ root, temp, reads: gitDirs(root), preload, files, expected, admitted, config, env: { ...process.env }, platform: process.platform });
       problems.push(...result.problems);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });

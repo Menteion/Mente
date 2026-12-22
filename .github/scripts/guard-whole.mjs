@@ -7,9 +7,9 @@
 // Markdown file git lists that it cannot read fails it too, unless git lists it as deleted from the
 // working tree. The checks are in lib/guard-whole.mjs; this file only runs them, unconditionally,
 // however it is started.
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { guard, listed } from "./lib/guard-whole.mjs";
+import { lsFilesDeleted, lsFilesWithOthers } from "./lib/programs.mjs";
 
 const fail = (lines) => {
   for (const line of lines) console.error(line);
@@ -22,11 +22,10 @@ try {
   fail([`spec-guard's report on standard input is not JSON: ${error.message}`]);
 }
 const version = JSON.parse(fs.readFileSync("package.json", "utf8")).devDependencies?.["@spec-family/spec-guard"];
-const git = (...args) => execFileSync("git", args, { maxBuffer: 1 << 28 });
 // The paths, and the names it cannot open or does not read, from one reading; the deleted list's names are in the
 // first list too, so its problems are those already found.
-const { paths, problems: found } = listed(git("ls-files", "-z", "--cached", "--others", "--exclude-standard"));
-const deleted = new Set(listed(git("ls-files", "-z", "--deleted")).paths);
+const { paths, problems: found } = listed(lsFilesWithOthers(process.cwd()));
+const deleted = new Set(listed(lsFilesDeleted(process.cwd())).paths);
 // Each file's bytes, which the checks decode, never this command.
 const files = [];
 for (const path of paths) {

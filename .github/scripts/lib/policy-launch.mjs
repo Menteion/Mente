@@ -21,7 +21,7 @@ import { BUILTINS, eventProblems, inside, launcherProblems, runtimeConfig, runti
 /// no admitted file may lie, since the hooks read a file by the path they judged. `quiet` keeps the
 /// readable report off this process's standard error.
 export async function launch({ root, temp, reads, preload, files, expected, admitted, config, env, platform, quiet = false }) {
-  const problems = launcherProblems(process.execArgv, process.env);
+  const problems = launcherProblems(process.execArgv, { ...process.env });
   for (const f of admitted) {
     if (!inside(root, f)) problems.push(`${f} is admitted, but lies outside ${root}`);
     if (inside(temp, f)) problems.push(`${f} is admitted, but lies in ${temp}, which the run may write`);

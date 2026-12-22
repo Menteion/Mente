@@ -11,7 +11,7 @@ import { digest, moduleSource, read, tracked } from "./repo.mjs";
 import { PROCESS_KEPT, grantAnchors, parseGrant, runtimeConfig, stepOptions } from "../lib/policy-runtime.mjs";
 import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGUE, HARNESS_NODE_LINES, HELD_OUT_LEFT_STEP, HELD_OUT_STEP, HELD_OUT_TOKEN, JOB_ENV_DIR, KEEP_STATUS, PASSED_FILE, PRELOAD, READS_EVERYWHERE, RECORD_SOURCES, REGULAR_FILES, REGULAR_FILES_STEP, REMOVE_HELD_OUT_STEP, MUTED_STEP_OPENING, OWN_MESSAGE, RUNTIME_CONFIG, SECRET_JOBS, SECRET_NODE_LINES, SECRET_SHELL, STATUS_REPORTS, WRITES_EVERYWHERE, copyRecordsRun, isStep, jobEnvFile, nodeLine, nodePath, nodeWords, parseJobEnv, parsePassed, planOf, quoteOption, regularFilesRun, secretStepsEnd, writeDirs, writesOf, childWritesOf, FORM_PATHS, entryPrelude, isHost, STEP_ENTRY, STEP_CALLER, HOST_NS, SHARD_LOOP, isSharded, unsharded, keepsSudo, CANARY_ENTRIES, canaryPlant, canaryClean, SECRET_LINES } from "./secrets.mjs";
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
-import { GIT_ISOLATION } from "../lib/git-isolation.mjs";
+import { GIT_ISOLATION, gitEnv } from "../lib/git-isolation.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -84,19 +84,21 @@ const SPAWNERS = new Map([
 /// the set's directory (G1 (a)). GIT_ISOLATION has two spellings, the module and this line, and
 /// heldOutCommitProblems holds them equal.
 export const HELD_OUT_COMMIT_SCRIPT = "benchmark/held-out-commit.sh";
+/// The one line of git's variables, gitEnv's fixed entries, spelled from gitEnv itself so that the
+/// two cannot drift (the verification of 274, T1: the line lacked GIT_GRAFT_FILE).
+export const GIT_ENV_LINE = `export ${Object.entries(gitEnv({})).map(([name, value]) => `${name}=${value}`).join(" ")}`;
 export const ISOLATED_GIT_LINE = `isolated_git() { git ${GIT_ISOLATION.join(" ")} -C "$dir" "$@"; }`;
 /// What is wrong with held-out-commit.sh's text, its comments aside: its one line that names git is
 /// ISOLATED_GIT_LINE, whole, every other call of git going through isolated_git; it exports the one
-/// line of git's variables that keeps out every system and global configuration and every fetch of
-/// a missing object, and sets no other variable of git's.
+/// line of git's variables that keeps out every system and global configuration, every graft and
+/// every fetch of a missing object, and sets no other variable of git's.
 export function heldOutCommitProblems(text) {
   const lines = text.split("\n").filter((l) => !/^\s*#/.test(l));
-  const exported = "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1";
   const naming = lines.filter((l) => /\bgit\b/.test(l.replaceAll("isolated_git", "")));
   const found = [];
   if (naming.length !== 1 || naming[0] !== ISOLATED_GIT_LINE) found.push(`${HELD_OUT_COMMIT_SCRIPT} calls git otherwise than by its one line ${ISOLATED_GIT_LINE}: ${naming.join(" | ")}`);
-  if (!lines.includes(exported)) found.push(`${HELD_OUT_COMMIT_SCRIPT} lets git read a system or global configuration, or fetch a missing object`);
-  if (lines.some((l) => l !== exported && /\bGIT_/.test(l))) found.push(`${HELD_OUT_COMMIT_SCRIPT} sets a variable of git's beside ${exported}`);
+  if (!lines.includes(GIT_ENV_LINE)) found.push(`${HELD_OUT_COMMIT_SCRIPT} lets git read a system or global configuration or a graft, or fetch a missing object`);
+  if (lines.some((l) => l !== GIT_ENV_LINE && /\bGIT_/.test(l))) found.push(`${HELD_OUT_COMMIT_SCRIPT} sets a variable of git's beside ${GIT_ENV_LINE}`);
   return found;
 }
 /// The modules a secret job may run or import: ES modules alone, which the root package.json's
@@ -2753,7 +2755,8 @@ check("every job that holds a secret is pinned whole, takes mn from a job that c
     `${script}command git -C "$dir" log\n`,
     `${script}x="$(env git -C "$dir" log)"\n`,
     `${script}GIT_DIR=x isolated_git log\n`,
-    script.replace("export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1", "export GIT_CONFIG_NOSYSTEM=1"),
+    script.replace(GIT_ENV_LINE, "export GIT_CONFIG_NOSYSTEM=1"),
+    script.replace(" GIT_GRAFT_FILE=/dev/null", ""),
   ]) {
     assert.ok(heldOutCommitProblems(plant).length > 0, `held-out-commit.sh lets through a call of git it does not name:\n${plant}`);
   }
