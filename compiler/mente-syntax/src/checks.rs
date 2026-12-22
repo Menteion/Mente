@@ -32,8 +32,9 @@ pub enum Performer {
 /// What a check is to what performs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
-    /// The result of an operation in the operation's type: a 128-bit operation's, a shift's,
-    /// a compound assignment's.
+    /// The result of an operation in the operation's type: a 128-bit arithmetic operation's or
+    /// negation's, checked at its operator (`core-calculus.md`, item 4), a shift's, a compound
+    /// assignment's.
     Result,
     /// A division's or a remainder's divisor, not 0.
     Divisor,

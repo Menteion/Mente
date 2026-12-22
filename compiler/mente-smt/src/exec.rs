@@ -102,6 +102,10 @@ struct Places {
     typed: bool,
 }
 
+/// What the encoding lacks where an operation has an `i128` and a `u128` operand, which the
+/// checker refuses and no path takes.
+pub(crate) const PAIR: &str = "an operation on an `i128` and a `u128` operand";
+
 struct Exec<'m> {
     module: &'m Module<'m>,
     entry: usize,
@@ -128,7 +132,7 @@ struct Exec<'m> {
 }
 
 /// The shape of a type expression of `tree`.
-fn shape_of(tree: &Tree, ty: TypeId) -> Shape {
+pub(crate) fn shape_of(tree: &Tree, ty: TypeId) -> Shape {
     match &tree.ty(ty).kind {
         TypeKind::Int { name, .. } => IntType::named(name).map_or(Shape::Other, Shape::Int),
         TypeKind::Bool => Shape::Bool,
@@ -1830,10 +1834,12 @@ impl<'m> Exec<'m> {
                 let v = self.eval(operand);
                 let x = self.int(&v);
                 let r = self.t.neg(x);
-                // On an `i128` or `u128` operand, checked at the operator.
+                // On an `i128` or `u128` operand, a literal's included, checked at the
+                // operator: its result alone, against the operand's type (`core-calculus.md`,
+                // item 4), the check Tier 1 records as the negation's result.
                 if let Some(t) = self.shape(operand).int().filter(|t| t.bits == 128) {
                     let ok = self.in_range(r, t);
-                    let at = self.here(span, span, None);
+                    let at = self.here(span, span, self.id_of(e, Role::Result));
                     self.check(ok, Kind::Range, Tag::Into(t.name), at, "narrowing");
                 }
                 V::Int(r)
@@ -2111,10 +2117,21 @@ impl<'m> Exec<'m> {
             | BinaryOp::Gt
             | BinaryOp::Ge => l,
         };
-        // An operation on an `i128` or `u128` operand is narrowed into its type.
-        if let Some(t) = [lt, rt].into_iter().flatten().find(|t| t.bits == 128) {
-            let ok = self.in_range(v, t);
-            self.check(ok, Kind::Range, Tag::Into(t.name), whole, "narrowing");
+        // An operation on an `i128` or `u128` operand is narrowed into its type. One on an
+        // `i128` and a `u128` operand, whichever stands first, the checker refuses (`E0222`,
+        // `core-calculus.md`, item 4): the encoding gives it no value, and cuts the path off.
+        let wide: Vec<IntType> = [lt, rt]
+            .into_iter()
+            .flatten()
+            .filter(|t| t.bits == 128)
+            .collect();
+        match wide.as_slice() {
+            [a, b] if a != b => self.lacks(at.whole, PAIR),
+            [t, ..] => {
+                let ok = self.in_range(v, *t);
+                self.check(ok, Kind::Range, Tag::Into(t.name), whole, "narrowing");
+            }
+            [] => {}
         }
         v
     }

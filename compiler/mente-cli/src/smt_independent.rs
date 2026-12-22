@@ -2274,6 +2274,102 @@ mod tests {
         assert!(unmatched(&cf.obligations, &enc).is_empty());
     }
 
+    /// Every check the encoding makes of an operation's result, other than a shift's, is a check
+    /// at the operator as the checker defines it (`checked::at_operator`, `core-calculus.md`,
+    /// item 4), and an obligation Tier 1 records of the same kind and performer: the encoding's
+    /// own reading of which negations and arithmetic operations are checked at their operator,
+    /// which shares no code with the checker's, cannot check one the checker does not. The test
+    /// above holds the other way, an obligation with no site.
+    #[test]
+    fn test_every_check_at_an_operator_the_encoding_makes_is_an_obligation_of_tier1() {
+        use mente_sema::checked::{at_operator, Check};
+        use mente_syntax::tree::{AssignOp, BinaryOp, ExprKind, UnaryOp};
+        let mut wrong = Vec::new();
+        let (mut at, mut shifts) = (0, 0);
+        for (file, src) in corpus() {
+            let Ok(checked) = mente_sema::check_program(&src) else {
+                continue;
+            };
+            let module = module_of(&checked);
+            for (i, f) in checked.functions.iter().enumerate() {
+                let Some(cf) = f else {
+                    continue;
+                };
+                let tree = &cf.syntax.tree;
+                let enc = mente_smt::encode(&module, i);
+                for (kind, id) in enc.sites.iter().filter_map(|s| s.check()) {
+                    if id.role != Role::Result {
+                        continue;
+                    }
+                    let shift = |op: BinaryOp| matches!(op, BinaryOp::Shl | BinaryOp::Shr);
+                    let what = match at_operator(tree, &cf.typing, id.by) {
+                        Check::At(a) => {
+                            let recorded = cf.obligations.iter().any(|o| {
+                                kind_of(o.kind) == kind
+                                    && o.id.by == a.site.by
+                                    && o.id.role == a.site.role
+                            });
+                            at += usize::from(recorded && kind == Kind::Range);
+                            match (recorded, kind) {
+                                (true, Kind::Range) => continue,
+                                (false, _) => "no obligation of Tier 1's",
+                                (true, _) => "a check of another kind",
+                            }
+                        }
+                        Check::Not => {
+                            let shifted = match id.by {
+                                Performer::Expr(e) => match &tree.expr(e).kind {
+                                    ExprKind::Binary { op, .. } => shift(*op),
+                                    ExprKind::Unary { op, .. } => match op {
+                                        UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::Not => false,
+                                    },
+                                    _ => false,
+                                },
+                                Performer::Stmt(s) => match &tree.stmt(s).kind {
+                                    StmtKind::Assign { op, .. } => match op {
+                                        AssignOp::Compound(op) => shift(*op),
+                                        AssignOp::Set => false,
+                                    },
+                                    _ => false,
+                                },
+                                Performer::End => false,
+                            };
+                            shifts += usize::from(shifted);
+                            if shifted {
+                                continue;
+                            }
+                            "not checked at its operator"
+                        }
+                        Check::Refused(_) => "an operation the checker refuses",
+                    };
+                    wrong.push(format!(
+                        "{}: {} of `{}` {:?}: {}",
+                        file,
+                        kind.name(),
+                        cf.syntax.name,
+                        id,
+                        what
+                    ));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} sites of an operation's result are no check at its operator:\n{}",
+            wrong.len(),
+            wrong
+                .iter()
+                .take(60)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(
+            at > 100 && shifts > 20,
+            "only {at} checks at an operator and {shifts} of a shift"
+        );
+    }
+
     /// The encoding of every function of the conformance programs, the examples and the kernels
     /// agrees with the reference interpreter on every input it admits and does not cut off, its
     /// values included. How many of the corpus's checks are cut off is held by the CI job's
