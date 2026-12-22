@@ -6,71 +6,92 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
+import { readingLines, regionProblems, trapForm, trapLines } from "./handler-region.mjs";
 import { read, tracked } from "./repo.mjs";
 import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runnersOf } from "./sandbox.mjs";
 import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
 import { allJobs, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
 
-/// Every line of a script or a workflow that sets a trap on a signal, by its file.
-const SIGNAL_TRAPS = {
+/// Every line of the repository's shell that holds the word trap, by its file: those that are a trap
+/// command, each in one of the forms trapForm reads.
+const TRAP_LINES = {
   ".github/scripts/test-sandbox.sh": [
-    `trap 'signal=15; printf "\\n" >&9 2> /dev/null' TERM`,
-    `trap 'signal=2; printf "\\n" >&9 2> /dev/null' INT`,
-    `trap 'signal=1; printf "\\n" >&9 2> /dev/null' HUP`,
+    "trap '' PIPE",
+    "trap 'signal=143; echo >&9 2> /dev/null' TERM",
+    "trap 'signal=130; echo >&9 2> /dev/null' INT",
+    "trap 'signal=129; echo >&9 2> /dev/null' HUP",
   ],
-  "benchmark/harness/lock-sudo.sh": ["TRAP_STOP='trap stop TERM INT HUP ALRM USR1 USR2'", "TRAP_DEAF='trap : TERM INT HUP ALRM USR1 USR2'"],
-  "benchmark/harness/sandbox-root.sh": ["trap '' TERM INT HUP ALRM USR1 USR2 PIPE", "trap stop TERM INT HUP ALRM USR1 USR2"],
-  "benchmark/harness/step-root.sh": ["trap stop TERM INT HUP ALRM USR1 USR2", "trap '' TERM INT HUP ALRM USR1 USR2"],
+  "benchmark/harness/sandbox-root.sh": ["trap '' TERM INT HUP ALRM USR1 USR2 PIPE", "trap - EXIT", "trap stop TERM INT HUP ALRM USR1 USR2", "trap give_back EXIT"],
+  "benchmark/harness/step-root.sh": ["trap stop TERM INT HUP ALRM USR1 USR2", "trap '' PIPE", "trap '' TERM INT HUP ALRM USR1 USR2", "trap '' PIPE"],
 };
-/// A shell text without its comments and what stands in single quotes, which this shell does not
-/// expand; null where a quote does not close, so that a text it cannot read passes no rule.
-const expandedText = (text) => {
-  let out = "";
-  let quote = "";
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quote === "'") {
-      if (c === "'") quote = "";
-    } else if (c === "\\") {
-      i++;
-    } else if (c === "'" && quote === "") {
-      quote = "'";
-    } else if (c === "#" && quote === "" && (i === 0 || /[\s;(]/.test(text[i - 1]))) {
-      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
-    } else {
-      if (c === '"') quote = quote === '"' ? "" : '"';
-      out += c;
-    }
-  }
-  return quote === "" ? out : null;
+/// And those that set nothing the rule has to read: the canary's own EXIT trap, whose text names its
+/// values when it is set; the texts lock-sudo.sh swaps in the copies of step-root.sh it plants; and
+/// comments that hold a quote before the word.
+const TRAP_TEXT = {
+  ".github/scripts/test-sandbox.sh": [
+    "trap \"kill $decoy $listener 2> /dev/null || true; /usr/bin/ipcrm -m $shm 2> /dev/null || true\" EXIT",
+  ],
+  "benchmark/harness/lock-sudo.sh": [
+    "TRAP_STOP='trap stop TERM INT HUP ALRM USR1 USR2'",
+    "TRAP_DEAF='trap : TERM INT HUP ALRM USR1 USR2'",
+    "# P1, A1 of PR 261's final pass: copies whose root half does not act on its signals (trap :, so",
+    "p1=\"$(swap \"$text\" \"$TRAP_STOP\" \"$TRAP_DEAF\" \"its stop trap\")\"",
+  ],
+  "benchmark/harness/step-root.sh": [
+    "# its root half's EXIT trap, so its working directory, under a grant, stayed its run uid's, which",
+  ],
 };
-/// The lines of a script, from the line `from` on, that hold a command or process substitution
-/// while a signal has a handler: up to the line that ignores the signals, and in every function of
-/// the script or of `library` that is named there or in such a function, up to its own such line.
-const SUBSTITUTION = /`|\$\((?!\()|[<>]\(/;
-const IGNORES = /^[ \t]*trap '' TERM INT HUP ALRM USR1 USR2(?: PIPE)?$/m;
-export function expandedWhileTrapped(script, from, library = "") {
-  const parts = script.split(`\n${from}\n`);
-  if (parts.length !== 2) return [`"${from}" does not stand once`];
-  const functions = new Map();
-  for (const m of `${script}\n${library}`.matchAll(/^(\w+)\(\) \{(?: (.*) \}$|\n([\s\S]*?)\n\}$)/gm)) functions.set(m[1], m[2] ?? m[3]);
-  const found = [];
-  const seen = new Set();
-  const queue = [parts[1]];
-  while (queue.length > 0) {
-    const text = expandedText(queue.pop().split(IGNORES)[0]);
-    if (text === null) return ["a quote does not close"];
-    found.push(...text.split("\n").map((l) => l.trim()).filter((l) => SUBSTITUTION.test(l)));
-    for (const [name, body] of functions) {
-      if (seen.has(name) || !new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(text)) continue;
-      seen.add(name);
-      queue.push(body);
-    }
-  }
-  return found;
-}
-/// The lines of a script, trimmed, without the comment lines.
-const logicalText = (text) => text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+/// The lines that change how bash reads a text (READING in handler-region.mjs), in each script that
+/// sets a handler and in what it sources.
+const READING_LINES = {
+  ".github/scripts/test-sandbox.sh": [
+    "set -euo pipefail",
+    "/usr/sbin/pivot_root . .old",
+    "declare -A at",
+    "declare -A outside in_sandbox",
+    "node -e 'require(\"net\").createServer((s) => s.end()).listen(0, \"127.0.0.1\", function () { console.log(this.address().port); })' > \"$work/port\" &",
+    "if [ \"${in_sandbox[$route]:-}\" != closed ]; then problem \"the sandbox let the probe reach $route: ${in_sandbox[$route]:-not reported}\"; fi",
+    "if [ \"${in_sandbox[$route]:-}\" != closed ]; then problem \"the sandbox let the probe reach $route: ${in_sandbox[$route]:-not reported}\"; fi",
+    "set -- /proc/[0-9]*",
+  ],
+  "benchmark/harness/sandbox-root.sh": [
+    "set -euo pipefail",
+    "source \"$MOUNTS\"",
+    "shopt -s nullglob",
+    "shopt -u nullglob",
+    "set -euo pipefail",
+    "source \"$MENTE_MOUNTS\"",
+    "set +e",
+  ],
+  "benchmark/harness/step-root.sh": [
+    "set -euo pipefail",
+    "source \"$MOUNTS\"",
+    "local -a f=()",
+    "set -euo pipefail",
+    "source \"$MENTE_MOUNTS\"",
+    "shopt -s nullglob",
+    "shopt -u nullglob",
+    "set +e",
+    "shopt -s nullglob",
+    "shopt -u nullglob",
+    "declare -A mine=()",
+    "local -a uids=() ranges=() batch=() walked=()",
+    "mapfile -t uids <<< \"$(printf '%s\\n' \"${!mine[@]}\" | sort -n)\"",
+  ],
+};
+/// What each of those scripts sources in its own shell. The other source lines, of "$MENTE_MOUNTS",
+/// stand in the text the namespace's first shell runs, which traps nothing.
+const SOURCED = {
+  ".github/scripts/test-sandbox.sh": [],
+  "benchmark/harness/sandbox-root.sh": ["benchmark/harness/mounts.sh"],
+  "benchmark/harness/step-root.sh": ["benchmark/harness/mounts.sh"],
+};
+const unix = (f) => read(f).replace(/\r\n/g, "\n");
+/// What the rule finds in `text`, held as the script `f` is.
+const problemsOf = (f, text = unix(f), library = Object.fromEntries(SOURCED[f].map((s) => [s, unix(s)]))) =>
+  regionProblems(text, { traps: TRAP_LINES[f], library, reading: { script: READING_LINES[f] } });
+/// Whether a file is shell: by its name, or by the shell its first line names.
+const isShell = (f) => /\.(?:sh|ya?ml)$/.test(f) || (!/\.\w+$/.test(f) && /^#!.*\b(?:ba|da|z|k)?sh\b/.test(read(f).split("\n", 1)[0]));
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -320,40 +341,100 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   assert.doesNotMatch('  trap "kill $decoy $listener 2> /dev/null || true" EXIT', lateExitTrap);
   assert.doesNotMatch("  trap 'signal=15' TERM", lateExitTrap);
   // A trap on a signal can make bash drop the exit of a child that ends as the signal comes, and its
-  // job table then lists the child for ever (docs/escapes/child-exit-lost-to-a-trapped-signal.md).
-  // So the scripts and workflows that set one are a closed list, each waiting on the kernel's word,
-  // and no script reads the job table. lock-sudo.sh's two are the text of step-root.sh's own, for
-  // the copies it plants. A trap on EXIT alone, or one that ignores SIGPIPE, runs no handler while
-  // the shell waits.
-  // And a trapped signal that comes as bash expands a command or process substitution leaves its
-  // parser inside it, so that the rest of the script, or of its EXIT trap, is lost, or the signal is
-  // (docs/escapes/give-back-cut-by-a-trapped-signal.md). So none is expanded while a handler is set.
-  const trapLines = (text) => logicalText(text).filter((l) => /\btrap\s+\S/.test(l) && !/^trap (?:-|\w+|"[^"]*") EXIT$/.test(l) && l !== "trap '' PIPE");
-  const jobTable = (text) => logicalText(text).filter((l) => /(?:^|[^\w./-])jobs(?:$|[\s;|&)])/.test(l));
-  const scripts = [...tracked()].filter((f) => /^(?:\.github|benchmark)\/.*\.(?:sh|ya?ml)$/.test(f)).sort();
-  assert.deepEqual(Object.fromEntries(scripts.map((f) => [f, trapLines(read(f))]).filter(([, lines]) => lines.length > 0)), SIGNAL_TRAPS);
-  assert.deepEqual(scripts.filter((f) => f.endsWith(".sh") && jobTable(read(f)).length > 0), [], "a script reads bash's job table");
-  assert.match(read(".github/scripts/test-sandbox.sh"), /\n  wait "\$child" \|\| status=\$\?\n(?:  #.*\n)*  while \[ -e "\/proc\/\$child" \]; do\n/);
+  // job table then lists the child for ever (docs/escapes/child-exit-lost-to-a-trapped-signal.md);
+  // so each script that sets one waits on the kernel's word. And one that comes as bash expands a
+  // substitution leaves its parser inside it (docs/escapes/give-back-cut-by-a-trapped-signal.md); so
+  // what runs under a handler is read by the grammar of handler-region.mjs, which refuses what it
+  // does not hold, and that file says what review alone holds.
+  const byFile = (find) => Object.fromEntries([...tracked()].filter(isShell).sort().map((f) => [f, find(unix(f)).sort()]).filter(([, l]) => l.length > 0));
+  const listed = (...lists) => {
+    const files = [...new Set(lists.flatMap((l) => Object.keys(l)))].sort();
+    return Object.fromEntries(files.map((f) => [f, lists.flatMap((l) => l[f] ?? []).sort()]));
+  };
+  assert.deepEqual(byFile(trapLines), listed(TRAP_LINES, TRAP_TEXT), "a line of shell holds the word trap and is not listed");
+  for (const [f, lines] of Object.entries(TRAP_LINES)) for (const l of lines) assert.notEqual(trapForm(l), null, `${f}: ${l} is a trap line of no form the rule reads`);
+  const handlers = Object.keys(TRAP_LINES).filter((f) => TRAP_LINES[f].some((l) => trapForm(l).kind === "sets"));
+  assert.deepEqual(handlers.sort(), Object.keys(SOURCED).sort(), "a script that sets a handler does not say what it sources");
+  for (const f of handlers) {
+    const sources = READING_LINES[f].filter((l) => /^(?:source|\.) /.test(l) && l !== 'source "$MENTE_MOUNTS"');
+    assert.deepEqual(sources, SOURCED[f].map(() => 'source "$MOUNTS"'), `${f} sources a file the rule does not read`);
+    assert.deepEqual(problemsOf(f), [], `${f} runs text the rule refuses while a signal has a handler`);
+  }
+  assert.match(unix(".github/scripts/test-sandbox.sh"), /\n  wait -- "\$child" \|\| status=\$\?\n(?:  #.*\n)*  while \[ -e "\/proc\/\$child" \]; do\n/);
   for (const f of ["benchmark/harness/step-root.sh", "benchmark/harness/sandbox-root.sh"]) {
     assert.match(read(f), /\nrunning\(\) \{ mente_child_lives "\$ns"; \}\n/, `${f} reads whether its namespace's process lives otherwise than from the kernel`);
   }
-  const mounts = read("benchmark/harness/mounts.sh").replace(/\r\n/g, "\n");
-  const inside = { ".github/scripts/test-sandbox.sh": `  ${SIGNAL_TRAPS[".github/scripts/test-sandbox.sh"][0]}` };
-  for (const f of Object.keys(SIGNAL_TRAPS).filter((f) => f !== "benchmark/harness/lock-sudo.sh")) {
-    let text = read(f).replace(/\r\n/g, "\n");
-    // test-sandbox.sh sets its traps in a function that ends the script itself.
-    if (f in inside) text = text.slice(0, text.indexOf('\n  exit "$status"\n}\n', text.indexOf(inside[f])));
-    assert.deepEqual(expandedWhileTrapped(text, inside[f] ?? "trap stop TERM INT HUP ALRM USR1 USR2", mounts), [], `${f} expands a substitution while a signal has a handler`);
+  // The first hunt's plants, each in the real script. A plant in step-check.sh, which sets no
+  // handler, has to show as an unlisted trap line.
+  const [STEP, RUN] = ["benchmark/harness/step-root.sh", "benchmark/harness/sandbox-root.sh"];
+  // `line` right after the root half's first line under its handler, `define` right above it.
+  const plant = (f, line, define) => {
+    const [set, under] = ["\ntrap stop TERM INT HUP ALRM USR1 USR2\n", '\nif [ "$stopped" = true ]; then stop; fi\n'];
+    for (const place of [set, under]) assert.equal(unix(f).split(place).length, 2, `${f}: the plant's place does not stand once`);
+    return unix(f).replace(set, () => `\n${define}${set.slice(1)}`).replace(under, () => `${under}${line}\n`);
+  };
+  for (const f of [STEP, RUN]) {
+    assert.deepEqual(problemsOf(f, plant(f, "note", "note() {\n  :\n}\n")), [], `${f}: a plant of nothing is refused, so the plants below show nothing`);
+    for (const [line, define] of [
+      ["note", 'note () {\n  now="$(date)"\n}\n'],
+      ["note", 'function note {\n  now="$(date)"\n}\n'],
+      ["note", 'note()\n{\n  now="$(date)"\n}\n'],
+      ["note", 'note() {\n  now="$(date)"\n}\n'],
+      ["note", "note() {\n  :\n} > /dev/null\n"],
+      ["note", "note() {\n  :\n}\nif false; then\n  note() {\n    :\n  }\nfi\n"],
+      ["mente_path_ok x", ""],
+      ["eval 'started=\"$(date)\"'", ""],
+      ['. "$here/other.sh"', ""],
+      ["cat <<EOF2\n# $(date)\nEOF2", ""],
+      ['now="${p@P}"', ""],
+      ["if [ -n x ]; then\n  trap '' TERM INT HUP ALRM USR1 USR2\nfi\nnow=\"$(date)\"", ""],
+      ["trap stop TERM INT HUP ALRM USR1 USR2", ""],
+      ["live=$(jobs -rp)", ""],
+      ['jobs > "$RUNNER_TEMP/x"', ""],
+      ["return 0", ""],
+      ["true", "true() {\n  :\n}\n"],
+      ["true", "kill () { :; }\n"],
+      ["true", "alias true=mark\n"],
+      ["true", "BASH_ALIASES[true]=mark\n"],
+      ["true", "set -o posix\n"],
+      ["true", "declare -i stopped\n"],
+      ["true", "tr\\\nap stop TERM\nev\\\nal x\n"],
+    ]) {
+      assert.notDeepEqual(problemsOf(f, plant(f, line, define)), [], `${f} passes with ${line} under its handler and ${define} above it`);
+    }
   }
-  const planted = (body, from = "trap s TERM") => expandedWhileTrapped(`f() {\n  g\n}\ng() { x="$(b)"; }\nh() {\n  trap '' TERM INT HUP ALRM USR1 USR2 PIPE\n  y="$(c)"\n}\nz="$(a)"\ntrap s TERM\n${body}\n`, from);
-  assert.deepEqual(planted("f"), ['x="$(b)";']);
-  assert.deepEqual(planted("trap h EXIT\nn=$((1 + 2))\n# $(d)\nbash -c '$(e)' \"it's\"\nf-x"), []);
-  assert.deepEqual(planted('a "$(b)"\nc=`d`\nread x < <(e)\nt > >(u)'), ['a "$(b)"', "c=`d`", "read x < <(e)", "t > >(u)"]);
-  assert.deepEqual(planted("a\ntrap '' TERM INT HUP ALRM USR1 USR2\nb=\"$(c)\""), []);
-  assert.deepEqual(planted("a 'b"), ["a quote does not close"]);
-  assert.deepEqual(planted("a", "trap t TERM"), ['"trap t TERM" does not stand once']);
-  assert.deepEqual(trapLines("x=1\n  # trap a TERM\n  y; trap 'z' USR1\ntrap '' PIPE\ntrap f EXIT\ntrap f EXIT TERM\n"), ["y; trap 'z' USR1", "trap f EXIT TERM"]);
-  assert.deepEqual(jobTable('live="$(jobs -rp)"\n# jobs -r\njobs\nthe-jobs x\n'), ['live="$(jobs -rp)"', "jobs"]);
+  const mounts = unix("benchmark/harness/mounts.sh");
+  for (const add of ["\ntrap x TERM\n", "\nstop() {\n  :\n}\n", "\nkill() {\n  :\n}\n", "\nshopt -s extdebug\n"]) {
+    assert.notDeepEqual(problemsOf(STEP, unix(STEP), { "benchmark/harness/mounts.sh": mounts + add }), [], `step-root.sh passes with ${add} in the file it sources`);
+  }
+  for (const line of ["\"trap\" 'x=1' TERM", "t=trap; $t 'x=1' TERM", "trap\\\n  'x=1' TERM", "tr\\\nap 'x=1' TERM", "# it's; trap x TERM"]) assert.equal(trapLines(`a\n${line}\nb`).length, 1, line);
+  for (const line of ["# trap a TERM", "traps x", "# ends in tr\\\nap x"]) assert.deepEqual(trapLines(`a\n${line}\nb`).filter((l) => !l.startsWith("#")), [], line);
+  // In a script that sets no handler the job table is not at risk, and jobs is free.
+  assert.deepEqual(trapLines('jobs>"$RUNNER_TEMP/x"'), []);
+  assert.deepEqual(readingLines("the set a half takes\nset a b\nset -e\nset \"$x\"\nlocal x=1\nlocal -n x\n. ./a\necho a.b\ntyp\\\neset x"), ["set -e", 'set "$x"', "local -n x", ". ./a", "typeset x"]);
+  // Each row of the table beside what it refuses, the values of the review's D1 among them. Every
+  // line that changes how bash reads a text is listed here, so that the grammar alone refuses.
+  const small = (line, body = ":") => {
+    const text = `h() { :; }\nf() {\n  ${body}\n}\ntrap h TERM\n${line}\ntrap '' TERM INT\nz="$(a)"\n`;
+    return regionProblems(text, { traps: ["trap h TERM", "trap '' TERM INT", "trap '' INT", "trap f EXIT"], reading: { script: readingLines(text) } });
+  };
+  for (const line of [
+    "", "# $(d) it's", "a=b", 'a="$x"', "a=$?", "a=$!", "a=()", 'a="${b[1]:-}"', 'a="${b##*) }"', "true", ":", "set +e", "f", 'f "$x" y', "trap '' INT", "trap f EXIT",
+    'wait -- "$a"', 'wait -n -p e -- "$a" "$b"', 'kill -0 -- "$a"', 'kill -TERM -- "$a" 2> /dev/null || true', 'exit "$a"', "echo", 'echo "a $b" >&2', 'pkill -KILL -P "$a"', 'sleep 1 \\\n  2 > /dev/null 2>&1 &',
+    'read -r a < "$b"', 'read -r -a a <<< "$b"', "IFS= read -r -d '' a < \"$b\"", '{ read -r a < "$b"; } 2> /dev/null', '[ -n "$a" ] || true', '[ "$a" -le 3 ] && ! f', '[[ "$a" != Z* ]] || f', '[[ "$a" =~ ^[0-9]+$ ]]',
+    'if [ -e "$a" ]; then f; fi', 'while [ -z "$a" ]; do\n  break\ndone', 'for a in "${b[@]}"; do\n  f\ndone',
+  ]) assert.deepEqual(small(line), [], `the grammar refuses ${line}`);
+  for (const line of [
+    'a="$(d)"', "a=`d`", 'f "`d`"', "read -r a < <(d)", "f > >(d)", "f <<E\n$(d)\nE", 'a="${ d; }"', 'a="${b:-$(d)}"', 'a="${b[$i]}"', 'a="${!b}"', 'a="${b:$i}"', 'a="${b@P}"', "a=$((b))", "((b))", 'a="$[b]"',
+    'wait "$a"', 'wait -n -p a -- ', 'wait -n -p "$a" -- "$b"', 'wait -- "${a[@]}"', "[ -n $a ]", '[ -n "${a[@]}" ]', '[ -n "$@" ]', "[ -n {x,-a} ]", '[ -v "$a" ]', '[ "$a" ]', '[ "$a" "$b" "$c" ]', '[ -n "$a" -a -n "$b" ]',
+    '[[ "$a" -le 3 ]]', '[[ "$a" =~ $b ]]', '[[ "$a" != "$b" ]]', '[[ -v "$a" ]]', "local a=b", "read -r RANDOM", "read a", 'read -r "$a"', "for RANDOM in \"${b[@]}\"; do\n  f\ndone", 'for a in "$b"; do\n  f\ndone', "RANDOM=a", "a+=b",
+    'kill "$a"', 'kill -s "$b" -- "$a"', "kill -l", 'echo "$a"', "echo -e a", "exit", 'exit "$a" "$b"', "set -x", "set +e -x", "$a", '"f"', "\\f", "f; $a", 'f "$@"', 'f "a"b', "f a*", "f ~", "f a=b", "f | f", "(f)", "f & f",
+    "if f; then", "if f\nthen\n  f\nfi", "fi", "}", "f &&", "f &&\nf", "trap f TERM", "trap f INT", "trap '' TERM", "eval f", "source f", ". f", "jobs", "printf a", "return 0", "a='b'", "f\tb", "f \\\\", "f # it's", "x=1 f", "case a in\nesac", "unset a", "test a", "time f",
+  ]) assert.notDeepEqual(small(line), [], `the grammar passes ${line}`);
+  for (const body of ["return 0", 'local a="$1"\n  local b=$?\n  a=()\n  return "$a"', "trap '' TERM INT\n  a=\"$(d)\""]) assert.deepEqual(small("f", body), [], `the grammar refuses the function ${body}`);
+  for (const body of ['a="$(d)"', "local a=b a=c", "local a=()", "a=()\n  local a=b", "if true; then\n    local a=b\n  fi", "local $o", 'local "a=b"', "local -n a=b", "if true; then\n    trap '' TERM INT\n  fi\n  a=\"$(d)\""]) {
+    assert.notDeepEqual(small("f", body), [], `the grammar passes the function ${body}`);
+  }
 });
 
 check("the sandbox's script, its one program and the floor name the one sandbox: its home, root, user and program", () => {

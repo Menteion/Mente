@@ -74,6 +74,7 @@ compares the old `policy.test.mjs` with the modules, statement by statement.
 | `workflows.mjs` | The workflows: each parsed, its jobs and their checks' names, the required ones, the forms a step's condition takes, the permissions GitHub knows, and the nightly alarm's jobs. |
 | `pins.mjs` | The pins of the scripts and jobs that run the tests, the gate files, the quick checks' map, and the policy's own files as `modules.json` lists them. |
 | `sandbox.mjs` | How jobs are classed for the tests' sandbox. |
+| `handler-region.mjs` | The grammar of the shell text that runs while a signal has a handler, and the lines that change how bash reads a text. |
 | `toolchain.mjs` | What may run before the toolchain, in every required or pinned job. |
 | `js.mjs` | The reading of JavaScript and TypeScript modules: their tokens and what they import. |
 | `secrets.mjs` | The jobs that hold a secret, their steps, and the one line of each node step. |

@@ -243,16 +243,19 @@ wrap() {
     "${first[@]}" "$PWD" "$(ulimit -v)" "$(ulimit -f)" "${envs[@]}" -- "$@")
   child=$!
   trap '' PIPE
-  trap 'signal=15; printf "\n" >&9 2> /dev/null' TERM
-  trap 'signal=2; printf "\n" >&9 2> /dev/null' INT
-  trap 'signal=1; printf "\n" >&9 2> /dev/null' HUP
-  wait "$child" || status=$?
+  # Each keeps the status this shell then ends with, 128 and the signal's number, and wakes the
+  # namespace. From here to the exit no text may hold a substitution, nor a value be read as text
+  # (policy/handler-region.mjs).
+  trap 'signal=143; echo >&9 2> /dev/null' TERM
+  trap 'signal=130; echo >&9 2> /dev/null' INT
+  trap 'signal=129; echo >&9 2> /dev/null' HUP
+  wait -- "$child" || status=$?
   # A signal ends the wait before the namespace has ended.
   while [ -e "/proc/$child" ]; do
     status=0
-    wait "$child" || status=$?
+    wait -- "$child" || status=$?
   done
-  if [ -n "$signal" ]; then exit $((128 + signal)); fi
+  if [ -n "$signal" ]; then exit "$signal"; fi
   exit "$status"
 }
 

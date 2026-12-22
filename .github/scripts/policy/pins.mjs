@@ -61,7 +61,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "b41e5477bcb44a490b760f0a4babc211471bcdf662d4d9128ef309b71ce2f4ea"],
+  [".github/scripts/policy/modules.json", "10615e9e9a43c1554d6b4d533580dd3b22c072edddb0d76aea0ca38156113b78"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/gate-env.mjs", "238835a2aec0e42d3e4218921754d8680c2a9a5189f024ebaba125723bda1329"],
   [".github/scripts/gate-shell.sh", "43ae5ab827201f8ccc3a74876673b8eb7afa611173c68ca8f7d0e6c50ca63d92"],
@@ -82,7 +82,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/test-times.mjs", "3ca15a31f747f5125186af1648202803a2563f347a326a13c06642cc5a9bc372"],
   [".github/scripts/test-times.mjs", "7041e78b2628b34f1c6afc6b5eb69b7ace80fa90b221b28ffc195b0ed27a15a4"],
   [".github/scripts/tools.sh", "225879a047f3321bb29f8ea02f15d717093ad5990fa8c496f2cc09e8e0073778"],
-  [".github/scripts/test-sandbox.sh", "9ac640fe36800bc80902151031552ff8f218c104f03c85a3a79951df880a7bbd"],
+  [".github/scripts/test-sandbox.sh", "5fb4717f3d8e8c199dea19c8b8ccea4232eb2da4ec6913b5399a07caa96aaac6"],
   // The sandbox's one program, cargo's runner and the namespace's first process, which
   // test-sandbox.sh builds at setup and every command runs through.
   [".github/scripts/test-sandbox.rs", "8ce1084352c530f615812a052dcbf527f92dafc098d1310e8b64888a42e19b80"],
@@ -139,12 +139,12 @@ export const PINNED_FILES = new Map([
   // start-broker.sh's shape).
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
-  ["benchmark/harness/lock-sudo.sh", "a06ef0a768fffa08af201a0a42a4013e4e9f6f110125269a10aa12a69916c30e"],
-  ["benchmark/harness/sandbox-root.sh", "43617a036d2c3c4b8cf9ee2622be202515a4cd5170501178d3e73d5bfb5b5a4f"],
+  ["benchmark/harness/lock-sudo.sh", "d87c5b3da91bb34718ebe871bbd980fd22465267421064dfe3a714e515e2d767"],
+  ["benchmark/harness/sandbox-root.sh", "dd9e5defcf9fb828860c7bcaa82a55c7a39a2721363d085bbc71491a2d926c4b"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
-  ["benchmark/harness/step-root.sh", "4dabc16cd8c46f36857d964eb6954eefbe4af8f752ce655afe58f785fdc5d383"],
-  ["benchmark/harness/mounts.sh", "0c5953385ffe5621142c7958d788b5582cd8d6f142e3f2d755bb37c03fee7127"],
+  ["benchmark/harness/step-root.sh", "a2af2797be1ac0f4f3866f5b3e7886c6c8c84c968d6063357d9e9c7f180b8624"],
+  ["benchmark/harness/mounts.sh", "53b04b0d8423a745692dfbf991b4ad02b267caabbafc9c8cabc4a81ae94df72a"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
   ["benchmark/harness/step-check.sh", "06bfd033dfc659066527564cfa5ef69ef4559a0861ff352dc99ca535cd49b536"],
@@ -199,7 +199,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "7ce03677be41cefdfd72ad15b9919f960fc54c7fb3f6e879026743b95e8758e7"],
   ["benchmark/harness/step-fs.test.ts", "d688e72acd82a05cdbeb1e300f2832fec141d46070cd14d5b6dddf2bb0e1ab8b"],
-  ["benchmark/harness/harness.test.ts", "ee5b99534f70ac8810e79c287d11db3eb9d0a7e25433f8b6f02de3d6bea97369"],
+  ["benchmark/harness/harness.test.ts", "e4d4ee7913719a1fd2c0a6752cc463b4859e054dbec8e9c454aa6f41b5a35549"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

@@ -18,6 +18,7 @@ import { merge, RUN_FIELDS } from "./bench-merge.ts";
 import { buildPlan, parseShard, planDigest, planOptions, shareOf, type Spec } from "./bench-plan.ts";
 import { BrokerBroken, BrokerRefused, refusalOf } from "./brokered.ts";
 import { connectBroker } from "./step-net.ts";
+import { readingLines, regionProblems, trapLines } from "../../.github/scripts/policy/handler-region.mjs";
 import { HELD_OUT_LEFT_STEP, RECORD_SOURCES, REMOVE_HELD_OUT_STEP } from "../../.github/scripts/policy/secrets.mjs";
 import { adoptRoot, childDir, createFile, kindStep, listStep, publishFile, readChild, readStep, replaceFile, stepDir } from "./step-fs.ts";
 import {
@@ -2828,12 +2829,14 @@ const cutOf = (file: string, what: RegExp): string => {
   assert.equal(found.length, 1, `${file} holds ${what} once`);
   return found[0]![0];
 };
-/// The shell the two tests of a trapped signal run, whose version decides whether their controls lose.
+/// A shell text written with @{ for the brace that TypeScript's own templates open.
+const sh = (text: string): string => text.replaceAll("@{", "${");
+/// The shell the tests of a trapped signal run, whose version decides whether their controls lose.
 const BASH_VERSION = () => spawnSync("/usr/bin/bash", ["--version"], { encoding: "utf8" }).stdout.split("\n")[0];
 const CHILD_LIVES = () => cutOf("mounts.sh", /^mente_child_lives\(\) \{\n[\s\S]*?\n\}\n/gm);
 const RUNNING = (half: string) => cutOf(half, /^running\(\) \{ mente_child_lives "\$ns"; \}\n/gm);
 const STOP = (half: string) => cutOf(half, /^stop\(\) \{\n[\s\S]*?\n\}\n/gm);
-const WAIT_LOOP = (half: string) => cutOf(half, /^while :; do\n  wait "\$ns"\n  status=\$\?\n  running \|\| break\ndone\n/gm);
+const WAIT_LOOP = (half: string) => cutOf(half, /^while :; do\n  wait -- "\$ns"\n  status=\$\?\n  running \|\| break\ndone\n/gm);
 
 test("a root half's child lives by the kernel's word: a child, never another process, and there wherever /proc could not be read", { skip: LINUX_ONLY }, () => {
   const r = spawnSync(
@@ -2999,6 +3002,167 @@ echo "given back $given_back times"`,
   const control = words(giveBack.replace(ignores, "  trap '' PIPE\n"));
   assert.ok(control.some((w) => /unexpected EOF/.test(w)), `no round of the control broke under ${BASH_VERSION()}, so this test shows nothing: ${control.join("; ")}`);
   assert.deepEqual(words(giveBack).filter((w) => w !== "given back 100 times"), []);
+});
+
+test("no script the policy's handler rule passes expands a substitution under a handler, by bash's own word", { skip: LINUX_ONLY }, () => {
+  // The rule of .github/scripts/policy/handler-region.mjs, held to bash: mark, which every
+  // substitution here runs, writes the handler that is set as it is expanded. Half of the scripts
+  // are the shapes the first hunt on PR 283 wrote; half are lines of the rule's own grammar, every
+  // other one with one random change; and each line of HOSTILE runs with each payload. Every
+  // variable, element and argument a script reads is a text that runs mark wherever bash reads it as
+  // more than a string. A script that marks and that the rule passes is a hole in it.
+  //
+  // Nothing here reaches another process: PATH holds stubs alone, kill is only written with signal 0
+  // and a text that is no process, and no random change touches a line with that word.
+  const dir = mkdtempSync(join(tmpdir(), "mente-handler-"));
+  try {
+    let seed = 7;
+    const below = (n: number): number => ((seed = (seed * 1103515245 + 12345) % 2147483648), Math.floor((seed / 2147483648) * n));
+    const pick = <T>(from: readonly T[]): T => from[below(from.length)]!;
+    const PAYLOADS = ["-pa[$(mark)]", "a[$(mark)]", "1 -a -v a[$(mark)]", "($(mark))", "$(mark)", "-v", "x"];
+    const SUBS = ["$(mark)", '"$(mark)"', "`mark`", "<(mark)", '"@{zz:-$(mark)}"', "$(( $(mark) ))", "$((mark); mark)", "$( mark )"].map(sh);
+    const NOISE = ["y=1", "y='a b'", `y="it's"`, "y=$'\\''", "y=\\'", 'y=\\"', ": # it's", ":;# it's", "case a in a)# it's\n: ;; esac", ":&# it's", 'y="@{#y}"', `y="@{y#\\'}"`, "y=a#b", "y=\\ #b", 'y="a # b"'].map(sh);
+    // A substitution in the region, and what has to stand above the handler for it.
+    const SHAPES: ReadonlyArray<(s: string, n: string) => { line: string; define?: string; after?: string }> = [
+      (s) => ({ line: `x=${s}` }),
+      (s) => ({ line: `: \\ #${s}` }),
+      (s) => ({ line: `: <<EE\n${s}\nEE` }),
+      (s) => ({ line: `: <<EE\nit's ${s}\nEE` }),
+      (s) => ({ line: `: <<EE\n# ${s}\nEE` }),
+      (s) => ({ line: `: <<< ${s}` }),
+      (s) => ({ line: `eval 'x=${s}'` }),
+      () => ({ line: '. "$D/lib.sh"' }),
+      (s, n) => ({ line: `${n}() {\n  x=${s}\n}\n${n}` }),
+      (s, n) => ({ line: `${n}() { x=${s}; }\n${n}` }),
+      (s, n) => ({ line: `function ${n} {\n  x=${s}\n}\n${n}` }),
+      (s, n) => ({ line: `c=${n}; "$c"`, define: `${n}() {\n  x=${s}\n}\n` }),
+      (s, n) => ({ line: n, define: `${n}() {\n  x=${s}\n}\n` }),
+      (s, n) => ({ line: n, define: `function ${n} {\n  x=${s}\n}\n` }),
+      (s, n) => ({ line: n, define: `${n} () {\n  x=${s}\n}\n` }),
+      (s, n) => ({ line: n, define: `${n}()\n{\n  x=${s}\n}\n` }),
+      (s, n) => ({ line: n, define: `if true; then\n  ${n}() {\n    x=${s}\n  }\nfi\n` }),
+      (s, n) => ({ line: n, define: `${n}() {\n  if false; then\n    trap '' TERM INT HUP\n  fi\n  x=${s}\n}\n` }),
+      (s) => ({ line: sh(`p='${s}'; : "@{p@P}"`) }),
+      () => ({ line: "i='a[$(mark)]'; : $((i))" }),
+      (s) => ({ line: `trap -- '' TERM; trap -- h TERM\nx=${s}` }),
+      (s) => ({ line: ":", after: `"trap" h TERM\nx=${s}` }),
+      (s) => ({ line: ":", after: `t=trap; $t h TERM\nx=${s}` }),
+      (s) => ({ line: ":", after: `trap \\\nh TERM\nx=${s}` }),
+      (s) => ({ line: ":", after: `builtin trap h TERM\nx=${s}` }),
+    ];
+    const word = (): string => sh(pick(['"$x"', '"$y"', '"$z"', '"$1"', '"@{2:-}"', '"@{l[0]:-}"', '"@{m[1]}"', '"a $x"', '"@{x##*) }"', '"@{y#* }"', '"@{z%% *}"', '"$?"', "''", "a.b", "7"]));
+    const name = (): string => pick(["x", "y", "z", "l", "m", "a", "b"]);
+    // Each row of the table, over any value.
+    const ROWS: ReadonlyArray<() => string> = [
+      () => `${name()}=${word()}`,
+      () => `${name()}=$?`,
+      () => `${pick(["l", "m"])}=()`,
+      () => `[ ${pick(["-n", "-z", "-e"])} ${word()} ]`,
+      () => `[ ${word()} ${pick(["=", "!=", "-le"])} ${word()} ] || true`,
+      () => `[[ "$${pick(["x", "y", "1"])}" ${pick(["!= Z*", "=~ ^[0-9]+$"])} ]] && :`,
+      () => `if ! [ -n ${word()} ]; then ${name()}=${word()}; fi`,
+      () => `while [ ${word()} != ${word()} ]; do\n  ${name()}=${word()}\n  break\ndone`,
+      () => sh(`for ${name()} in "@{${pick(["l", "m"])}[@]}"; do\n  [ -n "$x" ]\ndone`),
+      () => `read -r ${pick(["", "-a "])}${name()} <<< ${word()}`,
+      () => `{ IFS= read -r -d '' ${name()} < ${word()}; } 2> /dev/null`,
+      () => `sleep ${word()} &`,
+      () => `wait -- ${word()} ${word()} 2> /dev/null`,
+      () => `wait -n -p ${name()} -- ${word()} "$!" 2> /dev/null`,
+      () => 'kill -0 -- "$x" 2> /dev/null',
+      () => `pkill -KILL -P ${word()} "$@"`,
+      () => `echo "a ${pick(["$x", "$y", "$1"])}" >&2`,
+      () => `fn${pick(["a", "b"])} ${word()} ${word()}`,
+      () => "set +e",
+      () => "trap '' INT",
+      () => "# $(mark) it's no substitution",
+    ];
+    // Lines and words the grammar does not hold, and whose values bash reads as text.
+    const HOSTILE = [
+      '[[ "$x" -le 3 ]]', "((x))", 'read -r "$x" <<< 1', 'sleep 1 &\nwait "$x" "$!"', 'sleep 1 &\nwait "$x"', "[ -n $x ]", '[ -n "@{l[@]}" ]', '[ -n "$@" ]', '[ -v "$x" ]', 'RANDOM="$x"', "y=$((x))", ': "@{l[$x]}"', ': "@{x@P}"', ': "@{!x}"', 'eval "$x"',
+      'declare -i i="$x"', 'let "x"', 'read -r RANDOM <<< "$x"', 'for RANDOM in "@{l[@]}"; do\n  :\ndone', 'wait -n -p "$x" -- "$!"', "[ -n {x,-a,-v,$y} ]", 'printf -v "$x" a', 'local a="$x"', ': "@{y:$x}"', 'test -v "$x"',
+    ].map(sh);
+    // Bodies of a function the region calls: local of a name that is an array already.
+    const HOSTILE_BODIES = ['local -a a\n  local a="$x"', 'local a=x\n  a=()\n  local a="$x"', 'local a=x\n  read -r -a a <<< "$y"\n  local a="$x"', 'local i\n  for i in 1 2; do\n    local a="$x"\n    a=()\n  done'];
+    const change = (line: string): string => {
+      const at = below(line.length + 1);
+      switch (below(5)) {
+        case 0:
+          return line.slice(0, at) + line.slice(at + 1);
+        case 1:
+          return line.slice(0, at) + pick([..."\"'$()[]{}*;&|<>=!#- \\"]) + line.slice(at);
+        case 2:
+          return line.replace(/"\$(\w)"/, pick(["$$$1", '"$$@"', "$$(($1))", '"$${l[@]}"', "RANDOM", "-v $$$1"]));
+        case 3:
+          return `${line}\n${pick(HOSTILE)}`;
+        default:
+          return pick(HOSTILE);
+      }
+    };
+    const TRAPS = ["trap h TERM", "trap '' TERM INT HUP"];
+    const passes = (script: string): boolean => {
+      const found = trapLines(script).filter((l: string) => l !== "trap '' INT");
+      return JSON.stringify(found) === JSON.stringify(TRAPS) && regionProblems(script, { traps: [...TRAPS, "trap '' INT"], reading: { script: readingLines(script).filter((l: string) => l === "set +e") } }).length === 0;
+    };
+    const bin = join(dir, "bin");
+    const work = join(dir, "work");
+    const log = join(dir, "log");
+    for (const d of [bin, work]) mkdirSync(d);
+    for (const stub of ["pkill", "sleep", "unshare"]) symlinkSync("/usr/bin/true", join(bin, stub));
+    writeFileSync(join(dir, "lib.sh"), "x=$(mark)\n");
+    const frame = (define: string, region: string, after = ""): string => `h() {\n  :\n}\n${define}trap h TERM\n${region}\ntrap '' TERM INT HUP\n${after}\n:\n`;
+    const run = (script: string, value?: string): { marked: boolean; ended: boolean } => {
+      rmSync(log, { force: true });
+      const quoted = (n: number) => Array.from({ length: n }, () => `'${value ?? pick(PAYLOADS)}'`).join(" ");
+      // With one value for each variable, the lists are the words that make "[" read a subscript.
+      const four = ["1", "-a", "-v", "a[$(mark)]"];
+      const list = value === undefined ? quoted(3) : four.map((w) => `'${w}'`).join(" ");
+      const args = value === undefined ? [pick(PAYLOADS), pick(PAYLOADS)] : four;
+      writeFileSync(join(dir, "s.sh"), `D='${dir}'\nmark() { trap -p TERM >> '${log}'; echo 0; }\nx=${quoted(1)}\ny=${quoted(1)}\nz=${quoted(1)}\nl=(${list})\nm=(${quoted(4)})\n${script}\necho reached the end\n`);
+      const r = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", join(dir, "s.sh"), ...args], { cwd: work, encoding: "utf8", env: { PATH: bin }, stdio: ["ignore", "pipe", "pipe"], timeout: 5_000, killSignal: "SIGKILL" });
+      return { marked: existsSync(log) && /trap -- '?h'? SIGTERM/.test(readFileSync(log, "utf8")), ended: r.stdout.endsWith("reached the end\n") };
+    };
+    const FUNCTIONS = () => `fna() {\n  local a=${word()} b=$?\n  ${pick(ROWS.slice(0, 7))()}\n  return ${word()}\n}\nfnb() { ${name()}=${word()}; }\n`;
+    const seen = { marked: 0, passed: 0, passedToTheEnd: 0, markedWithNoSpelling: 0 };
+    const holes: string[] = [];
+    const look = (script: string, value?: string): void => {
+      const { marked, ended } = run(script, value);
+      const passed = passes(script);
+      if (marked) seen.marked++;
+      if (passed) seen.passed++;
+      if (passed && ended) seen.passedToTheEnd++;
+      if (marked && !/`|\$\((?!\()|[<>]\(/.test(script)) seen.markedWithNoSpelling++;
+      if (marked && passed) holes.push(script);
+    };
+    for (const value of PAYLOADS) {
+      for (const line of HOSTILE) look(frame("", line), value);
+      for (const body of HOSTILE_BODIES) look(frame(`fnc() {\n  ${body}\n}\n`, "fnc"), value);
+    }
+    for (let i = 0; i < 1400; i++) {
+      const lines: string[] = [];
+      let define = "";
+      let after = "";
+      if (i % 2 === 0) {
+        const shape = pick(SHAPES)(pick(SUBS), `fn${i}`);
+        for (let k = below(3); k > 0; k--) lines.push(pick(NOISE));
+        lines.push(shape.line);
+        for (let k = below(3); k > 0; k--) lines.push(pick(NOISE));
+        define = shape.define ?? "";
+        after = shape.after ?? "";
+      } else {
+        define = FUNCTIONS();
+        for (let k = 3 + below(6); k > 0; k--) lines.push(pick(ROWS)());
+        const at = below(lines.length);
+        if (i % 4 === 1 && !lines[at]!.includes("kill")) lines[at] = change(lines[at]!);
+      }
+      look(frame(define, lines.join("\n"), after));
+    }
+    assert.deepEqual(holes.slice(0, 3), [], `the rule passes ${holes.length} scripts that expand a substitution under a handler, under ${BASH_VERSION()}`);
+    // Without these the test shows nothing: scripts that mark, scripts that pass and run to their
+    // end, and marks that a search for the spellings of a substitution, the rule before this, misses.
+    assert.ok(seen.marked >= 300 && seen.passedToTheEnd >= 300 && seen.markedWithNoSpelling >= 50, `the scripts show too little under ${BASH_VERSION()}: ${JSON.stringify(seen)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a sandboxed program that outlives its time limit leaves no process, its children's sessions included, and its run ends promptly", { skip: LINUX_ONLY || (existsSync("/usr/local/sbin/mente-sandbox") && process.getuid?.() !== 0 ? false : "the sandbox is not installed: lock-sudo.sh installs it") }, async () => {

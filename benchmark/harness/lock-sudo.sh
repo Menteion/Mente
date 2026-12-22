@@ -172,7 +172,7 @@ INIT_DROPS='    mente_exec_keyless /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- 
 PRCTL='syscall($arch eq "x86_64" ? 157 : 167, 1, 9, 0, 0, 0) == 0 or die "mente-step: no parent-death signal: $!\n"; '
 TRAP_STOP='trap stop TERM INT HUP ALRM USR1 USR2'
 TRAP_DEAF='trap : TERM INT HUP ALRM USR1 USR2'
-CONT_UNSHARE='    kill -CONT "$ns" 2> /dev/null || true'
+CONT_UNSHARE='    kill -CONT -- "$ns" 2> /dev/null || true'
 WATCHER_LEAVES='POSIX::setsid();'
 # The verification of 6612bd6e, its three lows: the root half's scan for init, its stop once the
 # scan has not found init while unshare runs, and the default-deny of its check that init has ended.

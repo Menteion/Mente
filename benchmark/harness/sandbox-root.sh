@@ -57,7 +57,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=0c5953385ffe5621142c7958d788b5582cd8d6f142e3f2d755bb37c03fee7127
+MOUNTS_SHA256=53b04b0d8423a745692dfbf991b4ad02b267caabbafc9c8cabc4a81ae94df72a
 # The runs' uids, one for each call, never one twice in a job: the next is in RUN_UIDS, root's,
 # which lock-sudo.sh writes with the first. lock-sudo.sh reads the range from these two lines.
 RUN_UIDS=/var/lib/mente/next-run-uid
@@ -205,7 +205,7 @@ running() { mente_child_lives "$ns"; }
 stop() {
   stopped=true
   if running; then
-    pkill -KILL -P "$ns" 2> /dev/null || kill -KILL "$ns" 2> /dev/null || true
+    pkill -KILL -P "$ns" 2> /dev/null || kill -KILL -- "$ns" 2> /dev/null || true
   fi
 }
 # Whatever ends this script once the namespace may have started, the run's end, a stop, a refusal or
@@ -256,26 +256,9 @@ give_back() {
   exit "$code"
 }
 hidden_lines="$(printf '%s\n' "${hidden[@]:-}")"
-# While stop is set, this shell expands no command or process substitution, here or in a function it
-# calls, until give_back ignores the signals: a handler breaks one it comes in (give_back's note).
-trap stop TERM INT HUP ALRM USR1 USR2
-trap give_back EXIT
-set +e
-
-# Enter fresh namespaces; arrange the mounts, still as root, by looking paths up and opening none;
-# close every descriptor above 2; then drop to the caller with no new privileges and run the
-# command. Everything the mounts need is made inside the namespace, on its private /tmp, so that
-# nothing is left on the host whatever happens to this call, a kill among it. A path the caller
-# renames while this runs moves a mount within this namespace alone, which changes what the
-# command, running as the caller, sees of the caller's own files, and nothing on the host; a swap of
-# the working directory's path before its bind is refused by its device and inode below, but for a
-# component swapped in, out and in again across the readings, the window the header names.
-unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
-  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
-  "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" "BENCH_RUN_UID=$run_uid" \
-  "BENCH_WORKDIR=$workdir" "BENCH_WORKDIR_ID=$workdir_id" "BENCH_PARENT=$parent" \
-  "BENCH_REL=${workdir#"$parent"/}" "BENCH_HIDDEN=$hidden_lines" \
-  /bin/bash -c '
+workdir_rel="${workdir#"$parent"/}"
+# What the namespace's first shell runs, in which nothing is trapped.
+INSIDE='
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh
     source "$MENTE_MOUNTS"
@@ -345,25 +328,45 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
       if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 2 ] && [ -e "$f" ]; then exec {n}<&-; fi
     done
     mente_exec_keyless setpriv --reuid "$BENCH_RUN_UID" --regid "$BENCH_GID" --clear-groups --no-new-privs -- "$@"
-  ' bench "$@" <&0 &
+'
+# While stop is set, this shell expands no command or process substitution, here or in a function it
+# calls, until give_back ignores the signals: a handler breaks one it comes in (give_back's note).
+trap stop TERM INT HUP ALRM USR1 USR2
+trap give_back EXIT
+set +e
+
+# Enter fresh namespaces; arrange the mounts, still as root, by looking paths up and opening none;
+# close every descriptor above 2; then drop to the caller with no new privileges and run the
+# command. Everything the mounts need is made inside the namespace, on its private /tmp, so that
+# nothing is left on the host whatever happens to this call, a kill among it. A path the caller
+# renames while this runs moves a mount within this namespace alone, which changes what the
+# command, running as the caller, sees of the caller's own files, and nothing on the host; a swap of
+# the working directory's path before its bind is refused by its device and inode below, but for a
+# component swapped in, out and in again across the readings, the window the header names.
+unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
+  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
+  "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" "BENCH_RUN_UID=$run_uid" \
+  "BENCH_WORKDIR=$workdir" "BENCH_WORKDIR_ID=$workdir_id" "BENCH_PARENT=$parent" \
+  "BENCH_REL=$workdir_rel" "BENCH_HIDDEN=$hidden_lines" \
+  /bin/bash -c "$INSIDE" bench "$@" <&0 &
 ns=$!
-if $stopped; then stop; fi
+if [ "$stopped" = true ]; then stop; fi
 sleep "$LIMIT" < /dev/null > /dev/null 2>&1 &
 timer=$!
 ended=""
-wait -n -p ended "$ns" "$timer"
+wait -n -p ended -- "$ns" "$timer"
 # A trap that interrupts wait leaves ended unset, not empty.
 if [ "${ended:-}" != "$ns" ]; then stop; fi
-if [ "${ended:-}" != "$timer" ] && mente_child_lives "$timer"; then kill "$timer" 2> /dev/null; fi
+if [ "${ended:-}" != "$timer" ] && mente_child_lives "$timer"; then kill -TERM -- "$timer" 2> /dev/null; fi
 # Waited again while the kernel still holds unshare. The status of an exit a trapped signal made bash
 # drop is lost, and not needed: the signal set stopped, so this script ends with 137.
 status=0
 while :; do
-  wait "$ns"
+  wait -- "$ns"
   status=$?
   running || break
 done
-wait "$timer" 2> /dev/null
+wait -- "$timer" 2> /dev/null
 timer=""
-if $stopped; then exit 137; fi
+if [ "$stopped" = true ]; then exit 137; fi
 exit "$status"

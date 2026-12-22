@@ -54,7 +54,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/mente-sandbox.conf
 MOUNTS=/usr/local/lib/mente/mounts.sh
-MOUNTS_SHA256=0c5953385ffe5621142c7958d788b5582cd8d6f142e3f2d755bb37c03fee7127
+MOUNTS_SHA256=53b04b0d8423a745692dfbf991b4ad02b267caabbafc9c8cabc4a81ae94df72a
 # The runs' uids, FIRST_RUN_UID to LAST_RUN_UID in sandbox-root.sh (the harness's tests hold the two
 # to one range): every process of a sandboxed run is one of them, and nothing else is.
 FIRST_RUN_UID=1900000000
@@ -163,7 +163,7 @@ for _ in $(seq 64); do
   p="$parent"
 done
 [[ "$caller_start" =~ ^[0-9]+$ ]] || refuse "the caller $caller is not a process this root half was started from"
-WATCHER='use POSIX (); my ($caller, $start, $uid, $target) = @ARGV; sub fields { open(my $f, "<", "/proc/$_[0]/stat") or return (); local $/; my $s = <$f>; my ($n) = $s =~ /\((.*)\) /s; $s =~ s/\A.*\) //s; my @f = split / /, $s; return ($f[1], $f[19], $f[0], $n) } sub ruid { open(my $f, "<", "/proc/$_[0]/status") or return ""; while (<$f>) { return $1 if /^Uid:\s+(\d+)/ } return "" } sub ready { my $in = ""; vec($in, $_, 1) = 1 for @_; my $n = select(my $out = $in, undef, undef, 0); return $n > 0 } sub signal { syscall(424, $_[0], $_[1], 0, 0) } sub ended { my ($fd, $wait) = @_; my $until = time + $wait; while (1) { my $in = ""; vec($in, $fd, 1) = 1; my $left = $until - time; return 0 if $left < 0; my $n = select(my $out = $in, undef, undef, $left); return 1 if $n > 0; next if $n < 0 && $!{EINTR}; return 0 } } my $c = syscall(434, $caller + 0, 0); $c >= 0 or die "mente-step: the caller $caller is gone\n"; my $t = syscall(434, $target + 0, 0); $t >= 0 or die "mente-step: no pidfd of the root half: $!\n"; sub kids { open(my $f, "<", "/proc/$_[0]/task/$_[0]/children") or return (); my $l = <$f>; return split " ", defined $l ? $l : "" } sub inits { my @k; for my $u (kids($target)) { my $uf = syscall(434, $u + 0, 0); next if $uf < 0; my ($up, undef, undef, $name) = fields($u); next unless defined $up && $up == $target && defined $name && $name eq "unshare"; my @i; for my $p (kids($u)) { my $k = syscall(434, $p + 0, 0); next if $k < 0; my ($pp) = fields($p); push @i, $k if defined $pp && $pp == $u } push @k, @i unless ready($uf) || ready($t) } return @k } sub bound { signal($_, 9) for inits(); close(STDOUT) } my (undef, $now) = fields($caller); defined $now && $now eq $start && !ready($c) or die "mente-step: the caller $caller is gone\n"; ruid($caller) eq $uid or die "mente-step: the caller $caller is not a process of the user sudo names\n"; my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } defined(my $w = fork) or die "mente-step: cannot fork: $!\n"; if ($w) { print "$w\n"; exit 0 } POSIX::setsid(); open(STDIN, "<", "/dev/null"); open(STDERR, ">", "/dev/null"); while (1) { my $in = ""; vec($in, $c, 1) = 1; vec($in, $t, 1) = 1; my $n = select(my $out = $in, undef, undef, undef); next if $n < 0 && $!{EINTR}; if ($n < 0 || (vec($out, $c, 1) && !vec($out, $t, 1))) { signal($t, 18); signal($t, 15); bound() unless ended($t, 30) } exit 0 }'
+WATCHER='use POSIX (); my ($caller, $start, $uid, $target) = @ARGV; sub fields { open(my $f, "<", "/proc/$_[0]/stat") or return; local $/; my $s = <$f>; my ($n) = $s =~ /\((.*)\) /s; $s =~ s/\A.*\) //s; my @f = split / /, $s; return ($f[1], $f[19], $f[0], $n) } sub ruid { open(my $f, "<", "/proc/$_[0]/status") or return ""; while (<$f>) { return $1 if /^Uid:\s+(\d+)/ } return "" } sub ready { my $in = ""; vec($in, $_, 1) = 1 for @_; my $n = select(my $out = $in, undef, undef, 0); return $n > 0 } sub signal { syscall(424, $_[0], $_[1], 0, 0) } sub ended { my ($fd, $wait) = @_; my $until = time + $wait; while (1) { my $in = ""; vec($in, $fd, 1) = 1; my $left = $until - time; return 0 if $left < 0; my $n = select(my $out = $in, undef, undef, $left); return 1 if $n > 0; next if $n < 0 && $!{EINTR}; return 0 } } my $c = syscall(434, $caller + 0, 0); $c >= 0 or die "mente-step: the caller $caller is gone\n"; my $t = syscall(434, $target + 0, 0); $t >= 0 or die "mente-step: no pidfd of the root half: $!\n"; sub kids { open(my $f, "<", "/proc/$_[0]/task/$_[0]/children") or return; my $l = <$f>; return split " ", defined $l ? $l : "" } sub inits { my @k; for my $u (kids($target)) { my $uf = syscall(434, $u + 0, 0); next if $uf < 0; my ($up, undef, undef, $name) = fields($u); next unless defined $up && $up == $target && defined $name && $name eq "unshare"; my @i; for my $p (kids($u)) { my $k = syscall(434, $p + 0, 0); next if $k < 0; my ($pp) = fields($p); push @i, $k if defined $pp && $pp == $u } push @k, @i unless ready($uf) || ready($t) } return @k } sub bound { signal($_, 9) for inits(); close(STDOUT) } my (undef, $now) = fields($caller); defined $now && $now eq $start && !ready($c) or die "mente-step: the caller $caller is gone\n"; ruid($caller) eq $uid or die "mente-step: the caller $caller is not a process of the user sudo names\n"; my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } defined(my $w = fork) or die "mente-step: cannot fork: $!\n"; if ($w) { print "$w\n"; exit 0 } POSIX::setsid(); open(STDIN, "<", "/dev/null"); open(STDERR, ">", "/dev/null"); while (1) { my $in = ""; vec($in, $c, 1) = 1; vec($in, $t, 1) = 1; my $n = select(my $out = $in, undef, undef, undef); next if $n < 0 && $!{EINTR}; if ($n < 0 || (vec($out, $c, 1) && !vec($out, $t, 1))) { signal($t, 18); signal($t, 15); bound() unless ended($t, 30) } exit 0 }'
 exec {watch_fd}< <(exec perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")
 read -r watcher <&"$watch_fd" || watcher=""
 [[ "$watcher" =~ ^[0-9]+$ ]] || refuse "the caller's watcher did not start"
@@ -270,8 +270,8 @@ running() { mente_child_lives "$ns"; }
 stop() {
   stopped=true
   if running; then
-    kill -CONT "$ns" 2> /dev/null || true
-    pkill -KILL -P "$ns" 2> /dev/null || kill -KILL "$ns" 2> /dev/null || true
+    kill -CONT -- "$ns" 2> /dev/null || true
+    pkill -KILL -P "$ns" 2> /dev/null || kill -KILL -- "$ns" 2> /dev/null || true
   fi
 }
 # Whether the namespace has ended (D1 of the design review of PR 261): its init, named by its pid
@@ -304,12 +304,6 @@ tag=""
 read -r tag < /proc/sys/kernel/random/uuid || refuse "the kernel gave the step no tag"
 tag="${tag//-/}"
 [[ "$tag" =~ ^[0-9a-f]{32}$ ]] || refuse "the kernel gave the step no tag of 32 hexadecimal digits"
-# While stop is set, this shell expands no command or process substitution, here or in a function it
-# calls: a trapped signal that comes as bash expands one leaves its parser inside it, and what
-# follows is lost (docs/escapes/give-back-cut-by-a-trapped-signal.md).
-trap stop TERM INT HUP ALRM USR1 USR2
-set +e
-
 # The namespace's init, root's to its end (the first review of PR 258, its finding L2; A1 of PR
 # 261's final pass): it takes the descriptor of the watcher's pipe first and marks it to close on
 # exec, so that the command never holds it; ends at once, before it forks the command, where the
@@ -321,11 +315,9 @@ REAPER='use POSIX (); use Fcntl; my $w = shift @ARGV; my $p; $w =~ /\A[0-9]+\z/ 
 # unshare's own parent-death signal, SIGKILL, set before it runs, and this root half checked to be
 # its parent still once it is set, since one that ended before leaves the signal tied to another.
 LAUNCHER='use Config; my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)-linux/ or die "mente-step: no system call numbers for $Config{archname}\n"; my $parent = shift @ARGV; syscall($arch eq "x86_64" ? 157 : 167, 1, 9, 0, 0, 0) == 0 or die "mente-step: no parent-death signal: $!\n"; getppid() == $parent or die "mente-step: its root half is gone\n"; $SIG{PIPE} = "DEFAULT"; exec { $ARGV[0] } @ARGV or die "mente-step: cannot run $ARGV[0]: $!\n"'
-
-/usr/bin/perl -e "$LAUNCHER" -- "$$" unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
-  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
-  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "STEP_GRANT_IDS=$ids" "RUN_UIDS_DIR=$RUN_UIDS_DIR" "STEP_RUN_UIDS=$RUN_UIDS" "STEP_LEDGERS=$LEDGERS" "STEP_PARENT_KEY=$parent_key" "STEP_TAG=$tag" "STEP_CWD=$PWD" "STEP_REAPER=$REAPER" "STEP_WATCH_FD=$watch_fd" \
-  /bin/bash -c '
+# What the namespace's first shell runs, in which nothing is trapped: its ledger, its mounts, and then
+# init in its place.
+INSIDE='
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh
     source "$MENTE_MOUNTS"
@@ -433,16 +425,28 @@ LAUNCHER='use Config; my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)-linux
     # its script by relative paths (PR 258'"'"'s first run: from / none was found). The change is made
     # after the drop, as the caller, so that root enters no directory the caller names.
     mente_exec_keyless /usr/bin/perl -e "$STEP_REAPER" -- "$STEP_WATCH_FD" /usr/bin/env -i "PATH=$PATH" "${drop[@]}" -- /usr/bin/env -C "$STEP_CWD" -- "$@"
-  ' step "$@" <&0 &
+'
+# When the scan for init below gives up, ten seconds after the launch.
+scan_end=$((SECONDS + 10))
+
+# While stop is set, this shell expands no command or process substitution, here or in a function it
+# calls: a trapped signal that comes as bash expands one leaves its parser inside it, and what
+# follows is lost (docs/escapes/give-back-cut-by-a-trapped-signal.md).
+trap stop TERM INT HUP ALRM USR1 USR2
+set +e
+
+/usr/bin/perl -e "$LAUNCHER" -- "$$" unshare --mount --pid --ipc --net --fork --mount-proc --kill-child -- \
+  /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
+  "STEP_UID=$uid" "STEP_GID=$gid" "STEP_KEEP=$keep" "STEP_GRANTS=$seen" "STEP_GRANT_IDS=$ids" "RUN_UIDS_DIR=$RUN_UIDS_DIR" "STEP_RUN_UIDS=$RUN_UIDS" "STEP_LEDGERS=$LEDGERS" "STEP_PARENT_KEY=$parent_key" "STEP_TAG=$tag" "STEP_CWD=$PWD" "STEP_REAPER=$REAPER" "STEP_WATCH_FD=$watch_fd" \
+  /bin/bash -c "$INSIDE" step "$@" <&0 &
 ns=$!
 # From here on a write to a reader that is gone ends nothing of this root half; the launcher is
 # forked already, so the command does not inherit it (D5 of the design review of PR 261).
 trap '' PIPE
-if $stopped; then stop; fi
+if [ "$stopped" = true ]; then stop; fi
 # init, named by its pid and its start time while unshare, its parent, still runs (D1), read for at
 # most 10 seconds by the shell's own reads, with no process started and no pause between them, so
 # that no init, which lives at least through two execs and its ledger, ends unseen between two.
-scan_end=$((SECONDS + 10))
 while [ -z "$init_pid" ] && [ "$SECONDS" -le "$scan_end" ]; do
   scan_u=""
   { read -r scan_u < "/proc/$ns/stat"; } 2> /dev/null
@@ -470,7 +474,7 @@ fi
 # root half ends with 137.
 status=0
 while :; do
-  wait "$ns"
+  wait -- "$ns"
   status=$?
   running || break
 done
@@ -678,5 +682,5 @@ if ! $empty; then
 elif ! take_back && [ "$status" = 0 ]; then
   status=2
 fi
-if $stopped; then exit 137; fi
+if [ "$stopped" = true ]; then exit 137; fi
 exit "$status"

@@ -48,7 +48,7 @@ mente_path_ok() {
 mente_child_lives() {
   local gone="" s=""
   [ -n "$1" ] || return 1
-  { kill -0 "$1" || gone=yes; IFS= read -r -d '' s < "/proc/$1/stat"; } 2> /dev/null || true
+  { kill -0 -- "$1" || gone=yes; IFS= read -r -d '' s < "/proc/$1/stat"; } 2> /dev/null || true
   [ -z "$gone" ] || return 1
   # The parent, the second field past the command's name, which may itself hold ") " and newlines.
   s="${s##*) }"
