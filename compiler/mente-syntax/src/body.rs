@@ -3613,6 +3613,8 @@ _ == b"
             ("a < b < c and d", "a < b and b < c and d"),
             ("d or a < b < c", "d or a < b and b < c"),
             ("not a < b < c < d", "not (a < b and b < c < d)"),
+            ("not a < b < c < d < e", "not (a < b and b < c < d < e)"),
+            ("not a < b < c < d and e", "not (a < b and b < c < d) and e"),
             ("a < (b + c) < d", "a < (b + c) and (b + c) < d"),
             (
                 "a < (if b { c } else { d }) < e",

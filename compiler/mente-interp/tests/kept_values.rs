@@ -198,6 +198,10 @@ const CASES: &[Case] = &[
     ("E0508", "pub fn f(c: bool) -> u8 {\n  var xs: [2]u8 = [1, 2]\n  xs[9] += if c { return 7 } else { 1 }\n  xs[0]\n}\n", 1, &[("f(true)", TRAP), ("f(false)", TRAP)]),
     ("E0508", "pub fn f() -> i64 {\n  var xs: [2]i64 = [1, 2]\n  xs[9] = 5\n  xs[0]\n}\n", 1, &[("f()", TRAP)]),
     ("E0508", "pub fn f() -> i64 {\n  var xs: [2]i64 = [1, 2]\n  bump(mut xs[9])\n}\n", 1, &[("f()", TRAP)]),
+    ("E0508", "pub fn f() -> u8 {\n  var xs: [2][2]u8 = [[1, 2], [3, 4]]\n  xs[9][0] = 5\n  xs[0][0]\n}\n", 1, &[("f()", TRAP)]),
+    ("E0508", "pub struct P {\n  a: i64\n}\npub fn f() -> i64 {\n  var ps: [2]P = [P(a: 1), P(a: 2)]\n  bump(mut ps[9].a)\n}\n", 1, &[("f()", TRAP)]),
+    ("E0508", "pub fn f() -> i64 {\n  var xs: [2][2]i64 = [[1, 2], [3, 4]]\n  bump(mut xs[9][0])\n}\n", 1, &[("f()", TRAP)]),
+    ("E0508", "pub fn f(c: bool) -> u8 {\n  var xs: [2]u8 = [1, 2]\n  val ys: [2]usize = [0, 1]\n  xs[ys[9]] = if c { return 7 } else { 1 }\n  xs[0]\n}\n", 1, &[("f(true)", TRAP), ("f(false)", TRAP)]),
     ("E0508", "pub fn f(x: i64) -> i64 {\n  var y: i64 = x\n  y /= 0\n  y\n}\n", 1, &[("f(1)", TRAP)]),
     // A `guard` on a value of literals alone, which beside a name of another type would be another
     // value.
@@ -233,6 +237,8 @@ const CASES: &[Case] = &[
     ("E0113", "pub fn f(a: u8, b: u8, c: u8) -> bool = not (a < b < c)\n", 1, &[("f(5, 1, 0)", "true"), ("f(0, 1, 5)", "false")]),
     ("E0113", "pub fn f(a: u8, b: u8, c: u8, d: bool) -> bool = d or a < b < c and d\n", 1, &[("f(5, 1, 0, true)", "true"), ("f(0, 1, 5, false)", "false")]),
     ("E0113", "pub fn f(a: u8, b: u8, c: u8) -> bool = not a <= b <= c < 9\n", 1, &[("f(5, 1, 0)", "true"), ("f(0, 1, 5)", "false"), ("f(0, 1, 10)", "true")]),
+    ("E0113", "pub fn f(a: u8, b: u8, c: u8, d: u8) -> bool = not a <= b <= c < d < 9\n", 1, &[("f(5, 1, 2, 3)", "true"), ("f(0, 1, 2, 3)", "false"), ("f(0, 1, 2, 9)", "true")]),
+    ("E0113", "pub fn f(a: u8, b: u8, c: u8, d: bool) -> bool = not a <= b <= c < 9 and d\n", 1, &[("f(5, 1, 0, true)", "true"), ("f(5, 1, 0, false)", "false"), ("f(0, 1, 5, true)", "false")]),
     // A call that gives nothing, whose name is dropped and not its statement.
     ("E0218", "pub fn g(mut x: u8) {\n  x = 3\n}\npub fn f() -> u8 {\n  var x: u8 = 1\n  val r = g(mut x)\n  x\n}\n", 1, &[("f()", "3")]),
     // An argument passed by its name to a `mut` parameter, which is a write of it.

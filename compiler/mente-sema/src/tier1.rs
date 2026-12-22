@@ -9706,6 +9706,11 @@ mod tests {
             diagnostics("pub fn f(x: i8) -> i8[-5..5] = x")[0].fixes[0].message,
             "insert `guard x >= -5 and x < 5 else { todo(\"x >= -5 and x < 5 is false here\") }`"
         );
+        // A bound outside the value's type states the place's type, not the smallest that holds it.
+        assert_eq!(
+            diagnostics("pub fn f(x: u8) -> i64[300..1000] = x")[0].fixes[0].message,
+            "insert `guard x >= 300_i64 else { todo(\"x >= 300_i64 is false here\") }`"
+        );
         // A `guard` that repeats an `if` would give its value a variable of its own, and tell
         // Tier 1 nothing of the one it checks, so none is offered; the message says how to write
         // one that works, and that one checks.
