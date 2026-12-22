@@ -52,9 +52,12 @@
 //   process.getBuiltinModule, and lib/child-process-sync.mjs starts the program its caller names.
 //   Each is held by its entry below, IMPORTERS, its pin and review; that lib/programs.mjs calls its
 //   spawner once, with the absolute path its search gives, is held by its pin and review too.
-// - A program written onto a directory of PATH through node:fs, which every module may import: on
-//   Linux the gate shell's PATH=/usr/bin:/bin names directories no job's user writes (B0); on Windows
-//   it is held by the pins and review.
+// - A program written onto a directory of PATH through node:fs, which every module may import. On
+//   GitHub's hosted runners the job's user has sudo without a password, so no directory, /usr/bin
+//   included, is out of reach of code that runs outside the sandbox: on Linux the route is held
+//   only where the change's code runs inside the sandbox, which B1 to B3 rest it on, and the gate
+//   shell's env -i and pinned PATH stop only a $GITHUB_PATH entry (the escape
+//   runner-path-claimed-unwritable); on Windows it is held by the pins and review.
 // - Where a program is found. lib/programs.mjs starts each by the absolute path locate finds in an
 //   absolute directory of PATH, never by a bare name, which Windows looks up in the working
 //   directory first, so a working directory chooses no program (the verification of cdeee7d5, N3).

@@ -126,7 +126,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 33;
+const FLOOR = 34;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -3567,4 +3567,19 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The escape runner-path-claimed-unwritable: starters.mjs stated that the gate shell's PATH names
+// directories no job's user writes, a claim about the runner that review accepted and nothing on a
+// runner checked. What it states now rests on a fact of GitHub's hosted runners, checked here on one
+// (the Documentation job's): should the runner's user lose sudo, the statement is to be revisited.
+check("starters.mjs holds a program planted on PATH by the sandbox, and a hosted Linux runner's user has sudo", () => {
+  const stated = read(".github/scripts/policy/starters.mjs").replace(/\n\/\/ {3}/g, " ");
+  assert.ok(
+    stated.includes("the job's user has sudo without a password, so no directory, /usr/bin included, is out of reach of code that runs outside the sandbox"),
+    "starters.mjs no longer states that the runner's user reaches every directory of PATH; this check holds that statement",
+  );
+  if (process.platform !== "linux" || process.env.RUNNER_ENVIRONMENT !== "github-hosted") return;
+  const r = spawnSync("/usr/bin/sudo", ["-n", "/usr/bin/true"], { encoding: "utf8", timeout: 60000 });
+  assert.equal(r.status, 0, `the hosted runner's user has no sudo without a password (${r.stderr}), which starters.mjs states it has`);
 });
