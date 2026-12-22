@@ -462,6 +462,12 @@ enum Keep {
     Exact(Option<Interval>),
 }
 
+/// Whether a branch of an `if` or a `match` reached the join (`Lower::meet`): one that leaves
+/// does not. A type of its own, so that the lint refuses a caller that drops the answer after
+/// `?`, as it would not a `bool`'s.
+#[must_use]
+struct Reached(bool);
+
 /// A lowered value.
 #[derive(Clone, Copy, Debug)]
 enum V {
@@ -3174,7 +3180,7 @@ impl<'a> Lower<'a> {
         let v = self.body(then)?;
         let hull = self.interval(e);
         let v = self.joining(v, value(0), &shape, hull)?;
-        let mut reached = self.meet(v, join, join_ty, hull)?;
+        let mut reached = self.meet(v, join, join_ty, hull)?.0;
         self.switch(no);
         let v = match otherwise {
             Some(Else::Block(b)) => self.body(b)?,
@@ -3182,7 +3188,7 @@ impl<'a> Lower<'a> {
             None => V::Unit,
         };
         let v = self.joining(v, value(1), &shape, hull)?;
-        reached |= self.meet(v, join, join_ty, hull)?;
+        reached |= self.meet(v, join, join_ty, hull)?.0;
         self.switch(join);
         // Nothing reaches the end of an `if` whose every branch leaves where it runs: one of
         // no type, and one of a type whose branches leave in an operand, as `not todo("r")`
@@ -3317,7 +3323,7 @@ impl<'a> Lower<'a> {
             };
             let hull = self.interval(e);
             let v = self.joining(v, values.get(k).copied().flatten(), &shape, hull)?;
-            reached |= self.meet(v, join, join_ty, hull)?;
+            reached |= self.meet(v, join, join_ty, hull)?.0;
             match next {
                 Some(next) => self.switch(next),
                 None => break,
@@ -3387,23 +3393,22 @@ impl<'a> Lower<'a> {
     }
 
     /// Jumps from a branch of an `if` or a `match` to `join` with its value, an integer in the
-    /// machine type of `hull`, the join's static range, which holds every branch's. Whether it
-    /// did: a branch that leaves reaches no `join`.
+    /// machine type of `hull`, the join's static range, which holds every branch's.
     fn meet(
         &mut self,
         v: V,
         join: BlockId,
         ty: Option<Ty>,
         hull: Option<Interval>,
-    ) -> Result<bool, String> {
+    ) -> Result<Reached, String> {
         let args = match (v, ty) {
-            (V::Never, _) => return Ok(false),
+            (V::Never, _) => return Ok(Reached(false)),
             (V::Int(n, t), Some(Ty::Int(to))) => vec![self.cast(n, t, to, Support::Hull(hull))?],
             (V::Bool(n) | V::Mem(n), Some(_)) => vec![n],
             _ => vec![],
         };
         self.jump(join, args);
-        Ok(true)
+        Ok(Reached(true))
     }
 
     /// The negation `e` of `operand`. Checked at its operator, it is the checked `0 - operand`,
