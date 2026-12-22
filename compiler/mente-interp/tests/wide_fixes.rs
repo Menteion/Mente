@@ -634,6 +634,53 @@ const SHAPES: &[Shape] = &[
         fixes: &["bind `b` to `wide: i128` first"],
         calls: &[("f(-3, 4)", "1")],
     },
+    // An index is read as a value, so what it is bound to reaches nothing around it.
+    Shape {
+        of: "pub fn f(x: u64) -> i64 {
+  val xs: [9]i64 = [10, 11, 12, 13, 14, 15, 16, 17, 18]
+  guard x <= 2 else { return 0 }
+  xs[x * x * x]
+}",
+        fixes: &["bind `x * x` to `product: u128` first"],
+        calls: &[("f(0)", "10"), ("f(1)", "11"), ("f(2)", "18"), ("f(3)", "0")],
+    },
+    // A type is offered that holds one value of the operand's range: its lowest, then its highest.
+    Shape {
+        of: "pub fn f(a: i128, b: u128[170141183460469231731687303715884105727..=340282366920938463463374607431768211455]) -> i128 = a + b",
+        fixes: &[
+            "bind `a` to `wide: u128` first",
+            "bind `b` to `wide2: i128` first",
+        ],
+        calls: &[
+            (
+                "f(0, 170141183460469231731687303715884105727)",
+                "170141183460469231731687303715884105727",
+            ),
+            (
+                "f(-1, 170141183460469231731687303715884105727)",
+                "170141183460469231731687303715884105726",
+            ),
+            (
+                "f(-1, 170141183460469231731687303715884105728)",
+                "170141183460469231731687303715884105727",
+            ),
+        ],
+    },
+    Shape {
+        of: "pub fn f(a: i128[-10..=0], b: u128) -> u128 = a + b",
+        fixes: &[
+            "bind `a` to `wide: u128` first",
+            "bind `b` to `wide2: i128` first",
+        ],
+        calls: &[
+            ("f(0, 7)", "7"),
+            ("f(-3, 4)", "1"),
+            (
+                "f(0, 340282366920938463463374607431768211455)",
+                "340282366920938463463374607431768211455",
+            ),
+        ],
+    },
     Shape {
         of: "pub fn f(a: i128, b: u128[340282366920938463463374607431768211455..=340282366920938463463374607431768211455]) -> u128 = a + b",
         fixes: &["bind `a` to `wide: u128` first"],
