@@ -1,7 +1,4 @@
-# The M0b Tier-1 latency spike (spikes/tier1-latency/README.md): the Tier-1 protocol of
-# ROADMAP.md, run on the generated module on each CI platform. Benchmarks run here, never on a
-# developer's machine. The result is data for the register; the job fails only when the spike
-# itself breaks, not when the target is missed.
+# Throwaway, never for main: a root half's wait after the fix of the exit a trapped signal drops.
 name: Tier-1 latency spike
 
 on:
@@ -25,35 +22,50 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86-64 Linux
-            os: ubuntu-24.04
-          - name: x86-64 Windows
-            os: windows-2025
-          - name: AArch64 Linux
-            os: ubuntu-24.04-arm
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+          - name: test
+            kind: test
+          - name: group 1
+            kind: group
+          - name: group 2
+            kind: group
+          - name: sandbox
+            kind: sandbox
+          - name: sandbox as main has it
+            kind: control
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
       - name: Record the machine
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          else
-            lscpu | grep -E '^(Model name|CPU\(s\)|Architecture)'; uname -sr
-          fi
+          uname -sr
           nproc
-      - name: Build
-        run: cargo build --release --locked -p spike-tier1-latency
-      - name: Run the protocol
-        env:
-          PLATFORM: ${{ matrix.name }}
+          bash --version | head -n 1
+          sudo --version | head -n 1
+      - name: The harness's tests of the reading and of the race, ten times
+        if: matrix.kind == 'test'
         run: |
-          cargo run --release --locked -p spike-tier1-latency -- measure | tee result.txt
-          { echo "### $PLATFORM"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          npm ci --ignore-scripts
+          for _ in $(seq 10); do node --test --test-name-pattern="^a root half's" benchmark/harness/harness.test.ts; done
+      - name: The root halves main has
+        if: matrix.kind == 'control'
+        run: git checkout fb0c6498f1adb7d5e1ea3fbd667b7307157f0305 -- benchmark/harness
+      - name: Take root from the runner's user, but for the two root halves
+        if: matrix.kind != 'test'
+        run: bash benchmark/harness/lock-sudo.sh
+      - name: 13z and the rest of the root half's checks
+        if: matrix.kind == 'group' || matrix.kind == 'sandbox'
+        run: /usr/bin/bash --noprofile --norc -p benchmark/harness/step-check.sh
+      - name: The kill of the whole group, in a loop
+        if: matrix.kind == 'group'
+        run: bash spikes/tier1-latency/race-group.sh 350
+      - name: The sandbox's own root half, in a loop
+        if: matrix.kind == 'sandbox' || matrix.kind == 'control'
+        run: bash spikes/tier1-latency/race-sandbox.sh 700
