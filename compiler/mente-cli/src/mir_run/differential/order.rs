@@ -13,8 +13,16 @@
 //! - control leaves only at a statement marked as one that may leave;
 //! - a statement changes no binding but those it writes, and those declared in it.
 //!
-//! Nothing here can show that a node marked endless ends, or that one marked as trapping never
-//! does: the unit tests of `mente_sema::effects` hold those.
+//! Nothing here can show that a node marked endless ends, as each call is, or that one marked as
+//! trapping never does: the unit tests of `mente_sema::effects` hold those. Neither run shows
+//! where an assignment reads or writes its place, so two orders of the definition stand on the
+//! unit tests of `mente_sema::guard` and the conformance programs alone:
+//!
+//! - a compound assignment reads its place before its value, and not after it;
+//! - a call writes its `mut` places once it has acted, and not before.
+//!
+//! The programs are checked ones, whose refinements hold, so when a refinement is checked is not
+//! watched either: the programs of `mente-interp`'s `kept_values` hold that.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -206,13 +214,27 @@ impl Traced<'_, '_> {
             .push(format!("{}:{}: {}", span.line, span.col, what));
     }
 
-    /// Whether what `f` passed last ends with a statement marked as one that may leave.
-    fn left(&self, f: usize, passed: &[(usize, Passed)]) -> bool {
-        let last = passed.iter().rev().find_map(|(g, p)| match p {
-            Passed::Began(s, _) => Some((*g, *s)),
+    /// Whether what `f` passed last is a statement marked as one that may leave, with what it
+    /// evaluates.
+    fn left(&mut self, f: usize, passed: &[(usize, Passed)]) -> bool {
+        let last = passed.iter().enumerate().rev();
+        let began = last.into_iter().find_map(|(k, (_, p))| match p {
+            Passed::Began(s, _) => Some((k, Site::Stmt(*s))),
             Passed::Done(_) | Passed::Round => None,
         });
-        last.is_some_and(|(g, s)| g == f && self.functions.says(g, Site::Stmt(s)).leaves)
+        let Some((k, at)) = began else {
+            return false;
+        };
+        let says = self.functions.says(f, at);
+        let ran = &passed[k..];
+        let left = says.leaves
+            && ran.iter().all(|(g, _)| *g == f)
+            && ran[1..].iter().map(|(_, p)| p).eq(says.each.iter());
+        if left {
+            let kind = kind(self.functions.tree(f), at);
+            self.seen.kinds.insert(kind);
+        }
+        left
     }
 
     /// `e` gave its value: the top of the stack is what it evaluated.
@@ -501,6 +523,15 @@ impl Landings<'_, '_> {
         // What the node did last before this landing, other than landing another value.
         let steps = tree.evaluated(at);
         let Some(k) = steps.iter().position(|s| *s == Step::Lands(value)) else {
+            // The value of a block or a region lands with what holds that; an operand of a
+            // `return` or a `match` lands there.
+            let operand = steps.contains(&Step::Operand(value));
+            if operand && ["Return", "Match"].contains(&kind(tree, at).as_str()) {
+                self.seen.problems.push(format!(
+                    "{}:{}: a value lands where nothing says so",
+                    span.line, span.col
+                ));
+            }
             return;
         };
         let before = steps[..k]
@@ -642,6 +673,7 @@ pub fn f(x: u8, y: u8) -> u16 {
     }
   }
   _ = [down(3); 2]
+  _ = true
   guard t < 400 else { return 7 }
   t + a[x % 4] + p.a
 }
@@ -679,8 +711,11 @@ pub fn f(x: u8, y: u8) -> u16 {
             "Assign",
             "Binary",
             "Binding",
+            "Bool",
+            "Break",
             "Call",
             "Construct",
+            "Continue",
             "Discard",
             "Expr",
             "Field",
@@ -691,6 +726,7 @@ pub fn f(x: u8, y: u8) -> u16 {
             "Match",
             "Name",
             "Repeat",
+            "Return",
             "Unary",
             "Variant",
             "While",

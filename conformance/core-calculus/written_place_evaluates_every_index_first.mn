@@ -1,0 +1,33 @@
+// expect: pass
+module conformance
+// A place that is read checks each index before it evaluates the next; one that is written, by an
+// assignment, a compound one or a `mut` argument, evaluates every index first, and checks them
+// after the value (core-calculus.md, item 10). So with a first index past the array, a second
+// that returns is reached where the place is written, and not where it is read.
+pub fn assigned(i: usize, c: bool) -> u8 {
+  var xs: [2][2]u8 = [[1, 2], [3, 4]]
+  xs[i][if c { return 7 } else { 0 }] = 5
+  xs[0][0]
+}
+
+pub fn compound(i: usize, c: bool) -> u8 {
+  var xs: [2][2]u8 = [[1, 2], [3, 4]]
+  xs[i][if c { return 7 } else { 0 }] += 5
+  xs[0][0]
+}
+
+fn set(mut x: u8) -> u8 {
+  x = 9
+  1
+}
+
+pub fn passed(i: usize, c: bool) -> u8 {
+  var xs: [2][2]u8 = [[1, 2], [3, 4]]
+  val k = set(mut xs[i][if c { return 7 } else { 0 }])
+  xs[0][0] + k
+}
+
+pub fn read(i: usize, c: bool) -> u8 {
+  val xs: [2][2]u8 = [[1, 2], [3, 4]]
+  xs[i][if c { return 7 } else { 0 }]
+}
