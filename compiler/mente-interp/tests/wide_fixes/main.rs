@@ -23,10 +23,10 @@ mod generated;
 /// `trap[kind]`; followed by [`AT_THE_OPERATOR`] where a fix may trap there instead.
 type Calls = &'static [(&'static str, &'static str)];
 
-/// Marks a call whose value a fix may turn into a trap of the operation over the new name: a
-/// result outside the type that fix chose, `a - b` below 0 once `a` is a `u128`. Only the pair of
-/// an `i128` and a `u128` has such calls, whose fixes each choose the type the result is checked
-/// against, and whose message says so.
+/// Marks a call whose value a fix may turn into a trap at an operation the new name's type now
+/// checks, of a result outside that type: `a - b` below 0 once `a` is a `u128`, or
+/// `-(w) * w` below the least `i128` once `-(w)` is one. The program refused computes that result
+/// exactly.
 const AT_THE_OPERATOR: &str = " or a trap at the operator";
 
 /// A function `E0222` refuses: the program that holds it, or `file.mn function` for one of the
@@ -361,6 +361,17 @@ const CONFORMANCE: &[Shape] = &[
 
 /// Shapes of a statement around the operand a fix binds.
 const SHAPES: &[Shape] = &[
+    // No operand is an `i128` or a `u128`, and the fix's type checks the product all the same.
+    Shape {
+        of: "pub fn f(w: u64) -> u64 = (-(w) * w + 4) % 1",
+        fixes: &["bind `-(w)` to `wide: i128` first"],
+        calls: &[
+            ("f(0)", "0"),
+            ("f(3)", "0"),
+            ("f(16626992526074802640)", "0 or a trap at the operator"),
+            ("f(18446744073709551615)", "0 or a trap at the operator"),
+        ],
+    },
     Shape {
         of: "pub fn f(b0: u64) -> u128 {
   var b: u64 = b0
@@ -1152,6 +1163,21 @@ fn outside(value: &str, ty: &str) -> bool {
     }
 }
 
+/// Whether `text`, from a statement's start, is of that statement alone: a line's end or a `}`
+/// outside its brackets ends it.
+fn one_statement(text: &str) -> bool {
+    let mut depth = 0;
+    text.chars().all(|c| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '\n' if depth == 0 => return false,
+            _ => {}
+        }
+        depth >= 0
+    })
+}
+
 /// Runs `call_text` in `module`, the program `src` every fix has been applied to, and says what is wrong
 /// with its outcome beside `want`, if anything. The outcome is accepted where it is `want`; where
 /// it is a narrowing trap inside a statement `val name: type = ...` that a fix declared, of a value
@@ -1176,10 +1202,12 @@ fn wrong(
                 into,
             } = &t.kind
             {
-                let stated = src[..t.span.start].rfind("val ").map(|at| &src[at..]);
+                let before = &src[..t.span.start];
+                let stated = before.rfind("val ").map(|at| (&src[at..], &before[at..]));
                 let accepted = bound.iter().any(|(name, ty)| {
                     let head = format!("val {name}: {ty} = ");
-                    let here = stated.is_some_and(|s| s.starts_with(&head))
+                    let here = stated
+                        .is_some_and(|(s, to)| s.starts_with(&head) && one_statement(to))
                         || at_the_operator && src[t.span.start..t.span.end].contains(name.as_str());
                     here && ty.ends_with(into) && outside(&v.to_string(), ty)
                 });
@@ -1197,7 +1225,9 @@ fn wrong(
 /// Applies every fix of each diagnostic of `src`, and of what each leaves, until a program
 /// passes `check`, and runs each such program; `bound` holds what the fixes so far declared. A program a
 /// fix leaves either checks or has `E0222` alone, with fixes of its own or none, and no chain is
-/// longer than `most`. Gives how many programs it ran.
+/// longer than `most`: the first that is ends the search, since every other would run as far, and
+/// there are as many as the fixes to the power of its length. Gives how many programs it ran, and
+/// none where it ended so.
 fn follow(
     check: Check,
     title: &str,
@@ -1205,30 +1235,30 @@ fn follow(
     bound: &Bound,
     calls: &[(&str, &str)],
     problems: &mut Vec<String>,
-) -> usize {
+) -> Option<usize> {
     let found = match check(src) {
         Ok(module) => {
             compare(title, (&module, src), bound, calls, problems);
-            return 1;
+            return Some(1);
         }
         Err(found) => found,
     };
     if let Some(d) = found.iter().find(|d| d.code != "E0222") {
         problems.push(format!("{title}: {}: {}, in\n{src}", d.code, d.message));
-        return 0;
+        return Some(0);
     }
     if bound.len() > most {
         problems.push(format!("{title}: fixes without an end, in\n{src}"));
-        return 0;
+        return None;
     }
     let mut ran = 0;
     for fix in found.iter().flat_map(|d| &d.fixes) {
         let next = apply_fix(src, fix).expect("edits that apply");
         let mut bound = bound.clone();
         bound.push(declared(&fix.message));
-        ran += follow(check, title, (&next, most), &bound, calls, problems);
+        ran += follow(check, title, (&next, most), &bound, calls, problems)?;
     }
-    ran
+    Some(ran)
 }
 
 /// Holds `src`, whose function `E0222` refuses, to `shape`: the fixes it offers are those
@@ -1309,6 +1339,22 @@ fn alone(src: &str) -> Vec<(String, String)> {
             (name, kept)
         })
         .collect()
+}
+
+/// A fix that repairs nothing fails the instrument at once: every chain of two such fixes is as
+/// long as the last, and there are as many as two to the power of its length.
+#[test]
+fn test_the_first_chain_of_fixes_without_an_end_is_the_only_one_tried() {
+    const REFUSED: &str = "module m\npub fn f(a: i128, b: u128) -> i128 = a + b\n";
+    fn nothing_repairs(_: &str) -> Result<CheckedModule, Vec<Diagnostic>> {
+        Err(diagnostics(REFUSED))
+    }
+    let most = most_fixes(&diagnostics(REFUSED));
+    let mut problems = Vec::new();
+    let start = (REFUSED, most);
+    let ran = follow(nothing_repairs, "f", start, &Vec::new(), &[], &mut problems);
+    assert_eq!((ran, problems.len()), (None, 1), "{problems:#?}");
+    assert!(problems[0].starts_with("f: fixes without an end, in\n"));
 }
 
 /// Every function of the conformance programs that `E0222` refuses has its row, and every row
