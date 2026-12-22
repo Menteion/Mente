@@ -10,10 +10,11 @@
 # C). So no variable an earlier step wrote to $GITHUB_ENV, no BASH_ENV, imported function, option
 # variable or PATH reaches the script or a tool it starts, and NODE_OPTIONS is only the one set
 # here. `-p` keeps this shell from reading BASH_ENV, imported functions and the option variables.
-# The dynamic loader's variables would still reach it, and /usr/bin/env after it, so the rule leaves
-# no place to set one (B-4): no `env:` of the workflow, the job or a step but the entries
-# GATE_STEP_ENV declares, and nothing before the first run step, gate-env.mjs, but the actions
-# GATE_ACTIONS lists.
+# The dynamic loader's variables still reach it, and /usr/bin/env after it, and code they load runs
+# before the first line here. The rule leaves no place for one in the workflow's text (B-4): no
+# `env:` of the workflow, the job or a step but the entries GATE_STEP_ENV declares. It does not
+# judge what a listed action or an earlier declared line writes to $GITHUB_ENV, which the runner
+# hands this shell in the next step: held by review only.
 #
 # The file is judged as parseEnvFile of lib/tool-env.mjs judges it, with the same words: bash must
 # read it before any node runs, so the format has two readers, and the run test puts one table of

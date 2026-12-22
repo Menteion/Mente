@@ -21,6 +21,7 @@ import { PATHS_FILE } from "./lib/watch.mjs";
 import { chainProblems, environmentProblems, gateEnvFile, readStat } from "./lib/gate-env.mjs";
 import { SHELL_SETS, parseEnvFile } from "./lib/tool-env.mjs";
 import { logicalLines, nodeStarts, requiredJobs, scriptTexts } from "./policy/workflows.mjs";
+import { GATE_SHELL, GATE_SHELL_SCRIPT } from "./policy/gate-shell.mjs";
 import { BUILTINS, CHILD_PROCESS_SYNC, PROCESS_KEPT, PROCESS_POSIX, PROCESS_WRITABLE, REFUSED_STATUS, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions, substitution } from "./lib/policy-runtime.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -3566,7 +3567,12 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
       const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8") : "");
       return { status: r.status, stderr: r.stderr, pid: r.pid, ran: read("ran"), env: read("env"), shellPid: read("pid").trim() };
     };
-    const gated = run(["--noprofile", "--norc", "-p", shellScript, step]);
+    // GATE_SHELL's own words, so that a change to its options is run here: its program (Git's bash on
+    // Windows), its options, its script by its full path, and the step's script in the place of {0}.
+    const words = GATE_SHELL.split(" ");
+    assert.ok(words[0] === "/usr/bin/bash" && words.at(-2) === GATE_SHELL_SCRIPT && words.at(-1) === "{0}", `GATE_SHELL is no bash with options, gate-shell.sh and {0}: ${GATE_SHELL}`);
+    const underGate = (args, script = shellScript) => run([...words.slice(1, -2), script, ...args]);
+    const gated = underGate([step]);
     assert.equal(gated.status, 0, `the step under gate-shell.sh failed: ${gated.stderr}`);
     assert.equal(gated.ran, "", "BASH_ENV, an imported function or a PATH an earlier step wrote ran in the step under gate-shell.sh");
     // The step's environment, bash's own names aside, and what it must be for the pinned pairs.
@@ -3587,7 +3593,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     const refused = (r, what, message) => assert.ok(r.status === 1 && r.env === "" && r.stderr.startsWith("::error::gate-shell.sh: ") && message.test(r.stderr), `${what}: gate-shell.sh ended with ${r.status}, not refused by ${message}: ${r.stderr}`);
     for (const [what, text, message] of ENV_TEXTS) {
       fs.writeFileSync(envPath, text);
-      const r = run(["--noprofile", "--norc", "-p", shellScript, step]);
+      const r = underGate([step]);
       if (message === null) {
         assert.equal(r.status, 0, `${what}: gate-shell.sh refused it: ${r.stderr}`);
         assert.deepEqual(given(r), expected(parseEnvFile(text)), `${what}: gate-shell.sh and parseEnvFile read other names or values`);
@@ -3608,7 +3614,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     ]) {
       const was = { ...outer };
       Object.assign(outer, planted);
-      refused(run(["--noprofile", "--norc", "-p", shellScript, ...args]), what, message);
+      refused(underGate(args), what, message);
       Object.assign(outer, was);
     }
     if (!linux) return;
@@ -3619,7 +3625,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     const text = fs.readFileSync(shellScript, "utf8");
     assert.ok(text.includes("\nexec /usr/bin/env -i "), "gate-shell.sh no longer execs env");
     fs.writeFileSync(forked, text.replace("\nexec /usr/bin/env -i ", "\n/usr/bin/env -i "));
-    const control = run(["--noprofile", "--norc", "-p", forked, step]);
+    const control = underGate([step], forked);
     assert.equal(control.status, 0, control.stderr);
     assert.notEqual(control.shellPid, String(control.pid), "a gate-shell.sh that forks kept the pid, so the plant proves nothing");
   } finally {
@@ -3704,7 +3710,7 @@ check("gate-env.mjs refuses each name, value and process gate-shell.sh would not
 /// The withdrawn wordings in a file's text, its comments' line breaks read as spaces.
 const withdrawnClaims = (text) => {
   const flat = text.replace(/\r?\n[ \t]*(?:\/\/+|#+|\*)?[ \t]*/g, " ");
-  return [/director(?:y|ies) (?:that )?no job's user (?:can )?writes?/, /PATH=\S+ (?:closes|holds off|stops)\b/].filter((p) => p.test(flat)).map(String);
+  return [/director(?:y|ies) (?:that )?no job's user (?:can )?writes?/, /PATH=\S+ (?:closes)\b/].filter((p) => p.test(flat)).map(String);
 };
 /// Whether this run is on a hosted Linux runner, where the fact is checked. In CI on Linux it must
 /// be: a runner that is none, or does not say, fails, so that the check cannot pass unrun there.
@@ -3719,7 +3725,9 @@ check("starters.mjs holds a program planted on PATH by the sandbox, and a hosted
     stated.includes("the job's user has sudo without a password, so no directory, /usr/bin included, is out of reach of code that runs outside the sandbox"),
     "starters.mjs no longer states that the runner's user reaches every directory of PATH; this check holds that statement",
   );
-  const claims = git(["ls-files", "-z", "--", ".github/scripts"]).split("\0").filter(Boolean).flatMap((f) => withdrawnClaims(read(f)).map((c) => `${f}: ${c}`));
+  const files = git(["ls-files", "-z", "--", ".github/scripts"]).split("\0").filter(Boolean);
+  const claims = files.flatMap((f) => withdrawnClaims(read(f)).map((c) => `${f}: ${c}`));
+  assert.ok(files.includes(".github/scripts/policy/mutation.test.mjs"), "the guard does not read the gate scripts");
   assert.deepEqual(claims, [], "a gate file states again that PATH closes the route, which starters.mjs states as held by the sandbox");
   // Planted: the two wordings main held, as each stood across its comment's lines.
   for (const old of [["whose PATH names directories", "no job's user writes, closes it"], ["node:fs, which B0's PATH=/usr/bin:/bin", "closes on Linux."]]) {

@@ -37,6 +37,16 @@ pinned file and `--disallow-code-generation-from-strings`:
   `/mingw64/bin`, so `locate` would refuse to start git: the Windows jobs need their own fixed PATH
   (the design review of 274's redesign, F6).
 
+Three for B1, the next set of jobs under the gate shell (the verification of 281):
+
+- Prove on a runner that the sandbox keeps the change's code from writing the runner's
+  `$GITHUB_ENV` file, before any text says that the sandbox holds that route. The next step's outer
+  bash loads what the file sets, a variable of the dynamic loader included, before `env -i`.
+- Make the key sets of `policy/gate-shell.mjs` per job, as `GATE_STEP_ENV` is, so that a key B1
+  adds for one job is not allowed on another.
+- Require `HOME`, `CARGO_HOME` and `RUSTUP_HOME` in a pinned file to be absolute, in both readers:
+  with `HOME=.` git reads a `.gitconfig` of the checkout.
+
 ## Outside the rule of the gate modules
 
 - `tools/`, the pre-push hook and the laptop's gates, run from the verified copy of main
