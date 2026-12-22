@@ -22,18 +22,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: main 1
-            kind: main
+          - name: expansions x64
+            kind: expansions
             os: ubuntu-24.04
-          - name: main 2
-            kind: main
-            os: ubuntu-24.04
-          - name: fixed 1
-            kind: fixed
-            os: ubuntu-24.04
-          - name: fixed 2
-            kind: fixed
-            os: ubuntu-24.04
+          - name: expansions arm64
+            kind: expansions
+            os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -48,6 +42,9 @@ jobs:
         with:
           node-version: 24.22.1
           package-manager-cache: false
+      - name: Which expansions a trapped signal breaks
+        if: matrix.kind == 'expansions'
+        run: bash spikes/tier1-latency/comsub.sh 60
       - name: The root halves main has
         if: matrix.kind == 'main'
         run: git checkout fb0c6498f1adb7d5e1ea3fbd667b7307157f0305 -- benchmark/harness
