@@ -774,13 +774,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "mente-codegen/src/lower.rs",
-        "binary",
-        "matches!",
-        "matches!(arith, ArithOp::Div | ArithOp::Rem)",
-        "only a quotient and a remainder have a divisor to check; every other arithmetic operator has none",
-    ),
-    (
-        "mente-codegen/src/lower.rs",
         "bound",
         "wildcard arm",
         "match slot(self, n).and_then(|i| self.s.locals[i].clone()) { _ }",
@@ -904,13 +897,6 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "wildcard arm",
         "match (v, from, to) { (v, _, _) }",
         "narrowing changes integers only, at every depth of arrays; a `bool`, a struct, an enum, `()` and no value land as they are",
-    ),
-    (
-        "mente-codegen/src/lower.rs",
-        "negate",
-        "if let",
-        "if let ExprKind::Int { value, .. } = self.tree().expr(operand).kind",
-        "only a literal's negation is a constant; every other operand is negated where it runs",
     ),
     (
         "mente-codegen/src/lower.rs",
@@ -1698,6 +1684,13 @@ const ALLOWED: &[(&str, &str, &str, &str, &str)] = &[
         "wildcard arm",
         "match (self, place) { (a, b) }",
         "after the arms for integers, arrays and any type, two types are the same when they are equal",
+    ),
+    (
+        "mente-sema/src/types/checked.rs",
+        "negated_literal",
+        "let-else",
+        "let ExprKind::Int { value, .. } = tree.expr(x).kind",
+        "only a literal's negation is a constant; every other operand is negated where it runs",
     ),
     (
         "mente-sema/src/wide.rs",

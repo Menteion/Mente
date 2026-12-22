@@ -1396,15 +1396,11 @@ mod tests {
         );
     }
 
-    /// The variants listed, as an array. The match below has no wildcard, so a variant the list
-    /// leaves out does not compile.
-    macro_rules! every {
-        ($t:ty: $($v:path),+ $(,)?) => {{
-            let _listed = |x: $t| match x {
-                $($v)|+ => (),
-            };
-            [$($v),+]
-        }};
+    /// The variants `listed`, once `named` has named each: `named` matches with no wildcard, so a
+    /// variant the enum gains does not compile until it is named there, beside the list.
+    fn every<T: Copy, const N: usize>(listed: [T; N], named: fn(T)) -> [T; N] {
+        listed.iter().copied().for_each(named);
+        listed
     }
 
     /// Where the operand of an operation checked at its operator lies, against the type the
@@ -1615,26 +1611,53 @@ mod tests {
     /// type: each operation of the language, of either type, is checked, and asked of at every
     /// node. An operator the language gains that is checked there joins the list by itself.
     fn checked_operators() -> Vec<Operator> {
-        let unaries = every!(UnaryOp: UnaryOp::Neg, UnaryOp::BitNot, UnaryOp::Not);
-        let binaries = every!(
-            BinaryOp: BinaryOp::Or,
-            BinaryOp::And,
-            BinaryOp::Eq,
-            BinaryOp::Ne,
-            BinaryOp::Lt,
-            BinaryOp::Le,
-            BinaryOp::Gt,
-            BinaryOp::Ge,
-            BinaryOp::BitOr,
-            BinaryOp::BitXor,
-            BinaryOp::BitAnd,
-            BinaryOp::Shl,
-            BinaryOp::Shr,
-            BinaryOp::Add,
-            BinaryOp::Sub,
-            BinaryOp::Mul,
-            BinaryOp::Div,
-            BinaryOp::Rem,
+        let unaries = every(
+            [UnaryOp::Neg, UnaryOp::BitNot, UnaryOp::Not],
+            |op| match op {
+                UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::Not => {}
+            },
+        );
+        let binaries = every(
+            [
+                BinaryOp::Or,
+                BinaryOp::And,
+                BinaryOp::Eq,
+                BinaryOp::Ne,
+                BinaryOp::Lt,
+                BinaryOp::Le,
+                BinaryOp::Gt,
+                BinaryOp::Ge,
+                BinaryOp::BitOr,
+                BinaryOp::BitXor,
+                BinaryOp::BitAnd,
+                BinaryOp::Shl,
+                BinaryOp::Shr,
+                BinaryOp::Add,
+                BinaryOp::Sub,
+                BinaryOp::Mul,
+                BinaryOp::Div,
+                BinaryOp::Rem,
+            ],
+            |op| match op {
+                BinaryOp::Or
+                | BinaryOp::And
+                | BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::BitAnd
+                | BinaryOp::Shl
+                | BinaryOp::Shr
+                | BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem => {}
+            },
         );
         let assigns = std::iter::once(AssignOp::Set).chain(binaries.map(AssignOp::Compound));
         let mut probes = Vec::new();
@@ -1728,14 +1751,25 @@ mod tests {
                 operators
             );
         }
-        let placements = every!(
-            Placement: Placement::Within,
-            Placement::AtMax,
-            Placement::AboveMax,
-            Placement::AtMin,
-            Placement::BelowMin,
-            Placement::SignedBesideUnsigned,
-            Placement::NarrowNear,
+        let placements = every(
+            [
+                Placement::Within,
+                Placement::AtMax,
+                Placement::AboveMax,
+                Placement::AtMin,
+                Placement::BelowMin,
+                Placement::SignedBesideUnsigned,
+                Placement::NarrowNear,
+            ],
+            |p| match p {
+                Placement::Within
+                | Placement::AtMax
+                | Placement::AboveMax
+                | Placement::AtMin
+                | Placement::BelowMin
+                | Placement::SignedBesideUnsigned
+                | Placement::NarrowNear => {}
+            },
         );
         assert!(placements
             .iter()

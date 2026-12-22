@@ -1924,14 +1924,14 @@ impl<'a> Lower<'a> {
         let fits = Fact::Within(to.min(), to.max());
         let held = to.holds(from.min()) && to.holds(from.max());
         let stated = self.b.fact(n).is_some_and(|f| f.implies(fits));
-        let n = match support {
-            _ if held => n,
-            Support::Fact if stated => n,
-            Support::Hull(Some(r)) if holds(to, r) => match stated {
+        let n = match (held, support) {
+            (true, Support::Common | Support::Fact | Support::Hull(_)) => n,
+            (false, Support::Fact) if stated => n,
+            (false, Support::Hull(Some(r))) if holds(to, r) => match stated {
                 true => n,
                 false => self.assume(n, from, fits),
             },
-            Support::Common | Support::Fact | Support::Hull(_) => {
+            (false, Support::Common | Support::Fact | Support::Hull(_)) => {
                 return Err(format!(
                     "a cast from `{from}` into `{to}` whose support, {support:?}, does not hold \
                      that the value fits"
