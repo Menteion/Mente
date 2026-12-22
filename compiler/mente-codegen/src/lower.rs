@@ -3409,10 +3409,7 @@ impl<'a> Lower<'a> {
         }
         let m = self.op_type(&[self.interval(operand), self.interval(e)])?;
         let x = self.cast(x, t, m, Support::Hull(self.interval(operand)))?;
-        Ok(V::Int(
-            self.inst(Op::Neg { trap: None }, Ty::Int(m), &[x]),
-            m,
-        ))
+        Ok(V::Int(self.inst(Op::Neg, Ty::Int(m), &[x]), m))
     }
 
     /// The operation `at` of `arith` over `a` and `b`, checked at its operator
@@ -5186,7 +5183,7 @@ pub fn five() -> u128 = -5_u128
         let operations = |name: &str| {
             let f = lowered.module.functions.iter().find(|f| f.name == name);
             let ops = &f.unwrap().ops;
-            let negations = ops.iter().filter(|op| matches!(op, Op::Neg { .. }));
+            let negations = ops.iter().filter(|op| matches!(op, Op::Neg));
             let checked = ops.iter().filter(|op| {
                 matches!(
                     op,
@@ -5229,14 +5226,12 @@ pub fn five() -> u128 = -5_u128
                 Op::Check { trap } | Op::Guard { trap, .. } => {
                     Some(f.traps[trap.0 as usize].kind.clone())
                 }
-                Op::Arith { trap: Some(_), .. } | Op::Neg { trap: Some(_) } | Op::Shl { .. } => {
-                    Some("checked".to_string())
-                }
+                Op::Arith { trap: Some(_), .. } | Op::Shl { .. } => Some("checked".to_string()),
                 Op::Param
                 | Op::Int(_)
                 | Op::Bool(_)
                 | Op::Arith { trap: None, .. }
-                | Op::Neg { trap: None }
+                | Op::Neg
                 | Op::Bits(_)
                 | Op::Not
                 | Op::Shr

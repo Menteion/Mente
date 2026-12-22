@@ -471,7 +471,6 @@ impl Op {
             // load, a store, a copy. Counts a call's frame, or makes a call.
             // An assumption, which costs nothing at run time, stands where its fact holds.
             Op::Arith { trap: Some(_), .. }
-            | Op::Neg { trap: Some(_) }
             | Op::Shl { .. }
             | Op::Check { .. }
             | Op::Guard { .. }
@@ -487,7 +486,7 @@ impl Op {
                 op: ArithOp::Add | ArithOp::Sub | ArithOp::Mul,
                 trap: None,
             }
-            | Op::Neg { trap: None } => Chain::Reads,
+            | Op::Neg => Chain::Reads,
             // A division, a shift right, a cast and an element's address are partial in one
             // operand, which they take from a guard or an assumption ([`verify_guards`]).
             Op::Arith {
@@ -516,7 +515,7 @@ impl Op {
             | Op::Int(_)
             | Op::Bool(_)
             | Op::Arith { .. }
-            | Op::Neg { .. }
+            | Op::Neg
             | Op::Bits(_)
             | Op::Not
             | Op::Shl { .. }
@@ -542,7 +541,7 @@ impl Op {
             | Op::Int(_)
             | Op::Bool(_)
             | Op::Arith { .. }
-            | Op::Neg { .. }
+            | Op::Neg
             | Op::Bits(_)
             | Op::Not
             | Op::Shl { .. }
@@ -597,10 +596,9 @@ pub enum Op {
         op: ArithOp,
         trap: Option<TrapId>,
     },
-    /// `-a`, exact or checked as `Arith`.
-    Neg {
-        trap: Option<TrapId>,
-    },
+    /// `-a`, exact: the static range of `a` guarantees that the result fits. A checked negation
+    /// is the checked difference `0 - a`, an `Arith`, so that it has one form.
+    Neg,
     /// `a op b` on the bits of the value's type, or on booleans.
     Bits(BitOp),
     /// `~a` on the bits of the value's type, or `not` on a boolean.
@@ -774,7 +772,7 @@ impl Function {
             Op::Param
             | Op::Bool(_)
             | Op::Arith { .. }
-            | Op::Neg { .. }
+            | Op::Neg
             | Op::Bits(_)
             | Op::Not
             | Op::Shl { .. }
@@ -817,7 +815,7 @@ impl Function {
             | Op::Int(_)
             | Op::Bool(_)
             | Op::Arith { .. }
-            | Op::Neg { .. }
+            | Op::Neg
             | Op::Bits(_)
             | Op::Not
             | Op::Cmp(_)
@@ -881,7 +879,7 @@ impl Function {
                 };
                 trapped(name, trap)
             }
-            Op::Neg { trap } => trapped("neg", trap),
+            Op::Neg => "neg".into(),
             Op::Bits(BitOp::And) => "and".into(),
             Op::Bits(BitOp::Or) => "or".into(),
             Op::Bits(BitOp::Xor) => "xor".into(),
@@ -1661,7 +1659,7 @@ fn verify_frames(f: &Function) -> Result<(), String> {
                 | Op::Int(_)
                 | Op::Bool(_)
                 | Op::Arith { .. }
-                | Op::Neg { .. }
+                | Op::Neg
                 | Op::Bits(_)
                 | Op::Not
                 | Op::Shl { .. }
@@ -1765,7 +1763,7 @@ fn check_inst(m: &Module, f: &Function, v: NodeId) -> Result<(), String> {
             (Want::Int, vec![Want::Int, Want::Int], reported(&Some(*t)))
         }
         Op::Arith { trap: None, .. } => (Want::Int, vec![same, same], None),
-        Op::Neg { trap } => (Want::Int, vec![same], reported(trap)),
+        Op::Neg => (Want::Int, vec![same], None),
         Op::Bits(_) => (Want::IntOrBool, vec![same, same], None),
         Op::Not => (Want::IntOrBool, vec![same], None),
         Op::Shl { trap } => (Want::Int, vec![Want::Int, Want::Int], Some((*trap, 1))),
@@ -1930,7 +1928,7 @@ fn check_memory(mems: &Mems, f: &Function, v: NodeId) -> Result<(), String> {
         | Op::Int(_)
         | Op::Bool(_)
         | Op::Arith { .. }
-        | Op::Neg { .. }
+        | Op::Neg
         | Op::Bits(_)
         | Op::Not
         | Op::Shl { .. }
@@ -2327,7 +2325,7 @@ impl<'m> Machine<'m> {
                 };
                 fit(n, *trap)?
             }
-            Op::Neg { trap } => fit(Some(int(0)?.negated()), *trap)?,
+            Op::Neg => fit(Some(int(0)?.negated()), None)?,
             Op::Bits(op) => match (args.first(), args.get(1), ty) {
                 (Some(Val::Bool(a)), Some(Val::Bool(b)), _) => Val::Bool(match op {
                     BitOp::And => *a && *b,
@@ -2948,11 +2946,19 @@ mod tests {
             Err(Stop::Broken(_))
         ));
         assert_eq!(run0(&sum2(false, I128), 0, &[int(-3), int(5)]), Ok(int(2)));
-        // A checked negation of the smallest i128.
+        // A checked negation, `0 - x`, of the smallest i128.
         let mut b = Builder::new("neg", &[Ty::Int(I128)], Some(Ty::Int(I128)));
         let x = b.params(BlockId(0))[0];
         let t = b.trap_site("narrowing", &["", " does not fit in `i128`"]);
-        let r = b.inst(Op::Neg { trap: Some(t) }, Ty::Int(I128), &[x]);
+        let zero = b.inst(Op::Int(0), Ty::Int(I128), &[]);
+        let r = b.inst(
+            Op::Arith {
+                op: ArithOp::Sub,
+                trap: Some(t),
+            },
+            Ty::Int(I128),
+            &[zero, x],
+        );
         b.ret(Some(r));
         let m = module(vec![b.finish()]);
         assert_eq!(run0(&m, 0, &[int(5)]), Ok(int(-5)));
@@ -4092,7 +4098,7 @@ mod tests {
             one(Op::Int(1), Ty::Bool, &[], &[], &[]),
             one(Op::Bool(true), u, &[], &[], &[]),
             one(Op::Slot { bytes: 1 }, u, &[], &[], &[]),
-            one(Op::Neg { trap: None }, u, &[i], &[0], &[]),
+            one(Op::Neg, u, &[i], &[0], &[]),
             one(Op::Param, u, &[], &[], &[]),
         ] {
             assert!(check(f).is_err());
@@ -4183,7 +4189,7 @@ mod tests {
             | Op::Int(_)
             | Op::Bool(_)
             | Op::Arith { .. }
-            | Op::Neg { .. }
+            | Op::Neg
             | Op::Bits(_)
             | Op::Not
             | Op::Shl { .. }
@@ -4202,7 +4208,7 @@ mod tests {
             | Op::Int(_)
             | Op::Bool(_)
             | Op::Arith { .. }
-            | Op::Neg { .. }
+            | Op::Neg
             | Op::Bits(_)
             | Op::Not
             | Op::Shl { .. }
@@ -4305,12 +4311,7 @@ mod tests {
                 vec![i, i],
                 by_one(add(Some(TrapId(0))), vec![X]),
             ),
-            (
-                Op::Neg { trap: None },
-                i,
-                vec![i],
-                by_one(Op::Neg { trap: None }, vec![]),
-            ),
+            (Op::Neg, i, vec![i], by_one(Op::Neg, vec![])),
             (
                 Op::Bits(BitOp::And),
                 u,
