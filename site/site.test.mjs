@@ -2,10 +2,12 @@
 // Run with `npm run test:site`.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkBook, directiveErrors, splitElements, stripComments } from './check.mjs';
 import {
   annotateRegister,
@@ -314,6 +316,24 @@ test('a directive shown to the reader is an error, one described in inline code 
   ]);
   // An unclosed comment hides everything after it.
   assert.deepEqual(directiveErrors('a.html', page('<p>x<!-- &lt;!-- @assert-count --&gt;</p>')), []);
+});
+
+test('build.mjs runs its main through a link to the workspace as by its path, and says something', () => {
+  // The run test of the workflow policy starts every other script a required job starts this way,
+  // and leaves this one here (LINKED_ELSEWHERE of .github/scripts/policy-run.test.mjs): it is no
+  // gate file, so it never runs in the job that judges the change.
+  const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mente-site-link-'));
+  try {
+    const link = path.join(dir, 'workspace');
+    fs.symlinkSync(root, link, 'junction');
+    for (const ws of [root, link]) {
+      const r = spawnSync(process.execPath, [path.join(ws, 'site', 'build.mjs'), '--no-such-option'], { cwd: ws, encoding: 'utf8', timeout: 120000 });
+      assert.deepEqual([r.status, r.stdout, r.stderr.trim()], [1, '', 'site/build.mjs: unknown option --no-such-option'], ws);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the book check finds broken links, missing fragments and links outside the site', () => {

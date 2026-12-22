@@ -859,20 +859,33 @@ fn package_scripts(text: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-/// The step of ci.yml's Documentation job that runs the workflow policy, exactly: a name and a
+/// The steps of ci.yml's Documentation job that run the workflow policy, exactly: each a name and one
 /// command, with no shell, environment, directory or condition of its own, run through node itself.
-const POLICY_STEP: [&str; 5] = [
+/// The judge takes NODE_OPTIONS, which the job's shell sets, off its own start: policy-judge.mjs
+/// passes node the same flag and refuses to start with the variable set.
+const POLICY_STEPS: [&str; 6] = [
+    "      - name: The workflow policy's facts of git",
+    "        run: node .github/scripts/policy-collect.mjs",
     "      - name: The workflow policy, its required checks, path lists, pins and milestone tags",
-    "        run: |",
-    "          node .github/scripts/policy-collect.mjs",
-    "          node .github/scripts/policy-judge.mjs \".github/scripts/policy/*.test.mjs\" .github/scripts/yaml.test.mjs",
-    "          node --test .github/scripts/policy-run.test.mjs",
+    "        run: env -u NODE_OPTIONS node .github/scripts/policy-judge.mjs \".github/scripts/policy/*.test.mjs\" .github/scripts/yaml.test.mjs",
+    "      - name: The policy's scripts, run",
+    "        run: node --test .github/scripts/policy-run.test.mjs",
 ];
 
-/// The steps before it, exactly: the checkout and node. Nothing has run when the policy does.
-const BEFORE_POLICY: [&str; 2] = [
+/// The steps before them, by the lines that open them: the checkout, node, and the hold on what the
+/// job's shell built, whose command is GATE_ENV_RUN. Nothing else has run when the policy does.
+const BEFORE_POLICY: [&str; 3] = [
     "      - uses: actions/checkout@",
     "      - uses: actions/setup-node@",
+    "      - name: Hold the environment and the processes the shell built",
+];
+const GATE_ENV_RUN: &str = "        run: node .github/scripts/gate-env.mjs";
+
+/// The Documentation job's shell, exactly: every run step goes through gate-shell.sh.
+const DOCS_DEFAULTS: [&str; 3] = [
+    "    defaults:",
+    "      run:",
+    "        shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}",
 ];
 
 /// The npm scripts, exactly: no `pre`, `post` or lifecycle script can run before or around one of
@@ -1073,10 +1086,11 @@ fn policy_dir_problems(
 }
 
 /// The workflow policy runs where it blocks a merge, as written. ci.yml's Documentation job, a
-/// required check, runs it first, after only the checkout and node, through node itself, in a step
-/// of a name and a command alone; `npm ci` runs after it with no install script; the job sets
-/// nothing but its name, runner and steps, and none of its scripts writes the environment or the
-/// path of a later step; the workflow sets no shell and no environment but cargo's colours. The npm
+/// required check, runs it first, after only the checkout, node and gate-env.mjs, through node
+/// itself, in steps of a name and a command alone; `npm ci` runs after it with no install script;
+/// the job sets nothing but its name, runner, time limit, steps and the gate shell, and none of its
+/// scripts writes the environment or the path of a later step; the workflow sets no shell and no
+/// environment. The npm
 /// scripts are exactly SCRIPTS, with no hook, and no `.npmrc` changes npm. The policy's suites mark
 /// no test skipped, todo or only, and each module declares a floor equal to its number of checks,
 /// which a run that skips any fails; the policy's directory holds exactly the files its list
@@ -1092,18 +1106,9 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
         !top.iter().any(|l| l.starts_with("defaults:")),
         "ci.yml sets a default shell"
     );
-    let env: Vec<&str> = top
-        .iter()
-        .skip_while(|l| **l != "env:")
-        .skip(1)
-        .take_while(|l| l.starts_with(' ') || l.is_empty())
-        .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
-        .copied()
-        .collect();
-    assert_eq!(
-        env,
-        vec!["  CARGO_TERM_COLOR: always"],
-        "ci.yml's environment changed"
+    assert!(
+        !top.iter().any(|l| l.starts_with("env:")),
+        "ci.yml sets an environment for every job, the Documentation job's shell included"
     );
     let job: Vec<&str> = ci
         .split("\n  docs:\n")
@@ -1120,9 +1125,16 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
         .collect();
     assert_eq!(
         keys,
-        vec!["name", "runs-on", "timeout-minutes", "steps"],
-        "the Documentation job sets more than its name, runner, time limit and steps"
+        vec!["name", "runs-on", "timeout-minutes", "defaults", "steps"],
+        "the Documentation job sets more than its name, runner, time limit, shell and steps"
     );
+    let defaults = job.iter().position(|l| *l == DOCS_DEFAULTS[0]).unwrap();
+    assert_eq!(
+        job[defaults..defaults + DOCS_DEFAULTS.len()],
+        DOCS_DEFAULTS,
+        "the Documentation job's shell changed"
+    );
+    assert_eq!(job[defaults + DOCS_DEFAULTS.len()], "    steps:");
     assert!(job.contains(&"    name: Documentation"));
     // The steps, by the lines that open them.
     let steps: Vec<&str> = job
@@ -1132,24 +1144,34 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
         .collect();
     let at = steps
         .iter()
-        .position(|l| *l == POLICY_STEP[0])
+        .position(|l| *l == POLICY_STEPS[0])
         .expect("the Documentation job has no workflow policy step");
-    assert_eq!(at, BEFORE_POLICY.len(), "the policy step is not third");
+    assert_eq!(at, BEFORE_POLICY.len(), "the policy step is not fourth");
     for (step, start) in steps.iter().zip(BEFORE_POLICY) {
         assert!(step.starts_with(start), "a step before the policy: {step}");
     }
-    let line = job.iter().position(|l| *l == POLICY_STEP[0]).unwrap();
-    for (k, expected) in POLICY_STEP.iter().enumerate().skip(1) {
-        assert_eq!(job.get(line + k), Some(expected), "the policy step changed");
+    let line = job.iter().position(|l| *l == POLICY_STEPS[0]).unwrap();
+    for (k, expected) in POLICY_STEPS.iter().enumerate().skip(1) {
+        assert_eq!(
+            job.get(line + k),
+            Some(expected),
+            "the policy steps changed"
+        );
     }
     assert!(
-        job.get(line + POLICY_STEP.len())
+        job.get(line + POLICY_STEPS.len())
             .is_some_and(|l| l.starts_with("      - ") || l.trim().starts_with('#')),
-        "the policy step carries more than its name and commands"
+        "the policy's last step carries more than its name and command"
     );
-    assert!(
-        job[..line].iter().all(|l| !l.contains("run:")),
-        "something runs before the policy"
+    let before: Vec<&str> = job[defaults + DOCS_DEFAULTS.len()..line]
+        .iter()
+        .filter(|l| !l.trim().starts_with('#') && l.contains("run:"))
+        .copied()
+        .collect();
+    assert_eq!(
+        before,
+        vec![GATE_ENV_RUN],
+        "something else runs before the policy"
     );
     assert!(
         steps.contains(&"      - run: npm ci --ignore-scripts"),
@@ -1164,7 +1186,10 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
         "npm install",
     ] {
         assert!(
-            !job.iter().any(|l| l.contains(word)),
+            !job.iter()
+                .filter(|l| !l.trim().starts_with('#'))
+                .filter(|l| !POLICY_STEPS.contains(l) && !DOCS_DEFAULTS.contains(l))
+                .any(|l| l.contains(word)),
             "the Documentation job names {word}"
         );
     }

@@ -92,8 +92,8 @@
 // Test modules (*.test.mjs) start processes in their fixtures, held by their pins, and no other
 // module imports one. Gate modules outside .github/scripts (benchmark/check.mjs,
 // benchmark/harness/*.ts) are held by the rules for a secret job's modules (readSecretModule), not
-// by these; perf/run.mjs and site/build.mjs, which workflows also run, are the change's own code,
-// not gate code.
+// by these; so are perf/run.mjs, which its owner holds, and site/build.mjs, the change's own code,
+// which workflows also run: neither is gate code.
 
 import path from "node:path";
 import { PROGRAMS } from "../lib/program-isolation.mjs";
@@ -476,6 +476,8 @@ export const SHELL_FILES = new Map([
   [".github/scripts/commit-on-main.sh", "raw"],
   [".github/scripts/publish-tag.sh", "raw"],
   ["benchmark/harness/fetch-held-out.sh", "raw"],
+  [".github/scripts/bench-base.sh", "raw"],
+  [".github/scripts/lint-sh.sh", "raw"],
   ...[
     ".github/scripts/fixtures/limits-flags.sh",
     ".github/scripts/fixtures/memory-guard-rounds.sh",
@@ -483,11 +485,14 @@ export const SHELL_FILES = new Map([
     ".github/scripts/fixtures/source-limits.sh",
     ".github/scripts/fixtures/timeout.sh",
     ".github/scripts/gate-shell.sh",
+    ".github/scripts/gate-stage.sh",
+    ".github/scripts/install-lint.sh",
     ".github/scripts/install-mdbook.sh",
     ".github/scripts/install-nextest.sh",
     ".github/scripts/job-limits.ps1",
     ".github/scripts/limits.sh",
     ".github/scripts/memory-guard.sh",
+    ".github/scripts/no-leaked-secret.sh",
     ".github/scripts/overflow-proof.sh",
     ".github/scripts/test-sandbox-env.sh",
     ".github/scripts/test-sandbox.sh",

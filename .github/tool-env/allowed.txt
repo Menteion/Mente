@@ -1,0 +1,18 @@
+# Every value a gate job's file of this directory may pin, one a line as
+# `<OS>-<architecture> NAME=value` with its reason in the line above it. gate-shell.sh and
+# parseEnvFile of .github/scripts/lib/tool-env.mjs refuse any other; a PATH is one whole value, its
+# order included.
+# The files of the jobs with a secret are held by their own rules and take nothing from here.
+
+# where the image's own programs are found, for a job that runs no cargo
+Linux-X64 PATH=/usr/local/bin:/usr/bin:/bin
+# where cargo and the image's own node are found, for a job without setup-node
+Linux-X64 PATH=/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# the same after the node setup-node installs
+Linux-X64 PATH=/opt/hostedtoolcache/node/24.22.1/x64/bin:/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# the runner's user's home
+Linux-X64 HOME=/home/runner
+# the tools' reading of a run in CI
+Linux-X64 CI=true
+# cargo's colours in the log
+Linux-X64 CARGO_TERM_COLOR=always

@@ -257,8 +257,28 @@ export function logicalLines(script) {
   return out;
 }
 
-/// The texts a job's scripts read: every run: script, every env value (the workflow's, the job's,
-/// each step's), and the package.json script behind every `npm run`, recursively.
+/// The shell files that hold what a step's own script held before its job came under GATE_SHELL:
+/// the rules read them as they read a step's script, so that a line moved to a file is in their sight.
+export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/install-lint.sh", ".github/scripts/lint-sh.sh", ".github/scripts/no-leaked-secret.sh"];
+/// The other shell files the lines of a job under GATE_SHELL start, each with why the rules of a
+/// step's script do not read it. A file in neither list fails the policy.
+export const SHELLS_APART = new Map([
+  [".github/scripts/overflow-proof.sh", "a gate file pinned whole, with rules and a run test of its own: every job that builds in release starts it"],
+]);
+/// The tracked shell files a step's script starts by a line that is `bash <file>` and its arguments,
+/// after any NAME=value, as `[file, text]`.
+export function startedShells(run) {
+  const out = [];
+  for (const line of String(run ?? "").split("\n")) {
+    const m = /^\s*(?:[A-Za-z_]\w*=(?:"[^"]*"|[^\s"]*)\s+)*(?:\/usr\/bin\/)?bash\s+(\.?[\w./-]+\.sh)(?=\s|$)/.exec(line);
+    if (m && tracked().has(m[1])) out.push([m[1], read(m[1])]);
+  }
+  return out;
+}
+
+/// The texts a job's scripts read: every run: script, every file of STEP_SHELLS one of its lines
+/// starts, every env value (the workflow's, the job's, each step's), and the package.json script behind
+/// every `npm run`, recursively.
 export function scriptTexts(doc, job) {
   const texts = [];
   const scripts = JSON.parse(read("package.json")).scripts ?? {};
@@ -274,7 +294,7 @@ export function scriptTexts(doc, job) {
   for (const env of envs) texts.push(...Object.values(env).map(String));
   for (const s of steps(job)) {
     if (typeof s.run !== "string") continue;
-    texts.push(s.run);
+    texts.push(s.run, ...startedShells(s.run).filter(([f]) => STEP_SHELLS.includes(f)).map(([, text]) => text));
     addNpm(s.run, new Set());
   }
   return texts;

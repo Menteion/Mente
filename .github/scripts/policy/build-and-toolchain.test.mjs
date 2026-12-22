@@ -7,12 +7,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BUILD_TIME_CODE, CRATES_IO, LEXED_EDITION, approvedCrates, listedMembers, lockPackages, lockProblems, main as buildTimeCode, metadataProblems, toolchainProblems } from "../lib/build-time-code.mjs";
+import { ALLOWED_FILE, ENV_DIR, GATE_ENV_NAMES, parseEnvFile } from "../lib/tool-env.mjs";
+import { GATE_SHELL_JOBS, jobEnvFiles } from "./gate-shell.mjs";
 import { PINNED_JOBS, jobDigest } from "./pins.mjs";
 import { filesUnder, read, tomlSubset, tracked, workspace } from "./repo.mjs";
 import { GATE_ONLY } from "./sandbox.mjs";
 import { SECRET_JOBS } from "./secrets.mjs";
-import { BEFORE_TOOLCHAIN, NODE_INPUTS, PERMISSION, TOOLCHAIN_STEP, beforeToolchainProblems } from "./toolchain.mjs";
-import { WORKFLOWS, allJobs, isPlain, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
+import { BEFORE_TOOLCHAIN, NODE_INPUTS, PERMISSION, beforeToolchainProblems, toolchainSteps } from "./toolchain.mjs";
+import { WORKFLOWS, allJobs, isPlain, logicalLines, requiredJobs, startedShells, stepKey, steps, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -38,7 +40,25 @@ const CARGO_PROFILE_ENV = new Map([
   ["CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "the fuzzer's debug assertions"],
 ]);
 
+/// Why a text a job's steps run or read, no workflow's, could turn overflow checks off, its comments
+/// aside: it names them, or it sets a profile variable Cargo.toml does not show.
+export function overflowTextProblems(file, text) {
+  const code = text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const found = OVERFLOW.test(code) ? [`${file} names overflow checks: [profile.release] in Cargo.toml is their one source`] : [];
+  for (const [name] of code.matchAll(/\bCARGO_PROFILE_\w+/g)) if (!CARGO_PROFILE_ENV.has(name)) found.push(`${file} names ${name}, a profile Cargo.toml does not show`);
+  return found;
+}
+
 check("overflow checks stay on in every build", () => {
+  // Where a gate job's step has its line, its environment and what the line starts.
+  const held = new Set([".github/gate-commands.txt", ...[...tracked()].filter((f) => f.startsWith(`${ENV_DIR}/`))]);
+  for (const { job } of allJobs()) for (const s of steps(job)) for (const [f] of startedShells(s.run)) held.add(f);
+  assert.ok(held.has(".github/scripts/bench-base.sh") && held.has(ALLOWED_FILE));
+  for (const f of held) assert.deepEqual(overflowTextProblems(f, read(f)), []);
+  for (const line of ["RUSTFLAGS=-C overflow-checks=off", "ci.yml#rust: RUSTFLAGS='-Coverflow_checks=no' cargo test", "export CARGO_PROFILE_RELEASE_OVERFLOW=0", "Linux-X64 CARGO_PROFILE_DEV_OPT_LEVEL=3"]) {
+    assert.equal(overflowTextProblems("x", `# a comment\n${line}\n`).length, 1, line);
+  }
+  assert.deepEqual(overflowTextProblems("x", "# overflow-checks\n"), []);
   for (const { file, doc } of workflows()) {
     assert.doesNotMatch(read(`${WORKFLOWS}/${file}`), OVERFLOW, `${file} names overflow checks: [profile.release] in Cargo.toml is their one source`);
     const envs = [doc.env, ...Object.values(doc.jobs ?? {}).flatMap((j) => [j.env, ...steps(j).map((s) => s.env)])].filter(Boolean);
@@ -170,11 +190,16 @@ const TOOL_ENV_ALLOWED = new Map([
   ["RUSTFLAGS", { value: "-D warnings", jobs: ["ci.yml#rust"] }],
 ]);
 
-/// The variables of TOOL_ENV a job sets, in the workflow, the job or a step, that TOOL_ENV_ALLOWED
-/// does not hold for it.
-function toolEnvProblems(key, doc, job) {
+/// The variables of TOOL_ENV a job sets, in the workflow, the job or a step, or that its pinned files
+/// set, that TOOL_ENV_ALLOWED does not hold for it. In a pinned file those of ENV_NAMES, such as
+/// PATH, are held by the table of values instead (gate-shell.mjs).
+function toolEnvProblems(key, doc, job, readFile = read) {
   const found = [];
-  for (const env of [doc.env, job.env, ...steps(job).map((s) => s.env)].filter(Boolean)) {
+  const pinned = (GATE_SHELL_JOBS.has(key) ? (jobEnvFiles(key, job) ?? []) : []).filter((f) => tracked().has(f)).map((f) => {
+    const platform = f.split(".").at(-2);
+    return Object.fromEntries(parseEnvFile(readFile(f), { platform, allowed: readFile(ALLOWED_FILE) }).filter(([name]) => GATE_ENV_NAMES.has(name)));
+  });
+  for (const env of [doc.env, job.env, ...steps(job).map((s) => s.env), ...pinned].filter(Boolean)) {
     for (const [name, value] of Object.entries(env)) {
       if (!TOOL_ENV.test(name)) continue;
       const held = TOOL_ENV_ALLOWED.get(name);
@@ -197,6 +222,10 @@ check("no required or pinned job sets a variable that changes how its tools run"
   for (const rev of ["main", "v27.1.0", "27.1.0", "b00aff0", "b00aff0c6ca0670bccdf4eb2ece9e15c4c35c8b", "B00AFF0C6CA0670BCCDF4EB2ECE9E15C4C35C8B9", "refs/heads/main", null]) assert.ok(revProblems(rev).length > 0, `${rev} passes as a pin of cargo-mutants`);
   const keys = new Set([...requiredJobs().map((j) => `${j.file}#${j.id}`), ...PINNED_JOBS.keys()]);
   for (const { file, doc, id, job } of allJobs().filter((j) => keys.has(`${j.file}#${j.id}`))) assert.deepEqual(toolEnvProblems(`${file}#${id}`, doc, job), []);
+  // Planted: RUSTFLAGS in the pinned file of a job that builds without it, the table listing it.
+  const flags = (f) => (f === ALLOWED_FILE ? `${read(f)}# x\nLinux-X64 RUSTFLAGS=-D warnings\n` : `${read(f)}RUSTFLAGS=-D warnings\n`);
+  const bench = allJobs().find((j) => j.file === "ci.yml" && j.id === "bench");
+  assert.match(String(toolEnvProblems("ci.yml#bench", bench.doc, bench.job, flags)), /^ci\.yml#bench sets RUSTFLAGS=-D warnings, which changes/);
   for (const name of ["BASH_ENV", "npm_config_script_shell", "NODE_OPTIONS", "PATH", "Path", "cargo_target_x86_64_unknown_linux_gnu_runner", "RUSTC_WRAPPER", "RUSTUP_TOOLCHAIN"]) assert.match(name, TOOL_ENV, name);
   // The plants of the second review of 4e896ca: a variable of the Documentation job's.
   for (const name of ["CLIPPY_CONF_DIR", "RUSTFMT", "LD_AUDIT", "LD_PRELOAD", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_EXEC_PATH", "GLIBC_TUNABLES", "GCONV_PATH", "HOME", "XDG_CONFIG_HOME", "TMPDIR", "NODE_EXTRA_CA_CERTS", "BASH_FUNC_cargo%%", "OPENSSL_CONF", "SSL_CERT_FILE", "https_proxy", "ALL_PROXY"]) assert.match(name, TOOL_ENV, name);
@@ -372,7 +401,7 @@ check("every required or pinned job but those of GATE_ONLY and SECRET_JOBS check
     assert.deepEqual(beforeToolchainProblems(file, id, doc, job), []);
     // After it, no step changes the toolchain, but in the base branch's own worktree, whose
     // rust-toolchain.toml is the base's (the performance jobs build the base's compiler there).
-    const at = all.findIndex((s) => s.run === TOOLCHAIN_STEP);
+    const [[, at]] = toolchainSteps(all, GATE_SHELL_JOBS.has(key));
     for (const s of all.slice(at + 1)) {
       for (const line of logicalLines(s.run ?? "").map((l) => l.trim())) {
         if (/^\(cd \.\.\/base && /.test(line)) continue;
@@ -398,7 +427,7 @@ check("every required or pinned job but those of GATE_ONLY and SECRET_JOBS check
       change(doc.jobs[id], doc);
       return [...beforeToolchainProblems("ci.yml", id, doc, doc.jobs[id]), ...toolEnvProblems(`ci.yml#${id}`, doc, doc.jobs[id])];
     };
-    const toolchain = (job) => job.steps[index(job, (s) => s.run === TOOLCHAIN_STEP)];
+    const toolchain = (job) => job.steps[toolchainSteps(job.steps, id === "docs")[0][0]];
     for (const [name, change] of [
       ["P1, working-directory on the toolchain step", (job) => (toolchain(job)["working-directory"] = "compiler")],
       ["P2, a variable on the toolchain step", (job) => (toolchain(job).env = { MENTE_X: "1" })],

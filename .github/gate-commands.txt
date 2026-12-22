@@ -29,10 +29,13 @@ ci.yml#rust: cargo test --locked -p mente-cli --test gates
 ci.yml#rust: cargo run --locked --bin mn -- spec
 ci.yml#rust: cargo run --locked --bin mn -- test --mutate
 ci.yml#rust: cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn
+ci.yml#bench: node .github/scripts/gate-env.mjs
 ci.yml#bench: node .github/scripts/build-time-code.mjs --before-toolchain
+ci.yml#bench: rustup toolchain install
 ci.yml#bench: node .github/scripts/build-time-code.mjs
+ci.yml#bench: bash .github/scripts/bench-base.sh
 ci.yml#bench: bash .github/scripts/overflow-proof.sh
-ci.yml#bench: export MENTE_BENCH_BASELINE="$RUNNER_TEMP/base-medians.txt" MENTE_BENCH_ENFORCE=1
+ci.yml#bench: MENTE_BENCH_BASELINE="$RUNNER_TEMP/base-medians.txt" MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol
 ci.yml#execution-paths: node .github/scripts/build-time-code.mjs --before-toolchain
 ci.yml#execution-paths: node .github/scripts/build-time-code.mjs
 ci.yml#execution-paths: /usr/bin/bash .github/scripts/test-sandbox.sh setup
@@ -44,24 +47,32 @@ ci.yml#execution-paths: timeout 15m cargo test --release --locked -p mente-cli -
 ci.yml#debuggers: node .github/scripts/build-time-code.mjs --before-toolchain
 ci.yml#debuggers: node .github/scripts/build-time-code.mjs
 ci.yml#debuggers: bash compiler/mente-cli/tests/debuggers/check.sh target/debug/mn
+ci.yml#tier1-latency: node .github/scripts/gate-env.mjs
 ci.yml#tier1-latency: node .github/scripts/build-time-code.mjs --before-toolchain
+ci.yml#tier1-latency: rustup toolchain install
 ci.yml#tier1-latency: node .github/scripts/build-time-code.mjs
-ci.yml#tier1-latency: MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture tier1_recheck_protocol
 ci.yml#tier1-latency: bash .github/scripts/overflow-proof.sh
+ci.yml#tier1-latency: MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture tier1_recheck_protocol
+ci.yml#docs: node .github/scripts/gate-env.mjs
 ci.yml#docs: node .github/scripts/policy-collect.mjs
-ci.yml#docs: node .github/scripts/policy-judge.mjs ".github/scripts/policy/*.test.mjs" .github/scripts/yaml.test.mjs
+ci.yml#docs: env -u NODE_OPTIONS node .github/scripts/policy-judge.mjs ".github/scripts/policy/*.test.mjs" .github/scripts/yaml.test.mjs
 ci.yml#docs: node --test .github/scripts/policy-run.test.mjs
 ci.yml#docs: node .github/scripts/action-pins.mjs
 ci.yml#docs: node .github/scripts/build-time-code.mjs --before-toolchain
+ci.yml#docs: rustup toolchain install
 ci.yml#docs: node .github/scripts/build-time-code.mjs
+ci.yml#docs: bash .github/scripts/no-leaked-secret.sh
+ci.yml#docs: bash .github/scripts/install-lint.sh
+ci.yml#docs: "$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck" -pyflakes ""
+ci.yml#docs: bash .github/scripts/lint-sh.sh
+ci.yml#docs: npm ci --ignore-scripts
 ci.yml#docs: npm run verify:docs
 ci.yml#docs: npm run test:guard
-ci.yml#docs: node --test tools/quick.test.mjs
-ci.yml#docs: node --test tools/push.test.mjs
-ci.yml#docs: "$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck" -pyflakes ""
 ci.yml#docs: npm run check:benchmark
 ci.yml#docs: npm run test:benchmark
 ci.yml#docs: npm run test:harness
+ci.yml#docs: node --test tools/quick.test.mjs
+ci.yml#docs: node --test tools/push.test.mjs
 
 commits.yml#commits: node .github/scripts/gate-env.mjs
 commits.yml#commits: node .github/scripts/commits.mjs

@@ -4,7 +4,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { POLICY_RUN } from "./toolchain.mjs";
+import { POLICY_LINES } from "./toolchain.mjs";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { CARGO_HARMLESS, decide as rawBuildDecide, message as rawBuildMessage, refusal as rawBuildRefusal } from "../../../tools/raw-build.mjs";
 import { blockString, bodyRefusal, decide as bodyDecide, graphqlTexts, requestPath } from "../../../tools/pr-body-guard.mjs";
@@ -38,12 +38,12 @@ check("tools/quick.mjs runs this policy before a push for a change to any file, 
   // trigger that cannot fall behind what it reads is every path, tracked or new.
   // The map is data, read here and never run (the quick check of d471f7e: imported, it could have
   // turned this policy's assertions off). Quick runs the policy as npm run test:policy: the first two
-  // commands of the Documentation job's first step (POLICY_RUN, which the policy holds that step
-  // to), the collector and the policy's tests under its runtime, joined as npm runs them. Its third,
+  // of POLICY_LINES, which the policy holds the Documentation job's steps to: the collector and the
+  // policy's tests under its runtime, joined as npm runs them. The third,
   // the run tests, starts many bash, git and node processes and runs on CI alone.
   const scripts = JSON.parse(read("package.json")).scripts ?? {};
-  const step = POLICY_RUN.split("\n");
-  assert.equal(step.length, 3, "the Documentation job's first step is no longer the collector, the policy and its run tests");
+  const step = POLICY_LINES;
+  assert.equal(step.length, 3, "the policy's run is no longer the collector, the policy and its run tests");
   assert.equal(scripts["test:policy"], step.slice(0, 2).join(" && "), "npm run test:policy is not the collector and the policy as the Documentation job runs them");
   const map = JSON.parse(read(QUICK_MAP));
   const policy = map.checks.filter((c) => Array.isArray(c.run) && c.run.join(" ") === "npm run test:policy");

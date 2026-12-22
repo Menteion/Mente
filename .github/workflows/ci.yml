@@ -17,9 +17,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   rust:
     name: Rust (${{ matrix.name }})
@@ -40,6 +37,7 @@ jobs:
     env:
       # A warning fails the build (ROADMAP.md, M0a: Rust hygiene).
       RUSTFLAGS: -D warnings
+      CARGO_TERM_COLOR: always
     defaults:
       run:
         shell: bash
@@ -162,6 +160,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CARGO_LLVM_COV_VERSION: "0.9.1"
+      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -217,46 +216,38 @@ jobs:
     name: Projection benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env (.github/scripts/policy/gate-shell.mjs).
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
-        # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
-        # alone and no cargo configuration file is there; then cargo reads the manifests and the
-        # lock, and a package with code that runs at build time, or a crate not approved, fails the
-        # job before anything is built (.github/scripts/build-time-code.mjs).
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        run: node .github/scripts/build-time-code.mjs
+      - name: Measure the base branch
+        # First, before any of the change's code has run: it builds and runs the base's code alone.
+        env:
+          GATE_IN_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GATE_IN_PUSH_BEFORE: ${{ github.event.before }}
+        run: bash .github/scripts/bench-base.sh
       - name: Overflow checks in this job's release build
         run: bash .github/scripts/overflow-proof.sh
-      - name: Measure the base branch
-        env:
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          # The base each event names: a pull request's branch, a merge group's base commit, the
-          # commit before a push; a dispatched run compares with the commit before its own.
-          case "$GITHUB_EVENT_NAME" in
-            pull_request) base="origin/$GITHUB_BASE_REF" ;;
-            merge_group) base="$GROUP_BASE" ;;
-            push) base="$PUSH_BEFORE" ;;
-            *) base="HEAD~1" ;;
-          esac
-          if [ -z "$base" ]; then echo "::error::the $GITHUB_EVENT_NAME event names no base"; exit 1; fi
-          git worktree add ../base "$base"
-          # The measurement's failure or its timeout fails the step, not only sed's.
-          set -o pipefail
-          (cd ../base && timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol) \
-            | sed -n -E 's/^([^ :]+): median ([0-9.]+) .*/\1 \2/p' > "$RUNNER_TEMP/base-medians.txt"
-          cat "$RUNNER_TEMP/base-medians.txt"
       - name: Measure this change against it
-        run: |
-          export MENTE_BENCH_BASELINE="$RUNNER_TEMP/base-medians.txt" MENTE_BENCH_ENFORCE=1
-          timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol
+        run: MENTE_BENCH_BASELINE="$RUNNER_TEMP/base-medians.txt" MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol
 
   execution-paths:
     # The three execution paths, the reference interpreter, MIR and native code, on every probe
@@ -277,6 +268,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     # In bash on every runner: Windows' own shell finds its timeout.exe, which only waits.
+    env:
+      CARGO_TERM_COLOR: always
     defaults:
       run:
         shell: bash
@@ -328,6 +321,8 @@ jobs:
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
     defaults:
       run:
         shell: bash
@@ -375,28 +370,41 @@ jobs:
     name: Tier-1 latency
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env (.github/scripts/policy/gate-shell.mjs).
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
-        # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
-        # alone and no cargo configuration file is there; then cargo reads the manifests and the
-        # lock, and a package with code that runs at build time, or a crate not approved, fails the
-        # job before anything is built (.github/scripts/build-time-code.mjs).
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
-      - name: Measure
-        run: MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture tier1_recheck_protocol
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        run: node .github/scripts/build-time-code.mjs
       - name: Overflow checks in this job's release build
         run: bash .github/scripts/overflow-proof.sh
+      - name: Measure
+        run: MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture tier1_recheck_protocol
 
   docs:
     name: Documentation
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env (.github/scripts/policy/gate-shell.mjs).
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -407,48 +415,63 @@ jobs:
         with:
           node-version: 24.22.1
           package-manager-cache: false
-      # Exactly a name and three commands, first, and through node itself: before npm ci, so that no
-      # install script or npm hook can change what they run. The collector gives the policy git's
-      # facts, so that the policy starts no process; then the policy and the YAML reader's tests
-      # under the policy's runtime (node's permission model and a preload that loads only gate
-      # files, policy-judge.mjs); then the tests that run the tree's scripts (policy-runtime-judge).
-      # The Rust jobs' test test_the_documentation_job_runs_the_workflow_policy fails on any other
-      # key or order.
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
+      # The policy's three lines come next, through node itself: before npm ci, so that no install
+      # script or npm hook can change what they run. The collector gives the policy git's facts, so
+      # that the policy starts no process; then the policy and the YAML reader's tests under the
+      # policy's runtime (node's permission model and a preload that loads only gate files,
+      # policy-judge.mjs, which refuses to start under NODE_OPTIONS and passes its own flags); then
+      # the tests that run the tree's scripts (policy-runtime-judge). The Rust jobs' test
+      # test_the_documentation_job_runs_the_workflow_policy fails on any other key or order.
+      - name: The workflow policy's facts of git
+        run: node .github/scripts/policy-collect.mjs
       - name: The workflow policy, its required checks, path lists, pins and milestone tags
-        run: |
-          node .github/scripts/policy-collect.mjs
-          node .github/scripts/policy-judge.mjs ".github/scripts/policy/*.test.mjs" .github/scripts/yaml.test.mjs
-          node --test .github/scripts/policy-run.test.mjs
+        run: env -u NODE_OPTIONS node .github/scripts/policy-judge.mjs ".github/scripts/policy/*.test.mjs" .github/scripts/yaml.test.mjs
+      - name: The policy's scripts, run
+        run: node --test .github/scripts/policy-run.test.mjs
       - name: Every pinned action is the commit its release's tag names
         # The policy checks a pin's form; this asks each action's repository for the commit its
         # tag names (.github/scripts/action-pins.mjs).
         run: node .github/scripts/action-pins.mjs
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
-        # The step every required job but Commits runs first, under one rule of the policy
-        # (TOOLCHAIN_STEP): rust-toolchain.toml names a release alone and no cargo configuration
-        # file is there; then cargo reads the manifests and the lock, and a package with code that
-        # runs at build time, or a crate not approved, fails the job
-        # (.github/scripts/build-time-code.mjs). This job builds nothing; here it runs after the
-        # policy and the actions' pins.
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
-      # No package's install script runs: none is needed, and one could write the environment of
-      # the steps after it.
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        run: node .github/scripts/build-time-code.mjs
       - name: No secret of the benchmark outside its environment
         # On every pull request: a secret this job sees is a repository's or an organization's, which
         # must not exist, since both live in the environment benchmark alone, for main alone.
         env:
-          KEY_LEAKED: ${{ secrets.ANTHROPIC_API_KEY != '' }}
-          HELD_OUT_LEAKED: ${{ secrets.MENTE_BENCH_HELDOUT_TOKEN != '' }}
-        run: if [ "$KEY_LEAKED" != false ] || [ "$HELD_OUT_LEAKED" != false ]; then echo "::error::a secret of the benchmark is set outside the environment benchmark"; exit 1; fi
+          GATE_IN_KEY_LEAKED: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          GATE_IN_HELD_OUT_LEAKED: ${{ secrets.MENTE_BENCH_HELDOUT_TOKEN != '' }}
+        run: bash .github/scripts/no-leaked-secret.sh
+      - name: Install actionlint and shellcheck, pinned and checksummed
+        # From their releases, as the SMT job installs Z3; neither is a build dependency.
+        run: bash .github/scripts/install-lint.sh
+      - name: actionlint over every workflow, with shellcheck on every run script it knows as bash
+        run: '"$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck" -pyflakes ""'
+      - name: shellcheck over every shell file
+        # actionlint gives shellcheck no script of a job under gate-shell.sh, whose name it does not
+        # know: those are single lines, and what they start stands in files.
+        run: bash .github/scripts/lint-sh.sh
+      # No package's install script runs: none is needed, and one could write the environment of
+      # the steps after it.
       - run: npm ci --ignore-scripts
       - run: npm run verify:docs
       - name: The guard that every comment of a Markdown file is a directive spec-guard ran
         # .github/scripts/guard-whole.mjs, which verify:docs runs on the tree, against planted
         # documents and reports and the installed spec-guard (spec-guard-status-cannot-disable).
         run: npm run test:guard
+      - run: npm run check:benchmark
+      - run: npm run test:benchmark
+      - run: npm run test:harness
+      # Last, since they start the most programs: git, PowerShell and the gate entries.
       - name: The quick checks' report of the tree they read
         # tools/quick.mjs, run in a repository the test makes, with shims for the checks' commands:
         # it says whether its checks read HEAD's tree, and writes the tree a passing run read.
@@ -456,31 +479,3 @@ jobs:
       - name: The push guard, which refuses a push of a tree the quick checks have not passed
         # tools/push.mjs, run against repositories the test makes (.claude/settings.json runs it).
         run: node --test tools/push.test.mjs
-      - name: Install actionlint and shellcheck, pinned and checksummed
-        # From their releases, as the SMT job installs Z3; neither is a build dependency.
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-          SHELLCHECK_VERSION: "0.11.0"
-          SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
-        run: |
-          set -euo pipefail
-          bin="$RUNNER_TEMP/lint"
-          mkdir -p "$bin"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$bin" actionlint
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/shellcheck.tar.xz" \
-            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
-          install "$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" "$bin/shellcheck"
-          "$bin/actionlint" -version
-          "$bin/shellcheck" --version
-      - name: actionlint over every workflow, with shellcheck on every run script
-        run: |
-          "$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck" -pyflakes ""
-      - run: npm run check:benchmark
-      - run: npm run test:benchmark
-      - run: npm run test:harness

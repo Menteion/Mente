@@ -13,7 +13,7 @@ import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGU
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { GIT_ISOLATION, gitEnv } from "../lib/git-isolation.mjs";
 import { GATE_SHELL_JOBS, jobEnvFiles } from "./gate-shell.mjs";
-import { ENV_DIR as JOB_ENV_DIR, PASSED_FILE, parseEnvFile as parseJobEnv, parsePassed } from "../lib/tool-env.mjs";
+import { ALLOWED_FILE, ENV_DIR as JOB_ENV_DIR, PASSED_FILE, parseEnvFile as parseJobEnv, parsePassed } from "../lib/tool-env.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -1999,7 +1999,7 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   assert.deepEqual([...SECRET_NODE_LINES.keys()].sort(), [...SECRET_JOBS.keys()].sort(), "SECRET_NODE_LINES does not name every job of SECRET_JOBS");
   // Each pinned file stands for a secret job or a job under GATE_SHELL on one of its platforms, and
   // each of those has its files.
-  const envFiles = [...tracked()].filter((f) => f.startsWith(`${JOB_ENV_DIR}/`) && f !== PASSED_FILE).sort();
+  const envFiles = [...tracked()].filter((f) => f.startsWith(`${JOB_ENV_DIR}/`) && f !== PASSED_FILE && f !== ALLOWED_FILE).sort();
   const gateFiles = [...GATE_SHELL_JOBS.keys()].flatMap((key) => jobEnvFiles(key, allJobs().find(({ file, id }) => `${file}#${id}` === key)?.job) ?? []);
   assert.deepEqual(envFiles, [...new Set([...SECRET_JOBS.keys()].map(jobEnvFile).concat(gateFiles))].sort(), `the files of ${JOB_ENV_DIR} are not one per secret job and per platform of a job under GATE_SHELL`);
   // The harness runs, beside the sandbox check and the corpus checker, a plan of each line that
@@ -2306,7 +2306,17 @@ const LEAK_STEP = {
   run: 'if [ "$KEY_LEAKED" != false ] || [ "$HELD_OUT_LEAKED" != false ]; then echo "::error::a secret of the benchmark is set outside the environment benchmark"; exit 1; fi',
 };
 
-/// The required job that runs LEAK_STEP on every pull request, so that a secret of the benchmark
+/// The same step in a job under GATE_SHELL, whose names are of the family it passes: its script fails
+/// on any value but false, no value too (the run test).
+const LEAK_GATE_STEP = {
+  name: LEAK_STEP.name,
+  env: { GATE_IN_KEY_LEAKED: LEAK_STEP.env.KEY_LEAKED, GATE_IN_HELD_OUT_LEAKED: LEAK_STEP.env.HELD_OUT_LEAKED },
+  run: "bash .github/scripts/no-leaked-secret.sh",
+};
+/// Whether a job's steps hold LEAK_GATE_STEP once.
+const checksLeaks = (all) => all.filter((s) => JSON.stringify(s) === JSON.stringify(LEAK_GATE_STEP)).length === 1;
+
+/// The required job that runs LEAK_GATE_STEP on every pull request, so that a secret of the benchmark
 /// set again at the repository's or the organization's level is seen at once, not at the next
 /// dispatch of a secret workflow (the final pass of ad38011).
 const LEAK_CHECKED = "ci.yml#docs";
@@ -2316,7 +2326,10 @@ check("every workflow that holds a secret job starts by a dispatch alone, with a
   for (const { file, doc } of workflows()) if (holding.has(file)) assert.deepEqual(secretWorkflowProblems(file, doc), []);
   const [leakFile, leakJob] = LEAK_CHECKED.split("#");
   const checked = workflows().find((x) => x.file === leakFile)?.doc.jobs?.[leakJob];
-  assert.equal(steps(checked).filter((s) => JSON.stringify(s) === JSON.stringify(LEAK_STEP)).length, 1, `${LEAK_CHECKED} does not run LEAK_STEP once, on every pull request`);
+  assert.ok(checksLeaks(steps(checked)), `${LEAK_CHECKED} does not run LEAK_GATE_STEP once, on every pull request`);
+  for (const all of [[], [{ ...LEAK_GATE_STEP, run: "true" }], [{ ...LEAK_GATE_STEP, env: { GATE_IN_KEY_LEAKED: LEAK_GATE_STEP.env.GATE_IN_KEY_LEAKED } }], [LEAK_GATE_STEP, LEAK_GATE_STEP]]) {
+    assert.ok(!checksLeaks(all), `a job without the leak check passes: ${JSON.stringify(all)}`);
+  }
   assert.ok(requiredJobs().some(({ file, id }) => `${file}#${id}` === LEAK_CHECKED), `${LEAK_CHECKED}, which checks on every pull request that no secret leaked, is no required job`);
   const base = { on: { workflow_dispatch: { inputs: { runs: { default: "1" } } } }, permissions: { contents: "read" }, jobs: { write: { "runs-on": "ubuntu-24.04" }, check: { steps: [{ uses: "actions/checkout@0" }, LEAK_STEP] } } };
   assert.deepEqual(secretWorkflowProblems("probe.yml", base), []);
@@ -2324,7 +2337,7 @@ check("every workflow that holds a secret job starts by a dispatch alone, with a
     assert.ok(secretWorkflowProblems("probe.yml", { ...base, jobs: { ...base.jobs, check } }).length > 0, `a job without the leak check passes: ${JSON.stringify(check)}`);
   }
   // The leak check reads as no secret held: only the test whether one is set.
-  assert.ok(!holdsSecret(LEAK_STEP));
+  assert.ok(!holdsSecret(LEAK_STEP) && !holdsSecret(LEAK_GATE_STEP));
   for (const [what, doc] of [
     ["issue_comment", { ...base, on: { ...base.on, issue_comment: { types: ["created"] } } }],
     ["push to main", { ...base, on: { ...base.on, push: { branches: ["main"] } } }],

@@ -1,7 +1,7 @@
 // The pinned environments of the jobs that run under a built one, one definition read by the
 // policy (.github/scripts/policy/) and, for the gate jobs, by .github/scripts/gate-shell.sh, which
 // judges the same file in bash, before any node runs, by the same rule and with the same words (the
-// gate-classes design, page C): the run test puts one table of texts through both. This module
+// gate-classes design, pages C and B1): the run test puts one table of texts through both. This module
 // starts no process and reads no file.
 
 /// The names a job's file may pin, each with its reason: those whose value changes what runs. A
@@ -14,6 +14,12 @@ export const ENV_NAMES = new Map([
   ["RUSTUP_HOME", "the toolchain the job installed, under the runner's temp"],
   ["CI", "the tools' and the sandbox check's reading of a run in CI"],
 ]);
+/// The names a gate job's file may pin beside ENV_NAMES, each with its reason. A secret job's file may
+/// not: nothing but its name refuses RUSTFLAGS=-Clinker=/x there, where no table lists the values.
+export const GATE_ENV_NAMES = new Map([
+  ["RUSTFLAGS", "the flags of every rustc cargo starts: a warning fails the build"],
+  ["CARGO_TERM_COLOR", "cargo's colours in the log"],
+]);
 /// The families a gate step passes as it has them, each with its reason: where the job's files are
 /// and what it runs for. A name passes by its prefix alone, so one an earlier step wrote to
 /// $GITHUB_ENV under it passes too; that no tool a gate starts chooses what it runs by such a name is
@@ -21,6 +27,7 @@ export const ENV_NAMES = new Map([
 export const PASSED_FAMILIES = new Map([
   ["GITHUB_", "the workspace, the event, the token a step maps in its env:, and the files a step writes its outputs to"],
   ["RUNNER_", "the runner's temporary directory, tool cache, OS and architecture"],
+  ["GATE_IN_", "what a step maps in its env: for its own line, each name declared (GATE_STEP_ENV); no tool reads the family"],
 ]);
 /// The names gate-shell.sh sets itself, after the job's file and the passed families, each with its
 /// one value, which no job's file pins: node's flag under which Function and eval throw, for a node
@@ -30,6 +37,8 @@ export const PASSED_FAMILIES = new Map([
 export const SHELL_SETS = new Map([["NODE_OPTIONS", "--disallow-code-generation-from-strings"]]);
 /// The directory of the pinned environment files, one per job and runner.
 export const ENV_DIR = ".github/tool-env";
+/// Every value a gate job's file may pin, by platform, each with its reason (parseAllowed).
+export const ALLOWED_FILE = `${ENV_DIR}/allowed.txt`;
 /// The names a secret step may take from the job's environment as they are, each with its reason,
 /// one `NAME: reason` a line; a step passes those of them its scripts read.
 export const PASSED_FILE = `${ENV_DIR}/passed.txt`;
@@ -44,22 +53,42 @@ export function runnerPlatform(label) {
   if (/^windows-[0-9]+$/.test(label)) return ["Windows", "X64"];
   return null;
 }
-/// A line of a pinned file: a name and a literal value no shell word splits or expands. gate-shell.sh
-/// holds the same pattern.
+/// A line of a secret job's pinned file: a name and a literal value no shell word splits or expands.
 export const ENV_LINE = /^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:+-]*)$/;
+/// A line of a gate job's pinned file: a name and any value, which the table of values then holds
+/// whole. gate-shell.sh holds the same pattern.
+export const GATE_LINE = /^([A-Z][A-Z0-9_]*)=(.*)$/s;
+/// A line of the table of values: a platform, and a gate job's line for it. gate-shell.sh holds the
+/// same pattern.
+export const ALLOWED_LINE = /^[A-Za-z]+-[A-Z0-9]+ [A-Z][A-Z0-9_]*=.*$/s;
+/// The table's lines, without its blank lines and comments, or an error: a NUL byte, or a line that
+/// is no value of a platform.
+export function parseAllowed(text) {
+  if (text.includes("\0")) throw new Error("it holds a NUL byte");
+  const lines = text.split("\n").filter((l) => l !== "" && !l.startsWith("# "));
+  for (const line of lines) if (!ALLOWED_LINE.test(line)) throw new Error(`the line ${JSON.stringify(line)} is no value of a platform`);
+  return lines;
+}
 /// The pinned file's text, as [name, value] pairs in its order, or an error naming what is wrong: a
-/// NUL byte, a line that is no NAME=value, a name outside ENV_NAMES or given twice, or no PATH, or
+/// NUL byte, a line that is no NAME=value, a name no such job pins or given twice, or no PATH, or
 /// one with an entry that is empty or not absolute, which would be looked up in the checkout. A
 /// file without PATH would leave the step to bash's own default, which no list names.
-export function parseEnvFile(text) {
+/// A gate job's file is read with `gate`, its platform (`Linux-X64`) and the table's text: it may pin
+/// the names of GATE_ENV_NAMES too, and each value is one the table lists for the platform. Without
+/// `gate` the file is a secret job's: ENV_NAMES alone, each value of ENV_LINE's characters.
+export function parseEnvFile(text, gate = null) {
   if (text.includes("\0")) throw new Error("it holds a NUL byte");
+  const allowed = gate ? new Set(parseAllowed(gate.allowed)) : null;
   const pairs = [];
   for (const line of text.split("\n").filter((l) => l !== "")) {
-    const m = ENV_LINE.exec(line);
-    if (!m) throw new Error(`the line ${JSON.stringify(line)} is no NAME=value with a literal value`);
-    if (!ENV_NAMES.has(m[1])) throw new Error(`${m[1]} is none of the names a job pins (ENV_NAMES)`);
+    const m = (gate ? GATE_LINE : ENV_LINE).exec(line);
+    if (!m) throw new Error(`the line ${JSON.stringify(line)} is no NAME=value${gate ? "" : " with a literal value"}`);
+    if (!ENV_NAMES.has(m[1]) && !(gate && GATE_ENV_NAMES.has(m[1]))) {
+      throw new Error(`${m[1]} is none of the names a ${gate ? "gate job pins (ENV_NAMES, GATE_ENV_NAMES)" : "job pins (ENV_NAMES)"}`);
+    }
     if (pairs.some(([n]) => n === m[1])) throw new Error(`${m[1]} stands twice`);
     if (m[1] === "PATH" && m[2].split(":").some((e) => !e.startsWith("/"))) throw new Error("PATH has an entry that is empty or not absolute");
+    if (gate && !allowed.has(`${gate.platform} ${line}`)) throw new Error(`'${line}' is no value ${ALLOWED_FILE} lists for ${gate.platform}`);
     pairs.push([m[1], m[2]]);
   }
   if (!pairs.some(([n]) => n === "PATH")) throw new Error("it pins no PATH");

@@ -267,16 +267,49 @@ check("no script holds an expression: values reach scripts through env", () => {
   }
 });
 
+/// The scripts that install the two linters and read every shell file, as the Documentation job runs
+/// them.
+const LINT_INSTALL = ".github/scripts/install-lint.sh";
+const LINT_FILES = "bash .github/scripts/lint-sh.sh";
+/// Why the job's `lines` do not lint every workflow and every shell file with the two linters, each
+/// pinned to a version and checked against its digest in LINT_INSTALL.
+function lintProblems(lines, readFile) {
+  const found = [];
+  const install = readFile(LINT_INSTALL);
+  for (const tool of ["ACTIONLINT", "SHELLCHECK"]) {
+    if (!new RegExp(`^${tool}_VERSION=\\d+\\.\\d+\\.\\d+$`, "m").test(install)) found.push(`${tool} is not pinned to a version`);
+    if (!new RegExp(`^${tool}_SHA256=[0-9a-f]{64}$`, "m").test(install)) found.push(`${tool}'s download has no checksum`);
+  }
+  if ((install.match(/sha256sum -c -/g) ?? []).length !== 2) found.push("a download is not checked against its checksum");
+  const at = lines.indexOf(`bash ${LINT_INSTALL}`);
+  if (at < 0) found.push("nothing installs the linters");
+  if (lines.findIndex((l) => l.startsWith('"$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck"')) <= at) found.push("actionlint does not run, after its install, with the pinned shellcheck");
+  if (lines.indexOf(LINT_FILES) <= at) found.push("shellcheck does not read the shell files after its install");
+  const files = readFile(".github/scripts/lint-sh.sh");
+  if (!/^git ls-files -z -- '\*\.sh' > /m.test(files) || !/^"\$RUNNER_TEMP\/lint\/shellcheck" --norc -x -- "\$\{files\[@\]\}"$/m.test(files)) found.push("lint-sh.sh does not give the pinned shellcheck every tracked shell file");
+  return found;
+}
+
 check("the Documentation job lints every workflow with actionlint and shellcheck, both pinned by checksum", () => {
   const job = workflows().find((w) => w.file === "ci.yml").doc.jobs.docs;
-  const env = Object.assign({}, ...steps(job).map((s) => s.env ?? {}));
-  for (const tool of ["ACTIONLINT", "SHELLCHECK"]) {
-    assert.match(String(env[`${tool}_VERSION`] ?? ""), /^\d+\.\d+\.\d+$/, `${tool} is not pinned to a version`);
-    assert.match(String(env[`${tool}_SHA256`] ?? ""), /^[0-9a-f]{64}$/, `${tool}'s download has no checksum`);
-  }
-  const runs = steps(job).map((s) => String(s.run ?? "")).join("\n");
-  assert.equal((runs.match(/sha256sum -c -/g) ?? []).length, 2, "both downloads are checked against their checksums");
-  assert.match(runs, /"\$RUNNER_TEMP\/lint\/actionlint" -color -shellcheck "\$RUNNER_TEMP\/lint\/shellcheck"/, "actionlint runs with the pinned shellcheck");
+  const lines = steps(job).map((s) => String(s.run ?? "").trim());
+  assert.deepEqual(lintProblems(lines, read), []);
+  // Planted: each part taken out.
+  const install = read(LINT_INSTALL);
+  const planted = (from, to, f = LINT_INSTALL) => {
+    const text = read(f);
+    assert.ok(text.includes(from), `${f} no longer holds ${from}`);
+    return (g) => (g === f ? text.replace(from, () => to) : read(g));
+  };
+  for (const [what, l, r] of [
+    ["a version that is a branch", lines, planted(/^ACTIONLINT_VERSION=.*$/m.exec(install)[0], "ACTIONLINT_VERSION=main")],
+    ["no digest", lines, planted(/^SHELLCHECK_SHA256=.*$/m.exec(install)[0], "SHELLCHECK_SHA256=")],
+    ["a download left unchecked", lines, planted(' | sha256sum -c -', "")],
+    ["no reading of the shell files", lines.filter((x) => x !== LINT_FILES), read],
+    ["the shell files read before the install", [LINT_FILES, ...lines.filter((x) => x !== LINT_FILES)], read],
+    ["actionlint without shellcheck", lines.map((x) => x.replace(/ -shellcheck "[^"]*"/, "")), read],
+    ["shellcheck over one file", lines, planted('"${files[@]}"', '"${files[0]}"', ".github/scripts/lint-sh.sh")],
+  ]) assert.equal(lintProblems(l, r).length, 1, what);
 });
 
 /// The jobs whose matrix a dispatch's input gives, each with its reason; every other matrix is a
