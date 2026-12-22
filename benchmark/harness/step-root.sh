@@ -132,8 +132,9 @@ fi
 #     namespace, those of nested ones included, has ended (D1).
 # One premise is trusted: a watcher held stopped, which only root can do (it has its own session,
 # and F4 keeps its cgroup from this user), notices nothing until it is continued.
-# Until the stop below is set, a SIGTERM ends this root half, which has started nothing yet.
-trap 'exit 143' TERM INT HUP
+# Until the stop below is set, a SIGTERM ends this root half, which has started nothing yet, by the
+# kernel's own default: a handler would run in the command substitutions of the checks below, and
+# one that comes in them can be lost (docs/escapes/give-back-cut-by-a-trapped-signal.md).
 [ "${1:-}" = --caller ] && [ "$#" -ge 2 ] || refuse "it takes --caller \"\$\$\" first, the shell its line runs in, with which it ends"
 caller="$2"
 shift 2
@@ -297,11 +298,14 @@ ns_empty() {
   [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1
   [ "${f[19]}" != "$init_start" ] || [ "${f[0]}" = Z ] || [ "${f[0]}" = X ]
 }
-trap stop TERM INT HUP
-set +e
 key_file="$(mktemp /run/mente-step-key.XXXXXXXXXX)" || refuse "no file of root's for the step's tag"
 tag="${key_file##*.}"
 [[ "$tag" =~ ^[A-Za-z0-9]+$ ]] || refuse "mktemp gave the step no tag of letters and digits"
+# While stop is set, this shell expands no command or process substitution, here or in a function it
+# calls: a trapped signal that comes as bash expands one leaves its parser inside it, and what
+# follows is lost (docs/escapes/give-back-cut-by-a-trapped-signal.md).
+trap stop TERM INT HUP
+set +e
 
 # The namespace's init, root's to its end (the first review of PR 258, its finding L2; A1 of PR
 # 261's final pass): it takes the descriptor of the watcher's pipe first and marks it to close on
@@ -467,6 +471,9 @@ while :; do
   status=$?
   running || break
 done
+# unshare has ended, so a signal has nothing left to stop, and a handler could break the take-back,
+# which is full of command substitutions: ignored to the end, by the programs it starts too.
+trap '' TERM INT HUP
 empty=false
 for _ in $(seq 100); do
   if ns_empty; then

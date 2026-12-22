@@ -213,10 +213,15 @@ stop() {
 # error after a stop ended the script before it gave the directory back).
 give_back() {
   local code=$?
+  # From here on a signal has nothing left to stop that this does not end by itself, and a handler
+  # could break it: a trapped signal that comes as bash expands a command substitution leaves its
+  # parser inside it, and this function then ended before the chown, with the run's own status
+  # (docs/escapes/give-back-cut-by-a-trapped-signal.md). So they are ignored, by the programs it
+  # starts too, and with them SIGPIPE: a caller that stopped reading its standard error ends nothing
+  # here before the chown.
+  trap '' TERM INT HUP PIPE
   trap - EXIT
-  # A caller that stopped reading its standard error ends nothing here before the chown.
-  trap '' PIPE
-  # Waited again while the kernel still holds unshare, since a second signal cuts a wait short.
+  # Waited again while the kernel still holds unshare.
   while running; do
     stop
     wait "$ns" 2> /dev/null
@@ -249,6 +254,9 @@ give_back() {
   fi
   exit "$code"
 }
+hidden_lines="$(printf '%s\n' "${hidden[@]:-}")"
+# While stop is set, this shell expands no command or process substitution, here or in a function it
+# calls, until give_back ignores the signals: a handler breaks one it comes in (give_back's note).
 trap stop TERM INT HUP
 trap give_back EXIT
 set +e
@@ -265,7 +273,7 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
   /usr/bin/env -i "PATH=$PATH" "MENTE_MOUNTS=$MOUNTS" \
   "BENCH_HOME=$home" "BENCH_UID=$uid" "BENCH_GID=$gid" "BENCH_RUN_UID=$run_uid" \
   "BENCH_WORKDIR=$workdir" "BENCH_WORKDIR_ID=$workdir_id" "BENCH_PARENT=$parent" \
-  "BENCH_REL=${workdir#"$parent"/}" "BENCH_HIDDEN=$(printf '%s\n' "${hidden[@]:-}")" \
+  "BENCH_REL=${workdir#"$parent"/}" "BENCH_HIDDEN=$hidden_lines" \
   /bin/bash -c '
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh

@@ -2954,6 +2954,51 @@ fi`,
   }
 });
 
+test("sandbox-root.sh gives the working directory back under a storm of trapped signals, where the same function with its handler left set breaks", { skip: LINUX_ONLY }, () => {
+  // The bug of docs/escapes/give-back-cut-by-a-trapped-signal.md, with no sudo: give_back() as it
+  // stands, a hundred times in one shell, each time with stop() set as the half sets it, while
+  // SIGTERMs come in some 100 to 500 us apart. The programs it runs, and exit, are functions here, so
+  // that a round is quick and is counted by its chown. The control is the same text with SIGPIPE
+  // alone ignored, as it was, and must break once: without that this test shows nothing.
+  const giveBack = cutOf("sandbox-root.sh", /^give_back\(\) \{\n[\s\S]*?\n\}\n/gm);
+  const ignores = "  trap '' TERM INT HUP PIPE\n";
+  assert.equal(giveBack.split(ignores).length, 2, "give_back ignores the signals once");
+  const round = (fn: string): string => {
+    const r = spawnSync(
+      "/usr/bin/bash",
+      [
+        "--noprofile",
+        "--norc",
+        "-c",
+        `${CHILD_LIVES()}${RUNNING("sandbox-root.sh")}${STOP("sandbox-root.sh")}${fn}ns=""
+stopped=false
+run_uid=1 uid=2 workdir=/none given_back=0
+pgrep() { return 1; }
+chown() { given_back=$((given_back + 1)); }
+exit() { :; }
+/usr/bin/perl -e 'use Time::HiRes qw(usleep); while (kill 15, $ARGV[0]) { usleep(100 + int(rand(400))) }' "$$" &
+storm=$!
+until $stopped; do trap stop TERM INT HUP; done
+for ((i = 0; i < 100; i++)); do
+  trap stop TERM INT HUP
+  give_back
+done
+trap '' TERM
+kill -9 "$storm"
+echo "given back $given_back times"`,
+      ],
+      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 20_000, killSignal: "SIGKILL" },
+    );
+    // bash's own word of a signal that came as it was being ignored says nothing of the function.
+    const said = r.stderr.split("\n").filter((l) => l !== "" && !/warning: run_pending_traps: bad value/.test(l));
+    return [r.stdout.trim() || `none (${r.status ?? r.signal})`, ...said.slice(0, 2)].join(" | ");
+  };
+  const words = (fn: string) => Array.from({ length: 20 }, () => round(fn));
+  const control = words(giveBack.replace(ignores, "  trap '' PIPE\n"));
+  assert.ok(control.some((w) => /unexpected EOF/.test(w)), `no round of the control broke, so this test shows nothing: ${control.join("; ")}`);
+  assert.deepEqual(words(giveBack).filter((w) => w !== "given back 100 times"), []);
+});
+
 test("a sandboxed program that outlives its time limit leaves no process, its children's sessions included, and its run ends promptly", { skip: LINUX_ONLY || (existsSync("/usr/local/sbin/mente-sandbox") && process.getuid?.() !== 0 ? false : "the sandbox is not installed: lock-sudo.sh installs it") }, async () => {
   // The first review of PR 257: the time limit killed sudo, which cannot relay a SIGKILL, so the
   // root-owned namespace lived on, held the output pipe, and the run hung to the step's limit with

@@ -19,9 +19,56 @@ const SIGNAL_TRAPS = {
     `trap 'signal=1; printf "\\n" >&9 2> /dev/null' HUP`,
   ],
   "benchmark/harness/lock-sudo.sh": ["TRAP_STOP='trap stop TERM INT HUP'", "TRAP_DEAF='trap : TERM INT HUP'"],
-  "benchmark/harness/sandbox-root.sh": ["trap stop TERM INT HUP"],
-  "benchmark/harness/step-root.sh": ["trap 'exit 143' TERM INT HUP", "trap stop TERM INT HUP"],
+  "benchmark/harness/sandbox-root.sh": ["trap '' TERM INT HUP PIPE", "trap stop TERM INT HUP"],
+  "benchmark/harness/step-root.sh": ["trap stop TERM INT HUP", "trap '' TERM INT HUP"],
 };
+/// A shell text without its comments and what stands in single quotes, which this shell does not
+/// expand; null where a quote does not close, so that a text it cannot read passes no rule.
+const expandedText = (text) => {
+  let out = "";
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote === "'") {
+      if (c === "'") quote = "";
+    } else if (c === "\\") {
+      i++;
+    } else if (c === "'" && quote === "") {
+      quote = "'";
+    } else if (c === "#" && quote === "" && (i === 0 || /[\s;(]/.test(text[i - 1]))) {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    } else {
+      if (c === '"') quote = quote === '"' ? "" : '"';
+      out += c;
+    }
+  }
+  return quote === "" ? out : null;
+};
+/// The lines of a script, from the line `from` on, that hold a command or process substitution
+/// while a signal has a handler: up to the line that ignores the signals, and in every function of
+/// the script or of `library` that is named there or in such a function, up to its own such line.
+const SUBSTITUTION = /`|\$\((?!\()|[<>]\(/;
+const IGNORES = /^[ \t]*trap '' TERM INT HUP(?: PIPE)?$/m;
+export function expandedWhileTrapped(script, from, library = "") {
+  const parts = script.split(`\n${from}\n`);
+  if (parts.length !== 2) return [`"${from}" does not stand once`];
+  const functions = new Map();
+  for (const m of `${script}\n${library}`.matchAll(/^(\w+)\(\) \{(?: (.*) \}$|\n([\s\S]*?)\n\}$)/gm)) functions.set(m[1], m[2] ?? m[3]);
+  const found = [];
+  const seen = new Set();
+  const queue = [parts[1]];
+  while (queue.length > 0) {
+    const text = expandedText(queue.pop().split(IGNORES)[0]);
+    if (text === null) return ["a quote does not close"];
+    found.push(...text.split("\n").map((l) => l.trim()).filter((l) => SUBSTITUTION.test(l)));
+    for (const [name, body] of functions) {
+      if (seen.has(name) || !new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(text)) continue;
+      seen.add(name);
+      queue.push(body);
+    }
+  }
+  return found;
+}
 /// The lines of a script, trimmed, without the comment lines.
 const logicalText = (text) => text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
 
@@ -278,6 +325,9 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   // and no script reads the job table. lock-sudo.sh's two are the text of step-root.sh's own, for
   // the copies it plants. A trap on EXIT alone, or one that ignores SIGPIPE, runs no handler while
   // the shell waits.
+  // And a trapped signal that comes as bash expands a command or process substitution leaves its
+  // parser inside it, so that the rest of the script, or of its EXIT trap, is lost, or the signal is
+  // (docs/escapes/give-back-cut-by-a-trapped-signal.md). So none is expanded while a handler is set.
   const trapLines = (text) => logicalText(text).filter((l) => /\btrap\s+\S/.test(l) && !/^trap (?:-|\w+|"[^"]*") EXIT$/.test(l) && l !== "trap '' PIPE");
   const jobTable = (text) => logicalText(text).filter((l) => /(?:^|[^\w./-])jobs(?:$|[\s;|&)])/.test(l));
   const scripts = [...tracked()].filter((f) => /^(?:\.github|benchmark)\/.*\.(?:sh|ya?ml)$/.test(f)).sort();
@@ -287,6 +337,21 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   for (const f of ["benchmark/harness/step-root.sh", "benchmark/harness/sandbox-root.sh"]) {
     assert.match(read(f), /\nrunning\(\) \{ mente_child_lives "\$ns"; \}\n/, `${f} reads whether its namespace's process lives otherwise than from the kernel`);
   }
+  const mounts = read("benchmark/harness/mounts.sh").replace(/\r\n/g, "\n");
+  const inside = { ".github/scripts/test-sandbox.sh": `  ${SIGNAL_TRAPS[".github/scripts/test-sandbox.sh"][0]}` };
+  for (const f of Object.keys(SIGNAL_TRAPS).filter((f) => f !== "benchmark/harness/lock-sudo.sh")) {
+    let text = read(f).replace(/\r\n/g, "\n");
+    // test-sandbox.sh sets its traps in a function that ends the script itself.
+    if (f in inside) text = text.slice(0, text.indexOf('\n  exit "$status"\n}\n', text.indexOf(inside[f])));
+    assert.deepEqual(expandedWhileTrapped(text, inside[f] ?? "trap stop TERM INT HUP", mounts), [], `${f} expands a substitution while a signal has a handler`);
+  }
+  const planted = (body, from = "trap s TERM") => expandedWhileTrapped(`f() {\n  g\n}\ng() { x="$(b)"; }\nh() {\n  trap '' TERM INT HUP PIPE\n  y="$(c)"\n}\nz="$(a)"\ntrap s TERM\n${body}\n`, from);
+  assert.deepEqual(planted("f"), ['x="$(b)";']);
+  assert.deepEqual(planted("trap h EXIT\nn=$((1 + 2))\n# $(d)\nbash -c '$(e)' \"it's\"\nf-x"), []);
+  assert.deepEqual(planted('a "$(b)"\nc=`d`\nread x < <(e)\nt > >(u)'), ['a "$(b)"', "c=`d`", "read x < <(e)", "t > >(u)"]);
+  assert.deepEqual(planted("a\ntrap '' TERM INT HUP\nb=\"$(c)\""), []);
+  assert.deepEqual(planted("a 'b"), ["a quote does not close"]);
+  assert.deepEqual(planted("a", "trap t TERM"), ['"trap t TERM" does not stand once']);
   assert.deepEqual(trapLines("x=1\n  # trap a TERM\n  y; trap 'z' USR1\ntrap '' PIPE\ntrap f EXIT\ntrap f EXIT TERM\n"), ["y; trap 'z' USR1", "trap f EXIT TERM"]);
   assert.deepEqual(jobTable('live="$(jobs -rp)"\n# jobs -r\njobs\nthe-jobs x\n'), ['live="$(jobs -rp)"', "jobs"]);
 });
