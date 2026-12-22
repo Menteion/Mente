@@ -168,8 +168,8 @@ constructs!(variant_kind, VARIANTS: bool {
 });
 
 constructs!(range_kind, RANGES: Refinement {
-    Refinement { lo: _, hi: _, inclusive: false } => "..",
-    Refinement { lo: _, hi: _, inclusive: true } => "..=",
+    Refinement { lo: _, hi: _, at: _, inclusive: false } => "..",
+    Refinement { lo: _, hi: _, at: _, inclusive: true } => "..=",
 });
 
 constructs!(bound_kind, BOUNDS: Bound {
@@ -754,6 +754,7 @@ fn reached(f: &FnSyntax, seen: &mut BTreeSet<String>) {
         params,
         result,
         contracts,
+        equals: _,
         body,
         tree,
         header: _,

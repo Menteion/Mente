@@ -288,6 +288,15 @@ pub enum ArmBody {
     Block(BlockId),
 }
 
+impl From<ArmBody> for Body {
+    fn from(arm: ArmBody) -> Body {
+        match arm {
+            ArmBody::Expr(e) => Body::Expr(e),
+            ArmBody::Block(b) => Body::Block(b),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {
     pub kind: PatternKind,
@@ -477,7 +486,12 @@ impl ExprKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expr {
     pub kind: ExprKind,
+    /// From its first token to its last, the parentheses around its operands included and those
+    /// around it left out.
     pub span: Span,
+    /// The span with the parentheses around it: what a fix that quotes, moves or replaces the
+    /// expression takes, so that what the program groups stays grouped.
+    pub written: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -568,6 +582,29 @@ pub enum Site {
     Expr(ExprId),
 }
 
+/// One step of what a node does when it runs ([`Tree::evaluated`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// This expression is evaluated, whole.
+    Operand(ExprId),
+    /// The indexes written in this place are evaluated, from its root outwards
+    /// ([`Tree::place`]). The place itself is neither read nor checked yet.
+    Indexes(ExprId),
+    /// The value this place holds is read, its indexes checked.
+    Reads(ExprId),
+    /// The value of this operand lands where the node takes it: it is narrowed into the type
+    /// and the refinement of that place.
+    Lands(ExprId),
+    /// The node does what its kind does with the values so far: an operator is computed, an
+    /// index checked, a function called, a name read, a binding declared, control left.
+    Acts,
+    /// This place is written, its indexes checked and its refinement entered.
+    Writes(ExprId),
+    /// This part of the node runs on a condition, or more than once: a branch, an arm, the
+    /// right side of an `and` or an `or`, and each part of a loop.
+    Region(Body),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stmt {
     pub kind: StmtKind,
@@ -592,6 +629,8 @@ pub enum Bound {
 pub struct Refinement {
     pub lo: Bound,
     pub hi: Bound,
+    /// Where the lower bound is written, and where the upper: of `name.len`, its name.
+    pub at: (Span, Span),
     /// `..=` rather than `..`.
     pub inclusive: bool,
 }
@@ -659,6 +698,8 @@ pub struct FnSyntax {
     pub params: Vec<Param>,
     pub result: Option<TypeId>,
     pub contracts: Vec<Contract>,
+    /// The `=` before an expression body; none before a block.
+    pub equals: Option<Span>,
     pub body: Option<Body>,
     pub tree: Tree,
     /// How many nodes of each table of `tree` its parameters, result and clauses take: the
@@ -812,6 +853,203 @@ impl Tree {
             Node::T(i) => {
                 if let TypeKind::Array { elem, .. } = &self.types[i as usize].kind {
                     out.push(Node::T(elem.0));
+                }
+            }
+        }
+    }
+
+    /// What the node `at` does when it runs, step by step, in the order of
+    /// `core-calculus.md`, items 7 and 10: the one definition of the order of evaluation the
+    /// checker reads. The reference interpreter and the independent SMT encoding, which check
+    /// the other paths, never read it: a test holds it to the interpreter's own order instead
+    /// (`mente-cli`, `mir_run::differential::order`). Written with no wildcard, so that a new kind does not
+    /// compile until it says what it evaluates, and in which order.
+    ///
+    /// A loop's steps are one round's: its invariants, its condition, its measure and its body,
+    /// each a region. A variant built by position, which is refused (`E0226`), means what it
+    /// means built by name.
+    pub fn evaluated(&self, at: Site) -> Vec<Step> {
+        let mut out = Vec::new();
+        let field = |out: &mut Vec<Step>, f: &FieldInit| {
+            out.extend([Step::Operand(f.value), Step::Lands(f.value)]);
+        };
+        let argument = |out: &mut Vec<Step>, a: &Arg| {
+            if a.is_mut {
+                out.extend([Step::Indexes(a.value), Step::Reads(a.value)]);
+            } else {
+                out.push(Step::Operand(a.value));
+            }
+        };
+        let marked = |args: &[Arg]| {
+            args.iter()
+                .filter(|a| a.is_mut)
+                .map(|a| Step::Writes(a.value))
+                .collect::<Vec<Step>>()
+        };
+        match at {
+            Site::Expr(e) => match &self.expr(e).kind {
+                ExprKind::Int { .. }
+                | ExprKind::Bool(_)
+                | ExprKind::Name(_)
+                | ExprKind::Todo(_)
+                | ExprKind::Unreachable(_)
+                | ExprKind::Error => out.push(Step::Acts),
+                ExprKind::Unary { operand, .. } => {
+                    out.extend([Step::Operand(*operand), Step::Acts]);
+                }
+                ExprKind::Binary { op, lhs, rhs } => match op {
+                    BinaryOp::And | BinaryOp::Or => {
+                        out.extend([Step::Operand(*lhs), Step::Region(Body::Expr(*rhs))]);
+                    }
+                    BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::BitAnd
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+                    | BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Rem => {
+                        out.extend([Step::Operand(*lhs), Step::Operand(*rhs), Step::Acts]);
+                    }
+                },
+                ExprKind::Index { base, index } => {
+                    out.extend([Step::Operand(*base), Step::Operand(*index), Step::Acts]);
+                }
+                ExprKind::Field { base, .. } => out.extend([Step::Operand(*base), Step::Acts]),
+                // Every argument is evaluated before the first lands in its parameter, and the
+                // places of the `mut` ones are written once the call has returned.
+                ExprKind::Call { args, .. } => {
+                    args.iter().for_each(|a| argument(&mut out, a));
+                    out.extend(args.iter().map(|a| Step::Lands(a.value)));
+                    out.push(Step::Acts);
+                    out.extend(marked(args));
+                }
+                // Each field lands before the next is evaluated.
+                ExprKind::Construct { fields, .. } => {
+                    fields.iter().for_each(|f| field(&mut out, f));
+                    out.push(Step::Acts);
+                }
+                ExprKind::Variant { payload, .. } => {
+                    match payload {
+                        Payload::None => {}
+                        Payload::Named(fields) => fields.iter().for_each(|f| field(&mut out, f)),
+                        Payload::Positional(args) => {
+                            for a in args {
+                                argument(&mut out, a);
+                                out.push(Step::Lands(a.value));
+                            }
+                            out.extend(marked(args));
+                        }
+                    }
+                    out.push(Step::Acts);
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    out.extend([Step::Operand(*scrutinee), Step::Lands(*scrutinee)]);
+                    out.extend(arms.iter().map(|a| Step::Region(a.body.into())));
+                }
+                // Each element lands in the literal's own element type before the next is
+                // evaluated.
+                ExprKind::Array(items) => {
+                    for &i in items {
+                        out.extend([Step::Operand(i), Step::Lands(i)]);
+                    }
+                    out.push(Step::Acts);
+                }
+                ExprKind::Repeat { value, .. } => {
+                    out.extend([Step::Operand(*value), Step::Lands(*value), Step::Acts]);
+                }
+                ExprKind::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    out.extend([Step::Operand(*cond), Step::Region(Body::Block(*then))]);
+                    match otherwise {
+                        Some(Else::Block(b)) => out.push(Step::Region(Body::Block(*b))),
+                        Some(Else::If(i)) => out.push(Step::Region(Body::Expr(*i))),
+                        None => {}
+                    }
+                }
+            },
+            Site::Stmt(s) => match &self.stmt(s).kind {
+                StmtKind::Binding { init, .. } => {
+                    out.extend([Step::Operand(*init), Step::Lands(*init), Step::Acts]);
+                }
+                StmtKind::Assign { place, op, value } => {
+                    out.push(Step::Indexes(*place));
+                    match op {
+                        AssignOp::Set => out.push(Step::Operand(*value)),
+                        AssignOp::Compound(_) => {
+                            out.extend([Step::Reads(*place), Step::Operand(*value), Step::Acts]);
+                        }
+                    }
+                    out.extend([Step::Lands(*value), Step::Writes(*place)]);
+                }
+                StmtKind::While {
+                    cond,
+                    invariants,
+                    decreases,
+                    body,
+                } => {
+                    let every = |e: &ExprId| Step::Region(Body::Expr(*e));
+                    out.extend(invariants.iter().map(every));
+                    out.push(every(cond));
+                    out.extend(decreases.iter().map(every));
+                    out.push(Step::Region(Body::Block(*body)));
+                }
+                StmtKind::Guard { cond, otherwise } => {
+                    out.extend([Step::Operand(*cond), Step::Region(Body::Block(*otherwise))]);
+                }
+                StmtKind::Return(value) => {
+                    if let Some(e) = value {
+                        out.extend([Step::Operand(*e), Step::Lands(*e)]);
+                    }
+                    out.push(Step::Acts);
+                }
+                StmtKind::Break | StmtKind::Continue => out.push(Step::Acts),
+                StmtKind::Discard(e) | StmtKind::Expr(e) => out.push(Step::Operand(*e)),
+            },
+        }
+        out
+    }
+
+    /// The root of the place `p`, and the indexes written in it, in the order they are
+    /// evaluated: from the root outwards.
+    pub fn place(&self, p: ExprId) -> (ExprId, Vec<ExprId>) {
+        let mut indexes = Vec::new();
+        let mut at = p;
+        loop {
+            match &self.expr(at).kind {
+                ExprKind::Index { base, index } => {
+                    indexes.push(*index);
+                    at = *base;
+                }
+                ExprKind::Field { base, .. } => at = *base,
+                ExprKind::Int { .. }
+                | ExprKind::Bool(_)
+                | ExprKind::Name(_)
+                | ExprKind::Todo(_)
+                | ExprKind::Unreachable(_)
+                | ExprKind::Unary { .. }
+                | ExprKind::Binary { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Construct { .. }
+                | ExprKind::Variant { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Array(_)
+                | ExprKind::Repeat { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Error => {
+                    indexes.reverse();
+                    return (at, indexes);
                 }
             }
         }
@@ -1086,8 +1324,17 @@ impl Tree {
     }
 
     pub fn push_expr(&mut self, kind: ExprKind, span: Span) -> ExprId {
-        self.exprs.push(Expr { kind, span });
+        self.exprs.push(Expr {
+            kind,
+            span,
+            written: span,
+        });
         ExprId(self.exprs.len() as u32 - 1)
+    }
+
+    /// Notes that `id` stands in parentheses, which `written` runs over.
+    pub fn parenthesize(&mut self, id: ExprId, written: Span) {
+        self.exprs[id.0 as usize].written = written;
     }
 
     pub fn push_stmt(&mut self, kind: StmtKind, span: Span) -> StmtId {
@@ -1375,7 +1622,12 @@ impl Tree {
             TypeKind::Int { name, refinement } => match refinement {
                 // Each part is named, so that a part added to a refinement is rendered or left
                 // out on purpose: a header holds this text (`tier1::header`).
-                Some(Refinement { lo, hi, inclusive }) => format!(
+                Some(Refinement {
+                    lo,
+                    hi,
+                    at: _,
+                    inclusive,
+                }) => format!(
                     "{}[{}{}{}]",
                     name,
                     render_bound(lo),
@@ -1705,5 +1957,166 @@ mod tests {
             .map(|(at, l)| (&src[tree.site_span(at).start..tree.site_span(at).end], l))
             .collect();
         assert_eq!(left, [("break", Leave::Break), ("return 1", Leave::Return)]);
+    }
+
+    /// The steps of the node whose text is `node`, the outermost of them, each as its first
+    /// letter and what it is of.
+    fn steps(body: &str, node: &str) -> Vec<String> {
+        use super::{Body, Site, Step};
+        let (src, f) = parsed(body);
+        let tree = &f.tree;
+        let text = |sp: crate::Span| src[sp.start..sp.end].to_string();
+        let stmts = (0..tree.stmts.len() as u32).map(|i| Site::Stmt(StmtId(i)));
+        let exprs = (0..tree.exprs.len() as u32).map(|i| Site::Expr(ExprId(i)));
+        let at = stmts
+            .chain(exprs)
+            .find(|&at| text(tree.site_span(at)) == node)
+            .unwrap();
+        let of = |e: ExprId| text(tree.expr(e).span);
+        tree.evaluated(at)
+            .into_iter()
+            .map(|step| match step {
+                Step::Operand(e) => format!("eval {}", of(e)),
+                Step::Indexes(e) => format!("indexes {}", of(e)),
+                Step::Reads(e) => format!("reads {}", of(e)),
+                Step::Lands(e) => format!("lands {}", of(e)),
+                Step::Acts => "acts".to_string(),
+                Step::Writes(e) => format!("writes {}", of(e)),
+                Step::Region(Body::Expr(e)) => format!("region {}", of(e)),
+                Step::Region(Body::Block(b)) => format!("region {}", text(tree.block(b).span)),
+            })
+            .collect()
+    }
+
+    /// The order of evaluation of each kind of node (`core-calculus.md`, items 7 and 10).
+    #[test]
+    fn test_each_construct_evaluates_its_parts_in_order() {
+        for (body, node, want) in [
+            ("= x + 1", "x + 1", "eval x, eval 1, acts"),
+            ("= -x", "-x", "eval x, acts"),
+            ("= a and b", "a and b", "eval a, region b"),
+            ("= a or b", "a or b", "eval a, region b"),
+            ("= a < b", "a < b", "eval a, eval b, acts"),
+            ("= a[x]", "a[x]", "eval a, eval x, acts"),
+            ("= a.q", "a.q", "eval a, acts"),
+            // Every argument is in before the first lands, and a `mut` one's place is written
+            // once the call is back.
+            (
+                "= f(a, mut b[i], c)",
+                "f(a, mut b[i], c)",
+                "eval a, indexes b[i], reads b[i], eval c, lands a, lands b[i], lands c, acts, writes b[i]",
+            ),
+            // Each field, and each element, lands before the next is evaluated.
+            ("= P(q: a, r: b)", "P(q: a, r: b)", "eval a, lands a, eval b, lands b, acts"),
+            ("= [a, b]", "[a, b]", "eval a, lands a, eval b, lands b, acts"),
+            ("= [a; 2]", "[a; 2]", "eval a, lands a, acts"),
+            (
+                "{\n  match a {\n    0 => b\n    _ => c\n  }\n}",
+                "match a {\n    0 => b\n    _ => c\n  }",
+                "eval match a {\n    0 => b\n    _ => c\n  }",
+            ),
+            (
+                "= match a {\n    0 => b\n    _ => c\n  }",
+                "match a {\n    0 => b\n    _ => c\n  }",
+                "eval a, lands a, region b, region c",
+            ),
+            (
+                "= if a { b } else { c }",
+                "if a { b } else { c }",
+                "eval a, region { b }, region { c }",
+            ),
+            (
+                "= if a { b } else if c { d } else { e }",
+                "if a { b } else if c { d } else { e }",
+                "eval a, region { b }, region if c { d } else { e }",
+            ),
+            ("{\n  val y: i32 = a\n}", "val y: i32 = a", "eval a, lands a, acts"),
+            // The place's indexes come first; a compound assignment then reads it.
+            ("{\n  a[i] = b\n}", "a[i] = b", "indexes a[i], eval b, lands b, writes a[i]"),
+            (
+                "{\n  a[i] += b\n}",
+                "a[i] += b",
+                "indexes a[i], reads a[i], eval b, acts, lands b, writes a[i]",
+            ),
+            (
+                "{\n  while a\n    invariant b\n    decreases c\n  {\n    break\n  }\n}",
+                "while a\n    invariant b\n    decreases c\n  {\n    break\n  }",
+                "region b, region a, region c, region {\n    break\n  }",
+            ),
+            (
+                "{\n  guard a else { return b }\n}",
+                "guard a else { return b }",
+                "eval a, region { return b }",
+            ),
+            ("{\n  return a\n}", "return a", "eval a, lands a, acts"),
+            ("{\n  _ = a\n}", "_ = a", "eval a"),
+        ] {
+            assert_eq!(steps(body, node).join(", "), want, "{}", body);
+        }
+    }
+
+    /// A place's root, and its indexes from the root outwards.
+    #[test]
+    fn test_a_place_is_read_from_its_root_outwards() {
+        let (src, f) = parsed("{\n  a[i].q[j + 1] = x\n}");
+        let text = |e: ExprId| {
+            let sp = f.tree.expr(e).span;
+            &src[sp.start..sp.end]
+        };
+        let place = f.tree.stmts.iter().find_map(|s| match s.kind {
+            StmtKind::Assign { place, .. } => Some(place),
+            _ => None,
+        });
+        let (root, indexes) = f.tree.place(place.unwrap());
+        assert_eq!(text(root), "a");
+        assert_eq!(
+            indexes.into_iter().map(text).collect::<Vec<_>>(),
+            ["i", "j + 1"]
+        );
+    }
+
+    /// An expression's `written` holds every pair of parentheses around it, and none that
+    /// belongs to what holds it, a call's or a payload's; its `span` holds those of its
+    /// operands.
+    #[test]
+    fn test_an_expression_is_written_with_its_own_parentheses() {
+        for (body, span, written) in [
+            ("= ((x))", "x", "((x))"),
+            ("= (x + 1) * 2", "x + 1", "(x + 1)"),
+            ("= (x + 1) * 2", "(x + 1) * 2", "(x + 1) * 2"),
+            ("= -( x )", "x", "( x )"),
+            ("= f(x)", "x", "x"),
+            ("= f((x))", "x", "(x)"),
+            ("= P(q: (x))", "x", "(x)"),
+            ("= a[(x)]", "x", "(x)"),
+        ] {
+            let (src, f) = parsed(body);
+            let of = |sp: crate::Span| &src[sp.start..sp.end];
+            let e = f.tree.exprs.iter().find(|e| of(e.span) == span).unwrap();
+            assert_eq!(of(e.written), written, "{}", body);
+        }
+    }
+
+    /// Where each bound of a refinement is written: a sign with its literal, and of `xs.len`
+    /// the name.
+    #[test]
+    fn test_a_bound_knows_where_it_is_written() {
+        for (ty, lo, hi) in [
+            ("i32[-3..=4]", "-3", "4"),
+            ("i32[lo .. hi]", "lo", "hi"),
+            ("usize[0..xs.len]", "0", "xs"),
+        ] {
+            let (src, f) = parsed(&format!("{{\n  val y: {} = x\n}}", ty));
+            let of = |sp: crate::Span| &src[sp.start..sp.end];
+            let at = f.tree.types.iter().find_map(|t| match &t.kind {
+                super::TypeKind::Int {
+                    refinement: Some(r),
+                    ..
+                } => Some(r.at),
+                _ => None,
+            });
+            let (l, h) = at.unwrap();
+            assert_eq!((of(l), of(h)), (lo, hi), "{}", ty);
+        }
     }
 }

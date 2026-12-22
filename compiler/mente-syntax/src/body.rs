@@ -526,6 +526,7 @@ impl Parser {
 
         // Every node of the header is built by now, and none of the body's.
         let header = self.tree.counts();
+        let equals = self.at(&TokenKind::Eq).then(|| self.span());
         let body = match self.peek() {
             TokenKind::LBrace => Some(Body::Block(self.block())),
             TokenKind::Eq => {
@@ -548,6 +549,7 @@ impl Parser {
             params,
             result,
             contracts,
+            equals,
             body,
             tree: self.finished_tree(),
             header,
@@ -1101,7 +1103,7 @@ impl Parser {
     /// `[lo..hi]` or `[lo..=hi]` after an integer type.
     fn refinement(&mut self) -> Option<Refinement> {
         self.bump(); // `[`
-        let lo = self.bound()?;
+        let (lo, lo_at) = self.bound()?;
         let inclusive = match self.peek() {
             TokenKind::DotDot => false,
             TokenKind::DotDotEq => true,
@@ -1111,19 +1113,26 @@ impl Parser {
             }
         };
         self.bump();
-        let hi = self.bound()?;
+        let (hi, hi_at) = self.bound()?;
         if !self.expect(&TokenKind::RBracket, "`]` to close the refinement") {
             return None;
         }
-        Some(Refinement { lo, hi, inclusive })
+        Some(Refinement {
+            lo,
+            hi,
+            at: (lo_at, hi_at),
+            inclusive,
+        })
     }
 
-    fn bound(&mut self) -> Option<Bound> {
+    /// A bound, and where it is written: of `name.len`, its name.
+    fn bound(&mut self) -> Option<(Bound, Span)> {
+        let start = self.span();
         let negative = self.eat(&TokenKind::Minus);
         match self.peek().clone() {
             TokenKind::IntLit(value, _) => {
                 self.bump();
-                Some(Bound::Int { negative, value })
+                Some((Bound::Int { negative, value }, self.span_from(start)))
             }
             TokenKind::Ident(n) if !negative => {
                 self.bump();
@@ -1131,9 +1140,9 @@ impl Parser {
                 {
                     self.bump();
                     self.bump();
-                    return Some(Bound::Len(n));
+                    return Some((Bound::Len(n), start));
                 }
-                Some(Bound::Name(n))
+                Some((Bound::Name(n), start))
             }
             _ => {
                 self.bad_type(format!(
@@ -1315,7 +1324,7 @@ impl Parser {
                     Some(op) if !self.recovering && !self.ends_here() => {
                         let op_span = self.span();
                         if !self.is_place(target) {
-                            let place = self.tree.expr(target).span;
+                            let place = self.span_from(start);
                             let d = Diagnostic::error(
                                 "E0114",
                                 place,
@@ -1595,6 +1604,7 @@ impl Parser {
         if !self.expect(&TokenKind::FatArrow, "`=>` after the arm's pattern") {
             return None;
         }
+        let from = self.span();
         let body = if self.at(&TokenKind::LBrace) {
             ArmBody::Block(self.block())
         } else {
@@ -1604,9 +1614,8 @@ impl Parser {
             return None;
         }
         // An assignment is a statement, which an arm holds only in a block.
-        if let (ArmBody::Expr(target), Some(_)) = (body, assign_op(self.peek())) {
+        if let (ArmBody::Expr(_), Some(_)) = (body, assign_op(self.peek())) {
             if !self.ends_here() {
-                let from = self.tree.expr(target).span;
                 self.bump();
                 self.expr();
                 if self.recovering {
@@ -1853,7 +1862,7 @@ impl Parser {
                 continue;
             }
             if self.at(&TokenKind::As) {
-                self.cast(lhs);
+                self.cast();
                 continue;
             }
             if self.at(&TokenKind::Question) && self.ternary_follows() {
@@ -1870,11 +1879,12 @@ impl Parser {
                 break;
             }
             self.bump();
+            let from = self.span();
             let rhs = self.operand(lbp + 1);
             if is_comparison(op) && !self.recovering && !self.ends_here() {
                 if let Some((next, _)) = infix(self.peek()) {
                     if is_comparison(next) {
-                        self.chained(rhs);
+                        self.chained(rhs, self.span_from(from));
                     }
                 }
             }
@@ -1897,8 +1907,8 @@ impl Parser {
     }
 
     /// `x as T` from Rust and C (`E0126`): Mente has no casts.
-    fn cast(&mut self, value: ExprId) {
-        let from = self.tree.expr(value).span.end;
+    fn cast(&mut self) {
+        let from = self.prev_end();
         let as_span = self.bump().span;
         // The type is read only to find where it ends; its own errors would be a second report.
         let was = self.recovering;
@@ -1915,7 +1925,15 @@ impl Parser {
             as_span,
             "Mente has no casts: an integer converts where it lands, checked there, so bind it with the type it needs, as in `val y: u8 = x`",
         )
-        .with_fix(Applicability::Suggestion, "remove the cast", removed, "");
+        .with_fix(
+            Applicability::Suggestion,
+            format!(
+                "remove `{}`: the value is then not reduced to that type, and is checked only where it lands",
+                self.text_of(self.span_from(as_span))
+            ),
+            removed,
+            "",
+        );
         self.note(d);
     }
 
@@ -1929,23 +1947,25 @@ impl Parser {
     /// `c ? a : b` from C and JavaScript (`E0125`), read as `if c { a } else { b }` after its
     /// diagnostic, whose fix writes it so.
     fn ternary(&mut self, cond: &mut ExprId, start: Span) {
+        // Each part as written, its parentheses included: inside them a newline ends nothing.
+        let condition = self.span_from(start);
         let question = self.bump().span;
-        let then_value = self.in_block();
+        let (then_value, then_written) = self.in_block();
         if self.recovering || !self.at(&TokenKind::Colon) {
             self.later(question, "error propagation (`?` and `!`)", Some("M2"));
             return;
         }
         self.bump();
-        let else_value = self.in_block();
+        let (else_value, else_written) = self.in_block();
         if self.recovering {
             return;
         }
         let whole = self.span_from(start);
         let rewritten = format!(
             "if {} {{ {} }} else {{ {} }}",
-            self.text_of(self.tree.expr(*cond).span),
-            self.text_of(self.tree.expr(then_value).span),
-            self.text_of(self.tree.expr(else_value).span)
+            self.text_of(condition),
+            self.text_of(then_written),
+            self.text_of(else_written)
         );
         let d = Diagnostic::error(
             "E0125",
@@ -1972,15 +1992,15 @@ impl Parser {
     }
 
     /// A value of `c ? a : b`, which the `if` read from it holds in a block of its own: two levels
-    /// below the `if`, the block's and its own.
-    fn in_block(&mut self) -> ExprId {
+    /// below the `if`, the block's and its own. With it, where it is written.
+    fn in_block(&mut self) -> (ExprId, Span) {
         let start = self.span();
         if !self.deeper() {
-            return self.tree.push_expr(ExprKind::Error, start);
+            return (self.tree.push_expr(ExprKind::Error, start), start);
         }
         let e = self.operand(0);
         self.depth -= 1;
-        e
+        (e, self.span_from(start))
     }
 
     /// A block holding one expression, as an `if` read from `? :` has.
@@ -1993,25 +2013,45 @@ impl Parser {
         })
     }
 
-    /// `a < b < c`: comparisons do not chain (`E0113`).
-    fn chained(&mut self, middle: ExprId) {
-        let b = self.tree.expr(middle).span;
-        let middle_text = self.text_of(b).to_string();
-        let d = Diagnostic::error(
-            "E0113",
-            self.span(),
-            format!(
-                "comparisons do not chain; write `... {} and {} ...`",
-                middle_text, middle_text
-            ),
-        )
-        .with_fix(
-            Applicability::Suggestion,
-            format!("compare `{}` twice, joined by `and`", middle_text),
-            Span { start: b.end, ..b },
-            format!(" and {}", middle_text),
-        );
+    /// `a < b < c`: comparisons do not chain (`E0113`). `written` is where the middle one
+    /// stands, its parentheses included.
+    fn chained(&mut self, middle: ExprId, written: Span) {
+        let mut d = Diagnostic::error("E0113", self.span(), "");
+        if self.repeats(middle) {
+            let text = self.text_of(written);
+            d.message = format!("comparisons do not chain; write `... {text} and {text} ...`");
+            d = d.with_fix(
+                Applicability::Suggestion,
+                format!("compare `{text}` twice, joined by `and`"),
+                Span {
+                    start: written.end,
+                    ..written
+                },
+                format!(" and {text}"),
+            );
+        } else {
+            d.message = String::from(
+                "comparisons do not chain; bind the middle one to a `val` first, and compare the name twice, joined by `and`",
+            );
+        }
         self.error(d);
+    }
+
+    /// Whether evaluating `e` twice does what evaluating it once does: it calls nothing, changes
+    /// no place, always ends and does not leave.
+    fn repeats(&self, e: ExprId) -> bool {
+        let held = self.tree.subtree(e);
+        let calls = |e: &ExprId| matches!(self.tree.expr(*e).kind, ExprKind::Call { .. });
+        !held.exprs.iter().any(calls)
+            && held.stmts.iter().all(|s| match self.tree.stmt(*s).kind {
+                StmtKind::Binding { .. } | StmtKind::Discard(_) | StmtKind::Expr(_) => true,
+                StmtKind::Assign { .. }
+                | StmtKind::While { .. }
+                | StmtKind::Guard { .. }
+                | StmtKind::Return(_)
+                | StmtKind::Break
+                | StmtKind::Continue => false,
+            })
     }
 
     /// Applies one postfix operator to `lhs`, if the next token is one.
@@ -2199,7 +2239,7 @@ impl Parser {
                 }
             }
             TokenKind::LParen => {
-                self.bump();
+                let open = self.bump().span;
                 self.nest += 1;
                 // A level of the parser's descent, and none of the tree's.
                 self.grouped += 1;
@@ -2209,6 +2249,7 @@ impl Parser {
                     self.expect(&TokenKind::RParen, "`)` to close the parenthesis");
                 }
                 self.nest -= 1;
+                self.tree.parenthesize(inner, self.span_from(open));
                 return inner;
             }
             TokenKind::LBracket => self.array(),
@@ -2256,10 +2297,11 @@ impl Parser {
             TokenKind::Amp => return self.reference(),
             TokenKind::Bang => {
                 let bang = self.bump().span;
+                let from = self.span();
                 let operand = self.operand(UNARY_OPERAND_BP);
                 if !self.recovering {
-                    let operand_span = self.tree.expr(operand).span;
-                    let text = format!("not {}", self.text_of(operand_span));
+                    let written = self.span_from(from);
+                    let text = format!("not {}", self.text_of(written));
                     // `!a == b` is `(!a) == b`, but `not a == b` is `not (a == b)`.
                     let tight = !self.ends_here() && infix(self.peek()).is_some();
                     let replacement = if tight { format!("({})", text) } else { text };
@@ -2268,7 +2310,7 @@ impl Parser {
                             Applicability::MachineApplicable,
                             "write `not`",
                             Span {
-                                end: operand_span.end,
+                                end: written.end,
                                 ..bang
                             },
                             replacement,
@@ -3512,6 +3554,42 @@ _ == b"
             apply_fix(src, &errs[0].fixes[0]).unwrap(),
             "fn f() = a < b and b < c"
         );
+        // The middle keeps its parentheses, and stays as it is after what changes nothing.
+        for (body, after) in [
+            ("a < (b + c) < d", "a < (b + c) and (b + c) < d"),
+            (
+                "a < (if b { c } else { d }) < e",
+                "a < (if b { c } else { d }) and (if b { c } else { d }) < e",
+            ),
+        ] {
+            let src = format!("fn f() = {}", body);
+            let (_, errs) = parse(&src);
+            assert_eq!((errs.len(), errs[0].code), (1, "E0113"), "{}", body);
+            assert_eq!(
+                apply_fix(&src, &errs[0].fixes[0]).unwrap(),
+                format!("fn f() = {}", after)
+            );
+        }
+        // One that would run a call twice, change a place twice or leave has no fix.
+        for middle in [
+            "g(mut b)",
+            "(1 + g(b))",
+            "(if b { c = 1\nc } else { d })",
+            "(if b { return 1 } else { d })",
+            "(if b { while c { d }\n1 } else { d })",
+        ] {
+            let (_, errs) = parse(&format!("fn f() = a < {} < d", middle));
+            assert_eq!((errs.len(), errs[0].code), (1, "E0113"), "{}", middle);
+            assert_eq!(
+                (errs[0].message.as_str(), errs[0].fixes.len()),
+                (
+                    "comparisons do not chain; bind the middle one to a `val` first, and compare the name twice, joined by `and`",
+                    0
+                ),
+                "{}",
+                middle
+            );
+        }
         // Parentheses make a comparison an operand like any other.
         assert_eq!(expr("(a < b) == c"), "(== (< a b) c)");
 
@@ -3902,6 +3980,26 @@ _ == b"
                 "Mente has no `? :`; write `if c { a } else { b }`",
                 "val y = if x > 0 { x } else { 0 - x }",
             ),
+            // What the fix moves keeps its parentheses, without which it would group, or end,
+            // elsewhere.
+            (
+                "val ok = !(a and b)",
+                "E0124",
+                "Mente writes `not`, not `!`",
+                "val ok = not (a and b)",
+            ),
+            (
+                "val ok = !(a + b) == c",
+                "E0124",
+                "Mente writes `not`, not `!`",
+                "val ok = (not (a + b)) == c",
+            ),
+            (
+                "val y = (a\n  or b) ? (c\n  - 1) : (d\n  - 2)",
+                "E0125",
+                "Mente has no `? :`; write `if c { a } else { b }`",
+                "val y = if (a\n  or b) { (c\n  - 1) } else { (d\n  - 2) }",
+            ),
             (
                 "val n = parse::<u8>(s)",
                 "E0123",
@@ -3973,6 +4071,18 @@ _ == b"
                 "E0126",
                 "Mente has no casts: an integer converts where it lands, checked there, so bind it with the type it needs, as in `val y: u8 = x`",
                 "val y = x",
+            ),
+            (
+                "val y = (a + b) as i64",
+                "E0126",
+                "Mente has no casts: an integer converts where it lands, checked there, so bind it with the type it needs, as in `val y: u8 = x`",
+                "val y = (a + b)",
+            ),
+            (
+                "val y = (a + b) * (c - d) as i64",
+                "E0126",
+                "Mente has no casts: an integer converts where it lands, checked there, so bind it with the type it needs, as in `val y: u8 = x`",
+                "val y = (a + b) * (c - d)",
             ),
             (
                 "val m = cmp::max(a, b)",
@@ -4655,6 +4765,13 @@ _ == b"
         assert_eq!(
             apply_fix(src, &errors[0].fixes[0]).unwrap(),
             "fn f() {\n  match c {\n    true => { x += 1 }\n    false => {}\n  }\n}"
+        );
+        // What it assigns to and what it assigns keep their parentheses.
+        let src =
+            "fn f() {\n  match c {\n    true => (x) = (1\n      + 2)\n    false => {}\n  }\n}";
+        assert_eq!(
+            apply_fix(src, &parse(src).1[0].fixes[0]).unwrap(),
+            "fn f() {\n  match c {\n    true => { (x) = (1\n      + 2) }\n    false => {}\n  }\n}"
         );
         assert_eq!(
             expr("Shape.Rect(w: 1, h: x)"),

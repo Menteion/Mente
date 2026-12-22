@@ -18,6 +18,8 @@
 //! MENTE_GEN_FIRST_SEED=1234 MENTE_GEN_PROGRAMS=1 cargo test --release -p mente-cli -- --ignored --nocapture generated_programs_run_alike
 //! ```
 
+mod order;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
