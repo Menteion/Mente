@@ -1015,7 +1015,7 @@ impl Rng {
     /// `e` in one more place, with the place's name in [`LEAST_PLACES`].
     fn around(&mut self, e: E) -> (&'static str, E) {
         let value = |e| Box::new(Arm::Value(e));
-        match self.below(18) {
+        match self.below(19) {
             0..=3 => {
                 let op = self.of(&[Op::Add, Op::Sub]);
                 ("a left operand", bin(op, e, self.beside()))
@@ -1107,15 +1107,16 @@ impl Rng {
     }
 
     fn first(&mut self) -> Option<S> {
-        match self.below(12) {
+        match self.below(13) {
             10 => {
                 let at = self.index();
                 Some(S::Store(at, self.refused("the value of an element store")))
             }
-            11 => {
+            11 | 12 => {
+                // Few of these have a fix: a binding before the loop would run once.
                 let c = match self.below(3) {
-                    0 => C::Less(self.beside(), self.refused("the condition of a `while`")),
-                    _ => self.condition(),
+                    0 => self.condition(),
+                    _ => C::Less(self.beside(), self.refused("the condition of a `while`")),
                 };
                 let n = self.of(&[XM, AM, BM]);
                 Some(S::Loop(c, n, self.refused("the body of a `while`")))
@@ -1205,146 +1206,192 @@ fn values(&(flag, k, x, y, i, v, a, b): &Call, result: T) -> Run {
     }
 }
 
-/// How many programs are generated, a quarter from each of [`SEEDS`].
 /// How many programs each seed gives.
 const PROGRAMS: usize = 1_500;
-/// Each seed has a test of its own, so that none comes near the time a test may take.
-const SEEDS: [u64; 4] = [0x9E37_79B9, 0x2545_F491, 0xD1B5_4A32, 0x85EB_CA6B];
 /// Without Tier 1, which refuses a program it proves to trap, and which `E0222` keeps from running:
 /// such a program runs here, and traps as its text says.
 const CHECK: Check = check_program_without_proofs;
 /// The codes a program may be dropped for, beside `E0222` or alone: an operation over literals that
 /// no type is found for (`E0212`) or that traps in its type (`E0234`), a compared one outside the
-/// type of the other side (`E0233`), and a condition that passes a `mut` argument (`E0236`). Every other code is a fault of the generator, which means to write
-/// what the checker takes, or of the checker.
+/// type of the other side (`E0233`), and a condition that passes a `mut` argument (`E0236`).
+/// Every other code is a fault of the generator, which means to write what the checker takes, or of
+/// the checker.
 const DROPPED: &[&str] = &["E0212", "E0233", "E0234", "E0236"];
-/// The least number of calls compared in programs of each seed as they are written.
-const LEAST_AS_WRITTEN: usize = 500;
-/// The least counts of constructs or of places, for each of [`SEEDS`].
-type Floors = [(&'static str, [usize; SEEDS.len()])];
-/// The least number of calls of programs that fixes left, each compared, that evaluate each
-/// construct, for each of [`SEEDS`]: so a change of the generator, of the evaluator or of the
-/// checker that leaves one with nothing to compare fails the test. A seed gives a quarter of the
-/// four, or what it can of it and another seed the rest.
+/// The least number of calls compared in programs of a seed as they are written, set as [`LEAST`]
+/// is.
+const LEAST_AS_WRITTEN: usize = 422;
+/// The least counts of constructs or of places.
+type Floors = [(&'static str, usize)];
+/// The least number of programs of a seed that evaluate each construct in a call which a chain of
+/// their fixes ran and compared: so a change of the generator, of the evaluator or of the checker
+/// that leaves one with nothing to compare fails the test.
+///
+/// Each floor is half the least count that 32 other seeds gave, rounded down, which
+/// [`the_least_counts_of_many_seeds`] prints. A change of the generator draws every program
+/// anew, as another seed does, so one that keeps a construct as frequent should hold its floor, and
+/// a construct that is lost counts 0 and fails it. One that is only rarer may still pass. A floor
+/// is the same for every seed, and they add up to no total.
 const LEAST: &Floors = &[
-    ("a literal", [750, 750, 750, 750]),
-    ("a name", [1_750, 1_750, 1_750, 1_750]),
-    ("unary `-`", [50, 50, 50, 50]),
-    ("`~`", [250, 250, 250, 250]),
-    ("+", [750, 750, 750, 750]),
-    ("-", [500, 500, 500, 500]),
-    ("*", [750, 750, 750, 750]),
-    ("/", [250, 250, 250, 250]),
-    ("%", [225, 225, 225, 225]),
-    ("&", [100, 100, 100, 100]),
-    ("|", [25, 25, 25, 25]),
-    ("^", [25, 25, 25, 25]),
-    ("<<", [75, 75, 75, 75]),
-    (">>", [150, 150, 150, 150]),
-    ("`if`", [500, 500, 500, 500]),
-    ("a branch of an `if`", [250, 250, 250, 250]),
-    ("a branch of an `if` that returns", [23, 23, 23, 23]),
-    ("a branch of an `if` that is `todo`", [23, 23, 23, 23]),
-    ("`match`", [200, 200, 200, 200]),
-    ("an arm of a `match`", [175, 175, 175, 175]),
-    ("an arm of a `match` that returns", [8, 8, 8, 8]),
-    ("an arm of a `match` that is `todo`", [7, 10, 5, 8]),
-    ("an array literal indexed by a literal", [10, 10, 10, 10]),
-    (
-        "an array literal indexed by a computed index",
-        [75, 75, 75, 75],
-    ),
-    ("an element of a local array", [125, 125, 125, 125]),
-    ("a call of two arguments", [75, 75, 75, 75]),
-    ("a call of one argument", [75, 75, 75, 75]),
-    ("a `mut` argument", [75, 75, 75, 75]),
-    ("a `bool` name", [250, 250, 250, 250]),
-    ("a comparison", [250, 250, 250, 250]),
-    ("`and`", [150, 190, 200, 160]),
-    ("`or`", [150, 170, 280, 300]),
-    ("an assignment", [200, 200, 200, 200]),
-    ("a compound assignment", [100, 100, 100, 100]),
-    ("a binding", [175, 175, 175, 175]),
-    ("`guard`", [50, 50, 50, 50]),
-    ("an element store", [75, 75, 75, 75]),
-    ("`while`", [125, 125, 125, 125]),
-    ("no refinement", [1_000, 1_000, 1_000, 1_000]),
-    ("a refinement around 0", [250, 250, 250, 250]),
-    ("a refinement from 0 of a signed type", [250, 250, 250, 250]),
+    ("a literal", 106),
+    ("a name", 209),
+    ("unary `-`", 5),
+    ("`~`", 50),
+    ("+", 119),
+    ("-", 53),
+    ("*", 144),
+    ("/", 25),
+    ("%", 29),
+    ("&", 17),
+    ("|", 3),
+    ("^", 2),
+    ("<<", 10),
+    (">>", 21),
+    ("`if`", 41),
+    ("a branch of an `if`", 39),
+    ("a branch of an `if` that returns", 2),
+    ("a branch of an `if` that is `todo`", 3),
+    ("`match`", 13),
+    ("an arm of a `match`", 13),
+    ("an arm of a `match` that returns", 2),
+    ("an arm of a `match` that is `todo`", 1),
+    ("an array literal indexed by a literal", 12),
+    ("an array literal indexed by a computed index", 18),
+    ("an element of a local array", 15),
+    ("a call of two arguments", 11),
+    ("a call of one argument", 10),
+    ("a `mut` argument", 11),
+    ("a `bool` name", 42),
+    ("a comparison", 32),
+    ("`and`", 8),
+    ("`or`", 10),
+    ("an assignment", 12),
+    ("a compound assignment", 11),
+    ("a binding", 17),
+    ("`guard`", 4),
+    ("an element store", 7),
+    ("`while`", 15),
+    ("no refinement", 101),
+    ("a refinement around 0", 34),
+    ("a refinement from 0 of a signed type", 51),
 ];
-/// The least number of calls of programs that fixes left, each compared, in which the operation
-/// refused stood in each place, for each of [`SEEDS`]: [`LEAST`] says that a construct ran, and not that it held the
-/// operation. The generator names each place it writes one in, and none may be named that has no
-/// floor here.
+/// The least number of programs of a seed, compared after a fix, in which the operation refused
+/// stood in each place, each floor as far below the counts as those of [`LEAST`]. That says that
+/// a construct ran, and not that it held the operation. The generator names each place it writes
+/// one in, and none may be named that has no floor here.
 const LEAST_PLACES: &Floors = &[
-    ("the result", [1_250, 1_250, 1_250, 1_250]),
-    ("the right side of an assignment", [250, 250, 250, 250]),
-    (
-        "the right side of a compound assignment",
-        [180, 270, 180, 1_400],
-    ),
-    ("the value of a binding", [250, 250, 250, 250]),
-    ("the value of an element store", [150, 150, 150, 150]),
-    ("the condition of a `guard`", [75, 75, 75, 75]),
-    ("the condition of a `while`", [10, 50, 5, 0]),
-    ("the body of a `while`", [175, 175, 175, 175]),
-    ("a left operand", [375, 375, 375, 375]),
-    ("a right operand", [120, 160, 150, 330]),
-    ("the operand of a unary `-`", [75, 140, 150, 110]),
-    ("the condition of an `if`", [70, 55, 275, 95]),
-    ("the first branch of an `if`", [375, 385, 330, 1_550]),
-    ("the second branch of an `if`", [150, 150, 150, 150]),
-    ("an arm of a `match`", [225, 225, 225, 225]),
-    ("an element of an array literal", [15, 15, 15, 15]),
-    ("an index of an array literal", [70, 50, 125, 100]),
-    ("an index of a local array", [105, 140, 150, 1_300]),
-    ("the one argument of a call", [100, 100, 100, 100]),
-    ("the first argument of a call", [75, 75, 75, 75]),
-    ("the last argument of a call", [25, 25, 25, 25]),
+    ("the result", 108),
+    ("the right side of an assignment", 12),
+    ("the right side of a compound assignment", 11),
+    ("the value of a binding", 17),
+    ("the value of an element store", 7),
+    ("the condition of a `guard`", 4),
+    ("the condition of a `while`", 2),
+    ("the body of a `while`", 15),
+    ("a left operand", 30),
+    ("a right operand", 9),
+    ("the operand of a unary `-`", 5),
+    ("the condition of an `if`", 6),
+    ("the first branch of an `if`", 23),
+    ("the second branch of an `if`", 11),
+    ("an arm of a `match`", 13),
+    ("an element of an array literal", 1),
+    ("an index of an array literal", 5),
+    ("an index of a local array", 6),
+    ("the one argument of a call", 10),
+    ("the first argument of a call", 7),
+    ("the last argument of a call", 2),
 ];
 
-/// How many compared calls each construct or place of `least` has so far.
+/// How many programs of one seed were compared, and what they held.
+struct Counted {
+    /// The calls of programs compared as they are written.
+    as_written: usize,
+    /// The programs a fix of which was compared, for each construct of [`LEAST`] they evaluate.
+    after_a_fix: BTreeMap<&'static str, usize>,
+    /// The same count, for each place of [`LEAST_PLACES`] the operation refused stands in.
+    in_place: BTreeMap<&'static str, usize>,
+}
+
+/// A count of 0 for each construct or place of `least`.
 fn counts(least: &Floors) -> BTreeMap<&'static str, usize> {
     least.iter().map(|(of, _)| (*of, 0)).collect()
 }
 
-/// Every construct or place of `least` with fewer calls in `counted` than its floor at `part`.
-fn too_few(least: &Floors, counted: &BTreeMap<&'static str, usize>, part: usize) -> Vec<String> {
+/// Every construct or place of `least` with fewer programs in `counted` than its floor.
+fn too_few(least: &Floors, counted: &BTreeMap<&'static str, usize>) -> Vec<String> {
     least
         .iter()
-        .filter(|(of, least)| counted[of] < least[part])
-        .map(|(of, least)| format!("{of}: {} calls, and not {}", counted[of], least[part]))
+        .filter(|(of, least)| counted[of] < *least)
+        .map(|(of, least)| format!("{of}: {} programs, and not {least}", counted[of]))
         .collect()
 }
 
-#[test]
-fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_1_of_4() {
-    keeps_what_each_program_means(0);
+/// A test for each seed, so that none comes near the time a test may take. The seeds are here
+/// alone, and one written twice does not compile.
+macro_rules! a_test_for_each_seed {
+    ($(fn $name:ident() of $seed:literal;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                keeps_what_each_program_means($seed);
+            }
+        )*
+        #[deny(unreachable_patterns)]
+        const _: () = match 0u64 {
+            $($seed => (),)*
+            _ => (),
+        };
+    };
 }
 
-#[test]
-fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_2_of_4() {
-    keeps_what_each_program_means(1);
+a_test_for_each_seed! {
+    fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_1_of_4() of 0x9E37_79B9;
+    fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_2_of_4() of 0x2545_F491;
+    fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_3_of_4() of 0xD1B5_4A32;
+    fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_4_of_4() of 0x85EB_CA6B;
 }
 
-#[test]
-fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_3_of_4() {
-    keeps_what_each_program_means(2);
+/// Checks each program of `seed`, and that enough of them were compared.
+fn keeps_what_each_program_means(seed: u64) {
+    let counted = follow_each_program(seed);
+    let as_written = counted.as_written;
+    let mut few = too_few(LEAST, &counted.after_a_fix);
+    few.extend(too_few(LEAST_PLACES, &counted.in_place));
+    assert!(
+        few.is_empty() && as_written >= LEAST_AS_WRITTEN,
+        "{as_written} calls compared as written, and too few after a fix of {few:#?}"
+    );
 }
 
+/// Prints the least count of each row over the seeds 1 to 32, which the floors stand at half of.
 #[test]
-fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_4_of_4() {
-    keeps_what_each_program_means(3);
+#[ignore = "prints the counts the floors are set from"]
+fn the_least_counts_of_many_seeds() {
+    let of: Vec<Counted> = (1..=32).map(follow_each_program).collect();
+    println!(
+        "{:?} calls as written",
+        of.iter().map(|c| c.as_written).min()
+    );
+    let rows = |least: &Floors, at: &dyn Fn(&Counted) -> &BTreeMap<&'static str, usize>| {
+        for (row, floor) in least {
+            let mut all: Vec<usize> = of.iter().map(|c| at(c)[row]).collect();
+            all.sort_unstable();
+            println!("{row}: floor {floor}, counts {all:?}");
+        }
+    };
+    rows(LEAST, &|c| &c.after_a_fix);
+    rows(LEAST_PLACES, &|c| &c.in_place);
 }
 
-/// Follows every chain of fixes of each program of the seed at `part` of [`SEEDS`].
-fn keeps_what_each_program_means(part: usize) {
+/// Follows every chain of fixes of each program of `seed`, and fails where one changes what a
+/// program means.
+fn follow_each_program(seed: u64) -> Counted {
     let mut problems = Vec::new();
     let mut as_written = 0;
     let mut after_a_fix = counts(LEAST);
     let mut in_place = counts(LEAST_PLACES);
     let mut rng = Rng {
-        state: SEEDS[part],
+        state: seed,
         refined: Refined::No,
         places: BTreeSet::new(),
     };
@@ -1368,7 +1415,7 @@ fn keeps_what_each_program_means(part: usize) {
             AT_THE_OPERATOR
         };
         let mut known: Vec<(String, String)> = Vec::new();
-        let mut met = Vec::new();
+        let mut met = BTreeSet::new();
         for call in CALLS.iter().filter(|call| program.refined.takes(call)) {
             let mut run = values(call, program.result);
             if let Some(want) = run.outcome(&program) {
@@ -1399,11 +1446,15 @@ fn keeps_what_each_program_means(part: usize) {
                         None => break,
                     }
                 }
-                for of in met {
-                    *after_a_fix.get_mut(of).expect("a floor for each construct") += ran;
-                }
-                for place in &program.places {
-                    *in_place.get_mut(place).expect("a floor for each place") += ran * calls.len();
+                // A program counts once, however many chains of fixes it has, so that no few
+                // programs of many make up a floor.
+                if ran > 0 {
+                    for of in met {
+                        *after_a_fix.get_mut(of).expect("a floor for each construct") += 1;
+                    }
+                    for place in &program.places {
+                        *in_place.get_mut(place).expect("a floor for each place") += 1;
+                    }
                 }
             }
         }
@@ -1416,10 +1467,9 @@ fn keeps_what_each_program_means(part: usize) {
         problems.len(),
         shown.join("\n\n")
     );
-    let mut few = too_few(LEAST, &after_a_fix, part);
-    few.extend(too_few(LEAST_PLACES, &in_place, part));
-    assert!(
-        few.is_empty() && as_written >= LEAST_AS_WRITTEN,
-        "{as_written} calls compared as written, and too few after a fix of {few:#?}"
-    );
+    Counted {
+        as_written,
+        after_a_fix,
+        in_place,
+    }
 }

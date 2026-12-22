@@ -1132,18 +1132,23 @@ fn diagnostics(src: &str) -> Vec<Diagnostic> {
 
 /// What is wrong with the outcome of each of `calls` in `src`, which `module` is, as [`wrong`]
 /// says it.
-fn compare(
+fn compare<'c>(
     title: &str,
     (module, src): (&CheckedModule, &str),
     bound: &Bound,
-    calls: &[(&str, &str)],
+    calls: &[(&'c str, &str)],
     problems: &mut Vec<String>,
 ) {
-    let wrong: Vec<String> = with_calls(module, Limits::default(), |run| {
-        let of = |(call_text, want): &(&str, &str)| wrong(run, src, bound, call_text, want);
-        calls.iter().filter_map(of).collect()
+    // The call that runs, so that one the interpreter stops in is named.
+    let mut at = "";
+    let wrong = with_calls(module, Limits::default(), |run| {
+        let of = |&(call_text, want): &(&'c str, &str)| {
+            at = call_text;
+            wrong(run, src, bound, call_text, want)
+        };
+        calls.iter().filter_map(of).collect::<Vec<String>>()
     })
-    .expect("the calls ran");
+    .unwrap_or_else(|stop| vec![format!("{at}: {stop}")]);
     problems.extend(wrong.iter().map(|why| format!("{title}: {why}, in\n{src}")));
 }
 
@@ -1180,8 +1185,8 @@ fn one_statement(text: &str) -> bool {
 }
 
 /// Runs `call_text` by `run`, the calls of the program `src` every fix has been applied to, and
-/// says what is wrong with its outcome beside `want`, if anything. The outcome is accepted where it is `want`; where
-/// it is a narrowing trap inside a statement `val name: type = ...` that a fix declared, of a value
+/// says what is wrong with its outcome beside `want`, if anything. The outcome is accepted where it
+/// is `want`; where it is a narrowing trap inside a statement `val name: type = ...` that a fix declared, of a value
 /// that `type` does not hold; and, where `want` says so, where it is one of an operation over
 /// the name, of a value outside the type. Every other trap, and every other value, is wrong.
 fn wrong(
