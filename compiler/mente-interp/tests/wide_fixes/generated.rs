@@ -11,7 +11,7 @@
 //! The lists of [`super`] hold the shapes a person thought of. Twice a review found one that
 //! nobody had, by programs such as these.
 //!
-//! The test accounts for what it leaves out: a program is dropped only for a code of [`DROPPED`],
+//! Each test accounts for what it leaves out: a program is dropped only for a code of [`DROPPED`],
 //! [`LEAST`] says how often a compared call must evaluate each construct, and [`LEAST_PLACES`] how
 //! often one must have the operation refused in each place. An array literal of
 //! elements of different integer types is evaluated by no path as item 4 says, a question
@@ -1206,7 +1206,9 @@ fn values(&(flag, k, x, y, i, v, a, b): &Call, result: T) -> Run {
 }
 
 /// How many programs are generated, a quarter from each of [`SEEDS`].
-const PROGRAMS: usize = 6_000;
+/// How many programs each seed gives.
+const PROGRAMS: usize = 1_500;
+/// Each seed has a test of its own, so that none comes near the time a test may take.
 const SEEDS: [u64; 4] = [0x9E37_79B9, 0x2545_F491, 0xD1B5_4A32, 0x85EB_CA6B];
 /// Without Tier 1, which refuses a program it proves to trap, and which `E0222` keeps from running:
 /// such a program runs here, and traps as its text says.
@@ -1216,169 +1218,192 @@ const CHECK: Check = check_program_without_proofs;
 /// type of the other side (`E0233`), and a condition that passes a `mut` argument (`E0236`). Every other code is a fault of the generator, which means to write
 /// what the checker takes, or of the checker.
 const DROPPED: &[&str] = &["E0212", "E0233", "E0234", "E0236"];
-/// The least number of calls compared in programs as they are written.
-const LEAST_AS_WRITTEN: usize = 2_000;
+/// The least number of calls compared in programs of each seed as they are written.
+const LEAST_AS_WRITTEN: usize = 500;
+/// The least counts of constructs or of places, for each of [`SEEDS`].
+type Floors = [(&'static str, [usize; SEEDS.len()])];
 /// The least number of calls of programs that fixes left, each compared, that evaluate each
-/// construct: so a change of the generator, of the evaluator or of the checker that leaves one with
-/// nothing to compare fails the test.
-const LEAST: &[(&str, usize)] = &[
-    ("a literal", 3_000),
-    ("a name", 7_000),
-    ("unary `-`", 200),
-    ("`~`", 1_000),
-    ("+", 3_000),
-    ("-", 2_000),
-    ("*", 3_000),
-    ("/", 1_000),
-    ("%", 900),
-    ("&", 400),
-    ("|", 100),
-    ("^", 100),
-    ("<<", 300),
-    (">>", 600),
-    ("`if`", 2_000),
-    ("a branch of an `if`", 1_000),
-    ("a branch of an `if` that returns", 90),
-    ("a branch of an `if` that is `todo`", 90),
-    ("`match`", 800),
-    ("an arm of a `match`", 700),
-    ("an arm of a `match` that returns", 30),
-    ("an arm of a `match` that is `todo`", 30),
-    ("an array literal indexed by a literal", 40),
-    ("an array literal indexed by a computed index", 300),
-    ("an element of a local array", 500),
-    ("a call of two arguments", 300),
-    ("a call of one argument", 300),
-    ("a `mut` argument", 300),
-    ("a `bool` name", 1_000),
-    ("a comparison", 1_000),
-    ("`and`", 700),
-    ("`or`", 900),
-    ("an assignment", 800),
-    ("a compound assignment", 400),
-    ("a binding", 700),
-    ("`guard`", 200),
-    ("an element store", 300),
-    ("`while`", 500),
-    ("no refinement", 4_000),
-    ("a refinement around 0", 1_000),
-    ("a refinement from 0 of a signed type", 1_000),
+/// construct, for each of [`SEEDS`]: so a change of the generator, of the evaluator or of the
+/// checker that leaves one with nothing to compare fails the test. A seed gives a quarter of the
+/// four, or what it can of it and another seed the rest.
+const LEAST: &Floors = &[
+    ("a literal", [750, 750, 750, 750]),
+    ("a name", [1_750, 1_750, 1_750, 1_750]),
+    ("unary `-`", [50, 50, 50, 50]),
+    ("`~`", [250, 250, 250, 250]),
+    ("+", [750, 750, 750, 750]),
+    ("-", [500, 500, 500, 500]),
+    ("*", [750, 750, 750, 750]),
+    ("/", [250, 250, 250, 250]),
+    ("%", [225, 225, 225, 225]),
+    ("&", [100, 100, 100, 100]),
+    ("|", [25, 25, 25, 25]),
+    ("^", [25, 25, 25, 25]),
+    ("<<", [75, 75, 75, 75]),
+    (">>", [150, 150, 150, 150]),
+    ("`if`", [500, 500, 500, 500]),
+    ("a branch of an `if`", [250, 250, 250, 250]),
+    ("a branch of an `if` that returns", [23, 23, 23, 23]),
+    ("a branch of an `if` that is `todo`", [23, 23, 23, 23]),
+    ("`match`", [200, 200, 200, 200]),
+    ("an arm of a `match`", [175, 175, 175, 175]),
+    ("an arm of a `match` that returns", [8, 8, 8, 8]),
+    ("an arm of a `match` that is `todo`", [7, 10, 5, 8]),
+    ("an array literal indexed by a literal", [10, 10, 10, 10]),
+    (
+        "an array literal indexed by a computed index",
+        [75, 75, 75, 75],
+    ),
+    ("an element of a local array", [125, 125, 125, 125]),
+    ("a call of two arguments", [75, 75, 75, 75]),
+    ("a call of one argument", [75, 75, 75, 75]),
+    ("a `mut` argument", [75, 75, 75, 75]),
+    ("a `bool` name", [250, 250, 250, 250]),
+    ("a comparison", [250, 250, 250, 250]),
+    ("`and`", [150, 190, 200, 160]),
+    ("`or`", [150, 170, 280, 300]),
+    ("an assignment", [200, 200, 200, 200]),
+    ("a compound assignment", [100, 100, 100, 100]),
+    ("a binding", [175, 175, 175, 175]),
+    ("`guard`", [50, 50, 50, 50]),
+    ("an element store", [75, 75, 75, 75]),
+    ("`while`", [125, 125, 125, 125]),
+    ("no refinement", [1_000, 1_000, 1_000, 1_000]),
+    ("a refinement around 0", [250, 250, 250, 250]),
+    ("a refinement from 0 of a signed type", [250, 250, 250, 250]),
 ];
 /// The least number of calls of programs that fixes left, each compared, in which the operation
-/// refused stood in each place: [`LEAST`] says that a construct ran, and not that it held the
+/// refused stood in each place, for each of [`SEEDS`]: [`LEAST`] says that a construct ran, and not that it held the
 /// operation. The generator names each place it writes one in, and none may be named that has no
 /// floor here.
-const LEAST_PLACES: &[(&str, usize)] = &[
-    ("the result", 5_000),
-    ("the right side of an assignment", 1_000),
-    ("the right side of a compound assignment", 2_000),
-    ("the value of a binding", 1_000),
-    ("the value of an element store", 600),
-    ("the condition of a `guard`", 300),
-    ("the condition of a `while`", 50),
-    ("the body of a `while`", 700),
-    ("a left operand", 1_500),
-    ("a right operand", 700),
-    ("the operand of a unary `-`", 400),
-    ("the condition of an `if`", 400),
-    ("the first branch of an `if`", 2_000),
-    ("the second branch of an `if`", 600),
-    ("an arm of a `match`", 900),
-    ("an element of an array literal", 60),
-    ("an index of an array literal", 300),
-    ("an index of a local array", 1_500),
-    ("the one argument of a call", 400),
-    ("the first argument of a call", 300),
-    ("the last argument of a call", 100),
+const LEAST_PLACES: &Floors = &[
+    ("the result", [1_250, 1_250, 1_250, 1_250]),
+    ("the right side of an assignment", [250, 250, 250, 250]),
+    (
+        "the right side of a compound assignment",
+        [180, 270, 180, 1_400],
+    ),
+    ("the value of a binding", [250, 250, 250, 250]),
+    ("the value of an element store", [150, 150, 150, 150]),
+    ("the condition of a `guard`", [75, 75, 75, 75]),
+    ("the condition of a `while`", [10, 50, 5, 0]),
+    ("the body of a `while`", [175, 175, 175, 175]),
+    ("a left operand", [375, 375, 375, 375]),
+    ("a right operand", [120, 160, 150, 330]),
+    ("the operand of a unary `-`", [75, 140, 150, 110]),
+    ("the condition of an `if`", [70, 55, 275, 95]),
+    ("the first branch of an `if`", [375, 385, 330, 1_550]),
+    ("the second branch of an `if`", [150, 150, 150, 150]),
+    ("an arm of a `match`", [225, 225, 225, 225]),
+    ("an element of an array literal", [15, 15, 15, 15]),
+    ("an index of an array literal", [70, 50, 125, 100]),
+    ("an index of a local array", [105, 140, 150, 1_300]),
+    ("the one argument of a call", [100, 100, 100, 100]),
+    ("the first argument of a call", [75, 75, 75, 75]),
+    ("the last argument of a call", [25, 25, 25, 25]),
 ];
 
 /// How many compared calls each construct or place of `least` has so far.
-fn counts(least: &[(&'static str, usize)]) -> BTreeMap<&'static str, usize> {
+fn counts(least: &Floors) -> BTreeMap<&'static str, usize> {
     least.iter().map(|(of, _)| (*of, 0)).collect()
 }
 
-/// Every construct or place of `least` with fewer calls in `counted` than its floor.
-fn too_few(
-    least: &[(&'static str, usize)],
-    counted: &BTreeMap<&'static str, usize>,
-) -> Vec<String> {
+/// Every construct or place of `least` with fewer calls in `counted` than its floor at `part`.
+fn too_few(least: &Floors, counted: &BTreeMap<&'static str, usize>, part: usize) -> Vec<String> {
     least
         .iter()
-        .filter(|(of, least)| counted[of] < *least)
-        .map(|(of, least)| format!("{of}: {} calls, and not {least}", counted[of]))
+        .filter(|(of, least)| counted[of] < least[part])
+        .map(|(of, least)| format!("{of}: {} calls, and not {}", counted[of], least[part]))
         .collect()
 }
 
 #[test]
-fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means() {
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_1_of_4() {
+    keeps_what_each_program_means(0);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_2_of_4() {
+    keeps_what_each_program_means(1);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_3_of_4() {
+    keeps_what_each_program_means(2);
+}
+
+#[test]
+fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_4_of_4() {
+    keeps_what_each_program_means(3);
+}
+
+/// Follows every chain of fixes of each program of the seed at `part` of [`SEEDS`].
+fn keeps_what_each_program_means(part: usize) {
     let mut problems = Vec::new();
     let mut as_written = 0;
     let mut after_a_fix = counts(LEAST);
     let mut in_place = counts(LEAST_PLACES);
-    for seed in SEEDS {
-        let mut rng = Rng {
-            state: seed,
-            refined: Refined::No,
-            places: BTreeSet::new(),
+    let mut rng = Rng {
+        state: SEEDS[part],
+        refined: Refined::No,
+        places: BTreeSet::new(),
+    };
+    for _ in 0..PROGRAMS {
+        let program = rng.program();
+        let src = program.source();
+        let checked = CHECK(&src);
+        let errors = checked.as_ref().err().map_or(&[][..], Vec::as_slice);
+        let mut others = errors.iter().filter(|d| d.code != "E0222").peekable();
+        if others.peek().is_some() {
+            problems.extend(
+                others
+                    .filter(|d| !DROPPED.contains(&d.code))
+                    .map(|d| format!("dropped: {}: {}, in\n{src}", d.code, d.message)),
+            );
+            continue;
+        }
+        let at_the_operator = if errors.is_empty() {
+            ""
+        } else {
+            AT_THE_OPERATOR
         };
-        for _ in 0..PROGRAMS / SEEDS.len() {
-            let program = rng.program();
-            let src = program.source();
-            let checked = CHECK(&src);
-            let errors = checked.as_ref().err().map_or(&[][..], Vec::as_slice);
-            let mut others = errors.iter().filter(|d| d.code != "E0222").peekable();
-            if others.peek().is_some() {
-                problems.extend(
-                    others
-                        .filter(|d| !DROPPED.contains(&d.code))
-                        .map(|d| format!("dropped: {}: {}, in\n{src}", d.code, d.message)),
-                );
-                continue;
+        let mut known: Vec<(String, String)> = Vec::new();
+        let mut met = Vec::new();
+        for call in CALLS.iter().filter(|call| program.refined.takes(call)) {
+            let mut run = values(call, program.result);
+            if let Some(want) = run.outcome(&program) {
+                let (c, k, x, y, i, v, a, b) = call;
+                let call = format!("f({c}, {k}, {x}, {y}, {i}, {v}, {a}, {b})");
+                known.push((call, format!("{want}{at_the_operator}")));
+                met.extend(run.met);
             }
-            let at_the_operator = if errors.is_empty() {
-                ""
-            } else {
-                AT_THE_OPERATOR
-            };
-            let mut known: Vec<(String, String)> = Vec::new();
-            let mut met = Vec::new();
-            for call in CALLS.iter().filter(|call| program.refined.takes(call)) {
-                let mut run = values(call, program.result);
-                if let Some(want) = run.outcome(&program) {
-                    let (c, k, x, y, i, v, a, b) = call;
-                    let call = format!("f({c}, {k}, {x}, {y}, {i}, {v}, {a}, {b})");
-                    known.push((call, format!("{want}{at_the_operator}")));
-                    met.extend(run.met);
-                }
+        }
+        let calls: Vec<(&str, &str)> = known
+            .iter()
+            .map(|(call, want)| (call.as_str(), want.as_str()))
+            .collect();
+        match checked {
+            Ok(module) => {
+                as_written += calls.len();
+                let as_it_is = (&module, src.as_str());
+                compare("as written", as_it_is, &Vec::new(), &calls, &mut problems);
             }
-            let calls: Vec<(&str, &str)> = known
-                .iter()
-                .map(|(call, want)| (call.as_str(), want.as_str()))
-                .collect();
-            match checked {
-                Ok(module) => {
-                    as_written += calls.len();
-                    let as_it_is = (&module, src.as_str());
-                    compare("as written", as_it_is, &Vec::new(), &calls, &mut problems);
+            Err(found) => {
+                let most = most_fixes(&found);
+                let mut ran = 0;
+                for fix in found.iter().flat_map(|d| &d.fixes) {
+                    let next = apply_fix(&src, fix).expect("edits that apply");
+                    let bound = vec![declared(&fix.message)];
+                    match follow(CHECK, &src, (&next, most), &bound, &calls, &mut problems) {
+                        Some(more) => ran += more,
+                        None => break,
+                    }
                 }
-                Err(found) => {
-                    let most = most_fixes(&found);
-                    let mut ran = 0;
-                    for fix in found.iter().flat_map(|d| &d.fixes) {
-                        let next = apply_fix(&src, fix).expect("edits that apply");
-                        let bound = vec![declared(&fix.message)];
-                        match follow(CHECK, &src, (&next, most), &bound, &calls, &mut problems) {
-                            Some(more) => ran += more,
-                            None => break,
-                        }
-                    }
-                    for of in met {
-                        *after_a_fix.get_mut(of).expect("a floor for each construct") += ran;
-                    }
-                    for place in &program.places {
-                        *in_place.get_mut(place).expect("a floor for each place") +=
-                            ran * calls.len();
-                    }
+                for of in met {
+                    *after_a_fix.get_mut(of).expect("a floor for each construct") += ran;
+                }
+                for place in &program.places {
+                    *in_place.get_mut(place).expect("a floor for each place") += ran * calls.len();
                 }
             }
         }
@@ -1391,8 +1416,8 @@ fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means() {
         problems.len(),
         shown.join("\n\n")
     );
-    let mut few = too_few(LEAST, &after_a_fix);
-    few.extend(too_few(LEAST_PLACES, &in_place));
+    let mut few = too_few(LEAST, &after_a_fix, part);
+    few.extend(too_few(LEAST_PLACES, &in_place, part));
     assert!(
         few.is_empty() && as_written >= LEAST_AS_WRITTEN,
         "{as_written} calls compared as written, and too few after a fix of {few:#?}"

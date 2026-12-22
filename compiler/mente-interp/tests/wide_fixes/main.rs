@@ -13,7 +13,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mente_interp::{call, parse_call, Limits, Stop, TrapKind};
+use mente_interp::{parse_call, with_calls, Limits, Stop, TrapKind};
 use mente_sema::{check_program, CheckedModule};
 use mente_syntax::diagnostics::{apply_fix, Diagnostic};
 
@@ -1139,11 +1139,12 @@ fn compare(
     calls: &[(&str, &str)],
     problems: &mut Vec<String>,
 ) {
-    for (call_text, want) in calls {
-        if let Some(why) = wrong((module, src), bound, call_text, want) {
-            problems.push(format!("{title}: {why}, in\n{src}"));
-        }
-    }
+    let wrong: Vec<String> = with_calls(module, Limits::default(), |run| {
+        let of = |(call_text, want): &(&str, &str)| wrong(run, src, bound, call_text, want);
+        calls.iter().filter_map(of).collect()
+    })
+    .expect("the calls ran");
+    problems.extend(wrong.iter().map(|why| format!("{title}: {why}, in\n{src}")));
 }
 
 /// The name and the type a fix declares, from its message: ``bind `e` to `name: type` ...``.
@@ -1178,13 +1179,14 @@ fn one_statement(text: &str) -> bool {
     })
 }
 
-/// Runs `call_text` in `module`, the program `src` every fix has been applied to, and says what is wrong
-/// with its outcome beside `want`, if anything. The outcome is accepted where it is `want`; where
+/// Runs `call_text` by `run`, the calls of the program `src` every fix has been applied to, and
+/// says what is wrong with its outcome beside `want`, if anything. The outcome is accepted where it is `want`; where
 /// it is a narrowing trap inside a statement `val name: type = ...` that a fix declared, of a value
 /// that `type` does not hold; and, where `want` says so, where it is one of an operation over
 /// the name, of a value outside the type. Every other trap, and every other value, is wrong.
 fn wrong(
-    (module, src): (&CheckedModule, &str),
+    run: &mut mente_interp::Calls<'_>,
+    src: &str,
     bound: &Bound,
     call_text: &str,
     want: &str,
@@ -1194,8 +1196,8 @@ fn wrong(
         None => (want, false),
     };
     let (name, args) = parse_call(call_text).expect("a call");
-    let got = match call(module, &name, args, Limits::default()) {
-        Ok(v) => v.to_string(),
+    let got = match run.observed(&name, args, &mut |_, _, _| {}) {
+        Ok((v, _)) => v.to_string(),
         Err(Stop::Trap(t)) => {
             if let TrapKind::Narrowing {
                 value: Some(v),
