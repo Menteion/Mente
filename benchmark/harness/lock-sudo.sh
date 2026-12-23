@@ -39,6 +39,10 @@
 #
 #   bash benchmark/harness/lock-sudo.sh           after setup, before the sandbox and the key
 #   bash benchmark/harness/lock-sudo.sh --check   later: root is still out of the user's reach
+#
+# The perl programs, the inner shells' scripts and the sed and grep patterns on the root halves'
+# text stand in single quotes, so that this shell expands nothing in them. For the whole file:
+# shellcheck disable=SC2016
 set -euo pipefail
 
 ENTRY=/usr/local/sbin/mente-sandbox
@@ -392,9 +396,9 @@ problems() {
       while IFS= read -r line; do
         [ -n "$line" ] || continue
         if [[ "$line" == *" ="* ]]; then echo "$line: every capability"; continue; fi
-        for cap in $(grep -o 'cap_[a-z_]*' <<< "${line#* }"); do
+        while IFS= read -r cap; do
           [[ "$NETWORK_CAPS" == *" $cap "* ]] || echo "$line: $cap"
-        done
+        done < <(grep -o 'cap_[a-z_]*' <<< "${line#* }")
       done < <(find "$d" -maxdepth 1 -type f -exec "$getcap" {} + 2> /dev/null)
     done
   fi
@@ -576,13 +580,15 @@ lock() {
   # another root half made, 1.foreign, stands beside the step's own, and the step's ledger is given
   # an entry step.1.planted, a root half inside it killed before its mkdir: the step ends and gives
   # back, and 1.foreign keeps its name and its entry.
+  # The runner's user opens the file of its own checkout; only the write is root's.
+  # shellcheck disable=SC2024
   sudo -n tee "$CONTROL" < "$here/step-root.sh" > /dev/null
   sudo -n chown root:root "$CONTROL"
   sudo -n chmod 0755 "$CONTROL"
   control_probe="$(realpath -e "$(mktemp -d "$RUNNER_TEMP/runs/lock-check.XXXXXX")")"
   sudo -n "$CONTROL" --caller "$$" --write "$control_probe" -- /usr/bin/sleep 3 < /dev/null > /dev/null 2>&1 &
-  local foreign_pid=$! live="" tries foreign_status=0
-  for tries in $(seq 1 50); do
+  local foreign_pid=$! live="" foreign_status=0
+  for _ in $(seq 1 50); do
     live="$(sudo -n find "$STEP_LEDGERS" -mindepth 1 -maxdepth 1 -name '[0-9]*.*' -printf '%f\n')"
     [ -z "$live" ] || break
     sleep 0.1

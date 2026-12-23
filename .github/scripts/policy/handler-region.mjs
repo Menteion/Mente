@@ -29,13 +29,14 @@
 // It claims no more than that. What is left is held by the code owner's pins of the scripts, whole,
 // and by review:
 //   - outside a region, a word the text does not show (t=tr; "${t}ap", $'\x74rap', tr{a,}p, a dot
-//     after an empty variable);
+//     after an empty variable), and one that a character of IFS joins to its neighbour: with "-" in
+//     IFS "${none:-command-trap-h-TERM}" sets a handler, and with "#" in it a line "#. file" below
+//     "${none:-command" sources a file (briefs/shell-the-trap-lists-miss.md);
 //   - where a listed line stands: it is listed by its file and its text, not by its place, so that a
 //     listed comment moved into open text is still listed;
 //   - what a listed line does: that a comment is one to bash, and that a line of TRAP_TEXT sets no
-//     handler of a signal (briefs/shell-the-trap-lists-miss.md);
-//   - a shell file that isShell in sandbox.test.mjs does not know: one whose first line alone names a
-//     shell, under a name with another extension than .sh, .yml and .yaml (the same brief);
+//     handler of a signal (the same brief);
+//   - a shell file named otherwise than *.sh that starts with no `#!` (SHEBANG_FILES, starters.mjs);
 //   - shell text inside other languages;
 //   - the canary's EXIT trap in test-sandbox.sh, whose text names its values when it is set;
 //   - what the caller's environment hands to test-sandbox.sh (functions, SHELLOPTS=xtrace with a PS4,
@@ -300,6 +301,9 @@ function readText(text, { signals, traps, functions, inFunction }) {
 
 /// A shell text with no quote and no backslash, so that none hides a word.
 const bare = (text) => text.replace(/["'\\]/g, "");
+/// A line without the blanks and tabs around it. Bash keeps any other space, a carriage return or a
+/// no-break space, as part of a word, so a line that ends in one is another line.
+const trimmed = (line) => line.replace(/^[ \t]+|[ \t]+$/g, "");
 /// Each match of `pattern` in a text, by the line it starts on: every line is read, one that starts
 /// with "#" too, with what it goes on into after a backslash. Each line is read so, one that another
 /// goes on into too: where bash does not join the two, after a comment or in single quotes, the
@@ -315,7 +319,7 @@ function* matches(text, pattern) {
       line = line.slice(0, -1) + physical[k + 1];
     }
     for (const m of onward.matchAll(pattern)) {
-      if (m.index < own.length) yield { name: m[1], line: (m.index + m[0].length > own.length ? line : physical[i]).trim(), at: i };
+      if (m.index < own.length) yield { name: m[1], line: trimmed(m.index + m[0].length > own.length ? line : physical[i]), at: i };
     }
   }
 }
@@ -352,7 +356,7 @@ export const readingLines = (text) => linesWith(text, READING);
 export const sourcingLines = (text) => linesWith(text, SOURCING);
 
 /// The names a text defines as functions, in any spacing, once for each definition.
-const definitions = (text) => [...matches(text, /([^\s;&|(){}<>`$]+|[{}])[ \t]*\([ \t]*\)/g)].map((m) => m.name);
+const definitions = (text) => [...matches(text, /([^\s;&|(){}<>`$]+|[{}])[ \t]*\([ \t]*\)/g)].map(({ name, line }) => ({ name, line }));
 
 /// The functions of a text that stand in the one form the rule reads, each with its body: on one line
 /// that ends in "; }", or up to the first line that starts with "}", which then holds nothing else.
@@ -390,7 +394,8 @@ export function regionProblems(script, { traps, library = {}, reading = {} }) {
     for (const l of trapLines(text)) problems.push(`${f}, which it sources, holds a line with the word trap: ${l}`);
   }
   const defined = texts.flatMap(definitions);
-  for (const name of new Set(defined)) if (WORDS.has(name)) problems.push(`${name}, a word of the table, is defined as a function`);
+  const linesOf = (name) => defined.filter((d) => d.name === name).map((d) => d.line);
+  for (const name of new Set(defined.map((d) => d.name))) if (WORDS.has(name)) problems.push(`${name}, a word of the table, is defined as a function, or named with "()" in a comment: ${linesOf(name).join("; ")}`);
   const functions = new Map(texts.flatMap((t) => [...readableFunctions(t)]));
   try {
     const all = script.split("\n");
@@ -422,7 +427,7 @@ export function regionProblems(script, { traps, library = {}, reading = {} }) {
     reach(region);
     while (queue.length > 0) {
       const name = queue.pop();
-      if (defined.filter((d) => d === name).length !== 1) refuse(`${name}, which the region reaches, is not defined once`);
+      if (linesOf(name).length !== 1) refuse(`${name}, which the region reaches, is not defined once, a comment that names it with "()" among them: ${linesOf(name).join("; ") || "no line"}`);
       reach(readText(functions.get(name), { ...context, inFunction: true }));
     }
   } catch (e) {

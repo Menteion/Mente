@@ -513,11 +513,57 @@ export const SHELL_FILES = new Map([
   ].map((f) => [f, "no git"]),
 ]);
 
-/// The shell files among `tracked`, under .github/scripts or benchmark: a .sh, .bash or .ps1 file,
-/// and any other that starts with `#!`, whatever its extension, but a module node loads (the
-/// verification of 274's build, T5: a .bash file passed unclassified).
-export const shellFiles = (tracked, read) =>
-  tracked.filter((f) => (f.startsWith(DIR) || f.startsWith("benchmark/")) && (/\.(sh|bash|ps1)$/.test(f) || (!LOADABLE.test(f) && read(f).startsWith("#!"))));
+/// Every tracked file that starts with `#!` under a name other than *.sh, with its first line. A
+/// shell file is named *.sh or stands here, so each reader of the shell files asks isShellFile, and
+/// none asks a pattern of its own (the review of 289, F1). Review alone holds what is left, a
+/// file of another name with no `#!`, which a line starts as `bash x` or sources.
+export const SHEBANG_FILES = new Map([
+  ["tools/gate-entries/hooks/pre-push", "#!/bin/sh"],
+  ["tools/git-hooks/pre-push", "#!/bin/sh"],
+  ...["capped", "cargo", "git-hooks/pre-push", "mn", "push-guard", "quick", "raw-build-guard"].map((f) => [`tools/${f}.mjs`, "#!/usr/bin/env node"]),
+]);
+/// The files of SHEBANG_FILES a shell reads: each line there is node's or sh's own, exactly.
+export const HOOKS = [...SHEBANG_FILES].filter(([, line]) => line !== "#!/usr/bin/env node").map(([f]) => f);
+export const isShellFile = (f) => f.endsWith(".sh") || HOOKS.includes(f);
+/// The problems of the files that start with `#!`: one named otherwise than *.sh that is not
+/// listed, one listed that is gone, and one that names another interpreter than it is listed with.
+export function shebangProblems(tracked, read) {
+  const problems = [];
+  for (const f of tracked) {
+    if (f.endsWith(".sh") || SHEBANG_FILES.has(f)) continue;
+    if (read(f).startsWith("#!")) problems.push(`${f} starts with #! and is neither named *.sh nor listed in SHEBANG_FILES`);
+  }
+  for (const [f, line] of SHEBANG_FILES) {
+    if (!tracked.includes(f)) problems.push(`SHEBANG_FILES names ${f}, no file of the tree`);
+    else if (read(f).split("\n", 1)[0] !== line) problems.push(`${f} does not start with its line of SHEBANG_FILES, ${line}`);
+  }
+  return problems;
+}
+
+/// What a comment may tell shellcheck, the forms in use and no other: codes one by one, so neither
+/// `all` nor a range; the tracked .sh file a line sources; and the shell the file is read as. So no
+/// file is read as another shell than lint-sh.sh gives it, wherever the comment stands (the review of
+/// 289, F2 and F3). Review alone holds that a directive has its reason beside it, and that `source=`
+/// names the very file its line sources.
+const DIRECTIVE = /^\s*# shellcheck (?:disable=SC\d{4}(?:,SC\d{4})*|source=(\S+)|shell=(bash|sh))$/;
+/// The lines of the shell files where `shellcheck` follows a `#` with no word between them, in no
+/// form of DIRECTIVE.
+export function directiveProblems(tracked, read) {
+  const problems = [];
+  for (const f of tracked.filter(isShellFile)) {
+    for (const [i, line] of read(f).split("\n").entries()) {
+      if (!/#\W*shellcheck/.test(line)) continue;
+      const [form, source, shell] = DIRECTIVE.exec(line) ?? [];
+      const held = form !== undefined && (source === undefined || (source.endsWith(".sh") && tracked.includes(source))) && (shell === undefined || (shell === "sh") === HOOKS.includes(f));
+      if (!held) problems.push(`${f}:${i + 1}: a shellcheck directive in no form the policy takes: ${line.trim()}`);
+    }
+  }
+  return problems;
+}
+
+/// The shell files among `tracked`, under .github/scripts or benchmark: those of isShellFile, and a
+/// .bash or .ps1 file (the verification of 274's build, T5: a .bash file passed unclassified).
+export const shellFiles = (tracked) => tracked.filter((f) => (f.startsWith(DIR) || f.startsWith("benchmark/")) && (isShellFile(f) || /\.(bash|ps1)$/.test(f)));
 
 /// git where a command stands: at a line's start, after an operator, `$(`, a backquote, `!`, `{` or a
 /// case pattern's `)`, after a reserved word that a command follows, or after a program that runs its arguments, by any directory. A
@@ -529,7 +575,7 @@ const GIT_COMMAND = /(^|[;&|(`)!{]|\b(?:if|then|elif|else|while|until|do|exec|co
 /// git, its comments aside.
 export function shellProblems(tracked, read) {
   const problems = [];
-  const found = shellFiles(tracked, read);
+  const found = shellFiles(tracked);
   for (const f of found) if (!SHELL_FILES.has(f)) problems.push(`${f}: a shell file SHELL_FILES does not classify`);
   for (const f of SHELL_FILES.keys()) if (!found.includes(f)) problems.push(`SHELL_FILES names ${f}, no shell file of the tree`);
   for (const f of found) {

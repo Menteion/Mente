@@ -163,6 +163,8 @@ for _ in $(seq 64); do
   p="$parent"
 done
 [[ "$caller_start" =~ ^[0-9]+$ ]] || refuse "the caller $caller is not a process this root half was started from"
+# Perl's own text, which this shell does not expand.
+# shellcheck disable=SC2016
 WATCHER='use POSIX (); my ($caller, $start, $uid, $target) = @ARGV; sub fields { open(my $f, "<", "/proc/$_[0]/stat") or return; local $/; my $s = <$f>; my ($n) = $s =~ /\((.*)\) /s; $s =~ s/\A.*\) //s; my @f = split / /, $s; return ($f[1], $f[19], $f[0], $n) } sub ruid { open(my $f, "<", "/proc/$_[0]/status") or return ""; while (<$f>) { return $1 if /^Uid:\s+(\d+)/ } return "" } sub ready { my $in = ""; vec($in, $_, 1) = 1 for @_; my $n = select(my $out = $in, undef, undef, 0); return $n > 0 } sub signal { syscall(424, $_[0], $_[1], 0, 0) } sub ended { my ($fd, $wait) = @_; my $until = time + $wait; while (1) { my $in = ""; vec($in, $fd, 1) = 1; my $left = $until - time; return 0 if $left < 0; my $n = select(my $out = $in, undef, undef, $left); return 1 if $n > 0; next if $n < 0 && $!{EINTR}; return 0 } } my $c = syscall(434, $caller + 0, 0); $c >= 0 or die "mente-step: the caller $caller is gone\n"; my $t = syscall(434, $target + 0, 0); $t >= 0 or die "mente-step: no pidfd of the root half: $!\n"; sub kids { open(my $f, "<", "/proc/$_[0]/task/$_[0]/children") or return; my $l = <$f>; return split " ", defined $l ? $l : "" } sub inits { my @k; for my $u (kids($target)) { my $uf = syscall(434, $u + 0, 0); next if $uf < 0; my ($up, undef, undef, $name) = fields($u); next unless defined $up && $up == $target && defined $name && $name eq "unshare"; my @i; for my $p (kids($u)) { my $k = syscall(434, $p + 0, 0); next if $k < 0; my ($pp) = fields($p); push @i, $k if defined $pp && $pp == $u } push @k, @i unless ready($uf) || ready($t) } return @k } sub bound { signal($_, 9) for inits(); close(STDOUT) } my (undef, $now) = fields($caller); defined $now && $now eq $start && !ready($c) or die "mente-step: the caller $caller is gone\n"; ruid($caller) eq $uid or die "mente-step: the caller $caller is not a process of the user sudo names\n"; my $o; if (open($o, ">", "/proc/self/oom_score_adj")) { print {$o} "-1000\n"; close($o) or die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } elsif (!$!{EROFS}) { die "mente-step: the watcher could not be kept from the OOM killer: $!\n" } defined(my $w = fork) or die "mente-step: cannot fork: $!\n"; if ($w) { print "$w\n"; exit 0 } POSIX::setsid(); open(STDIN, "<", "/dev/null"); open(STDERR, ">", "/dev/null"); while (1) { my $in = ""; vec($in, $c, 1) = 1; vec($in, $t, 1) = 1; my $n = select(my $out = $in, undef, undef, undef); next if $n < 0 && $!{EINTR}; if ($n < 0 || (vec($out, $c, 1) && !vec($out, $t, 1))) { signal($t, 18); signal($t, 15); bound() unless ended($t, 30) } exit 0 }'
 exec {watch_fd}< <(exec perl -e "$WATCHER" -- "$caller" "$caller_start" "$uid" "$$")
 read -r watcher <&"$watch_fd" || watcher=""
@@ -283,6 +285,8 @@ stop() {
 # by itself or was killed, by root or by this root half's own stop in the same moment; and init
 # reads as gone only where its stat is found missing, ENOENT, never where the reader could not run
 # or read it whole.
+# Perl's own text, which this shell does not expand.
+# shellcheck disable=SC2016
 READ_STAT='open(my $f, "<", $ARGV[0]) or exit($!{ENOENT} ? 3 : 1); local $/; my $s = <$f>; defined $s && length $s or exit 1; print $s'
 init_pid=""
 init_start=""
@@ -312,12 +316,18 @@ tag="${tag//-/}"
 # the namespace hands it until the command has ended, and ends with the command's status, 128 and
 # the signal's number for a command a signal ended; and ends, 137, once the pipe ends, the watcher
 # gone. The kernel then ends whatever is left.
+# Perl's own text, which this shell does not expand.
+# shellcheck disable=SC2016
 REAPER='use POSIX (); use Fcntl; my $w = shift @ARGV; my $p; $w =~ /\A[0-9]+\z/ && open($p, "<&=", $w) or die "mente-step: no pipe of the watcher\n"; fcntl($p, F_SETFD, FD_CLOEXEC) or die "mente-step: the pipe of the watcher would stay open in the command: $!\n"; sub gone { my $in = ""; vec($in, fileno($p), 1) = 1; my $n = select(my $out = $in, undef, undef, $_[0]); return $n > 0 } exit 137 if gone(0); $SIG{CHLD} = sub { }; my $pid = fork; defined $pid or die "mente-step: cannot fork: $!\n"; if ($pid == 0) { exec { $ARGV[0] } @ARGV or die "mente-step: cannot run $ARGV[0]: $!\n" } while (1) { my $r; while (($r = waitpid(-1, POSIX::WNOHANG())) > 0) { next if $r != $pid; my $s = $?; exit($s & 127 ? 128 + ($s & 127) : $s >> 8) } die "mente-step: the command was lost\n" if $r < 0; exit 137 if gone(1) }'
 # unshare's own parent-death signal, SIGKILL, set before it runs, and this root half checked to be
 # its parent still once it is set, since one that ended before leaves the signal tied to another.
+# Perl's own text, which this shell does not expand.
+# shellcheck disable=SC2016
 LAUNCHER='use Config; my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)-linux/ or die "mente-step: no system call numbers for $Config{archname}\n"; my $parent = shift @ARGV; syscall($arch eq "x86_64" ? 157 : 167, 1, 9, 0, 0, 0) == 0 or die "mente-step: no parent-death signal: $!\n"; getppid() == $parent or die "mente-step: its root half is gone\n"; $SIG{PIPE} = "DEFAULT"; exec { $ARGV[0] } @ARGV or die "mente-step: cannot run $ARGV[0]: $!\n"'
 # What the namespace's first shell runs, in which nothing is trapped: its ledger, its mounts, and then
 # init in its place.
+# That shell expands it, not this one.
+# shellcheck disable=SC2016
 INSIDE='
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh

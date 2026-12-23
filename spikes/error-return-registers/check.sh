@@ -32,7 +32,7 @@ for d in objdump llvm-objdump "/c/Program Files/LLVM/bin/llvm-objdump.exe"; do
   if command -v "$d" > /dev/null 2>&1 || [ -x "$d" ]; then dis="$d"; break; fi
 done
 [ -n "$dis" ] || { echo "no objdump or llvm-objdump found"; exit 1; }
-instructions() { grep -E '^ *[0-9a-f]+:' | grep -v -E ':[[:space:]]+(R_|IMAGE_REL_)' | wc -l | tr -d ' '; }
+instructions() { grep -E '^ *[0-9a-f]+:' | grep -c -v -E ':[[:space:]]+(R_|IMAGE_REL_)'; }
 echo "== $("$dis" --version | head -1) on target/run/main-speed.$ext =="
 "$dis" -dr --no-show-raw-insn "target/run/main-speed.$ext" > target/run/objdump.txt
 for f in pair_leaf pair_forward pair32_forward plain_forward pair_middle pair32_middle wide_tail_middle wide_buffer_middle; do
@@ -51,6 +51,6 @@ for f in rust_leaf rust_forward rust_plain_forward rust_middle rust_outer; do
   body=$(awk -v f="$f" 'p && /^\.Lfunc_end|^[[:space:]]*\.(cfi_endproc|seh_endproc|def|size)([[:space:]]|$)/ {exit} $0 ~ "^" f ":" {p = 1} p {print}' target/run/rust_q.s)
   [ -n "$body" ] || { echo "rustc's assembly has no $f"; exit 1; }
   echo "$body" | grep -v -E '^\s*\.(cfi|seh)_'
-  echo "-- $f: $(echo "$body" | grep -E '^\s+[a-z]' | grep -v -E '^\s+\.' | wc -l | tr -d ' ') instructions"
+  echo "-- $f: $(echo "$body" | grep -E '^\s+[a-z]' | grep -c -v -E '^\s+\.') instructions"
 done
 echo "every check passed"
