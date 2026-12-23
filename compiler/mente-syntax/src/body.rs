@@ -427,17 +427,21 @@ impl Parser {
     }
 
     /// Skips the rest of the statement after an error: to the end of its line, past any
-    /// brackets it opened, or to the `}` that closes the enclosing block.
+    /// brackets it opened, or to the `}` that closes the enclosing block. A bracket that was open
+    /// where the error stands may close here, and one opened after it, such as the `{` of
+    /// `match f(x::y) {`, is skipped to its end all the same.
     fn skip_statement(&mut self) {
         let mut depth = 0i32;
         let start = self.pos;
         loop {
             match self.peek() {
                 TokenKind::Eof => break,
-                TokenKind::RBrace if depth <= 0 => break,
-                _ if depth <= 0 && self.pos > start && self.newline_before() => break,
+                TokenKind::RBrace if depth == 0 => break,
+                _ if depth == 0 && self.pos > start && self.newline_before() => break,
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = (depth - 1).max(0);
+                }
                 _ => {}
             }
             self.bump();
@@ -3242,6 +3246,29 @@ mod tests {
         // `name::` is no named argument but a path.
         assert_eq!(expr("P(a:b)"), "(new P (a b))");
         assert_eq!(codes("_ = f(x::y)"), ["E0123"]);
+    }
+
+    /// An error inside brackets ends its statement past the block that statement opens: the
+    /// block's arms are no statements, and nothing is said of them. The next statement is read.
+    #[test]
+    fn test_an_error_inside_brackets_skips_the_block_its_statement_opens() {
+        for subject in [
+            "x::y",
+            "f(x::y)",
+            "f([x::y])",
+            "(a - if c { 1 } else { b })",
+        ] {
+            let of = if subject.contains("if") {
+                "E0115"
+            } else {
+                "E0123"
+            };
+            let arms = "{\n  A.B => 1\n  A.C => {\n    2\n  }\n}\nz = 1;";
+            assert_eq!(codes(&format!("m = match {subject} {arms}")), [of, "E0112"]);
+        }
+        // What closes after the error may be nothing the statement opened.
+        assert_eq!(codes("m = f(x::y))\nz = 1;"), ["E0123", "E0112"]);
+        assert_eq!(codes("m = x::y]\nif c {\n  z = 1;\n}"), ["E0123", "E0112"]);
     }
 
     #[test]

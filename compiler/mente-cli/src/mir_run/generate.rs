@@ -2418,18 +2418,34 @@ impl Gen {
         Some((E::Match(Box::new(s), arms), hull))
     }
 
-    /// A binding of a small refined range, `val q: u8[0..k] = x % k` for a name `x` that is never
-    /// negative, which Tier 1 proves, for a `match` whose literals cover its refinement.
-    fn small_refined(&mut self) -> Option<(S, usize, R)> {
-        let (x, _, _) = self.int_name(None, true)?;
-        let k = 2 + self.rng.below(3) as u128;
-        let name = self.fresh("v");
-        let r = R {
+    /// `x % k` for a name `x` that is never negative, and its range, which Tier 1 proves: none
+    /// where `x` is declared to lie wholly near the end of `i128`. Tier 1's domain holds no lower bound there,
+    /// so it knows no sign of `x`, nor of the remainder. This dodge waits on the register's
+    /// `valuations-past-the-domain`, and goes when that entry closes.
+    fn proven_rest(&mut self, k: u128) -> Option<(E, R)> {
+        let (x, declared, t) = self.int_name(None, true)?;
+        if t.signed && declared.lo > Self::held() {
+            return None;
+        }
+        let range = R {
             lo: Num::ZERO,
             hi: Num::new(false, k - 1),
         };
+        Some((E::bin(Op::Rem, x, E::Lit(k.to_string())), range))
+    }
+
+    /// A bound Tier 1's domain holds, with room to double it.
+    fn held() -> Num {
+        Num::new(false, (mente_sema::octagon::BIG / 4).unsigned_abs())
+    }
+
+    /// A binding of a small refined range, `val q: u8[0..k] = x % k` ([`Gen::proven_rest`]), for
+    /// a `match` whose literals cover its refinement.
+    fn small_refined(&mut self) -> Option<(S, usize, R)> {
+        let k = 2 + self.rng.below(3) as u128;
+        let (init, r) = self.proven_rest(k)?;
+        let name = self.fresh("v");
         let id = self.declare(name, Ty::Int(U8), Kind::Val, Some(r));
-        let init = E::bin(Op::Rem, x, E::Lit(k.to_string()));
         Some((S::Bind(id, Some(format!("u8[0..{}]", k)), init), id, r))
     }
 
@@ -5415,13 +5431,8 @@ impl Gen {
                 (t.range().holds(r.hi)).then_some((e, r))
             }
             1 => {
-                let (x, ..) = self.int_name(None, true)?;
                 let k = 1 + u128::from(self.rng.below(16));
-                let range = R {
-                    lo: Num::ZERO,
-                    hi: Num::new(false, k - 1),
-                };
-                Some((E::bin(Op::Rem, x, E::Lit(k.to_string())), range))
+                self.proven_rest(k)
             }
             _ => {
                 let (x, _, u) = self.int_name(None, false)?;
@@ -6868,7 +6879,7 @@ impl Gen {
                     // comparison with a constant at or beyond its limit, not even a literal's,
                     // so no call could meet the clause. This dodge waits on the register's
                     // `valuations-past-the-domain`, and goes when that entry closes.
-                    let reach = Num::new(false, (mente_sema::octagon::BIG / 4).unsigned_abs());
+                    let reach = Self::held();
                     let c = self.value_in(R {
                         lo: ta.min().max(reach.negated()),
                         hi: ta.max().min(reach),
@@ -11923,5 +11934,44 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         assert_eq!(out.len(), 2);
         assert_eq!(g.binds[x].known, Some(R::point(Num::small(100))));
         assert!(!g.doomed);
+    }
+
+    /// A remainder is written into a small refined range only where Tier 1 proves it there: each
+    /// one the generator writes checks, and none is of an `i128` declared to lie wholly near the
+    /// end of its type, whose sign Tier 1 does not know. A `guard` leaves the sign known.
+    #[test]
+    fn test_a_remainder_is_written_only_where_tier_1_proves_it() {
+        let (i128, u128) = (INTS[10], INTS[4]);
+        let top = i128.max();
+        let below = |n: i64| top.add(Num::small(-n)).unwrap();
+        let from = |lo: Num, t: IntT| R { lo, hi: t.max() };
+        for (t, declared, guarded, written) in [
+            (i128, from(top, i128), None, false),
+            (i128, from(below(1), i128), None, false),
+            (i128, from(Num::small(5), i128), None, true),
+            (i128, from(Num::ZERO, i128), Some(below(9)), true),
+            (i128, from(Num::ZERO, i128), Some(Num::small(9)), true),
+            (u128, from(top, u128), None, true),
+            (u128, from(u128.max(), u128), None, true),
+        ] {
+            let mut g = Gen::new(0, Mode::Refined);
+            g.scopes = vec![Vec::new()];
+            g.declare("x".into(), Ty::Int(t), Kind::Param, Some(declared));
+            let guard = guarded.map(|n| E::bin(Op::Ge, E::name("x"), E::num(n)));
+            let rest = g.proven_rest(2).map(|(e, _)| e.text());
+            assert_eq!(rest.is_some(), written, "{:?} {:?}", declared, guarded);
+            let src = format!(
+                "module m\npub fn f(x: {}[{}..={}]) -> u8 {{\n{}  val y: u8[0..2] = {}\n  y\n}}\n",
+                t.name,
+                declared.lo,
+                declared.hi,
+                guard.map_or(String::new(), |c| format!(
+                    "  guard {} else {{ return 0 }}\n",
+                    c.text()
+                )),
+                rest.unwrap_or("x % 2".into())
+            );
+            assert_eq!(mente_sema::check_source(&src).is_ok(), written, "{}", src);
+        }
     }
 }

@@ -8,6 +8,9 @@
 //!
 //! The match is over every producer, so one without a row does not compile, and every program of
 //! a row must have the fix, so a checker that offers nothing fails.
+//!
+//! A mistake seldom stands alone, and a fix that is right alone may be withheld beside another
+//! error, or where the code around it differs. So each is planted in every [`Around`] too.
 
 use mente_syntax::producer::{Difference, Producer};
 
@@ -89,6 +92,66 @@ enum Place {
     Beside,
 }
 use Place::{Beside, Steps, Value};
+
+/// What a mistake is planted beside.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Around {
+    /// Nothing: public functions, whose other text is right.
+    Alone,
+    /// Private functions.
+    Private,
+    /// A `;` that ends the mistake's last line.
+    Semicolon,
+    /// An arm that assigns with no block.
+    Arm,
+    /// Each of [`SECOND`], in a value the mistake holds.
+    Within,
+}
+
+/// The values of `i64` that hold a second mistake, each with the right one: those the parser
+/// refuses, then those the checker does.
+const SECOND: &[(&str, &str)] = &[
+    ("id(&a)", "id(a)"),
+    ("id(b).unwrap()", "id(b)"),
+    ("id(b as i64)", "id(b)"),
+    ("pick(Side::B)", "pick(Side.B)"),
+    (
+        "(a - if c { 1 } else { b })",
+        "(a - (if c { 1 } else { b }))",
+    ),
+    ("pick(Side.B())", "pick(Side.B)"),
+    ("less(P(a, b))", "less(P(first: a, other: b))"),
+    ("sub(x: a, y: b)", "sub(a, b)"),
+];
+
+impl Around {
+    /// The programs of `mistake` planted here, none where it cannot stand here. One that never
+    /// checks is not planted beside a second mistake.
+    fn programs(self, &(code, place, text, after): &Mistake) -> usize {
+        let stands = match self {
+            Around::Alone => true,
+            Around::Private => place == Beside,
+            // One refused with `E0112` is already about where a line ends.
+            Around::Semicolon => {
+                place != Beside && after.is_empty() && code != "E0112" && !text.ends_with('}')
+            }
+
+            Around::Arm => place == Value && after.is_empty(),
+            Around::Within => {
+                return if text.contains("@v") && after.is_empty() {
+                    SECOND.len()
+                } else {
+                    0
+                }
+            }
+        };
+        if stands {
+            PROGRAMS
+        } else {
+            0
+        }
+    }
+}
 
 /// A mistake: the code it is refused with, where it stands, its text, and the code of what the
 /// fix leaves, where the program does not check with it alone: such a program has no value to
@@ -235,50 +298,59 @@ impl Rng {
         of[usize::try_from((self.0 >> 33) % of.len() as u64).expect("below a usize")]
     }
 
-    /// `text` with a value for `@v` and `@w` each, and a name for `@n` and `@o` each.
-    fn filled(&mut self, text: &str) -> String {
+    /// The wrong text and the right one of `text`, with a value for `@v` and `@w` each, and a
+    /// name for `@n` and `@o` each. `second` is what stands for `@v` in each, where one is given.
+    fn filled(&mut self, text: &str, second: Option<(&str, &str)>) -> (String, String) {
         let values = ["a", "b", "m", "(a - b)", "(m % 5)", "id(b)", "(b / 3 + a)"];
         let (v, w) = (self.of(&values), self.of(&values));
         let p = self.of(&["a", "b", "(a - b)", "id(b)"]);
         let n = self.of(&["a", "b", "m"]);
         let o = self.of(&["a", "b", "m"]);
-        text.replace("@v", v)
-            .replace("@w", w)
-            .replace("@z", p)
-            .replace("@n", n)
-            .replace("@o", o)
+        let fill = |text: String, v: &str| {
+            text.replace("@v", v)
+                .replace("@w", w)
+                .replace("@z", p)
+                .replace("@n", n)
+                .replace("@o", o)
+        };
+        let (wrong, right) = both(text);
+        let (in_wrong, in_right) = second.unwrap_or((v, v));
+        (fill(wrong, in_wrong), fill(right, in_right))
     }
 
-    /// A program with `text` in it, whose `$wrong$right$` are left as they are.
-    fn program(&mut self, place: Place, text: &str) -> String {
-        let text = self.filled(text);
-        let (steps, beside) = match place {
-            Place::Value => (
-                self.of(&[
-                    "m = #",
-                    "val r = #\nm = r - 1",
-                    "m = 1 - (#)",
-                    "m = id(#)",
-                    "return #",
-                    "val r = if c { # } else { b }\nm += r",
-                    "val r = [#, a]\nm = r[1] - r[0]",
-                ])
-                .replace('#', &text),
-                String::new(),
+    /// The wrong program and the right one, with `text` in them, the `at`-th planted `around`.
+    fn program(&mut self, place: Place, text: &str, around: Around, at: usize) -> (String, String) {
+        let second = (around == Around::Within).then(|| SECOND[at]);
+        let (wrong, right) = self.filled(text, second);
+        let set = self.of(&[
+            "m = #",
+            "val r = #\nm = r - 1",
+            "m = 1 - (#)",
+            "m = id(#)",
+            "return #",
+            "val r = if c { # } else { b }\nm += r",
+            "val r = [#, a]\nm = r[1] - r[0]",
+        ]);
+        // The line the text stands on, in the wrong program and in the right one.
+        let on = match (around, place) {
+            (_, Beside) => ("m = g(m) - a", "m = g(m) - a"),
+            (Around::Arm, _) => (
+                "match l {\nSide.A => m = #\nSide.B => {}\nSide.C => {}\n}",
+                "match l {\nSide.A => {\nm = #\n}\nSide.B => {}\nSide.C => {}\n}",
             ),
-            Place::Steps => (text, String::new()),
-            Place::Beside => ("m = g(m) - a".to_string(), text),
+            (Around::Semicolon, Value) => ("m = #;", "m = #"),
+            (Around::Semicolon, Steps) => ("#;", "#"),
+            (_, Value) => (set, set),
+            (_, Steps) => ("#", "#"),
         };
-        let around = self
-            .of(&[
-                "#",
-                "if c {\n#\n}",
-                "if c {\nm = b\n} else {\n#\n}",
-                "match l {\nSide.A => {\n#\n}\nSide.B => {\n}\nSide.C => {\nm = 1\n}\n}",
-                "var round: u8 = 0\nwhile round < 3 {\nround += 1\n#\n}",
-                "while m > 90 {\n#\nm = 0\n}",
-            ])
-            .replace('#', &steps);
+        let block = self.of(&[
+            "#",
+            "if c {\n#\n}",
+            "if c {\nm = b\n} else {\n#\n}",
+            "match l {\nSide.A => {\n#\n}\nSide.B => {\n}\nSide.C => {\nm = 1\n}\n}",
+            "var round: u8 = 0\nwhile round < 3 {\nround += 1\n#\n}",
+            "while m > -90 {\n#\nm = -90\n}",
+        ]);
         let before = self.of(&[
             "",
             "m += b\n",
@@ -286,9 +358,20 @@ impl Rng {
             "_ = bump(mut m, a)\n",
         ]);
         let last = self.of(&["m", "m - a", "if m > a { b } else { m }"]);
-        format!(
-            "{HEAD}pub fn f(mut m: i64, a: i64, b: i64, c: bool, n: u8, s: i8, l: Side) -> i64 {{\n{before}{around}\n{last}\n}}\n{beside}"
-        )
+        let whole = |on: &str, text: &str| {
+            let steps = block.replace('#', &on.replace('#', text));
+            let beside = if place == Beside { text } else { "" };
+            let own = format!(
+                "pub fn f(mut m: i64, a: i64, b: i64, c: bool, n: u8, s: i8, l: Side) -> i64 {{\n{before}{steps}\n{last}\n}}\n{beside}"
+            );
+            let own = if around == Around::Private {
+                own.replace("pub ", "")
+            } else {
+                own
+            };
+            format!("{HEAD}{own}")
+        };
+        (whole(on.0, &wrong), whole(on.1, &right))
     }
 }
 
@@ -319,13 +402,77 @@ fn keeps(d: Difference) -> bool {
     }
 }
 
+/// What a message says where a fix waits for another error.
+const WAITS: &str = "mend that error first";
+
+/// Every program that checks and that a chain of the fixes shown for `src` leads to: of the
+/// fixes of `p` where one is shown, and else of each fix. Each program on the way that is refused
+/// with `code` has a fix there, or says that it waits for another error, and `seen` tells
+/// whether one had a fix of `p`.
+fn chains(
+    src: &str,
+    (p, code): (Producer, &str),
+    most: usize,
+    seen: &mut bool,
+    problems: &mut Vec<String>,
+) -> Vec<(String, CheckedModule)> {
+    let found = match check_program(src) {
+        Ok(module) => return vec![(src.to_string(), module)],
+        Err(found) => found,
+    };
+    let mut fixes: Vec<_> = found.iter().flat_map(|d| &d.fixes).collect();
+    if fixes.iter().any(|fix| fix.producer == p) {
+        *seen = true;
+        fixes.retain(|fix| fix.producer == p);
+    } else if let Some(d) = found
+        .iter()
+        .find(|d| d.code == code && d.fixes.is_empty() && !d.message.contains(WAITS))
+    {
+        problems.push(format!("no fix of {d:?}, in\n{src}"));
+        return Vec::new();
+    }
+    if most == 0 || fixes.is_empty() {
+        problems.push(format!("left {found:?}, in\n{src}"));
+        return Vec::new();
+    }
+    let mut all = Vec::new();
+    for fix in fixes {
+        let next = apply_fix(src, fix).expect("edits that apply");
+        all.extend(chains(&next, (p, code), most - 1, seen, problems));
+    }
+    all
+}
+
+/// Plants `mistake` beside a second one, applies each chain of fixes, and tells what goes wrong.
+fn planted_beside(p: Producer, mistake: &Mistake, around: Around, rng: &mut Rng) -> Vec<String> {
+    let &(code, place, text, _) = mistake;
+    let mut problems = Vec::new();
+    for at in 0..around.programs(mistake) {
+        let (src, right) = rng.program(place, text, around, at);
+        let meant = match check_program(&right) {
+            Ok(meant) => meant,
+            Err(errors) => {
+                problems.push(format!("the right program: {errors:?}, in\n{right}"));
+                continue;
+            }
+        };
+        let mut seen = false;
+        let all = chains(&src, (p, code), MOST + 1, &mut seen, &mut problems);
+        if !seen {
+            problems.push(format!("no {code} on the way, in\n{src}"));
+        }
+        problems.extend(all.iter().flat_map(|of| unlike(of, &meant)));
+    }
+    problems
+}
+
 /// Plants `mistake`, applies each fix of `p` shown in each program, and tells what goes wrong.
-fn planted(p: Producer, mistake: &Mistake, rng: &mut Rng) -> Vec<String> {
+fn planted(p: Producer, mistake: &Mistake, around: Around, rng: &mut Rng) -> Vec<String> {
     let &(code, place, text, after) = mistake;
     let mut problems = Vec::new();
     let (mut shown, mut without) = (0, Vec::new());
-    for _ in 0..PROGRAMS {
-        let (src, right) = both(&rng.program(place, text));
+    for at in 0..PROGRAMS {
+        let (src, right) = rng.program(place, text, around, at);
         let found = check_program(&src).err().unwrap_or_default();
         if found.iter().all(|d| d.code != code) {
             without.push(format!("no {code} of {found:?}, in\n{src}"));
@@ -381,9 +528,6 @@ fn planted(p: Producer, mistake: &Mistake, rng: &mut Rng) -> Vec<String> {
         ));
     }
     problems
-        .into_iter()
-        .map(|why| format!("{p:?}, {text:?}: {}", why.replace(HEAD, "")))
-        .collect()
 }
 
 /// The calls in which the program of `fixed` gives another result, or another `m`, than `meant`.
@@ -401,33 +545,75 @@ fn unlike((src, fixed): &(String, CheckedModule), meant: &CheckedModule) -> Vec<
     problems
 }
 
-/// Plants every mistake that stands in `place`.
-fn all_planted(place: Place) {
+/// Plants every mistake that stands in `place`, `around`.
+fn all_planted(place: Place, around: Around) {
     let mut problems = Vec::new();
     let mut rng = Rng(0x9E37_79B9);
+    let mut some = false;
     for p in Producer::ALL {
         assert!(!mistakes(p).is_empty(), "no mistake for {p:?}");
         for mistake in mistakes(p).iter().filter(|m| m.1 == place) {
-            let mut found = planted(p, mistake, &mut rng);
+            if around.programs(mistake) == 0 {
+                continue;
+            }
+            some = true;
+            let mut found = match around {
+                Around::Alone | Around::Private => planted(p, mistake, around, &mut rng),
+                Around::Semicolon | Around::Arm | Around::Within => {
+                    planted_beside(p, mistake, around, &mut rng)
+                }
+            };
             found.sort_by_key(String::len);
-            let more = found.len();
-            problems.extend(found.into_iter().take(1).map(|f| format!("{more} of {f}")));
+            let (more, text) = (found.len(), mistake.2);
+            problems.extend(
+                found
+                    .into_iter()
+                    .take(1)
+                    .map(|why| format!("{more} of {p:?}, {text:?}: {}", why.replace(HEAD, ""))),
+            );
         }
     }
+    assert!(some, "no mistake is planted");
     assert!(problems.is_empty(), "{}", problems.join("\n\n"));
 }
 
 #[test]
 fn test_each_fix_of_a_mistake_in_a_value_gives_the_right_program() {
-    all_planted(Value);
+    all_planted(Value, Around::Alone);
 }
 
 #[test]
 fn test_each_fix_of_a_mistake_in_a_statement_gives_the_right_program() {
-    all_planted(Steps);
+    all_planted(Steps, Around::Alone);
 }
 
 #[test]
 fn test_each_fix_of_a_mistake_in_a_declaration_gives_the_right_program() {
-    all_planted(Beside);
+    all_planted(Beside, Around::Alone);
+}
+
+#[test]
+fn test_each_fix_beside_a_private_function_gives_the_right_program() {
+    all_planted(Beside, Around::Private);
+}
+
+#[test]
+fn test_each_fix_before_a_semicolon_gives_the_right_program() {
+    all_planted(Value, Around::Semicolon);
+    all_planted(Steps, Around::Semicolon);
+}
+
+#[test]
+fn test_each_fix_in_an_arm_that_assigns_gives_the_right_program() {
+    all_planted(Value, Around::Arm);
+}
+
+#[test]
+fn test_each_fix_of_a_value_that_holds_another_mistake_gives_the_right_program() {
+    all_planted(Value, Around::Within);
+}
+
+#[test]
+fn test_each_fix_of_a_statement_that_holds_another_mistake_gives_the_right_program() {
+    all_planted(Steps, Around::Within);
 }
