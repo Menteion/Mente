@@ -2419,9 +2419,9 @@ impl Gen {
     }
 
     /// `x % k` for a name `x` that is never negative, and its range, which Tier 1 proves: none
-    /// where `x` is declared to lie wholly near the end of `i128`. Tier 1's domain holds no lower bound there,
-    /// so it knows no sign of `x`, nor of the remainder. This dodge waits on the register's
-    /// `valuations-past-the-domain`, and goes when that entry closes.
+    /// where `x` is declared to lie wholly near the end of `i128`. Tier 1's domain holds no lower
+    /// bound there, so it knows no sign of `x`, nor of the remainder. This dodge waits on the
+    /// register's `valuations-past-the-domain`, and goes when that entry closes.
     fn proven_rest(&mut self, k: u128) -> Option<(E, R)> {
         let (x, declared, t) = self.int_name(None, true)?;
         if t.signed && declared.lo > Self::held() {
