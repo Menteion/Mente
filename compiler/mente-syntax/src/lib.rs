@@ -16,9 +16,11 @@ use std::fmt;
 pub mod body;
 pub mod checks;
 pub mod diagnostics;
+pub mod producer;
 pub mod tree;
 
-use diagnostics::{insertion_point, Applicability, Diagnostic};
+use diagnostics::{insertion_point, Diagnostic};
+use producer::Producer;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Span {
@@ -455,8 +457,8 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                             suffix
                         ),
                     )
-                    .with_fix(
-                        Applicability::MachineApplicable,
+                    .proposing(
+                        Producer::SeparateSuffix,
                         format!("insert `_` before `{}`", suffix),
                         insertion_point(Span {
                             start: at,
@@ -702,8 +704,8 @@ fn lifetime_idiom(tokens: &[Token], at: usize) -> Diagnostic {
                 end: n.span.end,
                 ..here
             };
-            d.with_fix(
-                Applicability::Suggestion,
+            d.proposing(
+                Producer::RemoveLifetime,
                 "remove the lifetime list",
                 list,
                 "",
@@ -714,8 +716,8 @@ fn lifetime_idiom(tokens: &[Token], at: usize) -> Diagnostic {
                 end: n.span.start,
                 ..here
             };
-            d.with_fix(
-                Applicability::Suggestion,
+            d.proposing(
+                Producer::RemoveLifetime,
                 "remove the lifetime",
                 lifetime,
                 "",
@@ -1449,7 +1451,7 @@ impl<'a> Parser<'a> {
                 here,
                 "Mente has no `async`: a function declares its effects with `with`, and runs tasks at once with `parallel (...)`",
             )
-            .with_fix(Applicability::Suggestion, "remove `async`", to_next, "");
+            .proposing(Producer::RemoveAsync, "remove `async`", to_next, "");
         }
         let later = match self.peek() {
             TokenKind::Import => Some(("an `import`", "M6")),
@@ -1638,8 +1640,8 @@ impl<'a> Parser<'a> {
             ),
         )
         .with_related(name_span, format!("`{} {}` opens here", what, name))
-        .with_fix(
-            Applicability::Suggestion,
+        .proposing(
+            Producer::CloseBrace,
             format!("close `{} {}` here", what, name),
             insertion_point(self.span()),
             "}\n",
@@ -2670,7 +2672,7 @@ mod tests {
         );
         assert_eq!(
             errors[0].fixes[0].applicability,
-            Applicability::MachineApplicable
+            diagnostics::Applicability::MachineApplicable
         );
         let edit = errors[0].fixes[0].edits[0].span;
         assert_eq!((edit.start, edit.end, edit.col), (9, 9, 10));
@@ -2766,7 +2768,10 @@ mod tests {
                 "{}",
                 src
             );
-            assert_eq!(err.fixes[0].applicability, Applicability::Suggestion);
+            assert_eq!(
+                err.fixes[0].applicability,
+                diagnostics::Applicability::Suggestion
+            );
             assert_eq!(
                 diagnostics::apply_fix(src, &err.fixes[0]).unwrap(),
                 repaired
