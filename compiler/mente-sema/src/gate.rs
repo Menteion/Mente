@@ -735,8 +735,6 @@ mod tests {
         assert_eq!(said("a\nfoo "), format!("by hand{refused}{unread}"));
     }
 
-    /// An item is read alone: an error of another says nothing of it, and an edit that reaches
-    /// into another has both read.
     /// Fixes that share a reading share what it makes of its errors: worked out again for each, a
     /// long line of errors would cost the cube of its length.
     #[test]
@@ -792,6 +790,8 @@ mod tests {
         }
     }
 
+    /// An item is read alone: an error of another says nothing of it, and an edit that reaches
+    /// into another has both read.
     #[test]
     fn test_a_fix_is_read_in_its_own_items() {
         let src = "module m\npub fn f(a: bool) -> bool = !a\npub fn g(a: u8) -> u8 = a +\npub fn h() -> u8 = 1\n";

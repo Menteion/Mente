@@ -300,6 +300,15 @@ fn test_fixes_that_fail_together_are_suggestions() {
     assert_eq!(both(binds, binds), [SUGGESTION, SUGGESTION]);
     // One that is a suggestion alone is not applied with the rest.
     assert_eq!(both("_ = a", "val y = a"), [MACHINE, SUGGESTION]);
+    // The reading of them all at once is one more than those of each.
+    let lines: String = (0..MOST)
+        .map(|k| format!("  val x{k} = a && a\n"))
+        .collect();
+    let full = crate::check_program(&format!("module m\npub fn f(a: bool) {{\n{lines}}}\n"));
+    let full = full.expect_err("a word operator");
+    let fixes = full.iter().flat_map(|d| &d.fixes);
+    let kinds: Vec<Applicability> = fixes.map(|f| f.applicability).collect();
+    assert_eq!(kinds, [MACHINE; MOST]);
     // Two that write over one place are never applied together, so each is as it is alone.
     let src = "fn f(a: u8) -> u8 {\n  _ = cuont + cuott\n  a\n}\n";
     let fix = |old: &str| {
