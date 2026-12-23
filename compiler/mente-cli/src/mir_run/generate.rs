@@ -10550,9 +10550,9 @@ pub fn f(a: u8, c: bool) -> i16
     }
 
     /// A run the interpreter panics in, or that reaches a state the checks rule out, is a problem
-    /// of its own, neither a call that never reached the claim nor a claim that is wrong: here the last call of a recursion, on
-    /// a segment of its own of the host stack, is of a function that has lost its bindings by
-    /// hand, or its result's type.
+    /// of its own, neither a call that never reached the claim nor a claim that is wrong: here the
+    /// last call of a recursion, on a segment of its own of the host stack, is of a function that
+    /// has lost its bindings by hand, or its result's type.
     #[test]
     fn test_a_panic_while_a_claim_is_checked_is_a_problem() {
         let program = written(

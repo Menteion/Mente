@@ -3,7 +3,7 @@ id: fix-gate-followups
 status: deferred
 trigger: when every fix is compared with what its program meant (briefs/every-fix-keeps-the-value.md, its third pull request)
 type: chore
-affectedFiles: [compiler/mente-sema/src/gate.rs, compiler/mente-sema/src/gate/**, compiler/mente-sema/src/asked.rs, compiler/mente-sema/src/asked/**, compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/tier1/**, compiler/mente-interp/tests/kept_values/**, spec/diagnostics.md, briefs/fix-gate-followups.md, briefs/archive/fix-gate-followups.md]
+affectedFiles: [compiler/mente-sema/src/gate.rs, compiler/mente-sema/src/gate/**, compiler/mente-sema/src/asked.rs, compiler/mente-sema/src/asked/**, compiler/mente-sema/src/tier1.rs, compiler/mente-sema/src/tier1/**, compiler/mente-interp/tests/kept_values/**, spec/diagnostics.md, docs/language-card.md, benchmark/control/odin.md, briefs/fix-gate-followups.md, briefs/archive/fix-gate-followups.md]
 protectedFiles: [CLAUDE.md, .github/**]
 ---
 
@@ -17,6 +17,10 @@ The first review of the gate (`compiler/mente-sema/src/gate.rs`; `spec/diagnosti
 - **The guards of an expression body, or of a value of a `match` arm, never stand together.** Each guard's edit carries the braces that make the expression a block, so two of them write the same braces, `stand` (`compiler/mente-sema/src/asked/guards.rs`) refuses the pair, and each guard costs a proof of its own. `= g(a) & g(b) & g(c) & g(d) & g(e) & g(h)`, with a `requires` on `g`, shows guards for the first four calls, and the same value in a block shows all six. The message says that the others are not checked, and one guard applied makes the body a block. Mend it at the root: one edit for the braces and one line for each guard, so that the braces are written once for all of them.
 - **Guards that together leave no run count what follows them as proven.** A guard that always traps, such as the one offered for `g(9)` with `requires a < 5`, or two that contradict each other, `a < 3` and `a > 5`, leave nothing that reaches the code after them. Tier 1 then reports no obligation there, and the gate takes a later guard to discharge its own: `val z: u8[0..5] = ps[0].n` is offered `guard ps[0].n < 5`, which alone leaves its `E0502`. The spec names this as a known limit. Mend it at the root: Tier 1 says that nothing reaches a place, and the gate counts no such obligation as proven, but proves it again behind the guards that leave it a run.
 - **The declarations of a module share one limit.** The gate reads an item again for a fixed number of its fixes (`MOST`), and all the declarations of a module are one item, since they are checked together. A module of many `@layout` structs that each lack one attribute gets a fix for the first of them, and "mend the others first" for the rest. A limit for each declaration keeps the cost bounded by the text's length, if a reading of one declaration costs no more than that declaration.
+
+One more is of the language card, whose sentence on `guard` changed with the gate:
+
+- **The card has no room for another word.** It stands at the floor of the size rule that `test_the_control_document_is_the_size_of_the_language_card` holds between it and `benchmark/control/odin.md`. The next sentence the card gains needs the control document to grow with it, by content that helps the control agent, never by padding.
 
 ## Negative Scope
 
