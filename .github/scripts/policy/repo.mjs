@@ -130,6 +130,19 @@ export function tracked() {
 }
 export const filesUnder = (dir) => [...tracked()].filter((f) => f.startsWith(`${dir}/`));
 
+/// Every tracked file that starts with `#!` under a name other than *.sh, with its first line. A
+/// shell file is named *.sh or stands here, so each reader of the shell files asks isShellFile, and
+/// none asks a pattern of its own (the review of 289, F1). Review alone holds what is left, a
+/// file of another name with no `#!`, which a line starts as `bash x` or sources.
+export const SHEBANG_FILES = new Map([
+  ["tools/gate-entries/hooks/pre-push", "#!/bin/sh"],
+  ["tools/git-hooks/pre-push", "#!/bin/sh"],
+  ...["capped", "cargo", "git-hooks/pre-push", "mn", "push-guard", "quick", "raw-build-guard"].map((f) => [`tools/${f}.mjs`, "#!/usr/bin/env node"]),
+]);
+/// The files of SHEBANG_FILES a shell reads: each line there is node's or sh's own, exactly.
+export const HOOKS = [...SHEBANG_FILES].filter(([, line]) => line !== "#!/usr/bin/env node").map(([f]) => f);
+export const isShellFile = (f) => f.endsWith(".sh") || HOOKS.includes(f);
+
 /// A line of the TOML subset the policy reads, without its trailing comment and the whitespace
 /// around it: everything from the first `#` outside a string on goes.
 export function uncomment(line) {

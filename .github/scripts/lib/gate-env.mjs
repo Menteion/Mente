@@ -8,6 +8,8 @@ const BASH_OWN = new Set(["PWD", "SHLVL", "_"]);
 /// The inner bash's command line, as gate-shell.sh starts it, before the step's script.
 const INNER_BASH = ["/usr/bin/bash", "--noprofile", "--norc", "-euo", "pipefail"];
 
+/// The platform the runner's names in `env` stand for, as the table of values writes it.
+export const gatePlatform = (env) => `${env.RUNNER_OS}-${env.RUNNER_ARCH}`;
 /// The pinned file of the job the runner's names in `env` stand for.
 export function gateEnvFile(env) {
   const workflow = (env.GITHUB_WORKFLOW_REF ?? "").split("@")[0].split("/").pop().replace(/\.yml$/, "");
@@ -20,10 +22,10 @@ export function readStat(text) {
   return { comm: text.slice(text.indexOf("(") + 1, close), ppid: Number(text.slice(close + 2).split(" ")[1]) };
 }
 /// Why `env` is not the environment gate-shell.sh builds from the pinned file `file` of the text
-/// `text`: a name it pins or gate-shell.sh sets (SHELL_SETS) at another value or missing, or a name
+/// `text`, each value one that the table `allowed` lists for the runner: a name it pins or gate-shell.sh sets (SHELL_SETS) at another value or missing, or a name
 /// neither gives, no passed family holds and bash does not export. No message holds a value.
-export function environmentProblems(env, file, text) {
-  const given = new Map([...parseEnvFile(text), ...SHELL_SETS]);
+export function environmentProblems(env, file, text, allowed) {
+  const given = new Map([...parseEnvFile(text, { platform: gatePlatform(env), allowed }), ...SHELL_SETS]);
   const found = [];
   for (const [name, value] of given) {
     if (env[name] !== value) found.push(`${name} is not the value ${file} or gate-shell.sh gives it`);
@@ -36,11 +38,11 @@ export function environmentProblems(env, file, text) {
 }
 /// Why the step's shell is not the process the runner started, from the words of the command line of
 /// this process's parent and the name of that one's parent: the parent is the inner bash, which runs
-/// the step's script, and its parent is the runner's worker; a fork in gate-shell.sh would put its
-/// bash or env between them.
+/// the step's script, and its parent is the runner's worker; a fork in gate-shell.sh or
+/// gate-stage.sh would put its bash between them.
 export function chainProblems(cmdline, worker) {
   const found = [];
   if (JSON.stringify(cmdline.slice(0, INNER_BASH.length)) !== JSON.stringify(INNER_BASH)) found.push(`the shell that started the step is ${JSON.stringify(cmdline)}, not the inner bash`);
-  if (worker !== "Runner.Worker") found.push(`the step's shell is a child of ${worker}, not of the runner's worker: a hop of gate-shell.sh forked`);
+  if (worker !== "Runner.Worker") found.push(`the step's shell is a child of ${worker}, not of the runner's worker: a hop of gate-shell.sh or gate-stage.sh forked`);
   return found;
 }

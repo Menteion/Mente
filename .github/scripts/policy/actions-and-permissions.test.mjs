@@ -10,8 +10,8 @@ import { parseYaml } from "../lib/yaml.mjs";
 import { pins as actionPins, problems as actionPinProblems, taggedCommit } from "../lib/action-pins.mjs";
 import { codePointsOf } from "../lib/vendored.mjs";
 import { GATE_FILES, VENDORED, isScriptFile, owns, textProblem } from "./pins.mjs";
-import { ROOT, read, tracked } from "./repo.mjs";
-import { HOOKS, SHEBANG_FILES, directiveProblems, shebangProblems } from "./starters.mjs";
+import { HOOKS, ROOT, SHEBANG_FILES, read, tracked } from "./repo.mjs";
+import { directiveProblems, shebangProblems } from "./starters.mjs";
 import { RUNNERS, runnersOf } from "./sandbox.mjs";
 import { BROKER_STEP, HELD_OUT_STEP, SECRET_SHELL, isStep } from "./secrets.mjs";
 import { GATE_SHELL, GATE_SHELL_JOBS } from "./gate-shell.mjs";
@@ -21,7 +21,7 @@ import { REQUIRED_EVENTS, SHELLS, WORKFLOWS, allJobs, checkNames, isPlain, needs
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 17;
+const FLOOR = 16;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -268,47 +268,55 @@ check("no script holds an expression: values reach scripts through env", () => {
   }
 });
 
-check("the Documentation job lints every workflow with actionlint and shellcheck, both pinned by checksum", () => {
-  const job = workflows().find((w) => w.file === "ci.yml").doc.jobs.docs;
-  const env = Object.assign({}, ...steps(job).map((s) => s.env ?? {}));
-  for (const tool of ["ACTIONLINT", "SHELLCHECK"]) {
-    assert.match(String(env[`${tool}_VERSION`] ?? ""), /^\d+\.\d+\.\d+$/, `${tool} is not pinned to a version`);
-    assert.match(String(env[`${tool}_SHA256`] ?? ""), /^[0-9a-f]{64}$/, `${tool}'s download has no checksum`);
-  }
-  const runs = steps(job).map((s) => String(s.run ?? "")).join("\n");
-  assert.equal((runs.match(/sha256sum -c -/g) ?? []).length, 2, "both downloads are checked against their checksums");
-  assert.match(runs, /"\$RUNNER_TEMP\/lint\/actionlint" -color -shellcheck "\$RUNNER_TEMP\/lint\/shellcheck"/, "actionlint runs with the pinned shellcheck");
-});
-
-/// Why `lines`, the Documentation job's, do not give the pinned shellcheck every tracked shell file
-/// once it is installed. Its script is pinned, and the run tests run it.
-function shellFilesProblems(lines) {
-  const installed = lines.findIndex((l) => l.includes('"$bin/shellcheck"'));
-  const actionlint = lines.findIndex((l) => l.startsWith('"$RUNNER_TEMP/lint/actionlint" '));
-  const at = lines.indexOf("bash .github/scripts/lint-sh.sh");
+/// The scripts that install the two linters and read every shell file, as the Documentation job runs
+/// them.
+const LINT_INSTALL = ".github/scripts/install-lint.sh";
+const LINT_FILES = "bash .github/scripts/lint-sh.sh";
+/// Why the job's `lines` do not lint every workflow and every shell file with the two linters, each
+/// pinned to a version and checked against its digest in LINT_INSTALL.
+function lintProblems(lines, readFile) {
   const found = [];
-  if (installed < 0) found.push("nothing installs shellcheck");
-  if (at < 0) found.push("shellcheck does not read the shell files");
-  else if (at < installed || at < actionlint) found.push("the shell files are read before shellcheck is installed and has read the workflows");
+  const install = readFile(LINT_INSTALL);
+  for (const tool of ["ACTIONLINT", "SHELLCHECK"]) {
+    if (!new RegExp(`^${tool}_VERSION=\\d+\\.\\d+\\.\\d+$`, "m").test(install)) found.push(`${tool} is not pinned to a version`);
+    if (!new RegExp(`^${tool}_SHA256=[0-9a-f]{64}$`, "m").test(install)) found.push(`${tool}'s download has no checksum`);
+  }
+  if ((install.match(/sha256sum -c -/g) ?? []).length !== 2) found.push("a download is not checked against its checksum");
+  const at = lines.indexOf(`bash ${LINT_INSTALL}`);
+  if (at < 0) found.push("nothing installs the linters");
+  const workflowsRead = lines.findIndex((l) => l.startsWith('"$RUNNER_TEMP/lint/actionlint" -color -shellcheck "$RUNNER_TEMP/lint/shellcheck"'));
+  if (workflowsRead <= at) found.push("actionlint does not run, after its install, with the pinned shellcheck");
+  if (lines.indexOf(LINT_FILES) <= workflowsRead) found.push("shellcheck does not read the shell files after actionlint has read the workflows");
+  const files = readFile(".github/scripts/lint-sh.sh");
+  if (!/^git ls-files -z -- '\*\.sh' > /m.test(files) || !/^"\$RUNNER_TEMP\/lint\/shellcheck" --norc --shell=bash -x -- "\$\{files\[@\]\}"$/m.test(files)) found.push("lint-sh.sh does not give the pinned shellcheck every tracked shell file");
   return found;
 }
 
-check("the Documentation job gives the pinned shellcheck every tracked shell file, after its install", () => {
-  const lines = steps(workflows().find((w) => w.file === "ci.yml").doc.jobs.docs).map((s) => String(s.run ?? "").trim());
-  const line = "bash .github/scripts/lint-sh.sh";
-  assert.deepEqual(shellFilesProblems(lines), []);
-  // Planted: the line gone, first, softened, or in another script's words.
-  const rest = lines.filter((l) => l !== line);
-  assert.equal(shellFilesProblems(rest).length, 1, "no line");
-  assert.equal(shellFilesProblems([line, ...rest]).length, 1, "before the install");
-  assert.equal(shellFilesProblems([...rest, `${line} || true`]).length, 1, "softened");
-  assert.equal(shellFilesProblems([...rest, `echo ${line}`]).length, 1, "only named");
-  // Between the install and actionlint, and with no install.
-  const actionlint = rest.findIndex((l) => l.startsWith('"$RUNNER_TEMP/lint/actionlint" '));
-  assert.ok(actionlint > 0 && rest.slice(0, actionlint).some((l) => l.includes('"$bin/shellcheck"')), "the install does not stand before actionlint");
-  assert.equal(shellFilesProblems(rest.toSpliced(actionlint, 0, line)).length, 1, "before actionlint");
-  assert.equal(shellFilesProblems([rest[actionlint], line, ...rest.toSpliced(actionlint, 1)]).length, 1, "after actionlint and before the install");
-  assert.deepEqual(shellFilesProblems(lines.filter((l) => !l.includes('"$bin/shellcheck"'))), ["nothing installs shellcheck"]);
+check("the Documentation job lints every workflow with actionlint and shellcheck, both pinned by checksum", () => {
+  const job = workflows().find((w) => w.file === "ci.yml").doc.jobs.docs;
+  const lines = steps(job).map((s) => String(s.run ?? "").trim());
+  assert.deepEqual(lintProblems(lines, read), []);
+  // Planted: each part taken out.
+  const install = read(LINT_INSTALL);
+  const planted = (from, to, f = LINT_INSTALL) => {
+    const text = read(f);
+    assert.ok(text.includes(from), `${f} no longer holds ${from}`);
+    return (g) => (g === f ? text.replace(from, () => to) : read(g));
+  };
+  for (const [what, l, r] of [
+    ["a version that is a branch", lines, planted(/^ACTIONLINT_VERSION=.*$/m.exec(install)[0], "ACTIONLINT_VERSION=main")],
+    ["no digest", lines, planted(/^SHELLCHECK_SHA256=.*$/m.exec(install)[0], "SHELLCHECK_SHA256=")],
+    ["a download left unchecked", lines, planted(' | sha256sum -c -', "")],
+    ["no reading of the shell files", lines.filter((x) => x !== LINT_FILES), read],
+    ["no install", lines.filter((x) => x !== `bash ${LINT_INSTALL}`), read],
+    ["the shell files read before the install", [LINT_FILES, ...lines.filter((x) => x !== LINT_FILES)], read],
+    ["the shell files read between the install and actionlint", lines.flatMap((x) => (x === LINT_FILES ? [] : x === `bash ${LINT_INSTALL}` ? [x, LINT_FILES] : [x])), read],
+    ["a softened reading of the shell files", lines.map((x) => (x === LINT_FILES ? `${x} || true` : x)), read],
+    ["a reading of the shell files only named", lines.map((x) => (x === LINT_FILES ? `echo ${x}` : x)), read],
+    ["the install after both", [...lines.filter((x) => x !== `bash ${LINT_INSTALL}`), `bash ${LINT_INSTALL}`], read],
+    ["actionlint without shellcheck", lines.map((x) => x.replace(/ -shellcheck "[^"]*"/, "")), read],
+    ["shellcheck over one file", lines, planted('-- "${files[@]}"', '-- "${files[0]}"', ".github/scripts/lint-sh.sh")],
+  ]) assert.equal(lintProblems(l, r).length, 1, what);
 });
 
 check("a tracked file that starts with #! is named *.sh, or listed with its interpreter, and lint-sh.sh reads each listed file of a shell", () => {
@@ -338,7 +346,7 @@ check("every shellcheck directive of a shell file has one of the forms in use", 
     [script, "# Read with shellcheck disable=all."],
   ]) assert.equal(planted(file, line), 0, `${file}: ${line}`);
   for (const [file, line] of [
-    ...["disable=all", "disable=SC2000-SC2999", "disable=SC2015,all", "disable=2015", "disable=SC2015 shell=sh", "disable=SC2015 # why", "disable=SC2015 ", "source=/dev/null", "source=benchmark/harness/none.sh", "source=README.md", "source-path=SCRIPTDIR", "enable=all", "external-sources=true", "shell=sh", "shell=ksh", "shell=bash\r", ""].map((d) => [script, `# shellcheck ${d}`]),
+    ...["disable=all", "disable=SC2000-SC2999", "disable=SC2015,all", "disable=2015", "disable=SC201", "disable=SC20155", "disable=SC2015 shell=sh", "disable=SC2015 # why", "disable=SC2015 ", "source=/dev/null", "source=benchmark/harness/none.sh", "source=README.md", "source-path=SCRIPTDIR", "enable=all", "external-sources=true", "shell=sh", "shell=ksh", "shell=bash\r", ""].map((d) => [script, `# shellcheck ${d}`]),
     [hook, "# shellcheck shell=bash"],
     [script, "#shellcheck disable=SC2015"],
     [script, "#  shellcheck disable=SC2015"],

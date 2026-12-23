@@ -9,7 +9,7 @@ import path from "node:path";
 import { CJK_RANGES, badSubject, baseChangedSincePush, cjkLines, problems, pullRequestOf } from "../lib/commits.mjs";
 import { globToRegExp } from "../lib/watch.mjs";
 import { JS_MODULE } from "./js.mjs";
-import { GATE_EXEMPT, GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, exemptTakes, isPolicy, isScriptFile, jobDigest, owns, vendoredFiles, vendoredHeld } from "./pins.mjs";
+import { GATE_EXEMPT, GATE_FILES, PINNED_FILES, PINNED_JOBS, POLICY_FILES, POLICY_LIST, POLICY_LIST_FILE, QUICK_MAP, ROOT_LISTED, exemptTakes, isPolicy, isScriptFile, jobDigest, owns, vendoredFiles, vendoredHeld } from "./pins.mjs";
 import { FACTS, ROOT, digest, filesUnder, gitHead, indexProblems, read, readFacts, tracked, workspace } from "./repo.mjs";
 import { indexEntries } from "../lib/git-index.mjs";
 import { admittedFiles } from "../lib/policy-runtime.mjs";
@@ -21,7 +21,7 @@ import { repoPaths, scriptTexts, steps, workflows } from "./workflows.mjs";
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 4;
+const FLOOR = 5;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -210,6 +210,46 @@ check("CODEOWNERS gives the gate files, and only them, to their owner", () => {
     assert.ok(GATE_FILES.some((p) => owns(p, f)), `${f} is a gate input without an owner in .github/CODEOWNERS`);
   }
   assert.ok(owns("/.github/", ".github/workflows/ci.yml") && !owns("/perf/run.mjs", "perf/run.test.mjs") && owns("/Cargo.toml", "Cargo.toml"));
+});
+
+/// The problems of the root's entries: each that neither GATE_FILES owns whole nor ROOT_LISTED names,
+/// each ROOT_LISTED names that is not there or that is owned whole, and each .gitignore below the
+/// root, which git and spec-graph read there and no pattern gives the owner. A directory is an entry
+/// with its `/`, so that a file of a listed directory's name, a link among them, is another entry.
+function rootProblems(files, listed = ROOT_LISTED) {
+  const found = new Set(files.map((f) => (f.includes("/") ? f.slice(0, f.indexOf("/") + 1) : f)));
+  const owned = (e) => (e.endsWith("/") ? GATE_FILES.includes(`/${e}`) : GATE_FILES.some((p) => owns(p, e)));
+  return [
+    ...[...found].filter((e) => !owned(e) && !listed.has(e)).map((e) => `${e} stands in the root, and neither GATE_FILES owns it nor ROOT_LISTED names it`),
+    ...[...listed.keys()].filter((e) => !found.has(e)).map((e) => `${e} of ROOT_LISTED is not in the root`),
+    ...[...listed.keys()].filter(owned).map((e) => `${e} of ROOT_LISTED is the owner's already`),
+    ...files.filter((f) => f.endsWith("/.gitignore")).map((f) => `${f} is a .gitignore below the root`),
+  ].sort();
+}
+
+check("each entry of the repository's root is the owner's, or stands in a closed list with its reason", () => {
+  const files = [...tracked()];
+  assert.deepEqual(rootProblems(files), []);
+  for (const [e, why] of ROOT_LISTED) assert.ok(why.length > 5, `${e} has no reason`);
+  // Planted: what npm prefers to the lock, and what it reads its options from (the final pass on 285,
+  // F1); a name no tool knows; a name in other letters; a directory, alone and where packages are
+  // looked up; a file where a listed directory stands; and a .gitignore below the root (F3).
+  const strange = (e) => `${e} stands in the root, and neither GATE_FILES owns it nor ROOT_LISTED names it`;
+  for (const [file, problem] of [
+    ["npm-shrinkwrap.json", strange("npm-shrinkwrap.json")],
+    [".npmrc", strange(".npmrc")],
+    ["a-name-no-tool-knows", strange("a-name-no-tool-knows")],
+    ["readme.md", strange("readme.md")],
+    ["new/file.txt", strange("new/")],
+    ["node_modules/.bin/spec-guard", strange("node_modules/")],
+    ["docs", strange("docs")],
+    ["docs/.gitignore", "docs/.gitignore is a .gitignore below the root"],
+    [".github/scripts/.gitignore", ".github/scripts/.gitignore is a .gitignore below the root"],
+  ])
+    assert.deepEqual(rootProblems([...files, file]), [problem], file);
+  assert.deepEqual(rootProblems(files.filter((f) => f !== "SECURITY.md")), ["SECURITY.md of ROOT_LISTED is not in the root"]);
+  assert.deepEqual(rootProblems(files.filter((f) => !f.startsWith("spikes/"))), ["spikes/ of ROOT_LISTED is not in the root"]);
+  for (const e of ["package.json", ".github/"]) assert.deepEqual(rootProblems(files, new Map([...ROOT_LISTED, [e, "planted"]])), [`${e} of ROOT_LISTED is the owner's already`]);
 });
 
 /// Whether node's glob, as --test reads it, passes over `file` for `pattern`: it matches no name

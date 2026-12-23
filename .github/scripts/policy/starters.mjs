@@ -59,7 +59,7 @@
 //   GitHub's hosted runners the job's user has sudo without a password, so no directory, /usr/bin
 //   included, is out of reach of code that runs outside the sandbox: on Linux the route is held
 //   only where the change's code runs inside the sandbox, which B1 to B3 rest it on, and the gate
-//   shell's env -i and pinned PATH stop only a $GITHUB_PATH entry (the escape
+//   shell's empty environment and pinned PATH stop only a $GITHUB_PATH entry (the escape
 //   runner-path-claimed-unwritable); on Windows it is held by the pins and review.
 // - Where a program is found. lib/programs.mjs starts each by the absolute path locate finds in an
 //   absolute directory of PATH, never by a bare name, which Windows looks up in the working
@@ -78,7 +78,8 @@
 //   exec path first, by rustup putting its own directories first, and by review (F3).
 // - cargo's environment. cargo reads RUSTC, RUSTC_WRAPPER, RUSTUP_TOOLCHAIN and CARGO_BUILD_* from
 //   the environment it inherits, which envFor hands on whole (lib/program-isolation.mjs): held by
-//   the job that sets it, by B0's env -i, and by review (F3).
+//   the job that sets it, by the gate shell, which starts each step from an empty environment and
+//   the job's pinned file, and by review (F3).
 // - A write through node:fs that a later load reads: a module or program written into the checkout,
 //   $GITHUB_ENV or $GITHUB_PATH, a directory of PATH, on Linux /proc/self/mem. node:fs is shared and
 //   gate modules write reports and step files by their job, to paths computed at run time, so no
@@ -92,12 +93,13 @@
 // Test modules (*.test.mjs) start processes in their fixtures, held by their pins, and no other
 // module imports one. Gate modules outside .github/scripts (benchmark/check.mjs,
 // benchmark/harness/*.ts) are held by the rules for a secret job's modules (readSecretModule), not
-// by these; perf/run.mjs and site/build.mjs, which workflows also run, are the change's own code,
-// not gate code.
+// by these. Neither set of rules reads perf/run.mjs or site/build.mjs, which workflows also run: the
+// first is held by its owner and its pin, and the second, the change's own code, by nothing here.
 
 import path from "node:path";
 import { PROGRAMS } from "../lib/program-isolation.mjs";
 import { readModule } from "./js.mjs";
+import { HOOKS, SHEBANG_FILES, isShellFile } from "./repo.mjs";
 
 const DIR = ".github/scripts/";
 /// What node runs as a module by its name, which the set takes whole; of them only `.mjs` stands,
@@ -476,6 +478,7 @@ export const SHELL_FILES = new Map([
   [".github/scripts/commit-on-main.sh", "raw"],
   [".github/scripts/publish-tag.sh", "raw"],
   ["benchmark/harness/fetch-held-out.sh", "raw"],
+  [".github/scripts/bench-base.sh", "raw"],
   [".github/scripts/lint-sh.sh", "raw"],
   ...[
     ".github/scripts/fixtures/limits-flags.sh",
@@ -484,11 +487,14 @@ export const SHELL_FILES = new Map([
     ".github/scripts/fixtures/source-limits.sh",
     ".github/scripts/fixtures/timeout.sh",
     ".github/scripts/gate-shell.sh",
+    ".github/scripts/gate-stage.sh",
+    ".github/scripts/install-lint.sh",
     ".github/scripts/install-mdbook.sh",
     ".github/scripts/install-nextest.sh",
     ".github/scripts/job-limits.ps1",
     ".github/scripts/limits.sh",
     ".github/scripts/memory-guard.sh",
+    ".github/scripts/no-leaked-secret.sh",
     ".github/scripts/overflow-proof.sh",
     ".github/scripts/test-sandbox-env.sh",
     ".github/scripts/test-sandbox.sh",
@@ -509,18 +515,6 @@ export const SHELL_FILES = new Map([
   ].map((f) => [f, "no git"]),
 ]);
 
-/// Every tracked file that starts with `#!` under a name other than *.sh, with its first line. A
-/// shell file is named *.sh or stands here, so each reader of the shell files asks isShellFile, and
-/// none asks a pattern of its own (the review of 289, F1). Review alone holds what is left, a
-/// file of another name with no `#!`, which a line starts as `bash x` or sources.
-export const SHEBANG_FILES = new Map([
-  ["tools/gate-entries/hooks/pre-push", "#!/bin/sh"],
-  ["tools/git-hooks/pre-push", "#!/bin/sh"],
-  ...["capped", "cargo", "git-hooks/pre-push", "mn", "push-guard", "quick", "raw-build-guard"].map((f) => [`tools/${f}.mjs`, "#!/usr/bin/env node"]),
-]);
-/// The files of SHEBANG_FILES a shell reads: each line there is node's or sh's own, exactly.
-export const HOOKS = [...SHEBANG_FILES].filter(([, line]) => line !== "#!/usr/bin/env node").map(([f]) => f);
-export const isShellFile = (f) => f.endsWith(".sh") || HOOKS.includes(f);
 /// The problems of the files that start with `#!`: one named otherwise than *.sh that is not
 /// listed, one listed that is gone, and one that names another interpreter than it is listed with.
 export function shebangProblems(tracked, read) {
@@ -539,7 +533,8 @@ export function shebangProblems(tracked, read) {
 /// What a comment may tell shellcheck, the forms in use and no other: codes one by one, so neither
 /// `all` nor a range; the tracked .sh file a line sources; and the shell the file is read as. So no
 /// file is read as another shell than lint-sh.sh gives it, wherever the comment stands (the review of
-/// 289, F2 and F3). That a directive has its reason beside it is held by review only.
+/// 289, F2 and F3). Review alone holds that a directive has its reason beside it, and that `source=`
+/// names the very file its line sources.
 const DIRECTIVE = /^\s*# shellcheck (?:disable=SC\d{4}(?:,SC\d{4})*|source=(\S+)|shell=(bash|sh))$/;
 /// The lines of the shell files where `shellcheck` follows a `#` with no word between them, in no
 /// form of DIRECTIVE.

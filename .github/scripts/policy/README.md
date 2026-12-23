@@ -64,7 +64,7 @@ compares the old `policy.test.mjs` with the modules, statement by statement.
 | `instruments.test.mjs` | Each instrument decides at its first step, and its path list names everything its jobs read. |
 | `commits.test.mjs` | The Commits check. |
 | `site.test.mjs` | The documentation site's publication. |
-| `pins-and-owners.test.mjs` | The scripts and jobs the policy pins, the gate files CODEOWNERS gives the owner, and the files the policy's runtime admits. |
+| `pins-and-owners.test.mjs` | The scripts and jobs the policy pins, the gate files CODEOWNERS gives the owner, the closed list of the root's other entries, and the files the policy's runtime admits. |
 | `local-tools.test.mjs` | The quick checks before a push and what each change calls for, the limits every local build, test and probe runs under on the laptop, and the hook that refuses a raw build. |
 | `nightly-alarm.test.mjs` | Every workflow that runs on a schedule raises its one alarm, which keeps one issue per workflow, and no other job writes issues. |
 
