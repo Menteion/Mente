@@ -126,6 +126,7 @@ fn test_a_fix_names_the_check_a_dropped_value_loses() {
         ("val x: [2]u8 = xs", pair),
         ("val x: [2]bool = [c, true]", none),
         ("val x: bool = bs[0]", none),
+        ("val x: u8 = xs[0]", u8s),
         ("val x: bool = c", none),
         ("val x: bool = not c", none),
         ("val x: bool = c and a > 1", none),

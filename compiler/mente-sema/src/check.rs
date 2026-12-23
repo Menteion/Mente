@@ -3376,18 +3376,14 @@ impl<'a> Checker<'a> {
             }
             values.push(*value);
             let (statement, value) = (self.tree.stmt(last).span, self.whole(*value));
-            for (start, end) in [(statement.start, value.start), (value.end, statement.end)] {
-                if start < end {
-                    edits.push(Edit {
-                        span: Span {
-                            start,
-                            end,
-                            ..statement
-                        },
-                        replacement: String::new(),
-                    });
-                }
-            }
+            // The statement ends where its value does.
+            edits.push(Edit {
+                span: Span {
+                    end: value.start,
+                    ..statement
+                },
+                replacement: String::new(),
+            });
         }
         let fix = Fix {
             message: format!(

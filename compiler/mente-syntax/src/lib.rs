@@ -2441,6 +2441,22 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 mod tests {
     use super::*;
 
+    /// A text is read as a function only whole: none, or one the lexer or the parser reports
+    /// anything in, is no function, though the parser reads on past each error of the lexer.
+    #[test]
+    fn test_a_text_with_an_error_is_no_function() {
+        assert!(parse_text("fn f(a: u8) -> u8 = a").is_some());
+        for text in [
+            "",
+            "// a comment",
+            "fn f(a: u8) -> u8 = a #",
+            "fn f() -> i64 = 1__0",
+            "fn f(a: u8) -> u8 = a +",
+        ] {
+            assert!(parse_text(text).is_none(), "{text}");
+        }
+    }
+
     fn doc_comments(src: &str) -> Vec<String> {
         tokenize(src)
             .into_iter()

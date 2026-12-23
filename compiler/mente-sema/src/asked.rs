@@ -453,9 +453,9 @@ impl Edited<'_> {
 #[derive(PartialEq, Eq)]
 struct Held<'a> {
     ty: &'a Ty,
-    /// The type its literals take, where it is of literals alone or an array of them, and
-    /// whether no type holds them.
-    literals: Option<(&'static str, bool)>,
+    /// The type its literals take, where it is of literals alone or an array of them; none
+    /// inside where no type holds them.
+    literals: Option<Option<&'static str>>,
     compound: Option<&'a Ty>,
     place: Option<&'a Ty>,
 }
@@ -466,7 +466,10 @@ impl Held<'_> {
             ty: &typing.exprs[i],
             literals: typing.literals[i]
                 .or(typing.arrays[i])
-                .map(|t| (t.ty.name, t.from == literals::From::Unheld)),
+                .map(|t| match t.from {
+                    literals::From::Operands | literals::From::Alone => Some(t.ty.name),
+                    literals::From::Unheld => None,
+                }),
             compound: typing.compounds[i].as_ref(),
             place: typing.places[i].as_ref(),
         }
