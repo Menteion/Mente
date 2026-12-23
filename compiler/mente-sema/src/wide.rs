@@ -22,15 +22,14 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use mente_syntax::checks::Performer;
-use mente_syntax::diagnostics::{line_col, Diagnostic, Edit};
+use mente_syntax::diagnostics::Diagnostic;
 use mente_syntax::tree::{
-    AssignOp, BinaryOp, Body, Bound, ExprId, ExprKind, FnSyntax, Holders, StmtId, StmtKind, Tree,
+    AssignOp, BinaryOp, Bound, ExprId, ExprKind, FnSyntax, Holders, StmtId, StmtKind, Tree,
     TypeKind, UnaryOp,
 };
 use mente_syntax::Span;
 
 use crate::check::Typing;
-use crate::conditions::extent;
 use crate::ends;
 use crate::names::Resolution;
 use crate::types::checked::{self, Check};
@@ -229,10 +228,7 @@ pub fn check(f: &FnSyntax, resolution: &Resolution, typing: &Typing, src: &str) 
         resolution,
         typing,
         src,
-        body: match f.body {
-            Some(Body::Expr(e)) => Some(e),
-            _ => None,
-        },
+        syntax: f,
         ranges: vec![None; tree.exprs.len()],
         unfit: vec![false; tree.exprs.len()],
         given: Vec::new(),
@@ -300,7 +296,7 @@ pub fn intervals(f: &FnSyntax, resolution: &Resolution, typing: &Typing) -> Vec<
         resolution,
         typing,
         src: "",
-        body: None,
+        syntax: f,
         ranges: vec![None; tree.exprs.len()],
         unfit: vec![false; tree.exprs.len()],
         given: Vec::new(),
@@ -337,8 +333,8 @@ struct Wide<'a> {
     resolution: &'a Resolution,
     typing: &'a Typing,
     src: &'a str,
-    /// The function's body, when it is one expression.
-    body: Option<ExprId>,
+    /// The function, for the fixes.
+    syntax: &'a FnSyntax,
     /// Each expression's range once computed; `Some(None)` when it has none.
     ranges: Vec<Option<Option<Range>>>,
     /// Each array literal reported `E0222`, so that one that holds it is not reported too.
@@ -808,8 +804,8 @@ impl Wide<'_> {
 
     /// The text of `e`, the parentheses of its operands included.
     fn text(&self, e: ExprId) -> String {
-        let (start, end) = extent(self.tree, self.src, e);
-        self.src.get(start..end).unwrap_or("").to_string()
+        let at = self.tree.expr(e).span;
+        self.src.get(at.start..at.end).unwrap_or("").to_string()
     }
 
     /// `E0222` for the operation at `at`, whose result may be negative or not and whose fix
@@ -998,38 +994,6 @@ impl Wide<'_> {
     }
 }
 
-/// The edit that writes `line` before the statement that starts at byte `start` of `src`: on a
-/// line of its own with the statement's indentation, or, where the statement shares its line,
-/// before it, the statement then going on a line of its own with that line's indentation.
-pub(crate) fn line_before(src: &str, start: usize, line: &str) -> Option<Edit> {
-    let line_start = src.get(..start)?.rfind('\n').map_or(0, |i| i + 1);
-    let lead = src.get(line_start..start)?;
-    let point = |byte: usize| {
-        let (line, col) = line_col(src, byte);
-        Span {
-            start: byte,
-            end: byte,
-            line: line as u32,
-            col: col as u32,
-        }
-    };
-    Some(if lead.trim().is_empty() {
-        Edit {
-            span: point(line_start),
-            replacement: format!("{}{}\n", lead, line),
-        }
-    } else {
-        let indent: String = lead
-            .chars()
-            .take_while(|c| *c == ' ' || *c == '\t')
-            .collect();
-        Edit {
-            span: point(start),
-            replacement: format!("{}\n{}", line, indent),
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use mente_syntax::diagnostics::{apply_fix, Applicability};
@@ -1147,6 +1111,21 @@ mod tests {
             "bind `a * b` to `product: i128` first",
         );
         assert!(check_source(&diff).is_ok(), "{}", diff);
+    }
+
+    /// The binding opens an expression body from its own `=`: a comment there may hold one too,
+    /// and is kept.
+    #[test]
+    fn test_a_binding_opens_a_body_at_its_equals_sign() {
+        let after = fixed(
+            "pub fn f(a: u64) -> u128 = // a cube, a^3 = a * a * a\n  (a * a * a)",
+            "bind `a * a` to `product: u128` first",
+        );
+        assert_eq!(
+            after,
+            module("pub fn f(a: u64) -> u128 {\n  val product: u128 = a * a\n  // a cube, a^3 = a * a * a\n  (product * a)\n}")
+        );
+        assert!(check_source(&after).is_ok(), "{}", after);
     }
 
     /// A value that is never used is `E0217`, whose own fix comes first: `E0222` offers none there.

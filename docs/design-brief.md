@@ -83,7 +83,7 @@ These are design rules, not descriptions of the compiler: apart from the items l
   - The octagon fragment is proven by `mn check` at every definition and every call.
   - Anything else (`or`, `!=`, products, calls, quantifiers) must be routed with `@prove` (Tier 2, `mn prove`) or `@checked` (a runtime check); otherwise it is `E0503`.
 - A fact outside octagons comes from a callee whose contract states it inside them, its body proven once by Tier 2. The canonical case is `midpoint(lo, hi)`, with `requires lo < hi` and `ensures lo <= result and result < hi`.
-- Every failed obligation reports a concrete counterexample valuation and a copy-pasteable one-line `guard` that fixes it.
+- Every failed obligation reports a concrete counterexample valuation and a copy-pasteable one-line `guard` that fixes it, or says why no `guard` can state it.
 - `@total` needs a `decreases` measure on every loop and recursion, and may call only `@total` functions.
 - Why: letting a solver choose the tier, or widening Tier 1 to polyhedra or a time-budgeted solver, would make whether code compiles depend on solver internals and machine speed.
 

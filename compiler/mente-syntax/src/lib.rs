@@ -879,6 +879,19 @@ pub fn parse_bodies(src: &str, module: &ModuleFile) -> Vec<ParsedFn> {
     functions
 }
 
+/// The one function `text` is, from `fn` to the end of its body, as [`parse_bodies`] reads it in
+/// its module, with its spans from the start of `text`; none where anything is reported in it.
+pub fn parse_text(text: &str) -> Option<tree::FnSyntax> {
+    let (mut tokens, errors) = lex(text);
+    // The body parser ends the function's tokens itself.
+    tokens.retain(|t| t.kind != TokenKind::Eof);
+    if tokens.is_empty() || !errors.is_empty() {
+        return None;
+    }
+    let (syntax, errors) = body::parse_function(text, &tokens);
+    errors.is_empty().then_some(syntax)
+}
+
 // ============================================================================
 // Parsed Structural Representation of a `.mn` Holographic File
 // ============================================================================
@@ -2427,6 +2440,22 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text is read as a function only whole: none, or one the lexer or the parser reports
+    /// anything in, is no function, though the parser reads on past each error of the lexer.
+    #[test]
+    fn test_a_text_with_an_error_is_no_function() {
+        assert!(parse_text("fn f(a: u8) -> u8 = a").is_some());
+        for text in [
+            "",
+            "// a comment",
+            "fn f(a: u8) -> u8 = a #",
+            "fn f() -> i64 = 1__0",
+            "fn f(a: u8) -> u8 = a +",
+        ] {
+            assert!(parse_text(text).is_none(), "{text}");
+        }
+    }
 
     fn doc_comments(src: &str) -> Vec<String> {
         tokenize(src)

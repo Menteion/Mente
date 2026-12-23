@@ -13,17 +13,21 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 pub mod always_traps;
+pub mod asked;
 pub mod bounds;
 pub mod check;
 mod conditions;
+pub mod effects;
 pub mod ends;
 pub mod frames;
+mod guard;
 pub mod incremental;
 pub mod layout;
 pub mod literals;
 pub mod names;
 pub mod octagon;
 pub mod structs;
+mod text;
 pub mod tier1;
 pub mod types;
 pub mod wide;
@@ -429,6 +433,7 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
         .iter()
         .map(|h| h.as_ref().map(tier1::Callee::of))
         .collect();
+    let around = asked::Module::of(&names, &signatures, &structs);
     let mut checked = Vec::new();
     let mut reports = Vec::new();
     let mut discharged = Vec::new();
@@ -436,22 +441,21 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
         errors.extend(p.errors.iter().cloned());
         let done = match (&p.syntax, p.errors.is_empty()) {
             (Some(syntax), true) => {
-                let (resolution, mut found) = names::resolve(syntax, &names, &structs);
-                let (typing, typed) = check::check(syntax, &resolution, &signatures, &structs, src);
-                found.extend(typed);
-                found.extend(wide::check(syntax, &resolution, &typing, src));
+                let prover = (prove && types_hold).then_some(asked::Prover {
+                    callees: &callees,
+                    routing: *routing,
+                    ask,
+                });
+                let asked::Checked {
+                    resolution,
+                    typing,
+                    mut found,
+                    proven,
+                } = around.check(syntax, src, prover);
                 let mut obligations = Vec::new();
                 let mut variables = 0;
                 let mut steps = 0;
-                if prove && types_hold && found.is_empty() && tier1::proves(&names, &p.name) {
-                    let f = tier1::Function {
-                        syntax,
-                        resolution: &resolution,
-                        typing: &typing,
-                        routing: *routing,
-                        structs: &structs,
-                    };
-                    let (report, written) = tier1::check_with(&f, &callees, src, ask);
+                if let Some((report, written)) = proven {
                     found.extend(report.diagnostics.iter().cloned());
                     obligations = report.obligations.clone();
                     variables = report.variables;
