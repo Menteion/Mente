@@ -463,6 +463,9 @@ impl Parser {
     // ---------------------------------------------------------------- the function
 
     fn function(&mut self) -> FnSyntax {
+        let start = self.span();
+        // The last token is the `Eof` where the function's tokens end.
+        let end = self.tokens.last().map_or(start.end, |t| t.span.end);
         self.bump(); // `fn`
         let (name, name_span) = self.name("a function name");
         if self.at(&TokenKind::Lt) {
@@ -544,6 +547,7 @@ impl Parser {
             }
         };
         FnSyntax {
+            span: Span { end, ..start },
             name,
             name_span,
             params,
@@ -1930,7 +1934,7 @@ impl Parser {
         .with_fix(
             Applicability::Suggestion,
             format!(
-                "remove `{}`: the value is then not reduced to that type, and is checked only where it lands",
+                "remove `{}`: the value is then not reduced to that type, and is checked only where it lands, and a literal beside it no longer takes that type",
                 self.text_of(self.span_from(as_span))
             ),
             removed,
@@ -2080,12 +2084,53 @@ impl Parser {
         self.error(d);
     }
 
-    /// Whether evaluating `e` twice does what evaluating it once does: it calls nothing, changes
-    /// no place, always ends and does not leave.
+    /// Whether `e` may be written twice, each time beside another operand: evaluating it twice
+    /// does what evaluating it once does, since it calls nothing, changes no place, always ends
+    /// and neither leaves nor traps by itself, and its value is the same whatever type its
+    /// literals take from the operand beside it. The parser has no types, so an operation that
+    /// works in the type of its operands refuses it, whether or not a type holds them already.
     fn repeats(&self, e: ExprId) -> bool {
         let held = self.tree.subtree(e);
-        let calls = |e: &ExprId| matches!(self.tree.expr(*e).kind, ExprKind::Call { .. });
-        !held.exprs.iter().any(calls)
+        let repeats = |e: &ExprId| match &self.tree.expr(*e).kind {
+            ExprKind::Int { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Name(_)
+            | ExprKind::Index { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Variant { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Array(_)
+            | ExprKind::Repeat { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Error => true,
+            ExprKind::Call { .. } | ExprKind::Todo(_) | ExprKind::Unreachable(_) => false,
+            ExprKind::Unary { op, .. } => match op {
+                UnaryOp::Neg | UnaryOp::Not => true,
+                UnaryOp::BitNot => false,
+            },
+            ExprKind::Binary { op, .. } => match op {
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem
+                | BinaryOp::And
+                | BinaryOp::Or
+                | BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge => true,
+                BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::Shl
+                | BinaryOp::Shr => false,
+            },
+        };
+        held.exprs.iter().all(repeats)
             && held.stmts.iter().all(|s| match self.tree.stmt(*s).kind {
                 StmtKind::Binding { .. } | StmtKind::Discard(_) | StmtKind::Expr(_) => true,
                 StmtKind::Assign { .. }
@@ -3625,6 +3670,17 @@ _ == b"
                 "a < (if b { c } else { d }) < e",
                 "a < (if b { c } else { d }) and (if b { c } else { d }) < e",
             ),
+            // Arithmetic on literals is the same in every type, and a chain's first middle is
+            // written twice whatever its second one is.
+            (
+                "a < [-1 % 3, b.c][d] * 2 - 7 / 5 < e",
+                "a < [-1 % 3, b.c][d] * 2 - 7 / 5 and [-1 % 3, b.c][d] * 2 - 7 / 5 < e",
+            ),
+            (
+                "a == (not b or c != 1 and d) == e",
+                "a == (not b or c != 1 and d) and (not b or c != 1 and d) == e",
+            ),
+            ("a < b < ~3 < d", "a < b and b < ~3 < d"),
         ] {
             let src = format!("fn f() = {}", body);
             let (_, errs) = parse(&src);
@@ -3634,8 +3690,22 @@ _ == b"
                 format!("fn f() = {}", after)
             );
         }
-        // One that would run a call twice, change a place twice or leave has no fix.
+        // One that would run a call twice, change a place twice, leave or trap has no fix, nor
+        // has one whose value may be another beside each operand, at any depth.
         for middle in [
+            "~3",
+            "(b + ~c)",
+            "(b & 3)",
+            "(b | 3)",
+            "(b ^ 3)",
+            "1 << b",
+            "b >> 1",
+            "(if b { ~3 } else { 1 })",
+            "[~3, 1][0]",
+            "b[~3]",
+            "(match b {\n  0 => 1 << c\n  _ => 1\n})",
+            "todo(\"later\")",
+            "(if b { unreachable(\"never\") } else { d })",
             "g(mut b)",
             "(1 + g(b))",
             "(if b { c = 1\nc } else { d })",

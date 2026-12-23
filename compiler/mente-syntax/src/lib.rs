@@ -879,6 +879,19 @@ pub fn parse_bodies(src: &str, module: &ModuleFile) -> Vec<ParsedFn> {
     functions
 }
 
+/// The one function `text` is, from `fn` to the end of its body, as [`parse_bodies`] reads it in
+/// its module, with its spans from the start of `text`; none where anything is reported in it.
+pub fn parse_text(text: &str) -> Option<tree::FnSyntax> {
+    let (mut tokens, errors) = lex(text);
+    // The body parser ends the function's tokens itself.
+    tokens.retain(|t| t.kind != TokenKind::Eof);
+    if tokens.is_empty() || !errors.is_empty() {
+        return None;
+    }
+    let (syntax, errors) = body::parse_function(text, &tokens);
+    errors.is_empty().then_some(syntax)
+}
+
 // ============================================================================
 // Parsed Structural Representation of a `.mn` Holographic File
 // ============================================================================

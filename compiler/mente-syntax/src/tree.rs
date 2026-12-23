@@ -694,6 +694,8 @@ pub enum Body {
 /// One function, parsed under M1's grammar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FnSyntax {
+    /// From `fn` to the end of its body: the text [`crate::parse_text`] reads it again from.
+    pub span: Span,
     pub name: String,
     pub name_span: Span,
     pub params: Vec<Param>,
