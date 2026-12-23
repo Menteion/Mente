@@ -23,5 +23,9 @@ The text under test goes through the same placed rounds, and differs from its co
 the lines the fix changed. The storm and the race stay for the text under test alone, where a
 round that meets no bad place is no failure.
 
+The runs that measured this, beside busy loops, found a second verdict left to chance in the same
+test: the shell reported the storm it had just killed wherever it learned of that before it ended,
+and the test took the report for a word about `give_back`. The storm is now no job of the shell.
+
 The class is a test whose verdict needs a race to be lost. That a new control breaks by
 construction is held by review only.

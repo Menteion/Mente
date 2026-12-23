@@ -3119,7 +3119,8 @@ trap give_back EXIT
   }
   // Then the storm, for every other place of the function: a hundred calls in one shell, counted by
   // its chown, while SIGTERMs come in some 100 to 500 us apart. No control runs here, since where in
-  // the function a signal falls is up to the machine.
+  // the function a signal falls is up to the machine. The storm is no job of the shell, which would
+  // say it was killed wherever it learns of that before it ends.
   const storm = () =>
     run(
       giveBack,
@@ -3127,6 +3128,7 @@ trap give_back EXIT
 exit() { :; }
 /usr/bin/perl -e 'use Time::HiRes qw(usleep); while (kill 15, $ARGV[0]) { usleep(100 + int(rand(400))) }' "$$" &
 storm=$!
+disown "$storm"
 until $stopped; do trap stop TERM INT HUP ALRM USR1 USR2; done
 for ((i = 0; i < 100; i++)); do
   trap stop TERM INT HUP ALRM USR1 USR2
