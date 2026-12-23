@@ -28,14 +28,45 @@ export const GATE_ENV_NAMES = new Map([
 export const PASSED_FAMILIES = new Map([
   ["GITHUB_", "the workspace, the event, the token a step maps in its env:, and the files a step writes its outputs to"],
   ["RUNNER_", "the runner's temporary directory, tool cache, OS and architecture"],
-  ["GATE_IN_", "what a step maps in its env: for its own line, each name declared (GATE_STEP_ENV); no tool reads the family"],
+  ["GATE_IN_", "what a step maps in its env: for its own line, each name declared (GATE_STEP_ENV); only the line's own script reads one"],
 ]);
-/// The names gate-shell.sh sets itself, after the job's file and the passed families, each with its
-/// one value, which no job's file pins: node's flag under which Function and eval throw, for a node
-/// that still has it in its environment; a declared line can reset it, held by review only. It stops
-/// one route of the reflection policy/starters.mjs states, not the class: a module still reaches
-/// `process` by a getter (the run test).
-export const SHELL_SETS = new Map([["NODE_OPTIONS", "--disallow-code-generation-from-strings"]]);
+/// The names gate-shell.sh sets itself, after the job's file and the passed families, by the runner's
+/// OS, each with its one value, which no job's file pins. On both: node's flag under which Function
+/// and eval throw, for a node that still has it in its environment; a declared line can reset it, held
+/// by review only. It stops one route of the reflection policy/starters.mjs states, not the class: a
+/// module still reaches `process` by a getter (the run test).
+/// On Windows, what a program there reads and no POSIX one does: SYSTEMDRIVE, which cmd and the tests'
+/// tools expand; TEMP and TMP, without which a program's temporary directory is Windows' own; COMSPEC
+/// and PATHEXT, by which cmd is started and a program found by name; PSMODULEANALYSISCACHEPATH, the
+/// image's cache, without which a pwsh reads every module; NODEFAULTCURRENTDIRECTORYINEXEPATH, under
+/// which cmd looks up no program in the checkout; and MSYSTEM, which Git's bash.exe sets, so that a
+/// later step's value is this one. That each value is the image's is held by review only.
+const NODE_FLAG = ["NODE_OPTIONS", "--disallow-code-generation-from-strings"];
+export const SHELL_SETS = new Map([
+  ["Linux", new Map([NODE_FLAG])],
+  [
+    "Windows",
+    new Map([
+      ["SYSTEMDRIVE", "C:"],
+      ["TEMP", "C:\\Users\\runneradmin\\AppData\\Local\\Temp"],
+      ["TMP", "C:\\Users\\runneradmin\\AppData\\Local\\Temp"],
+      ["COMSPEC", "C:\\Windows\\System32\\cmd.exe"],
+      ["PATHEXT", ".COM;.EXE;.BAT;.CMD"],
+      ["PSMODULEANALYSISCACHEPATH", "C:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache"],
+      ["NODEFAULTCURRENTDIRECTORYINEXEPATH", "1"],
+      ["MSYSTEM", "UCRT64"],
+      NODE_FLAG,
+    ]),
+  ],
+]);
+/// What gate-shell.sh sets on Windows through /usr/bin/env, for no shell can set the name: where rustc
+/// finds Visual Studio's linker.
+export const HOP_SETS = new Map([["ProgramFiles(x86)", "C:\\Program Files (x86)"]]);
+/// What msys gives every program it starts on Windows, whatever its environment held.
+export const MSYS_GIVES = new Map([
+  ["SYSTEMROOT", "C:\\Windows"],
+  ["WINDIR", "C:\\Windows"],
+]);
 /// The directory of the pinned environment files, one per job and runner.
 export const ENV_DIR = ".github/tool-env";
 /// Every value a gate job's file may pin, by platform, each with its reason (parseAllowed).
@@ -62,13 +93,22 @@ export const GATE_LINE = /^([A-Z][A-Z0-9_]*)=(.*)$/s;
 /// A line of the table of values: a platform, and a gate job's line for it. gate-shell.sh holds the
 /// same pattern.
 export const ALLOWED_LINE = /^[A-Za-z]+-[A-Z0-9]+ [A-Z][A-Z0-9_]*=.*$/s;
-/// The table's lines, without its blank lines and comments, or an error: a NUL byte, or a line that
-/// is no value of a platform.
+/// A line of the table that gives the form node reads the value above it in: msys rewrites a path for a
+/// Windows program. gate-shell.sh holds the same pattern, and passes over such a line.
+export const NODE_LINE = /^Windows-[A-Z0-9]+ node [A-Z][A-Z0-9_]*=.*$/s;
+/// The table's lines of values, without its blank lines, comments and node's forms, or an error: a NUL
+/// byte, or a line that is no value of a platform.
 export function parseAllowed(text) {
   if (text.includes("\0")) throw new Error("it holds a NUL byte");
-  const lines = text.split("\n").filter((l) => l !== "" && !l.startsWith("# "));
+  const lines = text.split("\n").filter((l) => l !== "" && !l.startsWith("# ") && !NODE_LINE.test(l));
   for (const line of lines) if (!ALLOWED_LINE.test(line)) throw new Error(`the line ${JSON.stringify(line)} is no value of a platform`);
   return lines;
+}
+/// The value node reads for each line of the table that has a form of its own there: the line, as
+/// `<platform> NAME=value`, to that form, which stands right below it.
+export function nodeForms(text) {
+  const lines = text.split("\n");
+  return new Map(lines.flatMap((l, n) => (NODE_LINE.test(l) ? [[lines[n - 1] ?? "", l.slice(l.indexOf("=") + 1)]] : [])));
 }
 /// The pinned file's text, as [name, value] pairs in its order, or an error naming what is wrong: a
 /// NUL byte, a line that is no NAME=value, a name no such job pins or given twice, or no PATH, or

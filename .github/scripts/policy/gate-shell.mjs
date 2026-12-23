@@ -2,9 +2,9 @@
 // GATE_SHELL in an environment built from a list. The jobs come under it one set at a time, as
 // GATE_SHELL_JOBS lists them; the register's entry `gate-shell-every-gate-job` holds the step that
 // replaces the list with every gate job.
-import { ALLOWED_FILE, ALLOWED_LINE, ENV_NAMES, GATE_ENV_NAMES, GATE_LINE, PASSED_FAMILIES, SHELL_SETS, envFile, parseAllowed, parseEnvFile, runnerPlatform } from "../lib/tool-env.mjs";
-import { runnersOf } from "./sandbox.mjs";
-import { isPlain, steps } from "./workflows.mjs";
+import { ALLOWED_FILE, ALLOWED_LINE, ENV_NAMES, GATE_ENV_NAMES, GATE_LINE, HOP_SETS, NODE_LINE, PASSED_FAMILIES, SHELL_SETS, envFile, parseAllowed, parseEnvFile, runnerPlatform } from "../lib/tool-env.mjs";
+import { BOUND, CHECK, RAN, RECORD, SANDBOX_SOURCES, SETUP, VERIFY, runnersOf, runsCode, runsCodeUnread } from "./sandbox.mjs";
+import { isPlain, normalize, steps } from "./workflows.mjs";
 
 /// The script every run step of a job under the rule runs in, and its second stage, which it alone
 /// starts.
@@ -13,6 +13,47 @@ export const GATE_STAGE_SCRIPT = ".github/scripts/gate-stage.sh";
 /// The shell of a job under the rule, its job's `defaults.run.shell` exactly, on a Linux runner:
 /// `-p` keeps the outer bash from reading BASH_ENV, imported functions and the option variables.
 export const GATE_SHELL = `/usr/bin/bash --noprofile --norc -p ${GATE_SHELL_SCRIPT} {0}`;
+/// The same on a Windows runner: Git's bash, by the short name of its directory, since the runner
+/// splits a shell's text at its first blank.
+export const GATE_SHELL_WINDOWS = `C:\\PROGRA~1\\Git\\bin\\bash.exe --noprofile --norc -p ${GATE_SHELL_SCRIPT} {0}`;
+const GATE_SHELLS = new Map([
+  ["Linux", GATE_SHELL],
+  ["Windows", GATE_SHELL_WINDOWS],
+]);
+/// The one expression a job's default shell may be, in a job under the rule that runs on more than one
+/// OS: the runner reads it from the leg's entry of the matrix, whose every value runsGateShell holds.
+export const MATRIX_SHELL = "${{ matrix.gate-shell }}";
+/// The one `runs-on:` of such a job.
+const MATRIX_RUNNER = "${{ matrix.os }}";
+/// Whether each leg of `job` runs its steps in the gate shell of its own OS, by the job's
+/// `defaults.run.shell`: GATE_SHELL on Linux runners alone; or MATRIX_SHELL, where the matrix is a
+/// literal `include` alone and each entry names its runner and that OS's shell. A platform
+/// runnerPlatform does not know has none.
+export function runsGateShell(job) {
+  const shell = job.defaults?.run?.shell;
+  const os = (runner) => (typeof runner === "string" ? runnerPlatform(runner)?.[0] : undefined);
+  if (shell === GATE_SHELL) return (runnersOf(job) ?? [null]).every((r) => os(r) === "Linux");
+  if (shell !== MATRIX_SHELL || job["runs-on"] !== MATRIX_RUNNER) return false;
+  const matrix = job.strategy?.matrix;
+  if (!isPlain(matrix) || Object.keys(matrix).join() !== "include" || !Array.isArray(matrix.include) || matrix.include.length === 0) return false;
+  return matrix.include.every((leg) => isPlain(leg) && GATE_SHELLS.has(os(leg.os)) && leg["gate-shell"] === GATE_SHELLS.get(os(leg.os)));
+}
+/// A declared line as its two parts: `prefix`, the one of SANDBOX_SOURCES it starts with, or null, and
+/// `command`, what follows it. A second prefix stays in the command, which is then a list.
+export function gateCommand(line) {
+  const prefix = SANDBOX_SOURCES.find((s) => line.startsWith(`${s}; `));
+  return prefix === undefined ? { prefix: null, command: line } : { prefix, command: line.slice(prefix.length + 2) };
+}
+/// Whether a step's `if:` holds on the leg of `runner`: `matrix.os == '<runner>'` or
+/// `runner.os == '<OS>'` exactly, or null for any other text, which could be false on every leg.
+export function conditionHolds(condition, runner) {
+  const m = /^(?:matrix\.os == '([\w.-]+)'|runner\.os == '(Linux|Windows)')$/.exec(normalize(condition));
+  if (!m) return null;
+  return m[1] !== undefined ? m[1] === runner : runnerPlatform(runner)?.[0] === m[2];
+}
+/// The lines of `entries`, a job's declared ones ({ runner, line }, `runner` null for every leg), that
+/// run on the leg of `runner`, in order.
+export const legLines = (entries, runner) => entries.filter((e) => e.runner === null || e.runner === runner);
 /// The first run step of every job under the rule: it holds the environment the shell built, and
 /// the chain of processes that built it, before any other line runs.
 export const GATE_ENV_LINE = "node .github/scripts/gate-env.mjs";
@@ -23,6 +64,9 @@ export const GATE_SHELL_JOBS = new Map([
   ["ci.yml#tier1-latency", "B1a: the Tier-1 re-check protocol"],
   ["ci.yml#bench", "B1a: the projection protocol"],
   ["ci.yml#docs", "B1a: the policy, the documentation tools, and the tests of the harness and the local tools"],
+  ["ci.yml#rust", "B1b: the workspace's tests, on each platform"],
+  ["ci.yml#execution-paths", "B1b: the compiled paths against the reference interpreter, on each platform"],
+  ["ci.yml#debuggers", "B1b: the debuggers over a compiled program, and the push guard's tests, on each platform"],
 ]);
 
 // What a workflow with a job under the rule, the job and its steps may hold: closed sets, each job's
@@ -36,19 +80,25 @@ export const GATE_WORKFLOW_KEYS = new Map([
   ["commits.yml", new Set(["name", "on", "permissions", "concurrency", "jobs"])],
   ["ci.yml", new Set(["name", "on", "permissions", "concurrency", "jobs"])],
 ]);
-/// Each job's keys; its `defaults` are GATE_SHELL alone.
+/// Each job's keys; its `defaults` are its shell alone (runsGateShell).
 export const GATE_JOB_KEYS = new Map([
   ["commits.yml#commits", new Set(["name", "runs-on", "timeout-minutes", "defaults", "steps"])],
   ["ci.yml#tier1-latency", new Set(["name", "runs-on", "timeout-minutes", "defaults", "steps"])],
   ["ci.yml#bench", new Set(["name", "runs-on", "timeout-minutes", "defaults", "steps"])],
   ["ci.yml#docs", new Set(["name", "runs-on", "timeout-minutes", "defaults", "steps"])],
+  ["ci.yml#rust", new Set(["name", "strategy", "runs-on", "timeout-minutes", "defaults", "steps"])],
+  ["ci.yml#execution-paths", new Set(["name", "strategy", "runs-on", "timeout-minutes", "defaults", "steps"])],
+  ["ci.yml#debuggers", new Set(["name", "strategy", "runs-on", "timeout-minutes", "defaults", "steps"])],
 ]);
-/// The keys of a job's run steps.
+/// The keys of a job's run steps; an `if:` is one conditionHolds reads.
 export const GATE_RUN_KEYS = new Map([
   ["commits.yml#commits", new Set(["name", "env", "run"])],
   ["ci.yml#tier1-latency", new Set(["name", "run"])],
   ["ci.yml#bench", new Set(["name", "env", "run"])],
   ["ci.yml#docs", new Set(["name", "env", "run"])],
+  ["ci.yml#rust", new Set(["name", "if", "env", "run"])],
+  ["ci.yml#execution-paths", new Set(["name", "run"])],
+  ["ci.yml#debuggers", new Set(["name", "if", "run"])],
 ]);
 /// The keys of a job's steps that use an action.
 export const GATE_ACTION_KEYS = new Map([
@@ -56,31 +106,47 @@ export const GATE_ACTION_KEYS = new Map([
   ["ci.yml#tier1-latency", new Set(["uses", "with"])],
   ["ci.yml#bench", new Set(["uses", "with"])],
   ["ci.yml#docs", new Set(["uses", "with"])],
+  ["ci.yml#rust", new Set(["uses", "with"])],
+  ["ci.yml#execution-paths", new Set(["uses", "with"])],
+  ["ci.yml#debuggers", new Set(["uses", "with"])],
 ]);
 const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 const SETUP_NODE = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
 const WHOLE_HISTORY = { with: { "fetch-depth": 0, "persist-credentials": false }, why: "the change's tree with its history, in the workspace itself, and no credential left in it" };
+const TREE_ALONE = { with: { "persist-credentials": false }, why: "the change's tree, in the workspace itself, and no credential left in it" };
+const ONE_NODE = {
+  with: { "node-version": "24.22.1", "package-manager-cache": false },
+  why: "the one node every job sets up, with no cache of its own; it writes its directory to $GITHUB_PATH, which the gate shell does not read",
+};
 /// The actions a job's steps may use, each at its full commit with exactly the inputs it takes and the
 /// reason it may stand there: before the first run step, where it could write $GITHUB_ENV. No local
 /// action, whose code is the change's own. An action's update changes its entry here.
 export const GATE_ACTIONS = new Map([
   ["commits.yml#commits", new Map([[CHECKOUT, WHOLE_HISTORY]])],
-  ["ci.yml#tier1-latency", new Map([[CHECKOUT, { with: { "persist-credentials": false }, why: "the change's tree, in the workspace itself, and no credential left in it" }]])],
+  ["ci.yml#tier1-latency", new Map([[CHECKOUT, TREE_ALONE]])],
   ["ci.yml#bench", new Map([[CHECKOUT, WHOLE_HISTORY]])],
   [
     "ci.yml#docs",
     new Map([
       [CHECKOUT, WHOLE_HISTORY],
-      [SETUP_NODE, { with: { "node-version": "24.22.1", "package-manager-cache": false }, why: "the one node every job sets up, with no cache of its own; it writes its directory to $GITHUB_PATH, which the gate shell does not read" }],
+      [SETUP_NODE, ONE_NODE],
     ]),
   ],
+  ...["ci.yml#rust", "ci.yml#execution-paths", "ci.yml#debuggers"].map((key) => [
+    key,
+    new Map([
+      [CHECKOUT, TREE_ALONE],
+      [SETUP_NODE, ONE_NODE],
+    ]),
+  ]),
 ]);
 /// The names a run step maps in its `env:`, by the job and the step's line, each with its one value
 /// and its reason. gate-shell.sh passes a step's names only of the passed families, so an entry of
 /// another name is refused: it would never reach the line, only the shell before it. A value that
 /// names the secrets context is refused, but for the one form that says whether a secret is there
 /// (SECRET_IS_SET), whose value is true or false. A secret that comes under another name, such as a
-/// step's output, is held by review only, and so is that no tool reads the family `GATE_IN_`.
+/// step's output, is held by review only, and so is that no tool but the gate's own script the line
+/// starts reads the family `GATE_IN_`.
 export const GATE_STEP_ENV = new Map([
   [
     "commits.yml#commits: node .github/scripts/commits.mjs",
@@ -100,19 +166,26 @@ export const GATE_STEP_ENV = new Map([
       ["GATE_IN_HELD_OUT_LEAKED", { value: "${{ secrets.MENTE_BENCH_HELDOUT_TOKEN != '' }}", why: "whether it sees the held-out set's token" }],
     ]),
   ],
+  [
+    "ci.yml#rust: node .github/scripts/test-times.mjs",
+    new Map([["GATE_IN_RUNNER", { value: "${{ matrix.os }}", why: "the runner the report names, whose tests' stops it compares with" }]]),
+  ],
 ]);
 /// The one form in which a step's `env:` may name the secrets context: whether one secret is set.
 const SECRET_IS_SET = /^\$\{\{ secrets\.[A-Z][A-Z0-9_]* != '' \}\}$/;
-/// The values every job's pinned file must hold, each with its reason. A list of the tools that read
-/// one would miss a new reader.
-export const REQUIRED_PINS = new Map([["CI", { value: "true", why: "the harness and the tools read it, and refuse in CI what they let a laptop skip" }]]);
+/// The values the pinned files must hold, each with the jobs whose every file holds it and its reason; no
+/// other job's file pins the name. A list of the tools that read `CI` would miss a new reader.
+export const REQUIRED_PINS = new Map([
+  ["CI", { value: "true", jobs: [...GATE_SHELL_JOBS.keys()], why: "the harness and the tools read it, and refuse in CI what they let a laptop skip" }],
+  ["RUSTFLAGS", { value: "-D warnings", jobs: ["ci.yml#rust"], why: "a warning of rustc fails the tests' build, which clippy's line, on one platform, would not see on the others" }],
+]);
 
 /// The tracked files a line of NO_CHANGE_CODE may name with no code owner: text the line reads and
 /// nothing runs. Every other file it names, of any name or none, has an owner.
 export const READ_AS_TEXT = [/\.md$/, /\.mn$/, /^benchmark\/[\w./-]+\/results\.json$/];
 
 /// Every line of a job under the rule that runs none of the change's code, by job, each with its
-/// reason. The change's code is what a pull request can change without its code owner. The scripts
+/// reason; a line declared for one runner, by `<job>@<runner>`. The change's code is what a pull request can change without its code owner. The scripts
 /// a line names and what their modules import the policy holds to the code owner, and a file a program
 /// looks up in the root by itself is the owner's or refused (ROOT_LISTED). What they start in turn, and
 /// what a program looks up below the root, is held by review only.
@@ -121,7 +194,7 @@ export const NO_CHANGE_CODE = [
   { lines: ["node .github/scripts/commits.mjs"], jobs: ["commits.yml#commits"], why: "it is pinned, and reads the change as text" },
   {
     lines: ["node .github/scripts/build-time-code.mjs --before-toolchain", "rustup toolchain install", "node .github/scripts/build-time-code.mjs"],
-    jobs: ["ci.yml#tier1-latency", "ci.yml#bench", "ci.yml#docs"],
+    jobs: ["ci.yml#tier1-latency", "ci.yml#bench", "ci.yml#docs", "ci.yml#rust", "ci.yml#execution-paths", "ci.yml#debuggers"],
     why: "the script is pinned, and the owner holds rust-toolchain.toml, which the first run holds to a release alone, with no rust-toolchain beside it",
   },
   { lines: ["bash .github/scripts/bench-base.sh"], jobs: ["ci.yml#bench"], why: "it builds and runs the base branch's code alone, in a worktree beside the checkout" },
@@ -151,7 +224,58 @@ export const NO_CHANGE_CODE = [
     jobs: ["ci.yml#docs"],
     why: "package.json's scripts start the locked packages and files the owner holds; the owner holds the configuration and the .gitignore those packages look up, and ROOT_LISTED refuses one of another name",
   },
-  { lines: ["node --test tools/quick.test.mjs", "node --test tools/push.test.mjs"], jobs: ["ci.yml#docs"], why: "the owner holds the tests and the tools they start" },
+  { lines: ["node --test tools/quick.test.mjs"], jobs: ["ci.yml#docs"], why: "the owner holds the tests and the tools they start" },
+  { lines: ["node --test tools/push.test.mjs"], jobs: ["ci.yml#docs", "ci.yml#debuggers"], why: "the same" },
+  { lines: ["node --test benchmark/harness/step-fs.test.ts"], jobs: ["ci.yml#debuggers"], why: "the owner holds the harness, its tests among it" },
+  {
+    lines: ["sudo apt-get update -q", "sudo apt-get install -y -q gdb"],
+    jobs: ["ci.yml#debuggers@ubuntu-24.04", "ci.yml#debuggers@ubuntu-24.04-arm"],
+    why: "a package of the image's own sources, and the job has run none of the change's code by then",
+  },
+  {
+    lines: ["cargo fmt --all --check", "cargo clippy --all-targets --workspace --locked -- -D warnings"],
+    jobs: ["ci.yml#rust@ubuntu-24.04"],
+    why: "the pinned toolchain reads and checks the change, and build-time-code.mjs has refused a build script and a proc macro, so none of it runs",
+  },
+  { lines: ["cargo test --locked --workspace --no-run"], jobs: ["ci.yml#rust"], why: "it compiles the change and starts nothing of it: build-time-code.mjs has refused what runs at build time" },
+  { lines: ["cargo build --locked --bin mn"], jobs: ["ci.yml#debuggers"], why: "the same" },
+  {
+    lines: ['. .github/scripts/limits.sh; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1'],
+    jobs: ["ci.yml#rust"],
+    why: "rustdoc lists the examples it finds in the text and compiles none",
+  },
+  { lines: ["bash .github/scripts/install-nextest.sh", RECORD, VERIFY], jobs: ["ci.yml#rust"], why: "pinned scripts: nextest by its digest, and the digests of the tools" },
+  { lines: [SETUP, CHECK, RAN, BOUND], jobs: ["ci.yml#rust", "ci.yml#execution-paths"], why: "the sandbox's own script, pinned, whose canary is the policy's" },
+  {
+    lines: ['node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"', 'node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"', "node .github/scripts/test-times.mjs"],
+    jobs: ["ci.yml#rust"],
+    why: "pinned scripts, which read as text what the line before them left",
+  },
+];
+/// The lines of rust and of execution-paths after the change's code on Windows, which has no sandbox
+/// yet (docs/design-review.md, untrusted-test-isolation).
+const WINDOWS_AFTER = [
+  [
+    "ci.yml#rust",
+    [
+      'node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"',
+      RAN,
+      VERIFY,
+      ". .github/scripts/limits.sh; cargo-nextest nextest run --locked --workspace --profile ci",
+      "node .github/scripts/test-times.mjs",
+      '. .github/scripts/limits.sh; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1',
+      'node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"',
+      ". .github/scripts/limits.sh; cargo test --locked -p mente-cli --test gates",
+      ". .github/scripts/limits.sh; cargo run --locked --bin mn -- spec",
+      ". .github/scripts/limits.sh; cargo run --locked --bin mn -- test --mutate",
+      ". .github/scripts/limits.sh; cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn",
+      BOUND,
+    ],
+  ],
+  [
+    "ci.yml#execution-paths",
+    [RAN, ". .github/scripts/test-sandbox-env.sh; timeout 15m cargo test --release --locked -p mente-cli -- --ignored matches_the_reference_interpreter", BOUND],
+  ],
 ];
 /// The lines that stand after the change's code outside the tests' sandbox, where that code can write
 /// what a later step reads, or the gate shell itself, and nothing holds what it writes. Each is a
@@ -165,12 +289,13 @@ export const AFTER_CHANGE_CODE = new Map([
     'ci.yml#bench@ubuntu-24.04: MENTE_BENCH_BASELINE="$RUNNER_TEMP/base-medians.txt" MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol',
     "the same; the proof's tests could alter the base's medians too, and so could the measured test",
   ],
+  ...WINDOWS_AFTER.flatMap(([key, lines]) => lines.map((line) => [`${key}@windows-2025: ${line}`, "the Linux legs run the same line, and there the change's code is in the sandbox"])),
 ]);
 
 /// Whether a step has `name` as the runner gives it: a passed family's.
 const passes = (name) => [...PASSED_FAMILIES.keys()].some((f) => name.startsWith(f));
 /// The names of `names` that no job's file may pin: gate-shell.sh passes or sets each itself.
-export const unpinnable = (names) => [...names].filter((n) => passes(n) || SHELL_SETS.has(n));
+export const unpinnable = (names) => [...names].filter((n) => passes(n) || HOP_SETS.has(n) || [...SHELL_SETS.values()].some((set) => set.has(n)));
 
 /// The files of the job `key`'s pinned environment, one per platform its runners have, or null
 /// when a runner is one runnerPlatform does not know.
@@ -185,20 +310,27 @@ export function jobEnvFiles(key, job) {
 /// without pipefail; or `other`.
 export function stepShell(key, doc, job, step) {
   const shell = [step.shell, job.defaults?.run?.shell, doc.defaults?.run?.shell].find((x) => x !== undefined);
-  if (shell === GATE_SHELL) return GATE_SHELL_JOBS.has(key) ? "gate" : "other";
+  if (step.shell === undefined && runsGateShell(job)) return GATE_SHELL_JOBS.has(key) ? "gate" : "other";
   if (shell === undefined) return (runnersOf(job) ?? [""]).every((r) => r.startsWith("ubuntu-")) ? "default" : "other";
   return shell === "bash" ? "bash" : "other";
 }
 
 /// The directory of setup-node's node on each platform, as the runner's tool cache lays it out.
-const NODE_DIRECTORY = new Map([["Linux-X64", (version) => `/opt/hostedtoolcache/node/${version}/x64/bin`]]);
-/// Why a pinned file's `pairs` are not those the job needs: a required value missing or another; or a
-/// PATH that does not start with the node the job sets up, or that names the tool cache where the
+const NODE_DIRECTORY = new Map([
+  ["Linux-X64", (version) => `/opt/hostedtoolcache/node/${version}/x64/bin`],
+  ["Linux-ARM64", (version) => `/opt/hostedtoolcache/node/${version}/arm64/bin`],
+  ["Windows-X64", (version) => `/c/hostedtoolcache/windows/node/${version}/x64`],
+]);
+/// Why a pinned file's `pairs` are not those the job `key` needs: a required value missing or another, or
+/// one required of other jobs alone; or a PATH that does not start with the node the job sets up, or that names the tool cache where the
 /// job sets none up, where it would find whatever the image has.
-function pinProblems(pairs, platform, job) {
+function pinProblems(pairs, platform, key, job) {
   const found = [];
   const values = new Map(pairs);
-  for (const [name, { value }] of REQUIRED_PINS) if (values.get(name) !== value) found.push(`it does not pin ${name}=${value}`);
+  for (const [name, { value, jobs }] of REQUIRED_PINS) {
+    if (jobs.includes(key) && values.get(name) !== value) found.push(`it does not pin ${name}=${value}`);
+    if (!jobs.includes(key) && values.has(name)) found.push(`it pins ${name}, which only the files of ${jobs.join(", ")} may`);
+  }
   const directories = values.get("PATH").split(":");
   const node = steps(job).find((s) => String(s.uses ?? "").startsWith("actions/setup-node@"));
   if (node === undefined) {
@@ -220,12 +352,15 @@ const strange = (where, at, keys) => Object.keys(at).filter((k) => !keys.has(k))
 /// The sets the rule reads, by their names, so that a plant can grow one.
 const GATE_SETS = { workflowKeys: GATE_WORKFLOW_KEYS, jobKeys: GATE_JOB_KEYS, runKeys: GATE_RUN_KEYS, actionKeys: GATE_ACTION_KEYS, actions: GATE_ACTIONS, stepEnv: GATE_STEP_ENV };
 /// Why the job `id` of the workflow `file` (`doc`) does not run each of its steps as its declared
-/// `lines` say, in the environment GATE_SHELL builds; `read(path)` gives a tracked file's text, or
-/// null; `sets` are those above. The workflow, the job and each step hold only the keys of the job's
-/// sets, the job's defaults are GATE_SHELL alone, and an action step stands before every run step and
-/// uses an action of the job's with its inputs. Each run step's script is its declared line exactly,
-/// in order, one line holding no `${{` (the runner substitutes it before bash reads it), the first of
-/// them GATE_ENV_LINE; a step's `env:` maps exactly the names declared for its line, each at its
+/// `lines` ({ runner, line }) say, in the environment GATE_SHELL builds; `read(path)` gives a tracked
+/// file's text, or null; `sets` are those above. The workflow, the job and each step hold only the keys
+/// of the job's sets, the job's defaults are the gate shell of each leg's OS alone (runsGateShell), and
+/// an action step stands before every run step and uses an action of the job's with its inputs. Each run
+/// step's script is one line holding no `${{` (the runner substitutes it before bash reads it), and on
+/// each leg of the job the scripts of the steps that run there are the lines declared for it exactly, in
+/// order, the first of them GATE_ENV_LINE: a step's `if:` is one conditionHolds reads, and holds on some
+/// legs and not on others, so that a step that runs nowhere, or a condition that says nothing, is
+/// refused. A step's `env:` maps exactly the names declared for its line, each at its
 /// value, which names the secrets context only to say whether a secret is set; every `$NAME` a line
 /// expands is pinned in the job's file or of a passed family; and the job's file stands for each
 /// platform it runs on, as parseEnvFile reads it, each with the same names and with what the job
@@ -234,8 +369,10 @@ export function gateShellProblems(file, doc, id, job, lines, read, sets = GATE_S
   const key = `${file}#${id}`;
   const of = (set, k = key) => sets[set].get(k) ?? new Map();
   const found = [...strange("the workflow", doc, of("workflowKeys", file)), ...strange("the job", job, of("jobKeys"))];
-  if (JSON.stringify(job.defaults) !== JSON.stringify({ run: { shell: GATE_SHELL } })) found.push(`the job's defaults are ${JSON.stringify(job.defaults)}, not GATE_SHELL alone`);
   const files = jobEnvFiles(key, job);
+  const alone = isPlain(job.defaults) && Object.keys(job.defaults).join() === "run" && isPlain(job.defaults.run) && Object.keys(job.defaults.run).join() === "shell";
+  // A runner of no known platform has no shell to compare, and is refused below.
+  if (!alone || (files !== null && !runsGateShell(job))) found.push(`the job's defaults are ${JSON.stringify(job.defaults)}, not GATE_SHELL alone`);
   const pinned = new Set();
   let names = null;
   if (files === null) found.push("a runner of the job is none whose platform the pinned files name");
@@ -248,7 +385,7 @@ export function gateShellProblems(file, doc, id, job, lines, read, sets = GATE_S
     const platform = f.slice(envFile(key, "", "").length - "-.env".length, -".env".length);
     try {
       const pairs = parseEnvFile(text, { platform, allowed: read(ALLOWED_FILE) ?? "" });
-      found.push(...pinProblems(pairs, platform, job).map((p) => `${f}: ${p}`));
+      found.push(...pinProblems(pairs, platform, key, job).map((p) => `${f}: ${p}`));
       for (const [name] of pairs) pinned.add(name);
       const own = pairs.map(([name]) => name).sort().join(", ");
       names ??= own;
@@ -257,7 +394,9 @@ export function gateShellProblems(file, doc, id, job, lines, read, sets = GATE_S
       found.push(`${f}: ${e.message}`);
     }
   }
+  const runners = [...new Set(runnersOf(job) ?? [])];
   const runs = [];
+  let unread = false;
   for (const s of steps(job)) {
     if (!("run" in s)) {
       const where = `the step of ${s.uses}`;
@@ -275,7 +414,13 @@ export function gateShellProblems(file, doc, id, job, lines, read, sets = GATE_S
       continue;
     }
     const text = runText(s.run);
-    runs.push(text);
+    const holds = new Map(runners.map((r) => [r, "if" in s ? conditionHolds(s.if, r) : true]));
+    const on = runners.filter((r) => holds.get(r));
+    runs.push({ text, on });
+    if ("if" in s && (on.length === 0 || on.length === runners.length)) {
+      unread = true;
+      if (of("runKeys").has("if")) found.push(`${where}: its if: ${s.if} does not hold on some of the job's runners and not on others, as matrix.os == '<runner>' or runner.os == '<OS>' does`);
+    }
     if (/[\r\n]/.test(text)) found.push(`${where}: its script is more than one line`);
     if (text.includes("${{")) found.push(`${where}: its script holds an expression the runner substitutes`);
     for (const m of text.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
@@ -290,13 +435,20 @@ export function gateShellProblems(file, doc, id, job, lines, read, sets = GATE_S
       if (env[n] !== value) found.push(`${where}: its env: maps ${n} to ${JSON.stringify(env[n])}, not to its declared ${JSON.stringify(value)}`);
     }
   }
-  if (runs[0] !== GATE_ENV_LINE) found.push(`its first run step is ${JSON.stringify(runs[0])}, not ${JSON.stringify(GATE_ENV_LINE)}`);
-  if (JSON.stringify(runs) !== JSON.stringify(lines)) found.push(`its run steps are ${JSON.stringify(runs)}, not its declared lines ${JSON.stringify(lines)}`);
+  for (const r of new Set(lines.map((l) => l.runner))) if (r !== null && !runners.includes(r)) found.push(`a line is declared for ${r}, which is no runner of the job`);
+  for (const runner of unread ? [] : runners) {
+    const leg = runners.length > 1 ? `on ${runner}, ` : "";
+    const own = runs.filter((r) => r.on.includes(runner)).map((r) => r.text);
+    const declared = legLines(lines, runner).map((l) => l.line);
+    if (own[0] !== GATE_ENV_LINE) found.push(`${leg}its first run step is ${JSON.stringify(own[0])}, not ${JSON.stringify(GATE_ENV_LINE)}`);
+    if (JSON.stringify(own) !== JSON.stringify(declared)) found.push(`${leg}its run steps are ${JSON.stringify(own)}, not its declared lines ${JSON.stringify(declared)}`);
+  }
   return found;
 }
 
 /// Why the table of values (ALLOWED_FILE's `text`) is not exactly what the jobs' files pin, each once
-/// with its reason: `used` holds each line of them, as `<platform> NAME=value`.
+/// with its reason: `used` holds each line of them, as `<platform> NAME=value`. On Windows a value that
+/// starts with a / has the form node reads it in right below it, once; no other line has one.
 export function allowedProblems(text, used) {
   const found = [];
   const lines = parseAllowed(text);
@@ -306,23 +458,122 @@ export function allowedProblems(text, used) {
   }
   const all = text.split("\n");
   for (const [n, line] of all.entries()) if (lines.includes(line) && !/^# \S/.test(all[n - 1] ?? "")) found.push(`${line} has no reason in the line above it`);
+  // The value a line of node's form stands under: the same platform and name.
+  const under = (line) => /^(\S+) node ([A-Z][A-Z0-9_]*=)/.exec(line)?.slice(1).join(" ");
+  const rewritten = (line) => /^Windows-\S+ [A-Z][A-Z0-9_]*=\//.test(line);
+  for (const [n, line] of all.entries()) {
+    const above = all[n - 1] ?? "";
+    if (NODE_LINE.test(line) && !(rewritten(above) && above.startsWith(under(line)))) found.push(`${line} stands under no value msys rewrites`);
+    if (rewritten(line) && !NODE_LINE.test(all[n + 1] ?? "")) found.push(`${line} has no line below it of what node reads`);
+  }
+  return found;
+}
+
+/// A declared line of the job `key` as the lists name it.
+const declaredAs = (key, { runner, line }) => `${key}${runner === null ? "" : `@${runner}`}: ${line}`;
+/// Whether the leg of `runner` runs the change's code in the tests' sandbox: a Linux leg whose
+/// lines (legLines) hold the sandbox's check. On Windows the script checks nothing.
+export const isSandboxed = (runner, lines) => runnerPlatform(runner)?.[0] === "Linux" && lines.some((l) => l.line === CHECK);
+/// Whether `line` runs the change's code as the sandbox takes it, and starts nothing else: one prefix,
+/// which names the sandbox as cargo's runner, then a command runsCode knows, nextest's and
+/// cargo-mutants' under the limits, with no list, pipe, background or substitution, which could start
+/// what the runner never sees.
+export function runsInSandbox(line) {
+  const { prefix, command } = gateCommand(line);
+  if (prefix === null || !runsCode(command) || runsCodeUnread(command) || /[|&;`]|[$<>]\(/.test(command)) return false;
+  return prefix === SANDBOX_SOURCES[0] || !/\bnextest\b|\bcargo mutants\b/.test(command);
+}
+
+/// The scripts of the steps of `job` that run on the leg of `runner`, in order, each without its final
+/// newline: the leg's lines, once gateShellProblems holds the steps to the declared ones.
+export const legScripts = (job, runner) =>
+  steps(job)
+    .filter((s) => typeof s.run === "string" && (!("if" in s) || conditionHolds(s.if, runner) === true))
+    .map((s) => runText(s.run));
+
+const [LIMITS] = SANDBOX_SOURCES;
+/// The step that installs nextest, the last before the tools are recorded.
+export const INSTALL_NEXTEST = "bash .github/scripts/install-nextest.sh";
+/// The lines whose output a checker reads next, each with that checker: nextest's list of the tests,
+/// which runs every test executable, and rustdoc's of the doctests, which runs none.
+export const CHECKERS = new Map([
+  [`${LIMITS}; cargo-nextest nextest list --locked --workspace --run-ignored all --message-format json > "$RUNNER_TEMP/tests.json"`, 'node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"'],
+  [`${LIMITS}; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1`, 'node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"'],
+]);
+
+/// Why the `lines` of one leg of a sandboxed gate job (legScripts) do not stand in the one order,
+/// where each step is one line. The sandbox is set up and proven once, as SETUP and CHECK, before any
+/// line that runs code of the change; in a job that records its tools (`records`), right after nextest's
+/// install and RECORD, and VERIFY follows. Then each line that runs code has a prefix, nextest's and
+/// cargo-mutants' the limits', and what belongs to it follows it with nothing between: its checker where
+/// CHECKERS has one, RAN, and after the last of them BOUND. In a job that records its tools VERIFY
+/// follows each such group and every other line, so that a line no one names here is refused without it.
+/// The lines of an order (RECORD, SETUP, CHECK, a checker, RAN, BOUND, VERIFY) stand in it alone, and no
+/// line names their scripts in another form.
+export function legOrderProblems(lines, records) {
+  const found = [];
+  const checkers = [...CHECKERS.values()];
+  const own = [RECORD, SETUP, CHECK, RAN, BOUND, VERIFY, ...checkers];
+  const runs = (l) => runsCode(gateCommand(l).command);
+  for (const l of lines) {
+    if (/\b(tools|test-sandbox)\.sh\b|\btest-list\.mjs\b/.test(l) && !own.includes(l)) found.push(`${l} names a script of the order in a form of its own`);
+    if (runsCodeUnread(gateCommand(l).command)) found.push(`${l} starts code of the change in a form the policy does not read`);
+  }
+  const start = records ? [INSTALL_NEXTEST, RECORD, SETUP, CHECK, VERIFY] : [SETUP, CHECK];
+  const at = lines.indexOf(start[0]);
+  if (at < 0 || !start.every((l, k) => lines[at + k] === l)) return [...found, `the sandbox is not set up and proven by the lines ${start.join(", ")} in a row`];
+  for (const l of lines.slice(0, at)) if (own.includes(l) || runs(l)) found.push(`${l} stands before the sandbox is set up and proven`);
+  let last = -1;
+  for (const [k, l] of lines.entries()) if (runs(l)) last = k;
+  if (last < at) return [...found, "no line runs code of the change, so the sandbox holds no bound"];
+  for (let k = at + start.length; k < lines.length; ) {
+    const l = lines[k];
+    if (own.includes(l) || l === INSTALL_NEXTEST) {
+      found.push(`${l} stands out of its order, after ${lines[k - 1]}`);
+      k++;
+      continue;
+    }
+    if (runs(l)) {
+      const { prefix, command } = gateCommand(l);
+      if (prefix === null || (prefix !== LIMITS && /\bnextest\b|\bcargo mutants\b/.test(command))) found.push(`${l} runs code of the change outside the sandbox or its limits`);
+    }
+    const rest = [...(CHECKERS.has(l) ? [CHECKERS.get(l)] : []), ...(runs(l) ? [RAN] : []), ...(k === last ? [BOUND] : []), ...(records ? [VERIFY] : [])];
+    const next = lines.slice(k + 1, k + 1 + rest.length);
+    let held = 0;
+    while (held < rest.length && next[held] === rest[held]) held++;
+    if (held < rest.length) found.push(`${l} is not followed by ${rest.join(", ")}`);
+    k += 1 + held;
+  }
   return found;
 }
 
 /// Why the `jobs` (each its key, its job and its declared lines) do not say which of their lines run
-/// after the change's code. On each runner, the first line NO_CHANGE_CODE does not name for the job is
-/// where that code starts, and every line after it, of that list too, stands in AFTER_CHANGE_CODE with
-/// its reason; an entry of either that no job uses is refused.
+/// after the change's code. On each leg outside the sandbox, the first line NO_CHANGE_CODE does not
+/// name for the job is where that code starts, and every line after it, of that list too, stands in
+/// AFTER_CHANGE_CODE with its reason. On a sandboxed leg (isSandboxed) every line is one of
+/// NO_CHANGE_CODE or, after the sandbox's check, one the sandbox takes (runsInSandbox), and none has an
+/// entry of AFTER_CHANGE_CODE. An entry of either list that no job uses is refused.
 export function afterCodeProblems(jobs, noChange = NO_CHANGE_CODE, after = AFTER_CHANGE_CODE) {
   const found = [];
   const clean = new Set(noChange.flatMap((e) => e.jobs.flatMap((key) => e.lines.map((line) => `${key}: ${line}`))));
-  const declared = new Set(jobs.flatMap(({ key, lines }) => lines.map((line) => `${key}: ${line}`)));
+  const declared = new Set(jobs.flatMap(({ key, lines }) => lines.map((l) => declaredAs(key, l))));
   for (const entry of clean) if (!declared.has(entry)) found.push(`NO_CHANGE_CODE names ${entry}, which is no line of the job`);
   const needed = new Set();
   for (const { key, job, lines } of jobs) {
-    const first = lines.findIndex((line) => !clean.has(`${key}: ${line}`));
-    if (first < 0) continue;
-    for (const runner of runnersOf(job) ?? []) for (const line of lines.slice(first + 1)) needed.add(`${key}@${runner}: ${line}`);
+    for (const runner of new Set(runnersOf(job) ?? [])) {
+      const own = legLines(lines, runner);
+      const isClean = (l) => clean.has(declaredAs(key, l));
+      if (isSandboxed(runner, own)) {
+        const check = own.findIndex((l) => l.line === CHECK);
+        for (const [n, l] of own.entries()) {
+          if (isClean(l) || (n > check && runsInSandbox(l.line))) continue;
+          found.push(`${key}@${runner}: ${l.line} is ${n > check ? "no line the sandbox takes" : "before the sandbox's check"}, and NO_CHANGE_CODE does not name it`);
+        }
+        continue;
+      }
+      const first = own.findIndex((l) => !isClean(l));
+      if (first >= 0) for (const l of own.slice(first + 1)) needed.add(`${key}@${runner}: ${l.line}`);
+    }
   }
   for (const entry of needed) if (!after.has(entry)) found.push(`${entry} runs after the change's code, and AFTER_CHANGE_CODE gives no reason`);
   for (const entry of after.keys()) if (!needed.has(entry)) found.push(`AFTER_CHANGE_CODE names ${entry}, which is no line after the change's code`);
@@ -330,8 +581,9 @@ export function afterCodeProblems(jobs, noChange = NO_CHANGE_CODE, after = AFTER
 }
 
 /// Why the texts of gate-shell.sh and gate-stage.sh do not apply what this module and
-/// lib/tool-env.mjs define: the patterns of a job's file and of the table, the names a job's file may
-/// pin, the passed families, the names the shell sets itself last, the second stage it hands them to
+/// lib/tool-env.mjs define: the patterns of a job's file and of the table, node's forms among it, the
+/// names a job's file may pin, the passed families, the names the shell sets itself last on each OS, on
+/// Windows with the one /usr/bin/env sets, the second stage it hands them to
 /// with an empty environment, the shell that runs the script, and their own PATH, locale and
 /// directory of here-strings. What they refuse beside them, the run test holds, by its tables of texts
 /// through them and parseEnvFile.
@@ -342,13 +594,24 @@ export function gateShellScriptProblems(text, stage) {
   // The pattern as bash spells it: each space escaped, and its own backslashes left as they are.
   const table = ALLOWED_LINE.source.split(" ").join("\\ ");
   if (!text.includes(`[[ "$gate_line" =~ ${table} ]]`)) found.push(`it does not hold the table's pattern ${table}`);
+  const node = NODE_LINE.source.split(" ").join("\\ ");
+  if (!text.includes(`[[ "$gate_line" =~ ${node} ]] && continue`)) found.push(`it does not pass over exactly the lines of ${node}`);
   const names = [...ENV_NAMES.keys(), ...GATE_ENV_NAMES.keys()].join(" | ");
   if (!text.includes(`  case "$gate_pin" in\n    ${names}) ;;\n    *) gate_fail `)) found.push(`it does not take exactly the names ${names}`);
   const families = [...PASSED_FAMILIES.keys()];
   if (!text.includes(`for gate_name in ${families.map((f) => `"\${!${f}@}"`).join(" ")}; do`)) found.push(`it does not pass exactly the families ${families.join(", ")}`);
-  const sets = [...SHELL_SETS].map(([n, v]) => `gate_add ${n} ${v}\n`).join("");
-  if (!text.endsWith(`\n${sets}exec -c /usr/bin/bash --noprofile --norc -p ${GATE_STAGE_SCRIPT} "$gate_script" 3<<< "$gate_count"$'\\n'"$gate_text"\n`)) {
-    found.push(`it does not set ${[...SHELL_SETS.keys()].join(", ")} last and exec ${GATE_STAGE_SCRIPT} with an empty environment, the values on its fd 3`);
+  // Each value as bash spells it: plain where it is one word, in single quotes otherwise.
+  const word = (v) => (/^[\w:./-]+$/.test(v) ? v : `'${v}'`);
+  const add = (pairs, indent) => [...pairs].map(([n, v]) => `${indent}gate_add ${n} ${word(v)}\n`).join("");
+  // node's flag, the one name set on both, stands after the case; what is Windows' alone, in it.
+  const linux = SHELL_SETS.get("Linux");
+  const windows = [...SHELL_SETS.get("Windows")].filter(([n]) => !linux.has(n));
+  const hop = [...HOP_SETS].map(([n, v]) => word(`${n}=${v}`)).join(" ");
+  const cases = `gate_hop=()\ncase "$gate_os" in\n  Linux) ;;\n  Windows)\n${add(windows, "    ")}    gate_hop=(/usr/bin/env ${hop})\n    ;;\n  *) gate_fail "no values for the runner's OS '$gate_os'" ;;\nesac\n`;
+  const last = `${add(linux, "")}exec -c "\${gate_hop[@]}" /usr/bin/bash --noprofile --norc -p ${GATE_STAGE_SCRIPT} "$gate_script" 3<<< "$gate_count"$'\\n'"$gate_text"\n`;
+  if (text.split(cases).length !== 2) found.push("it does not set exactly what SHELL_SETS and HOP_SETS give Windows alone");
+  if (!text.replace(/^#.*\n/gm, "").endsWith(`\nesac\n${last}`)) {
+    found.push(`it does not set ${[...linux.keys()].join(", ")} last and exec ${GATE_STAGE_SCRIPT} with an empty environment, the values on its fd 3`);
   }
   if (!/^PATH=\/usr\/bin:\/bin$/m.test(text)) found.push("it does not set its own PATH");
   if (!/^LC_ALL=C$/m.test(text)) found.push("it does not set its own locale");

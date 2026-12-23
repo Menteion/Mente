@@ -20,7 +20,7 @@ import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
 import { GATE_FILES, owns } from "./lib/gate-files.mjs";
 import { chainProblems, environmentProblems, gateEnvFile, readStat } from "./lib/gate-env.mjs";
-import { ALLOWED_FILE, SHELL_SETS, parseAllowed, parseEnvFile } from "./lib/tool-env.mjs";
+import { ALLOWED_FILE, HOP_SETS, MSYS_GIVES, SHELL_SETS, nodeForms, parseAllowed, parseEnvFile } from "./lib/tool-env.mjs";
 import { logicalLines, nodeStarts, repoPaths, requiredJobs, scriptTexts, steps } from "./policy/workflows.mjs";
 import { GATE_SHELL, GATE_SHELL_SCRIPT } from "./policy/gate-shell.mjs";
 import { REFLECTION_ROUTES } from "./policy/starters.mjs";
@@ -763,7 +763,7 @@ check("a module the starters rule passes still reaches process under the gate sh
       // Control: without the flag every route starts its program.
       const free = run({});
       assert.ok(free.status === 0 && free.stdout === "a program ran\n", `${route}: no program ran without the flag, so the plant proves nothing: ${free.stdout}${free.stderr}`);
-      const held = run(Object.fromEntries(SHELL_SETS));
+      const held = run({ NODE_OPTIONS: SHELL_SETS.get("Linux").get("NODE_OPTIONS") });
       if (stopped) assert.ok(held.status !== 0 && held.stdout === "" && /Code generation from strings disallowed/.test(held.stderr), `${route}: the gate shell's flag no longer stops it: ${held.stdout}${held.stderr}`);
       else assert.ok(held.status === 0 && held.stdout === "a program ran\n", `${route}: it no longer runs under the gate shell's flag; restate the residual: ${held.stdout}${held.stderr}`);
     }
@@ -3660,6 +3660,10 @@ Linux-X64 CI=true
 Linux-X64 RUSTFLAGS=-D warnings
 Linux-X64 CARGO_TERM_COLOR=always
 Linux-ARM64 HOME=/home/arm
+Windows-X64 PATH=/usr/bin:/bin
+Windows-X64 node PATH=C:\\Program Files\\Git\\usr\\bin
+Windows-X64 CI=true
+macOS-X64 PATH=/usr/bin:/bin
 `;
 const NO_VALUE = /is no value of a platform/;
 const TWICE = /stands twice/;
@@ -3727,6 +3731,9 @@ const ALLOWED_TEXTS = [
   ["a space before a line", ` ${ALLOWED}`, NO_VALUE],
   ["a carriage return at each end", ALLOWED.replaceAll("\n", "\r\n"), NO_VALUE],
   ["a NUL byte", `${ALLOWED}\0`, NUL],
+  ["node's form of a value on Linux", `${ALLOWED}Linux-X64 node CI=true\n`, NO_VALUE],
+  ["node's form of no name", `${ALLOWED}Windows-X64 node CI\n`, NO_VALUE],
+  ["node's form with two spaces", `${ALLOWED}Windows-X64  node CI=true\n`, NO_VALUE],
   ["the file's values under a comment", ALLOWED.replaceAll("\nLinux", "\n# Linux"), NOT_LISTED],
 ];
 // The text gate-stage.sh reads on fd 3, by its words: how many values, then `NAME length` and the
@@ -3820,6 +3827,27 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
       ["NODE_OPTIONS", "--disallow-code-generation-from-strings"],
     ].sort();
     assert.deepEqual(given(gated), expected([["PATH", "/usr/bin:/bin"], ["HOME", "/home/runner"], ["CI", "true"]]), "the step's environment is not exactly the pinned file and the passed families");
+    // On a Windows runner, SHELL_SETS' values for it and HOP_SETS', over the ones an earlier step left;
+    // on Linux none of them, whatever the step had. bash's own directory of here-strings aside.
+    const windowsNames = Object.fromEntries([...SHELL_SETS.get("Windows").keys()].filter((n) => n !== "NODE_OPTIONS").map((n) => [n, n === "TEMP" || n === "TMP" ? dir : "EVILSYS"]));
+    fs.writeFileSync(path.join(dir, ".github/tool-env/w.j.Windows-X64.env"), "PATH=/usr/bin:/bin\nCI=true\n");
+    const everyName = (r) => r.env.split("\0").filter((l) => l !== "").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]).filter(([n]) => !["PWD", "SHLVL", "_"].includes(n) && (linux || !MSYS_GIVES.has(n))).sort();
+    const windowsOuter = { ...outer, ...windowsNames, RUNNER_OS: "Windows" };
+    const onWindows = run([...words.slice(1, -2), shellScript, step], windowsOuter);
+    assert.equal(onWindows.status, 0, `the step under gate-shell.sh with Windows' values failed: ${onWindows.stderr}`);
+    assert.deepEqual(
+      everyName(onWindows),
+      [
+        ["PATH", "/usr/bin:/bin"],
+        ["CI", "true"],
+        ...Object.entries(windowsOuter).filter(([n]) => /^(GITHUB|RUNNER|GATE_IN)_/.test(n)),
+        ...SHELL_SETS.get("Windows"),
+        ...HOP_SETS,
+      ].sort(),
+      "the step's environment on Windows is not exactly the pinned file, the passed families and what gate-shell.sh sets there",
+    );
+    assert.deepEqual(given(run([...words.slice(1, -2), shellScript, step], { ...outer, ...windowsNames })), given(gated), "a name of Windows' reached a step on Linux");
+    fs.writeFileSync(path.join(dir, ".github/tool-env/w.j.macOS-X64.env"), "PATH=/usr/bin:/bin\n");
     // Control: the same step, the same names, under the runner's own shell, where they reach it.
     // SHELLOPTS aside, under which that shell runs nothing and passes.
     const { SHELLOPTS: noexec, ...runs } = outer;
@@ -3891,6 +3919,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
       ["a workflow's name that is no plain word", { GITHUB_WORKFLOW_REF: "Owner/Repo/.github/workflows/w.j.yml@x" }, [step], /is no plain word/],
       ["a job's name that leaves the directory", { GITHUB_JOB: "../j" }, [step], /is no plain word/],
       ["no runner OS", { RUNNER_OS: "" }, [step], /is no plain word/],
+      ["a runner's OS with no values", { RUNNER_OS: "macOS" }, [step], /no values for the runner's OS 'macOS'/],
       ["no script", {}, [], /takes exactly the step's script/],
       ["a word after the script", {}, [step, "x"], /takes exactly the step's script/],
     ]) {
@@ -3902,6 +3931,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     if (!linux) return;
     // D4-2: the step's shell is the process the runner started, reached by an exec at every hop.
     assert.equal(gated.shellPid, String(gated.pid), "the step's shell is not the process started as the step's shell: a hop of gate-shell.sh or gate-stage.sh forked");
+    assert.equal(onWindows.shellPid, String(onWindows.pid), "the hop through /usr/bin/env forked");
     // Control: each of the two with its last exec dropped forks there, and the pids differ.
     const copy = path.join(dir, "gate-shell-copy.sh");
     const text = fs.readFileSync(shellScript, "utf8");
@@ -3913,7 +3943,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
       assert.equal(r.status, 0, `${what}: ${r.stderr}`);
       assert.notEqual(r.shellPid, String(r.pid), `${what} kept the pid, so the plant proves nothing`);
     };
-    fs.writeFileSync(copy, changed(text, "\nexec -c /usr/bin/bash ", "\n/usr/bin/bash "));
+    fs.writeFileSync(copy, changed(text, '\nexec -c "${gate_hop[@]}" /usr/bin/bash ', "\n/usr/bin/bash "));
     forks(underGate([step], copy), "a gate-shell.sh that forks");
     // The last command of a script bash runs in its own process, so a command follows it.
     fs.writeFileSync(stage, `${changed(stageText, "\nexec /usr/bin/bash ", "\n/usr/bin/bash ")}true\n`);
@@ -3957,7 +3987,7 @@ check("gate-env.mjs refuses each name, value and process gate-shell.sh would not
     PATH: "/usr/local/bin:/usr/bin:/bin",
     HOME: "/home/runner",
     CI: "true",
-    ...Object.fromEntries(SHELL_SETS),
+    ...Object.fromEntries(SHELL_SETS.get("Linux")),
     GITHUB_WORKFLOW_REF: "Owner/Repo/.github/workflows/commits.yml@refs/heads/x.yml",
     GITHUB_JOB: "commits",
     RUNNER_OS: "Linux",
@@ -3990,11 +4020,41 @@ check("gate-env.mjs refuses each name, value and process gate-shell.sh would not
   ];
   const alone = (what, found, message) => assert.ok(found.length === 1 && message.test(found[0]), `${what}: the judgment says ${JSON.stringify(found)}, not ${message} alone`);
   for (const [what, env, message] of environments) alone(what, environmentProblems(env, file, read(file), allowed), message);
+  // A Windows leg, by the job's own file: node reads the table's form of a value msys rewrites, and
+  // what msys and /usr/bin/env give is held with what gate-shell.sh sets.
+  const forms = nodeForms(allowed);
+  const windowsFile = ".github/tool-env/ci.rust.Windows-X64.env";
+  const windowsPairs = parseEnvFile(read(windowsFile), { platform: "Windows-X64", allowed });
+  const onWindows = {
+    ...Object.fromEntries(windowsPairs.map(([n, v]) => [n, forms.get(`Windows-X64 ${n}=${v}`) ?? v])),
+    ...Object.fromEntries([...SHELL_SETS.get("Windows"), ...HOP_SETS, ...MSYS_GIVES]),
+    GITHUB_WORKFLOW_REF: "Owner/Repo/.github/workflows/ci.yml@refs/heads/x",
+    GITHUB_JOB: "rust",
+    RUNNER_OS: "Windows",
+    RUNNER_ARCH: "X64",
+    PWD: "/w",
+  };
+  assert.equal(gateEnvFile(onWindows), windowsFile);
+  const judged = (env) => environmentProblems(env, windowsFile, read(windowsFile), allowed);
+  assert.deepEqual(judged(onWindows), [], "the environment gate-shell.sh builds on Windows is refused");
+  assert.ok(windowsPairs.some(([n, v]) => n === "PATH" && onWindows.PATH !== v), "the table gives PATH no form of node's, so the plant below proves nothing");
+  const { "ProgramFiles(x86)": _, ...noHop } = onWindows;
+  for (const [what, env, message] of [
+    ["PATH as the file writes it, which node never reads", { ...onWindows, PATH: windowsPairs.find(([n]) => n === "PATH")[1] }, /^PATH is not the value/],
+    ["a directory before PATH's", { ...onWindows, PATH: `D:\\x;${onWindows.PATH}` }, /^PATH is not the value/],
+    ["another MSYSTEM", { ...onWindows, MSYSTEM: "EVILSYS" }, /^MSYSTEM is not the value/],
+    ["another COMSPEC", { ...onWindows, COMSPEC: "D:\\x.exe" }, /^COMSPEC is not the value/],
+    ["another Windows", { ...onWindows, SYSTEMROOT: "D:\\Windows" }, /^SYSTEMROOT is not the value/],
+    ["no value of the hop's", noHop, /^ProgramFiles\(x86\) is not the value/],
+    ["a name of the runner's image", { ...onWindows, JAVA_HOME: "C:\\java" }, /^JAVA_HOME reached the step/],
+  ]) alone(what, judged(env), message);
+  alone("a name of Windows' on Linux", environmentProblems({ ...good, SYSTEMROOT: "C:\\Windows" }, file, read(file), allowed), /^SYSTEMROOT reached the step/);
   for (const [what, cmdline, worker, message] of chains) alone(what, chainProblems(cmdline, worker), message);
   // A process's name may hold a parenthesis and a space, which stat does not escape.
   assert.deepEqual(readStat("12 (a) S 9 (b) S 34 12 12 0\n"), { comm: "a) S 9 (b", ppid: 34 });
   // The script: this process is 3, its shell 2 and the shell's parent 1.
-  const run = (env, cmdline, worker) => {
+  // On Windows it is told it runs on Linux, unless `own`.
+  const run = (env, cmdline, worker, own = false) => {
     const proc = {
       "/proc/self/stat": "3 (node) S 2 3 3 0",
       "/proc/2/stat": "2 (bash) S 1 3 3 0",
@@ -4005,16 +4065,23 @@ check("gate-env.mjs refuses each name, value and process gate-shell.sh would not
       const proc = ${JSON.stringify(proc)};
       const real = fs.readFileSync;
       fs.readFileSync = (p, ...rest) => (Object.hasOwn(proc, p) ? proc[p] : real(p, ...rest));
+      if (!${own}) Object.defineProperty(process, "platform", { value: "linux" });
       // Windows gives every process names of its own.
       for (const n of Object.keys(process.env)) if (!${JSON.stringify(Object.keys(env))}.includes(n)) delete process.env[n];`;
     const r = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, ".github/scripts/gate-env.mjs"], { cwd: ROOT, env, encoding: "utf8" });
     return { status: r.status, lines: r.stdout.trim().split("\n"), stderr: r.stderr };
   };
   const passed = run(good, inner, "Runner.Worker");
+  if (process.platform === "win32") {
+    const r = run(onWindows, inner, "bash", true);
+    assert.ok(r.status === 0 && /whether its shell is the runner's child is not read on Windows\.$/.test(r.lines[0]), `gate-env.mjs refuses what gate-shell.sh leaves on Windows: ${r.lines.join("\n")}${r.stderr}`);
+  }
   assert.equal(passed.status, 0, `gate-env.mjs refuses what gate-shell.sh leaves: ${passed.lines.join("\n")}${passed.stderr}`);
   for (const [what, r, message] of [
     ["the loader's variable", run({ ...good, LD_PRELOAD: "/x.so" }, inner, "Runner.Worker"), /^::error::LD_PRELOAD reached the step/],
     ["a hop that forked", run(good, inner, "bash"), /^::error::the step's shell is a child of bash/],
+    // Windows gives a process its names whatever it is started with, so the leg's own is run there alone.
+    ...(process.platform === "win32" ? [["a name of the runner's image on Windows", run({ ...onWindows, JAVA_HOME: "C:\\java" }, inner, "bash", true), /^::error::JAVA_HOME reached the step/]] : []),
   ]) {
     assert.ok(r.status === 1 && r.lines.length === 1 && message.test(r.lines[0]), `${what}: gate-env.mjs ended with ${r.status}: ${r.lines.join("\n")}${r.stderr}`);
   }

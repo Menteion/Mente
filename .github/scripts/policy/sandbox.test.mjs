@@ -7,8 +7,9 @@ import os from "node:os";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
 import { readingLines, regionProblems, sourcingLines, trapForm, trapLines } from "./handler-region.mjs";
+import { CHECKERS, GATE_SHELL_JOBS, INSTALL_NEXTEST, gateCommand, legOrderProblems, legScripts } from "./gate-shell.mjs";
 import { isShellFile, read, tracked } from "./repo.mjs";
-import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SHELLS, SANDBOX_SOURCES, TESTING_JOBS, outOfSight, runnersOf } from "./sandbox.mjs";
+import { BOUND, CHECK, GATE_ONLY, LEFT_OUTSIDE, RAN, RECORD, RUNNERS, SANDBOX_SHELLS, SANDBOX_SOURCES, SETUP, TESTING_JOBS, VERIFY, outOfSight, runnersOf, runsCode, runsCodeUnread } from "./sandbox.mjs";
 import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
 import { STEP_SHELLS, allJobs, logicalLines, namedShells, refusedWherever, requiredJobs, stepKey, stepLines, stepScripts, steps, workflows } from "./workflows.mjs";
 
@@ -217,14 +218,8 @@ const CODE_STEPS = new Map([
 /// runner with the canary: exactly these two commands, and, in a testing job, which records its
 /// tools, the check of the tools after the canary, whose probe makes and removes a file among them
 /// as the runner's user.
-const SANDBOX_SETUP = "/usr/bin/bash .github/scripts/test-sandbox.sh setup\n/usr/bin/bash .github/scripts/test-sandbox.sh check\n";
-const VERIFY_TOOLS = "/usr/bin/bash .github/scripts/tools.sh verify\n";
-/// What a step that ran code of the change ends with, before the check of the tools: at least one
-/// command ran in the sandbox, or, after cargo-mutants, at least one for each mutant caught.
-const RAN = "/usr/bin/bash .github/scripts/test-sandbox.sh ran";
-/// What the job's last step that runs code of the change holds right after its `ran`: the sandbox
-/// added under a tenth to the job's time.
-const BOUND = "/usr/bin/bash .github/scripts/test-sandbox.sh bound";
+const SANDBOX_SETUP = `${SETUP}\n${CHECK}\n`;
+const VERIFY_TOOLS = `${VERIFY}\n`;
 /// What is wrong with where a sandboxed job holds its bound: once, as BOUND, right after the `ran`
 /// of its last step that runs code of the change, when every sandboxed command has been counted;
 /// held earlier, the canary's fixed cost would outweigh the time so far.
@@ -252,31 +247,48 @@ const MUTANTS_CAP = /\s--cap-lints\b/;
 /// JSON messages, rustc's diagnostics among them, into each mutant's build log, where the floor reads
 /// them (the review of 75e5eeb: rustc's rendering for people placed an error where it was not).
 const MUTANTS_JSON = " --cargo-arg=--cargo-message-format=json ";
-/// Whether a line of a step runs code of the change: tests through nextest or cargo, under
-/// `timeout` or not, nextest's list, which runs every test executable, a binary through
-/// `cargo run`, mutants, and the proof of the overflow checks, which runs a test of every crate. A
-/// build (`--no-run`) and a list of mutants or of doctests run none.
-const runsCode = (line) =>
-  /^(timeout \S+ )?(cargo-nextest nextest (run|list)\b|cargo nextest run\b|cargo run\b|cargo mutants (?!.*--list)|cargo test (?!.*(--no-run|--doc\b.*--list))|bash \.github\/scripts\/overflow-proof\.sh$)/.test(line);
-/// The lines of cargo that run no code of the change: the formatter, the lints, the install of
-/// cargo-mutants, a build of the tests, and the lists of doctests and of mutants.
-const BUILDS_ONLY = /^cargo (fmt|clippy|install cargo-mutants|test [^|;&]*--no-run|test [^|;&]*--doc -- --list|mutants [^|;&]*--list)\b/;
-/// Whether a line of a pinned job could start code of the change in a form the policy does not
-/// read. The pin holds every line of these jobs, and a pin is rewritten only with the code
-/// owner's approval; this rule names, for that review, the commonest ways past the sandbox: cargo
-/// in any form but those above (its shorter spellings `cargo t` and `cargo r`, `cargo bench`, an
-/// option before its subcommand, a command after a variable or inside another), a `--config` on
-/// cargo's own line, which can name a runner or a wrapper, the proof of the overflow checks with
-/// anything after it, a path into target/, where the built binaries are, cargo's runner named or
-/// unset, and the count of sandboxed commands written by hand.
-const runsCodeUnread = (line) => {
-  if (line.startsWith("#")) return false;
-  const cargo = /(^|[\s;&|(])cargo(-nextest)?\s/.test(line);
-  if (cargo && !(runsCode(line) || BUILDS_ONLY.test(line))) return true;
-  if (cargo && /\s--config[\s=]/.test(line)) return true;
-  if (/overflow-proof\.sh/.test(line) && !runsCode(line)) return true;
-  return /(^|[^\w.-])target\//.test(line) || /CARGO_TARGET_|_RUNNER\b|test-sandbox-(runs\.log|cost)\b/.test(line);
-};
+/// The ways past the order of a gate job's lines, over the legs of the two jobs under it as they are.
+function plantOrder() {
+  const ci = workflows().find((w) => w.file === "ci.yml").doc.jobs;
+  const [limits, env] = SANDBOX_SOURCES;
+  for (const [id, records] of [["rust", true], ["execution-paths", false]]) {
+    for (const runner of runnersOf(ci[id])) {
+      const lines = legScripts(ci[id], runner);
+      const refused = (planted, what) => assert.ok(legOrderProblems(planted, records).length > 0, `${id} on ${runner}: the order lets through ${what}`);
+      const from = lines.indexOf(records ? INSTALL_NEXTEST : SETUP);
+      assert.ok(from > 0);
+      // From the sandbox's setup on, in rust from nextest's install: no line can go, stand twice, change
+      // places with the next, or, in rust, have another before or after it. A run with no record holds a
+      // group of lines together, and between two groups afterCodeProblems refuses a line.
+      const groups = (k) => records || (lines[k] !== RAN && lines[k] !== CHECK) || lines[k + 1] === BOUND;
+      for (let k = from; k < lines.length; k++) {
+        // A build of the tests can go as a group: the declared lines hold that it stands.
+        refused(lines.toSpliced(k, 1), `no ${lines[k]} at ${k}`);
+        refused(lines.toSpliced(k, 0, lines[k]), `${lines[k]} twice at ${k}`);
+        if (k + 1 < lines.length) refused(lines.toSpliced(k, 2, lines[k + 1], lines[k]), `${lines[k + 1]} before ${lines[k]} at ${k}`);
+        if (k + 1 < lines.length && groups(k)) refused(lines.toSpliced(k + 1, 0, "node tools/x.mjs"), `a line after ${lines[k]} at ${k}`);
+      }
+      if (records) refused([...lines, "node tools/x.mjs"], "a last line without the check of the tools");
+      // A line of the change's code before the sandbox, prefixed or not, and one of the order's.
+      for (const l of ["cargo test --locked", `${limits}; cargo test --locked`, `${env}; cargo run --bin mn`, RAN, VERIFY, BOUND, CHECK]) refused(lines.toSpliced(1, 0, l), `${l} before the sandbox`);
+      // A code line whose prefix goes, or, for nextest's, is the sandbox's alone; and one with an own ran.
+      for (const [k, l] of lines.entries()) {
+        const { prefix, command } = gateCommand(l);
+        if (prefix === null || !runsCode(command)) continue;
+        refused(lines.with(k, command), `${command} with no prefix`);
+        refused(lines.with(k, `${prefix}; ${l}`), `${command} with two`);
+        if (/nextest/.test(command)) refused(lines.with(k, `${env}; ${command}`), `${command} without the limits`);
+      }
+      for (const [l, spelled] of [[RAN, `${RAN} 0`], [BOUND, `${BOUND} 0`], [SETUP, SETUP.replace("/usr/bin/", "")], [CHECK, `${CHECK} || true`], ...(records ? [[VERIFY, VERIFY.replace("/usr/bin/", "")], [RECORD, `${RECORD} x`]] : [])]) {
+        refused(lines.with(lines.lastIndexOf(l), spelled), spelled);
+      }
+      refused(lines.filter((l) => !runsCode(gateCommand(l).command) && l !== RAN && l !== BOUND), "no code of the change at all");
+      // The three legs' own: a checker of the other list, and the job held as the other kind.
+      if (records) for (const [list, checker] of CHECKERS) refused(lines.with(lines.indexOf(checker), [...CHECKERS.values()].find((c) => c !== checker)), `the other checker after ${list}`);
+      assert.ok(legOrderProblems(lines, !records).length > 0, `${id} passes as a job of the other kind`);
+    }
+  }
+}
 
 check("on Linux the testing jobs prove the tests' sandbox first, and every step that runs code of the change ran it there", () => {
   assert.deepEqual([...CODE_STEPS.keys()], SANDBOXED_JOBS, "CODE_STEPS holds other jobs than SANDBOXED_JOBS");
@@ -296,6 +308,16 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     assert.ok(w?.doc.jobs?.[id], `${file} has no job ${id}`);
     const job = w.doc.jobs[id];
     const all = steps(job);
+    // Under GATE_SHELL each of these lines is a step, held to its order on each leg.
+    if (GATE_SHELL_JOBS.has(key)) {
+      for (const runner of runnersOf(job)) {
+        const lines = legScripts(job, runner);
+        assert.deepEqual(legOrderProblems(lines, TESTING_JOBS.includes(key)), [], `${key} on ${runner}`);
+        const running = lines.filter((l) => runsCode(gateCommand(l).command)).length;
+        assert.ok(running >= CODE_STEPS.get(key), `${key} on ${runner}: the policy reads ${running} lines that run code of the change, fewer than CODE_STEPS holds`);
+      }
+      continue;
+    }
     const bash = (s) => {
       const shell = s.shell ?? job.defaults?.run?.shell ?? w.doc.defaults?.run?.shell;
       return shell === "bash" || (shell === undefined && /^ubuntu-/.test(String(job["runs-on"])));
@@ -349,6 +371,7 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     assert.ok(running >= CODE_STEPS.get(key), `${key}: the policy reads ${running} steps that run code of the change, fewer than CODE_STEPS holds`);
     assert.deepEqual(boundPlacementProblems(key, all), []);
   }
+  plantOrder();
   // The planted cases: the bound missing, twice, spelled otherwise, before the `ran`, after the
   // check of the tools, or in a step before the last that runs code.
   const tests = ". .github/scripts/limits.sh\ncargo-nextest nextest run --locked --workspace --profile ci";

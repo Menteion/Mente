@@ -14,6 +14,7 @@ import {
   GATE_SHELL,
   GATE_SHELL_JOBS,
   GATE_SHELL_SCRIPT,
+  GATE_SHELL_WINDOWS,
   GATE_STAGE_SCRIPT,
   GATE_STEP_ENV,
   GATE_WORKFLOW_KEYS,
@@ -21,15 +22,18 @@ import {
   READ_AS_TEXT,
   afterCodeProblems,
   allowedProblems,
+  conditionHolds,
+  gateCommand,
   gateShellProblems,
   gateShellScriptProblems,
   jobEnvFiles,
+  runsInSandbox,
   stepShell,
   unpinnable,
 } from "./gate-shell.mjs";
 import { ALLOWED_FILE, ENV_NAMES, GATE_ENV_NAMES } from "../lib/tool-env.mjs";
 import { GATE_FILES, owns } from "./pins.mjs";
-import { SANDBOX_SOURCES, runnersOf } from "./sandbox.mjs";
+import { CHECK, RAN, SANDBOX_SOURCES, SETUP, runnersOf } from "./sandbox.mjs";
 import { SHARD_LOOP } from "./secrets.mjs";
 import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, SHELLS_APART, STEP_SHELLS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, namedShells, needsOf, normalize, outsideComments, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, stepKey, stepScripts, steps, triggers, workflows } from "./workflows.mjs";
 
@@ -51,12 +55,15 @@ after(() => {
 /// The one job-level condition a required job may carry: it holds on both events a required check
 /// reports on, so the job is never skipped there.
 const REQUIRED_JOB_IF = "github.event_name == 'pull_request' || github.event_name == 'merge_group'";
-/// The conditions steps of required jobs without a watch may carry, each by workflow, job and step.
+/// The conditions steps of required jobs without a watch may carry, each by workflow, job and step. In a
+/// job under GATE_SHELL each is one conditionHolds reads, and the step's line is declared for the runners
+/// it holds on.
 const STEP_CONDITIONS = new Map([
   // One platform formats and lints for all three.
   ["ci.yml#rust#rustfmt", "matrix.os == 'ubuntu-24.04'"],
   ["ci.yml#rust#clippy", "matrix.os == 'ubuntu-24.04'"],
   // Windows' runner has cdb; Linux's needs gdb installed.
+  ["ci.yml#debuggers#The image's package lists, for gdb", "runner.os == 'Linux'"],
   ["ci.yml#debuggers#Install gdb", "runner.os == 'Linux'"],
   // A shard keeps its outcomes and logs whether it passed or not.
   ["mutants.yml#shard#Keep this shard's outcomes and logs", "always()"],
@@ -164,18 +171,24 @@ check("a workflow that holds a required job runs only on pull requests, the queu
   }
 });
 
-/// The commands each required job exists to run (.github/gate-commands.txt), by workflow and job.
-function gateCommands() {
+/// The commands each required job exists to run (.github/gate-commands.txt), by workflow and job, each
+/// as { runner, line }, `runner` null for a line of every leg. In a job under GATE_SHELL the lines are its
+/// whole sequence, so a line may stand twice, and may name the one runner it runs on; in any other job
+/// neither.
+export function gateCommands(text = read(".github/gate-commands.txt")) {
   const out = new Map();
-  for (const [n, raw] of read(".github/gate-commands.txt").split(/\r?\n/).entries()) {
+  for (const [n, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) continue;
-    const m = /^([\w.-]+\.yml)#([\w-]+): (.+)$/.exec(line);
+    const m = /^([\w.-]+\.yml#[\w-]+)(?:@([\w.-]+))?: (.+)$/.exec(line);
     assert.ok(m, `.github/gate-commands.txt:${n + 1}: not <workflow>#<job>: <command>`);
-    const key = `${m[1]}#${m[2]}`;
+    const [, key, runner = null, command] = m;
     if (!out.has(key)) out.set(key, []);
-    assert.ok(!out.get(key).includes(m[3]), `.github/gate-commands.txt:${n + 1}: twice`);
-    out.get(key).push(m[3]);
+    if (!GATE_SHELL_JOBS.has(key)) {
+      assert.equal(runner, null, `.github/gate-commands.txt:${n + 1}: names a runner, in a job that is not under GATE_SHELL`);
+      assert.ok(!out.get(key).some((e) => e.line === command), `.github/gate-commands.txt:${n + 1}: twice`);
+    }
+    out.get(key).push({ runner, line: command });
   }
   return out;
 }
@@ -232,8 +245,23 @@ export function gateLineProblems(script, command, pipefail, nested = false) {
   return found;
 }
 
+/// Why the step `s`, whose shell is `shell` (stepShell), could pass though its declared `line` failed:
+/// what gateLineProblems says of its script. In the gate shell, whose script is the line alone, a prefix
+/// (gateCommand) is taken off both first, and the rest is judged as a command; in any other shell a line
+/// with a prefix is a list.
+export function gateStepProblems(s, line, shell, nested = false) {
+  // GATE_SHELL runs the script under -euo pipefail.
+  if (shell !== "gate") return gateLineProblems(s.run, line, shell !== "default", nested);
+  return gateLineProblems(gateCommand(String(s.run).replace(/\n$/, "")).command, gateCommand(line).command, true, nested);
+}
+
 check("every required job runs the commands it exists for, in steps that cannot be skipped", () => {
   const declared = gateCommands();
+  for (const [text, message] of [
+    ["mutants.yml#plan@ubuntu-24.04: x\n", /names a runner, in a job that is not under GATE_SHELL/],
+    ["mutants.yml#plan: x\nmutants.yml#plan: x\n", /:2: twice/],
+    ["ci.yml#rust@: x\n", /not <workflow>#<job>: <command>/],
+  ]) assert.throws(() => gateCommands(text), message, text);
   const required = requiredJobs();
   const requiredNames = new Set(requiredChecks());
   for (const key of declared.keys()) {
@@ -250,8 +278,8 @@ check("every required job runs the commands it exists for, in steps that cannot 
     const commands = declared.get(key) ?? [];
     assert.ok(commands.length > 0, `${key} is a required job with no command in .github/gate-commands.txt`);
     const releases = scriptTexts(doc, job).some((t) => /\bcargo\s+(build|test|run)\b[^\n]*--release/.test(t));
-    if (releases) assert.ok(commands.includes("bash .github/scripts/overflow-proof.sh"), `${key} builds in release without proving its overflow checks`);
-    for (const command of commands) {
+    if (releases) assert.ok(commands.some((c) => c.runner === null && gateCommand(c.line).command === "bash .github/scripts/overflow-proof.sh"), `${key} builds in release without proving its overflow checks`);
+    for (const { runner, line: command } of commands) {
       const runs = steps(job).filter((s) => typeof s.run === "string" && logicalLines(s.run).some((l) => l.trim() === command || l.trim() === `${command} || status=$?` || l.trim() === `${command}${SHARD_LOOP.suffix}`));
       assert.ok(runs.length > 0, `${key}: no step runs exactly ${command}`);
       for (const s of runs) {
@@ -262,10 +290,10 @@ check("every required job runs the commands it exists for, in steps that cannot 
         // after the gate command could decide the step (the fourth review).
         const shell = stepShell(key, doc, job, s);
         assert.notEqual(shell, "other", `${where}, runs in another shell than bash`);
-        const pipefail = shell !== "default";
-        assert.deepEqual(gateLineProblems(s.run, command, pipefail, NESTED_GATES.has(`${key}: ${command}`)), [], `${where}: its failure could pass the step`);
+        assert.deepEqual(gateStepProblems(s, command, shell, NESTED_GATES.has(`${key}: ${command}`)), [], `${where}: its failure could pass the step`);
         const condition = normalize(s.if ?? "");
-        const allowed = hasWatch(job) ? WATCH_FORMS.includes(condition) : !("if" in s);
+        // A line declared for one runner stands in a step whose condition the policy holds, and holds there.
+        const allowed = hasWatch(job) ? WATCH_FORMS.includes(condition) : runner === null ? !("if" in s) : STEP_CONDITIONS.has(stepKey(file, id, s)) && conditionHolds(s.if, runner) === true;
         assert.ok(allowed, `${where}, runs only if ${s.if}`);
       }
     }
@@ -314,6 +342,19 @@ check("every required job runs the commands it exists for, in steps that cannot 
   ]) {
     assert.ok(verdict(script), `the line rule lets through: ${script}`);
   }
+  // Behind a prefix, in the gate shell, the rest is judged as any command is; a second prefix, or one in
+  // another shell, makes a list.
+  for (const source of SANDBOX_SOURCES) {
+    const of = (command, shell = "gate") => gateStepProblems({ run: `${source}; ${command}` }, `${source}; ${command}`, shell).length > 0;
+    assert.ok(!of("gate --x"), `the line rule refuses gate --x behind ${source}`);
+    assert.ok(!of("gate --x | tee y"), "the gate shell has pipefail");
+    for (const command of ["gate --x || true", "gate --x && true", "gate --x; true", "gate --x &", `${source}; gate --x`]) assert.ok(of(command), `the line rule lets through, behind ${source}: ${command}`);
+    assert.ok(of("gate --x", "bash"), "the line rule lets a prefix through in another shell");
+    assert.ok(gateStepProblems({ run: `${source}; gate --x --more` }, `${source}; gate --x`, "gate").length > 0, "the line rule lets a word added behind a prefix through");
+  }
+  assert.ok(gateStepProblems({ run: ". ./x.sh; gate --x" }, ". ./x.sh; gate --x", "gate").length > 0, "the line rule lets another source through");
+  assert.deepEqual(["matrix.os == 'windows-2025'", "${{ runner.os == 'Windows' }}", "runner.os == 'Linux'"].map((c) => conditionHolds(c, "windows-2025")), [true, true, false]);
+  for (const c of ["always()", "matrix.os != 'ubuntu-24.04'", "runner.os == 'macOS'", "matrix.os == 'windows-2025' || true", ...WATCH_FORMS, ...REPORT_FORMS]) assert.equal(conditionHolds(c, "windows-2025"), null, c);
   // The one background form: the shard loop, exactly, ending in `exit "$status"`. Any other loop
   // around it, a loop with no wait or a wait that forgives, or no exit with the status, is refused.
   const loop = (before, line, after, end = 'exit "$status"') => [...before, line, ...after, end].join("\n") + "\n";
@@ -458,6 +499,13 @@ check("every ignored test a required job runs has a time limit of its own", () =
     }
   }
   assert.ok(found >= 6, "the policy reads the commands that run ignored tests");
+  // The shell files a gate job's lines start whose text the rules of a step's script do not read
+  // (SHELLS_APART) start no ignored test: none names cargo's flag for them outside a comment.
+  const apart = (textOf) => [...SHELLS_APART.keys()].filter((f) => /--(run-)?ignored\b/.test(outsideComments(textOf(f))));
+  assert.deepEqual(apart(read), []);
+  for (const f of [".github/scripts/overflow-proof.sh", ".github/scripts/tools.sh"]) {
+    assert.deepEqual(apart((g) => (g === f ? `${read(f)}\ntimeout 15m cargo test --release -- --ignored x\n` : read(g))), [f]);
+  }
   const refused = (s, textOf) => stepIgnoredTests(s, "gate", textOf).filter((p) => p !== null);
   refusedWherever(refused, "cargo test --release -- --ignored x", /runs ignored tests without their limit/);
   // bench-base.sh, with its own limit taken out.
@@ -601,6 +649,10 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
     [`${table}# x\nLinux-X64 HOME=/tmp\n`, /^Linux-X64 HOME=\/tmp is a value no gate job's file pins$/],
     [`${table}# x\nLinux-X64 CI=true\n`, /^Linux-X64 CI=true stands twice$/],
     [table.replace(/# [^\n]*\n(Linux-X64 CI=true\n)/, (_, line) => line), /^Linux-X64 CI=true has no reason in the line above it$/],
+    [table.replace(/^Windows-X64 node HOME=.*\n/m, ""), /^Windows-X64 HOME=\/c\/Users\/runneradmin has no line below it of what node reads$/],
+    [table.replace(/^(Windows-X64 CI=true\n)/m, "$1Windows-X64 node CI=true\n"), /^Windows-X64 node CI=true stands under no value msys rewrites$/],
+    [table.replace(/^(Windows-X64 node HOME=.*\n)/m, "$1$1"), /^Windows-X64 node HOME=\S+ stands under no value msys rewrites$/],
+    [table.replace(/^(Linux-X64 HOME=.*\n)/m, "$1Windows-X64 node HOME=C:\\x\n"), /^Windows-X64 node HOME=\S+ stands under no value msys rewrites$/],
   ]) {
     const found = allowedProblems(text, pinnedLines);
     assert.ok(found.length === 1 && message.test(found[0]), `the table's rule says ${JSON.stringify(found)}, not ${message} alone`);
@@ -611,6 +663,15 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   // the job itself, above. A plant that changes a line changes the declared lines with it, where equality would refuse it first.
   const KEY = "commits.yml#commits";
   const DOCS = "ci.yml#docs";
+  const RUST = "ci.yml#rust";
+  const PATHS = "ci.yml#execution-paths";
+  const DEBUGGERS = "ci.yml#debuggers";
+  /// The step of a job by its name, and the declared lines as the plants hold them: a line of every leg by
+  /// its text.
+  const stepNamed = (p, name) => p.job.steps.find((s) => s.name === name) ?? assert.fail(`no step ${name}`);
+  const plain = (e) => (e.runner === null ? e.line : e);
+  const asEntry = (l) => (typeof l === "string" ? { runner: null, line: l } : l);
+  const legShell = (p, os) => p.job.strategy.matrix.include.find((l) => l.os === os);
   const real = jobs.get(KEY);
   const extra = (run) => (p) => {
     p.job.steps.push({ name: "Planted", run });
@@ -621,6 +682,7 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   const pinned = ".github/tool-env/commits.commits.Linux-X64.env";
   const docsPinned = ".github/tool-env/ci.docs.Linux-X64.env";
   const NODE_PATH = /^PATH=.*$/m.exec(read(docsPinned))[0];
+  const rustOn = (platform) => `.github/tool-env/ci.rust.${platform}.env`;
   const plants = [
     ["a workflow's env:", (p) => (p.doc.env = { LD_PRELOAD: "/x.so" }), /^the workflow has the key env,/],
     ["a workflow's defaults", (p) => (p.doc.defaults = { run: { "working-directory": "x" } }), /^the workflow has the key defaults,/],
@@ -716,18 +778,51 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
       },
       /^its first run step is "node \.github\/scripts\/commits\.mjs", not "node \.github\/scripts\/gate-env\.mjs"/,
     ],
+    // The jobs on more than one runner: each leg's shell, its steps' conditions and its own lines.
+    ["Linux' shell on the Windows leg", (p) => (legShell(p, "windows-2025")["gate-shell"] = GATE_SHELL), /^the job's defaults are .*matrix\.gate-shell.*, not GATE_SHELL alone/, RUST],
+    ["Windows' shell on a Linux leg", (p) => (legShell(p, "ubuntu-24.04-arm")["gate-shell"] = GATE_SHELL_WINDOWS), /^the job's defaults are .*, not GATE_SHELL alone/, PATHS],
+    ["another shell on one leg", (p) => (legShell(p, "windows-2025")["gate-shell"] = "pwsh"), /^the job's defaults are .*, not GATE_SHELL alone/, DEBUGGERS],
+    ["a leg with no shell", (p) => delete legShell(p, "ubuntu-24.04")["gate-shell"], /^the job's defaults are .*, not GATE_SHELL alone/, DEBUGGERS],
+    ["another expression as the shell", (p) => (p.job.defaults.run.shell = "${{ matrix.shell }}"), /^the job's defaults are .*, not GATE_SHELL alone/, RUST],
+    ["Linux' shell on every leg", (p) => (p.job.defaults.run.shell = GATE_SHELL), /^the job's defaults are .*, not GATE_SHELL alone/, RUST],
+    ["a matrix with a second list", (p) => (p.job.strategy.matrix["gate-shell"] = ["pwsh"]), /^the job's defaults are .*, not GATE_SHELL alone/, RUST],
+    ["a step that runs on failure alone", (p) => (stepNamed(p, "rustfmt").if = "failure()"), /^the step rustfmt: its if: failure\(\) does not hold on some/, RUST],
+    ["a step that runs on no runner of the job", (p) => (stepNamed(p, "rustfmt").if = "matrix.os == 'ubuntu-22.04'"), /^the step rustfmt: its if: .* does not hold on some/, RUST],
+    ["a watch's condition", (p) => (stepNamed(p, "clippy").if = WATCH_FORMS[0]), /^the step clippy: its if: .* does not hold on some/, RUST],
+    ["a condition that holds on one leg more", (p) => (stepNamed(p, "rustfmt").if = "runner.os == 'Linux'"), /^on ubuntu-24\.04-arm, its run steps are .*, not its declared lines/, RUST],
+    ["a condition where the job may have none", (p) => (stepNamed(p, "The sandbox proven, before any of that code runs").if = "runner.os == 'Linux'"), /^the step The sandbox proven.* has the key if,|^on windows-2025, its run steps are/, PATHS, 2],
+    ["a line for a runner the job lacks", (p) => p.lines.push({ runner: "windows-2022", line: "true" }), /^a line is declared for windows-2022, which is no runner of the job$/, RUST],
+    ["a line declared for a leg its step leaves out", (p) => p.lines.push({ runner: "windows-2025", line: "true" }), /^on windows-2025, its run steps are .*, not its declared lines/, RUST],
+    ["the runner's name from elsewhere", (p) => (p.job.steps.find((s) => s.env).env.GATE_IN_RUNNER = "ubuntu-24.04"), /its env: maps GATE_IN_RUNNER to "ubuntu-24\.04", not to its declared/, RUST],
+    ["rust with no RUSTFLAGS on one leg", (p) => (p.files[rustOn("Windows-X64")] = p.files[rustOn("Windows-X64")].replace(/^RUSTFLAGS=.*\n/m, "")), /Windows-X64\.env: it (does not pin RUSTFLAGS=-D warnings|pins .*, and another platform's file .*)$/, RUST, 2],
+    ["RUSTFLAGS in another job's file", (p) => (p.files[pinned] += "RUSTFLAGS=-D warnings\n"), /Linux-X64\.env: it pins RUSTFLAGS, which only the files of ci\.yml#rust may$/],
+    ["a home in the checkout", (p) => (p.files[rustOn("Linux-ARM64")] = p.files[rustOn("Linux-ARM64")].replace("HOME=/home/runner", "HOME=.")), /Linux-ARM64\.env: 'HOME=\.' is no value/, RUST],
+    ["a home with a dotted entry", (p) => (p.files[rustOn("Linux-X64")] = p.files[rustOn("Linux-X64")].replace("HOME=/home/runner", "HOME=/home/runner/../x")), /Linux-X64\.env: 'HOME=\/home\/runner\/\.\.\/x' is no value/, RUST],
+    ["another platform's value", (p) => (p.files[rustOn("Linux-ARM64")] = p.files[rustOn("Linux-X64")]), /Linux-ARM64\.env: 'PATH=\/opt\/hostedtoolcache\/node\/24\.22\.1\/x64\/bin:.*' is no value .* lists for Linux-ARM64$/, RUST],
+    [
+      "Windows' own node before the one the job sets up, and the table with it",
+      (p) => {
+        const [, first, rest] = /^PATH=([^:]*):(.*)$/m.exec(p.files[rustOn("Windows-X64")]);
+        const moved = `PATH=${rest}:${first}`;
+        p.files[rustOn("Windows-X64")] = p.files[rustOn("Windows-X64")].replace(/^PATH=.*$/m, () => moved);
+        p.files[ALLOWED_FILE] += `# x\nWindows-X64 ${moved}\n`;
+      },
+      /Windows-X64\.env: its PATH starts with \/c\/Users\/runneradmin\/\.cargo\/bin, not with the node/,
+      RUST,
+    ],
     ["an undeclared step", (p) => p.job.steps.push({ run: "exit 0" }), /^its run steps are .*"exit 0".*, not its declared lines/],
     ["a declared line no step runs", (p) => p.lines.push("node a.mjs"), /^its run steps are .*, not its declared lines .*a\.mjs/],
     ["a line with a word added", (p) => p.job.steps.push({ name: "Planted", run: "node a.mjs || true" }) && p.lines.push("node a.mjs"), /^its run steps are .*\|\| true.*, not its declared lines/],
   ];
   const files = [ALLOWED_FILE, ...[...GATE_SHELL_JOBS.keys()].flatMap((key) => jobEnvFiles(key, jobs.get(key).job))];
-  for (const [what, plant, message, key = KEY] of plants) {
+  // A plant with a count breaks as many rules, each of which says it.
+  for (const [what, plant, message, key = KEY, count = 1] of plants) {
     const j = jobs.get(key);
-    const p = { doc: structuredClone(j.doc), lines: [...declared.get(key)], files: Object.fromEntries(files.map((f) => [f, read(f)])), sets: { ...SETS, stepEnv: new Map(GATE_STEP_ENV) } };
+    const p = { doc: structuredClone(j.doc), lines: declared.get(key).map(plain), files: Object.fromEntries(files.map((f) => [f, read(f)])), sets: { ...SETS, stepEnv: new Map(GATE_STEP_ENV) } };
     p.job = p.doc.jobs[j.id];
     plant(p);
-    const found = gateShellProblems(j.file, p.doc, j.id, p.job, p.lines, (f) => p.files[f] ?? null, p.sets);
-    assert.ok(found.length === 1 && message.test(found[0]), `${what}: the rule says ${JSON.stringify(found)}, not ${message} alone`);
+    const found = gateShellProblems(j.file, p.doc, j.id, p.job, p.lines.map(asEntry), (f) => p.files[f] ?? null, p.sets);
+    assert.ok(found.length === count && found.every((m) => message.test(m)), `${what}: the rule says ${JSON.stringify(found)}, not ${message} alone`);
   }
   // The two scripts' texts, each part of what they must apply taken out, each refused with its
   // message.
@@ -737,7 +832,12 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
     ["the table's pattern widened", "=~ ^[A-Za-z]+-[A-Z0-9]+\\ ", "=~ ^.*\\ ", /^it does not hold the table's pattern/],
     ["a name added to those a file pins", "PATH | HOME | ", "PATH | LD_PRELOAD | HOME | ", /^it does not take exactly the names/],
     ["a family added", '"${!GATE_IN_@}"; do', '"${!GATE_IN_@}" "${!NODE_@}"; do', /^it does not pass exactly the families/],
-    ["exec -c dropped", "\nexec -c /usr/bin/bash", "\nexec /usr/bin/bash", /^it does not set NODE_OPTIONS last and exec/],
+    ["exec -c dropped", '\nexec -c "${gate_hop[@]}"', '\nexec "${gate_hop[@]}"', /^it does not set NODE_OPTIONS last and exec/],
+    ["a value of Windows' dropped", "\n    gate_add COMSPEC 'C:\\Windows\\System32\\cmd.exe'\n", "\n", /^it does not set exactly what SHELL_SETS and HOP_SETS give Windows alone$/],
+    ["a value of Windows' from the step", "gate_add MSYSTEM UCRT64", 'gate_add MSYSTEM "${MSYSTEM:-}"', /^it does not set exactly what SHELL_SETS and HOP_SETS give Windows alone$/],
+    ["Visual Studio's directory from the step", "'ProgramFiles(x86)=C:\\Program Files (x86)'", "'ProgramFiles(x86)=D:\\x'", /^it does not set exactly what SHELL_SETS and HOP_SETS give Windows alone$/],
+    ["a runner's OS with no values taken", "\n  Linux) ;;\n", "\n  Linux | macOS) ;;\n", /^it does not set exactly what SHELL_SETS and HOP_SETS give Windows alone$/],
+    ["more of the table passed over", "=~ ^Windows-[A-Z0-9]+\\ node\\ ", "=~ ^Windows-[A-Z0-9]+\\ ", /^it does not pass over exactly the lines of/],
     ["the second stage without -p", "--norc -p .github/scripts/gate-stage.sh", "--norc .github/scripts/gate-stage.sh", /^it does not set NODE_OPTIONS last and exec/],
     ["node's flag dropped", "gate_add NODE_OPTIONS --disallow-code-generation-from-strings\n", "", /^it does not set NODE_OPTIONS last and exec/],
     ["its own PATH dropped", "\nPATH=/usr/bin:/bin\n", "\n", /^it does not set its own PATH$/],
@@ -777,12 +877,12 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   // script, or stands apart with why, whatever starts it.
   const named = (run, textOf) => stepScripts(run, textOf).flatMap(({ text }) => namedShells(text));
   const listed = [...STEP_SHELLS, ...SHELLS_APART.keys()];
-  const shells = new Set(gateJobs.flatMap(({ lines }) => lines.flatMap((l) => named(l))));
+  const shells = new Set(gateJobs.flatMap(({ lines }) => lines.flatMap((l) => named(l.line))));
   assert.deepEqual([...shells].sort(), listed.toSorted(), "STEP_SHELLS and SHELLS_APART list exactly the shell files the lines of the jobs under GATE_SHELL name");
   // Whether an entry is still named is asked of the code alone: planted, a name in a comment after
   // code, in a line or in a file a line runs, counts as named above and keeps no entry alive here.
   const still = (run, textOf = read) => named(outsideComments(run), (f) => (isShellFile(f) ? outsideComments(textOf(f)) : textOf(f)));
-  const alive = new Set(gateJobs.flatMap(({ lines }) => lines.flatMap((l) => still(l))));
+  const alive = new Set(gateJobs.flatMap(({ lines }) => lines.flatMap((l) => still(l.line))));
   assert.deepEqual(listed.filter((f) => !alive.has(f)), [], "STEP_SHELLS and SHELLS_APART name a shell file no line of the jobs under GATE_SHELL names outside a comment");
   const OVERFLOW = ".github/scripts/overflow-proof.sh";
   for (const comment of [`true # ${OVERFLOW}`, `true;# ${OVERFLOW}`, `true\t#${OVERFLOW}`, `echo "$#" # ${OVERFLOW}`]) {
@@ -793,25 +893,25 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   assert.deepEqual(still(`echo "$#"; bash ${OVERFLOW} a#b`), [OVERFLOW]);
   const unlisted = (s, textOf) => named(s.run, textOf).filter((f) => !listed.includes(f));
   for (const start of ["bash", "sh", "bash -e", "env A=1 bash", "timeout 5m /usr/bin/bash", "A=1 bash", ".", "exec", "cat"]) {
-    refusedWherever(unlisted, `${start} .github/scripts/test-sandbox.sh ran`, /^\.github\/scripts\/test-sandbox\.sh$/);
+    refusedWherever(unlisted, `${start} .github/scripts/memory-guard.sh ran`, /^\.github\/scripts\/memory-guard\.sh$/);
   }
-  refusedWherever(unlisted, "cd .github/scripts && bash ./test-sandbox.sh", /^\.github\/scripts\/test-sandbox\.sh$/);
-  refusedWherever(unlisted, 'bash "$GITHUB_WORKSPACE/.github/scripts/test-sandbox.sh"', /^\.github\/scripts\/test-sandbox\.sh$/);
-  for (const name of [".github/scripts/Test-Sandbox.sh", ".GITHUB/scripts/test-sandbox.sh", "./TEST-SANDBOX.SH"]) refusedWherever(unlisted, `bash ${name}`, /^\.github\/scripts\/test-sandbox\.sh$/);
+  refusedWherever(unlisted, "cd .github/scripts && bash ./memory-guard.sh", /^\.github\/scripts\/memory-guard\.sh$/);
+  refusedWherever(unlisted, 'bash "$GITHUB_WORKSPACE/.github/scripts/memory-guard.sh"', /^\.github\/scripts\/memory-guard\.sh$/);
+  for (const name of [".github/scripts/Memory-Guard.sh", ".GITHUB/scripts/memory-guard.sh", "./MEMORY-GUARD.SH"]) refusedWherever(unlisted, `bash ${name}`, /^\.github\/scripts\/memory-guard\.sh$/);
   for (const start of ['A="a # b" bash', 'env "A=a # b" bash', 'echo "a # b"; bash', "x # sh"]) {
-    refusedWherever(unlisted, `${start} .github/scripts/test-sandbox.sh`, /^\.github\/scripts\/test-sandbox\.sh$/);
+    refusedWherever(unlisted, `${start} .github/scripts/memory-guard.sh`, /^\.github\/scripts\/memory-guard\.sh$/);
   }
-  assert.deepEqual(namedShells("# bash .github/scripts/test-sandbox.sh\n  # sh test-sandbox.sh\n"), []);
+  assert.deepEqual(namedShells("# bash .github/scripts/memory-guard.sh\n  # sh memory-guard.sh\n"), []);
   // git's hooks are named in lint-sh.sh's line for shellcheck alone, so no step starts one.
   const LINT_SH = ".github/scripts/lint-sh.sh";
   const HOOKS_READ = `\n"$RUNNER_TEMP/lint/shellcheck" --norc --shell=sh -x -- ${HOOKS.join(" ")}\n`;
   const hooks = (s, textOf) =>
     stepScripts(s.run, textOf).flatMap(({ file, text }) => namedShells(file === LINT_SH ? text.replace(HOOKS_READ, "\n") : text)).filter((f) => HOOKS.includes(f));
-  for (const { key, lines } of gateJobs) for (const l of lines) assert.deepEqual(hooks({ run: l }), [], `${key}: ${l} names a hook of git's`);
+  for (const { key, lines } of gateJobs) for (const { line } of lines) assert.deepEqual(hooks({ run: line }), [], `${key}: ${line} names a hook of git's`);
   for (const f of HOOKS) refusedWherever(hooks, `sh ${f}`, /^tools\/(gate-entries\/hooks|git-hooks)\/pre-push$/);
   const TIER1 = "ci.yml#tier1-latency";
   const BENCH = "ci.yml#bench";
-  const planted = (key, change) => gateJobs.map((j) => (j.key === key ? { ...j, lines: change([...j.lines]) } : j));
+  const planted = (key, change) => gateJobs.map((j) => (j.key === key ? { ...j, lines: change(j.lines.map(plain)).map(asEntry) } : j));
   const without = (map, prefix) => new Map([...map].filter(([k]) => !k.startsWith(prefix)));
   for (const [what, list, noChange, after, message] of [
     ["a new line of the change's code", planted(TIER1, (l) => [...l, "cargo test"]), NO_CHANGE_CODE, AFTER_CHANGE_CODE, /^ci\.yml#tier1-latency@ubuntu-24\.04: cargo test runs after the change's code, and/],
@@ -819,11 +919,39 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
     ["an entry of AFTER_CHANGE_CODE left out", gateJobs, NO_CHANGE_CODE, without(AFTER_CHANGE_CODE, TIER1), /^ci\.yml#tier1-latency@ubuntu-24\.04: MENTE_BENCH_ENFORCE=1 .* runs after/],
     ["an entry for a runner the job lacks", gateJobs, NO_CHANGE_CODE, new Map([...AFTER_CHANGE_CODE, [`${TIER1}@windows-2025: cargo test`, "x"]]), /^AFTER_CHANGE_CODE names ci\.yml#tier1-latency@windows-2025: cargo test, which is no line/],
     ["an entry of NO_CHANGE_CODE no job uses", gateJobs, [...NO_CHANGE_CODE, { lines: ["true"], jobs: [KEY], why: "x" }], AFTER_CHANGE_CODE, /^NO_CHANGE_CODE names commits\.yml#commits: true, which is no line/],
+    ["an entry for a leg the sandbox covers", gateJobs, NO_CHANGE_CODE, new Map([...AFTER_CHANGE_CODE, [`${PATHS}@ubuntu-24.04: ${RAN}`, "x"]]), /^AFTER_CHANGE_CODE names ci\.yml#execution-paths@ubuntu-24\.04: .* ran, which is no line/],
+    ["a line after the debuggers' own", planted(DEBUGGERS, (l) => [...l, { runner: "windows-2025", line: "true" }]), NO_CHANGE_CODE, AFTER_CHANGE_CODE, /^ci\.yml#debuggers@windows-2025: true runs after/],
+    ["an entry of NO_CHANGE_CODE for a runner its line does not name", gateJobs, [...NO_CHANGE_CODE, { lines: ["cargo fmt --all --check"], jobs: [RUST], why: "x" }], AFTER_CHANGE_CODE, /^NO_CHANGE_CODE names ci\.yml#rust: cargo fmt --all --check, which is no line/],
     ["a line named for another job alone", planted(DOCS, (l) => [...l, "node .github/scripts/commits.mjs", "true"]), NO_CHANGE_CODE, AFTER_CHANGE_CODE, /^ci\.yml#docs@ubuntu-24\.04: true runs after/],
   ]) {
     const found = afterCodeProblems(list, noChange, after);
     assert.ok(found.length === 1 && message.test(found[0]), `${what}: the rule says ${JSON.stringify(found)}, not ${message} alone`);
   }
+  // On a sandboxed leg a line NO_CHANGE_CODE does not name is one the sandbox takes, after its check, or
+  // is refused on each of the two Linux legs; and on Windows every line after the first has its entry.
+  const [limits, env] = SANDBOX_SOURCES;
+  const taken = ["cargo test --locked", "cargo run --locked --bin mn -- spec", "timeout 15m cargo test -- --ignored x", "bash .github/scripts/overflow-proof.sh"].flatMap((c) => [`${limits}; ${c}`, `${env}; ${c}`]);
+  for (const line of [...taken, `${limits}; cargo-nextest nextest run --locked`]) assert.ok(runsInSandbox(line), `the sandbox does not take ${line}`);
+  const refused = [
+    ...["cargo test", "node tools/x.mjs", "true", `${env}; cargo-nextest nextest run --locked`, `${limits}; ${env}; cargo test`],
+    ...[
+      ...["./target/debug/mn spec", "cargo t --locked", "cargo --config x.toml test", "env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER cargo run --bin mn", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER= cargo test"],
+      ...["node tools/x.mjs", "cargo test || true", "cargo test $(node x.mjs)", "cargo test `node x.mjs`", "cargo test <(node x.mjs)", "cargo test >(node x.mjs)", "cargo test | node x.mjs", "cargo test & node x.mjs", "cargo test; node x.mjs", "true"],
+    ].map((c) => `${limits}; ${c}`),
+  ];
+  for (const line of refused) {
+    assert.ok(!runsInSandbox(line), `the sandbox takes ${line}`);
+    const at = (place) => afterCodeProblems(planted(PATHS, (l) => l.toSpliced(place(l), 0, line)));
+    const linux = (what) => new RegExp(`^ci\\.yml#execution-paths@ubuntu-24\\.04(-arm)?: .* is ${what}, and NO_CHANGE_CODE does not name it$`);
+    assert.equal(at((l) => l.length).filter((p) => linux("no line the sandbox takes").test(p)).length, 2, line);
+    assert.equal(at((l) => l.indexOf(SETUP)).filter((p) => linux("before the sandbox's check").test(p)).length, 2, line);
+  }
+  for (const line of taken) {
+    const before = afterCodeProblems(planted(PATHS, (l) => l.toSpliced(l.indexOf(CHECK), 0, line)));
+    assert.equal(before.filter((p) => / is before the sandbox's check, and/.test(p)).length, 2, line);
+  }
+  const later = afterCodeProblems(planted(PATHS, (l) => [...l, `${env}; cargo test --locked`]));
+  assert.ok(later.length === 1 && /^ci\.yml#execution-paths@windows-2025: .* runs after the change's code, and/.test(later[0]), JSON.stringify(later));
   // An entry gives a line of the owner's its place after the change's code.
   const late = "bash .github/scripts/no-leaked-secret.sh";
   const lateDocs = planted(DOCS, (l) => [...l.filter((x) => x !== late), "cargo test", late]);
@@ -910,6 +1038,7 @@ check("every required check is one job that runs on every pull request and in th
 });
 
 check("no step of a required job can let it pass without checking", () => {
+  const conditions = new Set();
   for (const { file, id, job } of requiredJobs()) {
     const watched = hasWatch(job);
     for (const [k, s] of steps(job).entries()) {
@@ -925,9 +1054,11 @@ check("no step of a required job can let it pass without checking", () => {
         assert.ok(allowed, `${key}: if: ${s.if ?? "(none)"} is not ${WATCH_FORMS.join(" or ")}${isReport(file, id, s) ? ` or ${REPORT_FORMS.join(" or ")}` : ""}`);
       } else if ("if" in s) {
         assert.equal(normalize(s.if), STEP_CONDITIONS.get(key), `${key}: if: ${s.if} could skip a step of a required job`);
+        conditions.add(key);
       }
     }
   }
+  assert.deepEqual([...STEP_CONDITIONS.keys()].filter((k) => !conditions.has(k)), [], "STEP_CONDITIONS names a step that has no condition");
 });
 
 // --------------------------------------------------------------------- milestones and their gates

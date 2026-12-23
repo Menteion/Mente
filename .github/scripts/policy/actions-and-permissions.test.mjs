@@ -15,7 +15,7 @@ import { HOOKS, ROOT, SHEBANG_FILES, read, tracked } from "./repo.mjs";
 import { directiveProblems, shebangProblems } from "./starters.mjs";
 import { RUNNERS, runnersOf } from "./sandbox.mjs";
 import { BROKER_STEP, HELD_OUT_STEP, SECRET_SHELL, isStep } from "./secrets.mjs";
-import { GATE_SHELL, GATE_SHELL_JOBS } from "./gate-shell.mjs";
+import { GATE_SHELL, GATE_SHELL_JOBS, GATE_SHELL_WINDOWS, MATRIX_SHELL, runsGateShell } from "./gate-shell.mjs";
 import { REQUIRED_EVENTS, SHELLS, WORKFLOWS, allJobs, checkNames, isPlain, needsOf, permissionProblems, requiredChecks, requiredJobs, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -500,7 +500,10 @@ export function expressionProblems(file, doc) {
     const runners = runnersOf(job);
     if (!MATRIX_FROM_INPUTS.has(key) && (!runners || !runners.every((r) => RUNNERS.has(r)))) found.push(`${key}: runs-on ${JSON.stringify(job?.["runs-on"])} is no literal of RUNNERS nor a matrix value that is one`);
     mapping(`${key}: env`, job?.env);
-    if (job?.defaults !== undefined && (!isPlain(job.defaults) || expression(job.defaults))) found.push(`${key}: its defaults are or hold an expression`);
+    // A gate job on more than one OS takes its shell from its matrix, whose every value is a literal
+    // shell of GATE_SHELLS (runsGateShell): MATRIX_SHELL exactly, and no other key beside it.
+    const legShell = GATE_SHELL_JOBS.has(key) && runsGateShell(job) && JSON.stringify(job.defaults) === JSON.stringify({ run: { shell: MATRIX_SHELL } });
+    if (job?.defaults !== undefined && !legShell && (!isPlain(job.defaults) || expression(job.defaults))) found.push(`${key}: its defaults are or hold an expression`);
     for (const s of steps(job ?? {})) {
       mapping(`${stepKey(file, id, s)}: env`, s.env);
       mapping(`${stepKey(file, id, s)}: with`, s.with);
@@ -535,6 +538,20 @@ check("no workflow names a job, its runners, its matrix, its defaults or a whole
     ["two keys GitHub reads as one", doc({ shadow: job({ name: "Rust (${{ matrix.name }})", strategy: { matrix: { name: ["a"], Name: ["b"] } } }) })],
   ]) {
     assert.ok(expressionProblems("plant.yml", plant).length > 0, `the expression rule lets through ${what}`);
+  }
+  // A gate job's shell by its matrix, and the ways past it.
+  const legs = [{ name: "a", os: "ubuntu-24.04", "gate-shell": GATE_SHELL }, { name: "b", os: "windows-2025", "gate-shell": GATE_SHELL_WINDOWS }];
+  const byLeg = (shell = MATRIX_SHELL, include = legs, more = {}) => doc({ rust: job({ name: "Rust (${{ matrix.name }})", "runs-on": "${{ matrix.os }}", strategy: { matrix: { include } }, defaults: { run: { shell, ...more } } }) });
+  assert.deepEqual(expressionProblems("ci.yml", byLeg()), []);
+  for (const [what, file, plant] of [
+    ["the matrix's shell in a job under no gate shell", "fine.yml", byLeg()],
+    ["another key of the matrix", "ci.yml", byLeg("${{ matrix.shell }}")],
+    ["an expression on the matrix's shell", "ci.yml", byLeg("${{ matrix.gate-shell || 'bash' }}")],
+    ["a leg with a bare shell", "ci.yml", byLeg(MATRIX_SHELL, [legs[0], { ...legs[1], "gate-shell": "bash" }])],
+    ["a leg with no shell", "ci.yml", byLeg(MATRIX_SHELL, [legs[0], { name: "b", os: "windows-2025" }])],
+    ["a directory beside the matrix's shell", "ci.yml", byLeg(MATRIX_SHELL, legs, { "working-directory": "x" })],
+  ]) {
+    assert.ok(expressionProblems(file, plant).some((p) => p.endsWith("its defaults are or hold an expression")), `the expression rule lets through ${what}`);
   }
   // The shards' matrix, which only the plan can count, and the ways past it: a name that could
   // report "Mutants in the diff", a matrix from elsewhere or from a job it does not need, a leg that
@@ -571,7 +588,17 @@ check("no two jobs of any workflow report a check of the same name", () => {
 /// Whether a step's shell is one SHELLS names, or SECRET_SHELL on a secret step exactly.
 const stepShellOk = (s) => SHELLS.has(s.shell) || (s.shell === SECRET_SHELL && (isStep(s, HELD_OUT_STEP) || isStep(s, BROKER_STEP)));
 
+/// Whether a job's default shell is one SHELLS names, or the gate shell of a job under it, exactly:
+/// GATE_SHELL, or MATRIX_SHELL with each leg's own (gate-shell.mjs holds the rest).
+const jobShellOk = (key, job) => SHELLS.has(job.defaults.run.shell) || (GATE_SHELL_JOBS.has(key) && runsGateShell(job));
+
 check("every step runs in a shell named bare", () => {
+  const ci = workflows().find((w) => w.file === "ci.yml").doc.jobs;
+  for (const id of ["docs", "rust"]) {
+    assert.ok(jobShellOk(`ci.yml#${id}`, ci[id]));
+    assert.ok(!jobShellOk("fuzz.yml#fuzz", ci[id]), `the shell of ${id} passes in a job under no gate shell`);
+    for (const shell of ["true {0}", `${GATE_SHELL} x`, "${{ matrix.os }}"]) assert.ok(!jobShellOk(`ci.yml#${id}`, { ...ci[id], defaults: { run: { shell } } }), `${id} passes with the shell ${shell}`);
+  }
   // Planted: a template that could run nothing, and SECRET_SHELL on a step that is no secret step.
   assert.ok(stepShellOk(HELD_OUT_STEP) && stepShellOk(BROKER_STEP) && stepShellOk({ run: "x", shell: "bash" }));
   for (const s of [{ run: "x", shell: "true {0}" }, { run: "x", shell: SECRET_SHELL }, { ...BROKER_STEP, run: "true" }]) assert.ok(!stepShellOk(s), `a step with shell ${s.shell} and run ${s.run} passes`);
@@ -579,9 +606,8 @@ check("every step runs in a shell named bare", () => {
     const shell = doc.defaults?.run?.shell;
     if (shell !== undefined) assert.ok(SHELLS.has(shell), `${file}: defaults.run.shell: ${shell}`);
     for (const [id, job] of Object.entries(doc.jobs ?? {})) {
-      // GATE_SHELL, exactly, as the default of a job under it (gate-shell.mjs holds the rest).
       const jobShell = job.defaults?.run?.shell;
-      if (jobShell !== undefined) assert.ok(SHELLS.has(jobShell) || (jobShell === GATE_SHELL && GATE_SHELL_JOBS.has(`${file}#${id}`)), `${file}, job ${id}: defaults.run.shell: ${jobShell}`);
+      if (jobShell !== undefined) assert.ok(jobShellOk(`${file}#${id}`, job), `${file}, job ${id}: defaults.run.shell: ${jobShell}`);
       for (const s of steps(job)) {
         if ("shell" in s) assert.ok(stepShellOk(s), `${stepKey(file, id, s)}: shell: ${s.shell}`);
       }

@@ -2,7 +2,7 @@
 // directory): the check that nothing of the change can run where cargo builds, and what precedes it.
 
 import { read } from "./repo.mjs";
-import { GATE_ENV_LINE, GATE_SHELL, GATE_SHELL_JOBS } from "./gate-shell.mjs";
+import { GATE_ENV_LINE, GATE_SHELL_JOBS, runsGateShell } from "./gate-shell.mjs";
 import { SHELLS, WATCH_FORMS, isPlain, normalize, stepKey } from "./workflows.mjs";
 /// The toolchain step of every job that builds: before rustup or cargo reads anything of the
 /// workspace, the check that rust-toolchain.toml names a release alone and no cargo configuration
@@ -70,7 +70,7 @@ export function beforeToolchainProblems(file, id, doc, job) {
     ["the job", job.defaults],
   ]) {
     if (defaults === undefined) continue;
-    if (!(sameKeys(defaults, ["run"]) && sameKeys(defaults.run, ["shell"]) && (gated && defaults === job.defaults ? defaults.run.shell === GATE_SHELL : SHELLS.has(defaults.run.shell)))) found.push(`${key}: ${where} sets defaults beyond the shell: ${JSON.stringify(defaults)}`);
+    if (!(sameKeys(defaults, ["run"]) && sameKeys(defaults.run, ["shell"]) && (gated && defaults === job.defaults ? runsGateShell(job) : SHELLS.has(defaults.run.shell)))) found.push(`${key}: ${where} sets defaults beyond the shell: ${JSON.stringify(defaults)}`);
   }
   for (const k of ["container", "services"]) if (k in job) found.push(`${key} runs in or beside a ${k} of its own`);
   const watched = all.slice(0, at).some((s) => s.id === "watch");

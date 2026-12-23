@@ -112,14 +112,14 @@ export function report(runner, rows) {
   return { lines: [head, ...notices], summary: `### ${head}\n\nA report, which fails nothing: the gate on the compiler's cost is its counts of work.\n\n${table.join("\n")}\n` };
 }
 
-/// Reports REPORT on TEST_TIMES_RUNNER; `io` reads files and writes the summary. The exit code: 0
+/// Reports REPORT on GATE_IN_RUNNER; `io` reads files and writes the summary. The exit code: 0
 /// whatever the times, 1 when the report cannot be read in full, 2 on an argument.
 export function main(args, env, io) {
   if (args.length !== 0) {
     io.err("usage: node .github/scripts/test-times.mjs, which reads nextest's JUnit report of the ci profile");
     return 2;
   }
-  const runner = env.TEST_TIMES_RUNNER || "this runner";
+  const runner = env.GATE_IN_RUNNER || "this runner";
   let current;
   try {
     current = junitTimes(io.read(REPORT));

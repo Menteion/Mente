@@ -264,6 +264,12 @@ export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/in
 /// turn, each with why the rules of a step's script do not read it. A file in neither list fails.
 export const SHELLS_APART = new Map([
   [".github/scripts/overflow-proof.sh", "a gate file pinned whole, with rules and a run test of its own: every job that builds in release starts it"],
+  [".github/scripts/limits.sh", "a declared line's prefix, pinned: it sets limits and starts nothing"],
+  [".github/scripts/test-sandbox-env.sh", "a declared line's prefix, pinned: it names the sandbox as cargo's runner and starts nothing"],
+  [".github/scripts/test-sandbox.sh", "the sandbox's own script, pinned, with rules and a canary of its own"],
+  [".github/scripts/tools.sh", "pinned: it records the tools' digests and compares them"],
+  [".github/scripts/install-nextest.sh", "pinned: it installs nextest by its digest"],
+  ["compiler/mente-cli/tests/debuggers/check.sh", "the change's own code, the last line of its job, which nothing follows"],
   ...HOOKS.map((f) => [f, "lint-sh.sh hands it to shellcheck as text, and a line that names it otherwise is refused"]),
 ]);
 

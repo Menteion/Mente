@@ -2,12 +2,14 @@
 # The shell of every run step of a job in GATE_SHELL_JOBS (.github/scripts/policy/gate-shell.mjs),
 # as its step's `shell:` names it, exactly:
 #   /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
+# and on a Windows runner the same with Git's bash.exe, by its short path, in place of /usr/bin/bash.
 # It runs the step's script, `$1`, in an environment built from a list, never in the one the step
 # was given: the job's pinned file of .github/tool-env,
 # `<workflow>.<job>.<RUNNER_OS>-<RUNNER_ARCH>.env`, one NAME=value a line, each a value that
 # .github/tool-env/allowed.txt lists for that platform; then the names of the passed families as the
 # step has them (PASSED_FAMILIES in lib/tool-env.mjs), then the names this script sets itself
-# (SHELL_SETS there), and nothing else (the gate-classes design, pages B, C and B1). So the script
+# (SHELL_SETS there, on Windows with one more that /usr/bin/env sets, HOP_SETS), and nothing else
+# (the gate-classes design, pages B, C and B1). So the script
 # starts with no BASH_ENV, imported function, option variable or PATH an earlier step left, and with
 # the NODE_OPTIONS set here, which a declared line can still reset for what it starts: held by
 # review only. Of the names an earlier step wrote to $GITHUB_ENV, only those of the passed families
@@ -71,10 +73,12 @@ for gate_text in "$gate_file" "$gate_table"; do
     gate_fail "$gate_text: it holds a NUL byte"
   fi
 done
-# The table: a line of a platform and one NAME=value, with its reason in a comment above it.
+# The table: a line of a platform and one NAME=value, with its reason in a comment above it; and below
+# a value msys rewrites, the form node reads it in, which gate-env.mjs compares with: passed over here.
 gate_allowed=$'\n'
 while IFS= read -r gate_line || [ -n "$gate_line" ]; do
   case "$gate_line" in "" | "# "*) continue ;; esac
+  [[ "$gate_line" =~ ^Windows-[A-Z0-9]+\ node\ [A-Z][A-Z0-9_]*=.*$ ]] && continue
   [[ "$gate_line" =~ ^[A-Za-z]+-[A-Z0-9]+\ [A-Z][A-Z0-9_]*=.*$ ]] || gate_fail "$gate_table: the line '$gate_line' is no value of a platform"
   gate_allowed+=$gate_line$'\n'
 done < "$gate_table"
@@ -120,7 +124,26 @@ esac
 for gate_name in "${!GITHUB_@}" "${!RUNNER_@}" "${!GATE_IN_@}"; do
   gate_add "$gate_name" "${!gate_name}"
 done
+# What a Windows program needs and no POSIX one reads (SHELL_SETS in lib/tool-env.mjs, each with its
+# reason): constants, never what the step was given. No shell can set the name `ProgramFiles(x86)`, so
+# /usr/bin/env does (HOP_SETS), and execs in turn.
+gate_hop=()
+case "$gate_os" in
+  Linux) ;;
+  Windows)
+    gate_add SYSTEMDRIVE C:
+    gate_add TEMP 'C:\Users\runneradmin\AppData\Local\Temp'
+    gate_add TMP 'C:\Users\runneradmin\AppData\Local\Temp'
+    gate_add COMSPEC 'C:\Windows\System32\cmd.exe'
+    gate_add PATHEXT '.COM;.EXE;.BAT;.CMD'
+    gate_add PSMODULEANALYSISCACHEPATH 'C:\PSModuleAnalysisCachePath\ModuleAnalysisCache'
+    gate_add NODEFAULTCURRENTDIRECTORYINEXEPATH 1
+    gate_add MSYSTEM UCRT64
+    gate_hop=(/usr/bin/env 'ProgramFiles(x86)=C:\Program Files (x86)')
+    ;;
+  *) gate_fail "no values for the runner's OS '$gate_os'" ;;
+esac
 # node's flag under which Function and eval throw (SHELL_SETS in lib/tool-env.mjs, which says what
 # it leaves open).
 gate_add NODE_OPTIONS --disallow-code-generation-from-strings
-exec -c /usr/bin/bash --noprofile --norc -p .github/scripts/gate-stage.sh "$gate_script" 3<<< "$gate_count"$'\n'"$gate_text"
+exec -c "${gate_hop[@]}" /usr/bin/bash --noprofile --norc -p .github/scripts/gate-stage.sh "$gate_script" 3<<< "$gate_count"$'\n'"$gate_text"

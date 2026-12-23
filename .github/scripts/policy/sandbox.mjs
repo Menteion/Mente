@@ -13,6 +13,43 @@ export const TESTING_JOBS = ["ci.yml#rust", "mutants.yml#plan", ...MUTATION_JOBS
 /// What names the sandbox as cargo's runner in a step, and starts the count of what ran in it: the
 /// testing jobs' limits, which source the second, or the second alone.
 export const SANDBOX_SOURCES = [". .github/scripts/limits.sh", ". .github/scripts/test-sandbox-env.sh"];
+/// The lines of the sandbox's script and the tools' a step of a sandboxed job runs: what records the
+/// tools and checks them, and what sets the sandbox up and proves it on the runner with the canary.
+export const RECORD = "/usr/bin/bash .github/scripts/tools.sh record";
+export const VERIFY = "/usr/bin/bash .github/scripts/tools.sh verify";
+export const SETUP = "/usr/bin/bash .github/scripts/test-sandbox.sh setup";
+export const CHECK = "/usr/bin/bash .github/scripts/test-sandbox.sh check";
+/// What a step that ran code of the change ends with, before the check of the tools: at least one
+/// command ran in the sandbox, or, after cargo-mutants, at least one for each mutant caught.
+export const RAN = "/usr/bin/bash .github/scripts/test-sandbox.sh ran";
+/// What the job's last step that runs code of the change holds right after its `ran`: the sandbox
+/// added under a tenth to the job's time.
+export const BOUND = "/usr/bin/bash .github/scripts/test-sandbox.sh bound";
+/// Whether a line of a step runs code of the change: tests through nextest or cargo, under
+/// `timeout` or not, nextest's list, which runs every test executable, a binary through
+/// `cargo run`, mutants, and the proof of the overflow checks, which runs a test of every crate. A
+/// build (`--no-run`) and a list of mutants or of doctests run none.
+export const runsCode = (line) =>
+  /^(timeout \S+ )?(cargo-nextest nextest (run|list)\b|cargo nextest run\b|cargo run\b|cargo mutants (?!.*--list)|cargo test (?!.*(--no-run|--doc\b.*--list))|bash \.github\/scripts\/overflow-proof\.sh$)/.test(line);
+/// The lines of cargo that run no code of the change: the formatter, the lints, the install of
+/// cargo-mutants, a build of the tests, and the lists of doctests and of mutants.
+const BUILDS_ONLY = /^cargo (fmt|clippy|install cargo-mutants|test [^|;&]*--no-run|test [^|;&]*--doc -- --list|mutants [^|;&]*--list)\b/;
+/// Whether a line of a pinned job could start code of the change in a form the policy does not
+/// read. The pin holds every line of these jobs, and a pin is rewritten only with the code
+/// owner's approval; this rule names, for that review, the commonest ways past the sandbox: cargo
+/// in any form but those above (its shorter spellings `cargo t` and `cargo r`, `cargo bench`, an
+/// option before its subcommand, a command after a variable or inside another), a `--config` on
+/// cargo's own line, which can name a runner or a wrapper, the proof of the overflow checks with
+/// anything after it, a path into target/, where the built binaries are, cargo's runner named or
+/// unset, and the count of sandboxed commands written by hand.
+export const runsCodeUnread = (line) => {
+  if (line.startsWith("#")) return false;
+  const cargo = /(^|[\s;&|(])cargo(-nextest)?\s/.test(line);
+  if (cargo && !(runsCode(line) || BUILDS_ONLY.test(line))) return true;
+  if (cargo && /\s--config[\s=]/.test(line)) return true;
+  if (/overflow-proof\.sh/.test(line) && !runsCode(line)) return true;
+  return /(^|[^\w.-])target\//.test(line) || /CARGO_TARGET_|_RUNNER\b|test-sandbox-(runs\.log|cost)\b/.test(line);
+};
 /// The shell files a step of a sandboxed job may name: each is a gate file pinned whole, with rules or
 /// a run test of its own.
 export const SANDBOX_SHELLS = ["install-nextest.sh", "limits.sh", "overflow-proof.sh", "test-sandbox-env.sh", "test-sandbox.sh", "tools.sh"].map((f) => `.github/scripts/${f}`);
@@ -42,7 +79,7 @@ export function outOfSight(s, textOf = read) {
 export const LEFT_OUTSIDE = new Map([
   ["ci.yml#bench", "its tests read the base branch's medians from a file of the runner's and write the job's summary"],
   ["ci.yml#tier1-latency", "its test writes the job's summary"],
-  ["ci.yml#debuggers", "check.sh drives the debugger over the binary the change's code built, and the push guard's tests, whose tools the owner holds, start git and PowerShell"],
+  ["ci.yml#debuggers", "what runs the change's code there is check.sh, its last line, which drives the debugger over the binary built from the change; the push guard's tests and the lines before it run files the owner holds"],
   ["ci.yml#docs", "it runs the owner's node code, which starts git and sandboxes of its own"],
   ["smt.yml#z3", "it runs mn by its path, which cargo's runner never sees, and writes outside the workspace"],
   ["fuzz.yml#fuzz", "it runs mn by its path, which cargo's runner never sees, and writes outside the workspace"],

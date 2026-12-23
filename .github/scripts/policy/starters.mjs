@@ -126,7 +126,7 @@ export const PROCESS_MEMBERS = new Set(["argv", "cwd", "env", "execArgv", "exit"
 const FROM_PROCESS = 'p[["getBuiltin", "Module"].join("")](["node:child", "process"].join("_")).execFileSync(p.execPath, ["-e", "0"]);\nconsole.log("a program ran");\n';
 /// Modules this rule passes that reach `process` without naming it and start a program, the residual
 /// of reflection the header states: each one's text, and whether the flag the gate shell sets
-/// (SHELL_SETS of lib/tool-env.mjs) stops it. mutation.test.mjs holds that the rule passes each, and
+/// (NODE_OPTIONS in SHELL_SETS of lib/tool-env.mjs) stops it. mutation.test.mjs holds that the rule passes each, and
 /// policy-run.test.mjs what each does. A route that comes to be refused, or stopped, restates the
 /// header.
 export const REFLECTION_ROUTES = new Map([
