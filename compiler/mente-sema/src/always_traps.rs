@@ -126,6 +126,9 @@ const IS: &str = "` is ";
 const HERE: &str = " here, ";
 /// Where the rule ends and the operation begins.
 const SO_THIS: &str = ", so this ";
+/// What a message says after the claim where the checker asked about `unreachable` in the
+/// operation's place and does not offer it, before the reason (`asked.rs`).
+pub(crate) const NOT_OFFERED: &str = "; `unreachable` in its place ";
 
 /// An `E0508`'s message: the value it is about, the source text of an operand or of a name, or
 /// none for a value no text names; what Tier 1 proves of it; and the rule the operation breaks.
@@ -155,8 +158,18 @@ impl Refusal {
         )
     }
 
-    /// The refusal whose [`Refusal::message`] is `message`, and none for any other text.
+    /// The refusal whose [`Refusal::message`] is `message`, or stands before the reason
+    /// `unreachable` is not offered ([`NOT_OFFERED`]), and none for any other text.
     pub fn read(message: &str) -> Option<Refusal> {
+        message
+            .match_indices(NOT_OFFERED)
+            .map(|(at, _)| &message[..at])
+            .chain([message])
+            .find_map(Refusal::claim)
+    }
+
+    /// The refusal whose [`Refusal::message`] is `message`, and none for any other text.
+    fn claim(message: &str) -> Option<Refusal> {
         let rest = message
             .strip_prefix("Tier 1 proves ")?
             .strip_suffix(" always traps")?;
@@ -245,6 +258,7 @@ mod tests {
             Some("a` is b".to_string()),
             Some("unreachable(\"stop here, now\")".to_string()),
             Some("f(\"x, so this y\") + g(\"` is  here, \")".to_string()),
+            Some(format!("f(\"{}\")", NOT_OFFERED)),
         ];
         for rule in every_rule() {
             for said in every_said() {
@@ -256,6 +270,8 @@ mod tests {
                         "{}",
                         r.message()
                     );
+                    let more = format!("{}{}would, so change `x`", r.message(), NOT_OFFERED);
+                    assert_eq!(Refusal::read(&more), Some(r), "{}", more);
                 }
             }
         }
@@ -265,6 +281,7 @@ mod tests {
             "Tier 1 proves `x` is at least 9 here, which no divisor may be, so this shift always traps",
             "Tier 1 proves `x` is about 9 here, which no divisor may be, so this division always traps",
             "Tier 1 cannot rule out that `x` is 0",
+            "Tier 1 proves `x` is 0 here, which no divisor may be, so this division always traps; so",
         ] {
             assert_eq!(Refusal::read(other), None, "{}", other);
         }

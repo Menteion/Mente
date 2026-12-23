@@ -2,7 +2,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
+import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
 import { GIT_READS, batchInput } from "../lib/git-isolation.mjs";
 import { read } from "./repo.mjs";
 
@@ -32,9 +32,27 @@ check("the Commits check refuses unfinished subjects, CJK text and a changed bas
   }
   const cjk = (...codes) => String.fromCodePoint(...codes);
   assert.deepEqual(cjkLines(`English\n${cjk(0x4e2d, 0x6587)}\nmore\n${cjk(0x3002)}`), [2, 4]);
-  for (const c of [0x1100, 0x2e80, 0x3105, 0x3131, 0x31a0, 0x3200, 0x33ff, 0xac00, 0xff01, 0x20000, 0x3ffff]) {
-    assert.deepEqual(cjkLines(`x ${cjk(c)}`), [1], c.toString(16));
+  // Both ends of each range, written out here and not read from the list, and the character on each
+  // side of it, so that a range dropped, cut or widened fails (the review of 290, F3).
+  const ends = [
+    [0x1100, 0x11ff],
+    [0x2e80, 0x2fdf],
+    [0x2ff0, 0x9fff],
+    [0xa960, 0xa97f],
+    [0xac00, 0xd7ff],
+    [0xf900, 0xfaff],
+    [0xfe30, 0xfe4f],
+    [0xff00, 0xffef],
+    [0x20000, 0x3ffff],
+  ];
+  const refused = (c) => cjkLines(`x ${cjk(c)}`).length === 1;
+  for (const [lo, hi] of ends) {
+    for (const c of [lo, hi]) assert.ok(refused(c), `${c.toString(16)} passes`);
+    // A lone surrogate, on the far side of d7ff, is no character.
+    for (const c of [lo - 1, hi + 1].filter((n) => n < 0xd800 || n > 0xdfff)) assert.ok(!refused(c), `${c.toString(16)} is refused`);
   }
+  assert.equal(CJK_RANGES.length, ends.length, "a range with no ends planted");
+  for (const c of [0x3002, 0x3105, 0x3131, 0x31a0, 0x3200, 0x33ff, 0x4e2d, 0xff01]) assert.ok(refused(c), `${c.toString(16)} passes`);
   assert.deepEqual(cjkLines(`caf${cjk(0xe9)}, ${cjk(0x2014)} ${cjk(0x1f916)}`), []);
   const found = problems(
     [

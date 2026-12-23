@@ -175,6 +175,9 @@ pub struct Structs {
     enum_index: HashMap<String, usize>,
     /// Each type the module declares whose values M2 does not have.
     pub later: HashMap<String, Later>,
+    /// Whether [`declare`] or a declaration's own parser reported anything, two declarations of
+    /// one name included.
+    pub(crate) refused: bool,
 }
 
 /// A type a module declares whose values a later milestone brings.
@@ -245,6 +248,18 @@ impl Structs {
     /// Whether the module declares an enum named `name`.
     pub fn is_enum(&self, name: &str) -> bool {
         self.enum_index.contains_key(name)
+    }
+
+    /// Whether `ty`, as a declaration states it, is a type the language or the module has, its
+    /// elements' types included.
+    pub(crate) fn has(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Unit => true,
+            Ty::Array(_, elem) => self.has(elem),
+            Ty::Struct(name) => self.contains(name),
+            Ty::Enum(name) => self.is_enum(name),
+            Ty::Any => false,
+        }
     }
 
     /// Whether the module declares a struct or an enum named `name`, a type M2 has.
@@ -542,6 +557,10 @@ pub fn declare(
         layout(&mut structs, &graph, k, &mut state, &mut errors);
     }
     errors.sort_by_key(|d| d.primary.start);
+    // One whose own text did not parse is reported by its parser, and is not `ok` from the start.
+    structs.refused = !errors.is_empty()
+        || structs.defs.iter().any(|d| !d.ok)
+        || structs.enums.iter().any(|e| !e.ok);
     (structs, errors)
 }
 

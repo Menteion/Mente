@@ -6,6 +6,8 @@
 // listed, so each is refused, as guard-whole.mjs refuses the last two in Markdown. No side effect runs
 // on import.
 
+import crypto from "node:crypto";
+
 const PLAIN = /^[\t\n\x20-\x7e]*$/;
 /// The first bytes of every PNG.
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -37,7 +39,7 @@ export function strangeCharacters(text, allowed = []) {
 }
 
 /// The problems of the files git tracks, `files`, each read by `bytesOf`: a file of `pictures` that is
-/// no PNG; any other whose bytes are not exactly UTF-8, or that holds a character not in `allowed`; a
+/// no PNG, or whose bytes are not those of its SHA-256, so that no byte of it goes unread; any other whose bytes are not exactly UTF-8, or that holds a character not in `allowed`; a
 /// picture that is not there; and a character of `allowed` that no file holds.
 export function treeTextProblems(files, bytesOf, allowed, pictures) {
   const problems = [];
@@ -45,7 +47,9 @@ export function treeTextProblems(files, bytesOf, allowed, pictures) {
   for (const f of files) {
     const bytes = bytesOf(f);
     if (pictures.has(f)) {
+      const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
       if (!bytes.subarray(0, PNG.length).equals(PNG)) problems.push(`${f}: listed as a picture, and no PNG`);
+      else if (sha256 !== pictures.get(f).sha256) problems.push(`${f}: listed as a picture, and its SHA-256 is ${sha256}, not the one listed: look at the picture, then list it`);
       continue;
     }
     let text;

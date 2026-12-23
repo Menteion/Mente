@@ -40,7 +40,7 @@ check("every file git tracks is UTF-8 text of printable ASCII, tab, LF and the c
   const files = [...tracked()];
   const bytesOf = (f) => fs.readFileSync(path.join(ROOT, f));
   assert.deepEqual(treeTextProblems(files, bytesOf, allowed, PICTURES), [], "files that hold what .github/text-points.txt does not list, or that are not text and that PICTURES in .github/scripts/policy/pins.mjs does not name");
-  for (const [f, why] of PICTURES) assert.ok(why.length > 5, `${f} has no reason`);
+  for (const [f, { why }] of PICTURES) assert.ok(why.length > 5, `${f} has no reason`);
   // Planted: the six ways through of the check this one stands for, which walked the disk and refused
   // ranges of characters (the denylist sweep of 2026-12-23): a file that is not UTF-8, UTF-16 with a
   // mark and without one, a tracked directory of a name the walk passed over, another script, and marks
@@ -61,10 +61,16 @@ check("every file git tracks is UTF-8 text of printable ASCII, tab, LF and the c
     assert.deepEqual(planted(file, bytes), [`${file}: ${problem}`], file);
   assert.deepEqual(planted("docs/j.txt", `caf\u00e9 \u2014 \u2264\t\n`), [], "the list's own characters are refused");
   assert.deepEqual(planted("docs/k.txt", `${han}\n`.repeat(7)).at(-1), "docs/k.txt: 2 more lines");
-  assert.deepEqual(planted("docs/l.png", `${han}\n`, new Map([...PICTURES, ["docs/l.png", "planted"]])), ["docs/l.png: listed as a picture, and no PNG"]);
+  assert.deepEqual(planted("docs/l.png", `${han}\n`, new Map([...PICTURES, ["docs/l.png", { sha256: "", why: "planted" }]])), ["docs/l.png: listed as a picture, and no PNG"]);
+  // A picture whose bytes behind the first eight are text, under a listed picture's name and digest.
+  const [picture, { sha256 }] = [...PICTURES][0];
+  const behind = Buffer.concat([bytesOf(picture).subarray(0, 8), Buffer.from(`${han}\n`)]);
+  const found = planted("docs/m.png", behind, new Map([...PICTURES, ["docs/m.png", { sha256, why: "planted" }]]));
+  assert.equal(found.length, 1);
+  assert.match(found[0], /^docs\/m\.png: listed as a picture, and its SHA-256 is [0-9a-f]{64}, not the one listed/);
   // The lists hold nothing the tree does not: a character no file holds, and a picture that is gone.
   assert.deepEqual(treeTextProblems(files, bytesOf, [...allowed, "\u2191"], PICTURES), ["U+2191: listed, and no file holds it"]);
-  assert.deepEqual(treeTextProblems(files, bytesOf, allowed, new Map([...PICTURES, ["docs/gone.png", "planted"]])), ["docs/gone.png: listed as a picture, and not tracked"]);
+  assert.deepEqual(treeTextProblems(files, bytesOf, allowed, new Map([...PICTURES, ["docs/gone.png", { sha256: "", why: "planted" }]])), ["docs/gone.png: listed as a picture, and not tracked"]);
   // The list's own form: a line it does not read is refused, and never passed over.
   assert.deepEqual(textPoints("# c\n\nU+00A7 SECTION SIGN\nU+2014 EM DASH\n"), ["\u00a7", "\u2014"]);
   for (const bad of ["U+2014", "u+2014 EM DASH", " U+2014 EM DASH", "U+2014 EM DASH\r", "U+0041 LATIN CAPITAL LETTER A", "U+110000 NONE", "U+2014..U+2020 SOME", "U+2014 EM DASH\nU+00A7 SECTION SIGN", "U+2014 EM DASH\nU+2014 EM DASH"]) {
