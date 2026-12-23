@@ -1,0 +1,41 @@
+  # And a caller's pid the kernel hands out again at once keeps no root half alive (condition 1 of
+  # B): in a PID namespace of its own, where root sets the next pid, a shell of the runner's starts
+  # the root half and ends; root reaps it and at once starts a process that takes its pid, with
+  # another start time. The root half must end all the same, since its watcher holds a pidfd of the
+  # shell itself, which no later process of that pid is.
+  # Another process of the namespace, such as the root half's own take-back, may take the pid
+  # before the plant does: then the try shows nothing, and it is made again, three times at most.
+  local reused="" try
+  mkdir -p "$RUNNER_TEMP/runs/reuse"
+  for try in 1 2 3; do
+    reused="$(sudo -n unshare --pid --fork --mount-proc /usr/bin/bash --noprofile --norc -c '
+      user="$1" step="$2" d="$3"
+      setpriv --reuid "$user" --regid "$(id -g "$user")" --init-groups -- /usr/bin/bash --noprofile --norc -c "/usr/bin/sudo -n \"\$1\" --caller \"\$\$\" --write \"\$2\" -- /usr/bin/sleep 600 < /dev/null > /dev/null 2>&1 & for _ in \$(seq 100); do pgrep -f -- \"--write \$2\" > /dev/null && break; sleep 0.1; done; sleep 1" reuse "$step" "$d" < /dev/null > /dev/null 2>&1 &
+      c=$!
+      wait "$c"
+      echo "$((c - 1))" > /proc/sys/kernel/ns_last_pid
+      sleep 30 &
+      again=$!
+      # Whatever the try shows, the namespace ends only once its root half has ended and taken
+      # back, since its end kills every process in it, the root half too, before it removes its
+      # ledger.
+      result=alive
+      for _ in $(seq 150); do
+        if ! pgrep -f -- "--write $d" > /dev/null; then result=ended; break; fi
+        sleep 0.1
+      done
+      if [ "$result" = alive ]; then
+        pkill -TERM -f -- "--write $d" || true
+        for _ in $(seq 150); do
+          if ! pgrep -f -- "--write $d" > /dev/null; then break; fi
+          sleep 0.1
+        done
+      fi
+      if [ "$again" != "$c" ]; then echo "not-reused $c $again"; else echo "$result"; fi
+    ' reuse "$(id -un)" "$STEP" "$RUNNER_TEMP/runs/reuse")"
+    case "$reused" in not-reused*) echo "B: try $try, the pid was taken before the plant took it" ;; *) break ;; esac
+  done
+  rmdir "$RUNNER_TEMP/runs/reuse"
+  [ "$reused" = ended ] || fail "B: a root half whose caller's pid was handed out again did not end ($reused)"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B: the tries of a reused pid left a ledger"
+  echo "B: a root half whose caller's pid the kernel handed out again at once ended all the same"
