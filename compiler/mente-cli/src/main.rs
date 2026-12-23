@@ -247,15 +247,19 @@ fn cmd_run(args: &[String]) {
     let marked: Vec<bool> = args.iter().map(|(m, _)| *m).collect();
     let values = args.into_iter().map(|(_, v)| v).collect();
     match mente_interp::call_leaving(&module, &name, values, mente_interp::Limits::default()) {
-        Ok((v, finals)) => {
+        Ok(Ok((v, finals))) => {
             println!("{}", v);
             // What each `mut` argument is left holding.
             for (_, last) in marked.iter().zip(finals).filter(|(m, _)| **m) {
                 println!("leaves {}", last);
             }
         }
-        Err(stop) => {
+        Ok(Err(stop)) => {
             eprintln!("{}: {}", path, stop);
+            process::exit(1);
+        }
+        Err(failure) => {
+            eprintln!("{}: {}", path, failure);
             process::exit(1);
         }
     }

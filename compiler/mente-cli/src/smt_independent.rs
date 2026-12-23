@@ -11,14 +11,15 @@
 //! encoding says fails a check Tier 1 proved. The model is checked against its query by
 //! `mente_smt::eval`, then run on the reference interpreter: a trap of the query's kind at its
 //! place confirms a soundness bug of Tier 1, and the model reproduces it; any other outcome is
-//! a defect of the encoding. Either fails the job, unless a file given with `--expect` names
+//! a defect of the encoding; and a run the interpreter fails in has no outcome, and is an error
+//! that says neither. Each fails the job, unless a file given with `--expect` names
 //! the confirmed bug as known (a line `// smt: <function> <trap> at <line>:<col>`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mente_interp::{Int, Limits, Stop, Value};
+use mente_interp::{Failure, Int, Limits, Stop, Value};
 use mente_sema::tier1::{Obligation, ObligationKind};
 use mente_sema::types::Ty;
 use mente_sema::{CheckedFn, CheckedModule};
@@ -1213,6 +1214,20 @@ pub enum Verdict {
     Confirmed { bug: Bug, report: String },
     /// The run does not trap where the query says: a defect of the encoding.
     Unconfirmed(String),
+    /// The reference interpreter failed in the run, which neither confirms nor refutes the answer.
+    Failed(String),
+}
+
+/// How a model's call is run: on the reference interpreter, by [`on_the_interpreter`].
+type Run = fn(&CheckedModule, &str, Vec<Value>) -> Result<Result<Value, Stop>, Failure>;
+
+/// The run of `function` of `module` on `args` by the reference interpreter.
+fn on_the_interpreter(
+    module: &CheckedModule,
+    function: &str,
+    args: Vec<Value>,
+) -> Result<Result<Value, Stop>, Failure> {
+    mente_interp::call(module, function, args, Limits::default())
 }
 
 /// A soundness bug of Tier 1: the source file, the function, and the obligation as a query
@@ -1271,8 +1286,8 @@ fn int_of(b: &Big) -> Int {
     }
 }
 
-/// Confirms the `sat` answer `model` of the query at `path`, as described above.
-pub fn confirm_one(path: &Path, model: &str) -> Result<Verdict, String> {
+/// Confirms the `sat` answer `model` of the query at `path` by a run of `run`, as described above.
+fn confirm_one(path: &Path, model: &str, run: Run) -> Result<Verdict, String> {
     let query =
         fs::read_to_string(path).map_err(|e| format!("cannot read `{}`: {}", path.display(), e))?;
     let (file, line, col) = source_of(&query)
@@ -1302,7 +1317,15 @@ pub fn confirm_one(path: &Path, model: &str) -> Result<Verdict, String> {
             place, call
         )));
     }
-    let outcome = mente_interp::call(&checked, &header.function, args, Limits::default());
+    let outcome = match run(&checked, &header.function, args) {
+        Ok(outcome) => outcome,
+        Err(failure) => {
+            return Ok(Verdict::Failed(format!(
+                "{}: the model {} of the obligation `{}` is neither confirmed nor refuted, since its run has no outcome: {}",
+                place, call, header.obligation, failure
+            )))
+        }
+    };
     let clause = header
         .obligation
         .rsplit_once(" of the clause at ")
@@ -1443,7 +1466,8 @@ pub struct Confirmed {
     /// Known bugs no `sat` answer confirmed.
     pub missing: Vec<String>,
     /// Answers that are none: a solver's error, an empty answer, an answer to no query or a
-    /// second answer to one, and a query with no answer.
+    /// second answer to one, and a query with no answer; and a model whose run the reference
+    /// interpreter failed in.
     pub errors: Vec<String>,
     /// How many queries of each fragment were answered, and how many of them undecided.
     pub fragments: BTreeMap<&'static str, (usize, usize)>,
@@ -1479,6 +1503,11 @@ pub struct Gate {
 /// path; and confirms each `sat`. An answer is `unsat`, `sat` with its model, or undecided,
 /// `unknown` or `timeout`; anything else, a solver's `(error ...)` or nothing, is an error.
 pub fn confirm(answers: &str, gate: &Gate) -> Confirmed {
+    confirm_by(answers, gate, on_the_interpreter)
+}
+
+/// [`confirm`], each model's call run by `run`.
+fn confirm_by(answers: &str, gate: &Gate, run: Run) -> Confirmed {
     let mut c = Confirmed::default();
     let mut found = Vec::new();
     let mut answered: Vec<&str> = Vec::new();
@@ -1499,7 +1528,7 @@ pub fn confirm(answers: &str, gate: &Gate) -> Confirmed {
             Some("unsat") => c.unsat += 1,
             Some("sat") => {
                 let model = words.next().unwrap_or("");
-                match confirm_one(Path::new(path), model) {
+                match confirm_one(Path::new(path), model, run) {
                     Ok(Verdict::Confirmed { bug, report }) => {
                         if gate.expect.iter().any(|e| is(e, &bug)) {
                             c.known.push(report);
@@ -1509,6 +1538,7 @@ pub fn confirm(answers: &str, gate: &Gate) -> Confirmed {
                         found.push(bug);
                     }
                     Ok(Verdict::Unconfirmed(why)) => c.unconfirmed.push(why),
+                    Ok(Verdict::Failed(why)) => c.errors.push(why),
                     Err(why) => c.unconfirmed.push(format!("{}: {}", path, why)),
                 }
             }
@@ -1850,12 +1880,12 @@ mod tests {
     }
 
     /// Runs `name` on each of `inputs` on one thread of the interpreter's: the value each run
-    /// returns and its parameters' final values, or why it stops.
+    /// returns and its parameters' final values, or why it stops; or how the interpreter failed.
     fn run_all(
         module: &CheckedModule,
         name: &str,
         inputs: &[Vec<Value>],
-    ) -> Vec<Result<(Value, Vec<Value>), Stop>> {
+    ) -> Vec<Result<mente_interp::Ended, Failure>> {
         let limits = Limits {
             max_steps: 50_000,
             ..Limits::default()
@@ -1869,7 +1899,7 @@ mod tests {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|failure| inputs.iter().map(|_| Err(failure.clone())).collect())
     }
 
     /// The traps a check raises, by `TrapKind::name`.
@@ -1938,15 +1968,16 @@ mod tests {
     /// returns, the encoding says it returns, the value it returns and the final value of each
     /// parameter, a `mut` one's copy back. An input cut off is counted.
     fn agreement(src: &str, extra: &[(String, Vec<Value>)]) -> Runs {
-        agreement_of(src, extra, |_| {})
+        agreement_of(src, extra, |_| {}, |_| {})
     }
 
     /// `agreement`, with the module the encoding reads changed by `change`, as a fault in what the
-    /// harness hands it would change it.
+    /// harness hands it would change it, and the module the interpreter runs by `fault`.
     fn agreement_of(
         src: &str,
         extra: &[(String, Vec<Value>)],
         change: impl Fn(&mut mente_smt::Module<'_>),
+        fault: impl Fn(&mut CheckedModule),
     ) -> Runs {
         let mut runs = Runs::default();
         let Ok(checked) = mente_sema::check_program_without_proofs(src) else {
@@ -1954,6 +1985,8 @@ mod tests {
         };
         let mut module = module_of(&checked);
         change(&mut module);
+        let mut ran = checked.clone();
+        fault(&mut ran);
         for (i, f) in checked.functions.iter().enumerate() {
             let Some(cf) = f else {
                 continue;
@@ -2026,7 +2059,7 @@ mod tests {
                 }
             }
             let calls: Vec<Vec<Value>> = kept.iter().map(|k| k.0.clone()).collect();
-            let outcomes = run_all(&checked, name, &calls);
+            let outcomes = run_all(&ran, name, &calls);
             for ((args, holding, returns, result, finals), outcome) in
                 kept.into_iter().zip(outcomes)
             {
@@ -2038,6 +2071,13 @@ mod tests {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
+                let outcome = match outcome {
+                    Ok(outcome) => outcome,
+                    Err(failure) => {
+                        runs.wrong.push(format!("{}: {}", call, failure));
+                        continue;
+                    }
+                };
                 // A check of a function the entry calls fails in that function's text, and is
                 // none of the entry's sites.
                 let expected = match &outcome {
@@ -2051,7 +2091,12 @@ mod tests {
                         Some((t.kind.name(), t.span))
                     }
                     Ok(_) | Err(Stop::Trap(_)) => None,
-                    Err(_) => continue,
+                    Err(
+                        Stop::OutOfSteps
+                        | Stop::TooLarge(_)
+                        | Stop::NoFunction(_)
+                        | Stop::BadArguments(_),
+                    ) => continue,
                 };
                 runs.compared += 1;
                 let traps: Vec<(&str, Span)> =
@@ -2651,14 +2696,14 @@ mod tests {
         };
         let path = dir.join("q.smt2");
         fs::write(&path, query("range at 3:19 into `u8`")).unwrap();
-        let found = confirm_one(&path, "((p.x 300))");
+        let found = confirm_one(&path, "((p.x 300))", on_the_interpreter);
         assert!(
             matches!(found, Ok(Verdict::Confirmed { .. })),
             "{:?}",
             found
         );
         fs::write(&path, query("range at 3:19 into `i16`")).unwrap();
-        let found = confirm_one(&path, "((p.x 300))");
+        let found = confirm_one(&path, "((p.x 300))", on_the_interpreter);
         assert!(matches!(found, Ok(Verdict::Unconfirmed(_))), "{:?}", found);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3479,6 +3524,52 @@ mod tests {
         assert!(runs.compared > 0, "no input was compared");
     }
 
+    /// A run the interpreter panics in agrees with nothing, whether the panic ends the thread its
+    /// inputs share or a segment of its own of the host stack: here the function that runs has lost
+    /// its bindings by hand, or the last one called by a recursion has, and every input is named
+    /// with what the panic said.
+    #[test]
+    fn test_a_panic_in_a_compared_run_is_a_disagreement() {
+        let src = "module m\npub fn f(a: u8) -> u8 = a\n";
+        let deep = format!(
+            "module m\npub fn f(a: u8) -> u8 {{\n  if q(3000) > 1 {{\n    return 1\n  }}\n  a\n}}\nfn q(n: u32) -> u32 = {}q(n - 1)\n{}\nfn last(a: u32) -> u32 = a\n",
+            "if n > 0 {\n".repeat(8),
+            "} else {\n  last(0)\n}\n".repeat(8)
+        );
+        let deep = mente_sema::check_program_without_proofs(&deep).unwrap();
+        let sound = agreement(src, &[]);
+        assert!(
+            sound.wrong.is_empty() && sound.compared > 0,
+            "{:?}",
+            sound.wrong
+        );
+        let bare = |m: &mut CheckedModule| {
+            if let Some(Some(last)) = m.functions.last_mut() {
+                last.resolution.bindings.clear();
+            }
+        };
+        let on_the_thread = agreement_of(src, &[], |_| {}, bare);
+        let on_a_segment = agreement_of(
+            src,
+            &[],
+            |_| {},
+            |m| {
+                *m = deep.clone();
+                bare(m);
+            },
+        );
+        for runs in [on_the_thread, on_a_segment] {
+            assert_eq!((runs.compared, runs.wrong.len()), (0, sound.compared));
+            assert!(
+                runs.wrong
+                    .iter()
+                    .all(|w| w.contains("the interpreter panicked: index out of bounds")),
+                "{:?}",
+                runs.wrong
+            );
+        }
+    }
+
     /// A function whose own frame passes the budget admits no input, since the run traps at its
     /// name first; its inputs are still compared, each run required to trap there, so that a count
     /// the encoding gets wrong is a disagreement, never a silence.
@@ -3495,7 +3586,7 @@ mod tests {
         // An encoding handed a budget of nothing counts every entry past it, as a wrong count
         // would, where the interpreter runs the function: each of its runs is named.
         let small = "module m\npub fn id(k: u8) -> u8 {\n  val j = k\n  j\n}\n";
-        let wrong = agreement_of(small, &[], |m| m.budget = 0);
+        let wrong = agreement_of(small, &[], |m| m.budget = 0, |_| {});
         assert!(
             wrong.compared > 0 && wrong.wrong.len() == wrong.compared,
             "{} compared, {} named",
@@ -3513,7 +3604,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .bytes;
-        let exact = agreement_of(small, &[], |m| m.budget = frame);
+        let exact = agreement_of(small, &[], |m| m.budget = frame, |_| {});
         assert!(
             exact.wrong.is_empty() && exact.compared > 0,
             "{} compared: {:#?}",
@@ -4091,6 +4182,50 @@ pub fn shift() -> i64 = 1 << 2
         assert_eq!(text_hash("foobar"), "85944171f73967e8");
     }
 
+    /// A model whose run the reference interpreter fails in is neither a soundness bug of Tier 1
+    /// nor a defect of the encoding, whatever the run would have shown, and fails the job all the
+    /// same: here the function that runs has lost its bindings by hand.
+    #[test]
+    fn test_a_model_whose_run_fails_is_neither_confirmed_nor_refuted() {
+        fn bare(
+            module: &CheckedModule,
+            function: &str,
+            args: Vec<Value>,
+        ) -> Result<Result<Value, Stop>, Failure> {
+            let mut bare = module.clone();
+            for f in bare.functions.iter_mut().flatten() {
+                f.resolution.bindings.clear();
+            }
+            on_the_interpreter(&bare, function, args)
+        }
+        let dir = scratch("failed");
+        let file = dir.join("f.mn");
+        fs::write(&file, "module m\npub fn f(d: u8) -> u8 = 7 % d\n").unwrap();
+        let path = dir.join("q.smt2");
+        fs::write(
+            &path,
+            format!(
+                "; source: {}:2:30\n; function: f\n; obligation: divisor at 2:30\n; trap: division-by-zero at 2:25\n(declare-const p.d Int)\n(assert (= p.d 0))\n(check-sat)\n(get-value (p.d))\n",
+                file.display()
+            ),
+        )
+        .unwrap();
+        let answers = format!("sat ((p.d 0))\t{}\n", path.display());
+        let sound = confirm(&answers, &Gate::default());
+        assert_eq!(sound.confirmed.len(), 1, "{sound:?}");
+        let failed = confirm_by(&answers, &Gate::default(), bare);
+        assert!(
+            failed.confirmed.is_empty() && failed.unconfirmed.is_empty() && !failed.passes(),
+            "{failed:?}"
+        );
+        assert!(
+            matches!(&failed.errors[..], [e] if e.contains("neither confirmed nor refuted")
+                && e.contains("the interpreter panicked: index out of bounds")),
+            "{failed:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A model gives a boolean input its value: a run of `true` takes the branch that traps,
     /// which a run of `false` would not.
     #[test]
@@ -4111,7 +4246,7 @@ pub fn shift() -> i64 = 1 << 2
             ),
         )
         .unwrap();
-        let found = confirm_one(&path, "((p.c true) (p.d 0))");
+        let found = confirm_one(&path, "((p.c true) (p.d 0))", on_the_interpreter);
         assert!(
             matches!(found, Ok(Verdict::Confirmed { .. })),
             "{:?}",

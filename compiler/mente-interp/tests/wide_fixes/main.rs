@@ -1148,7 +1148,7 @@ fn compare<'c>(
         };
         calls.iter().filter_map(of).collect::<Vec<String>>()
     })
-    .unwrap_or_else(|stop| vec![format!("{at}: {stop}")]);
+    .unwrap_or_else(|failure| vec![format!("{at}: {failure}")]);
     problems.extend(wrong.iter().map(|why| format!("{title}: {why}, in\n{src}")));
 }
 
@@ -1202,8 +1202,8 @@ fn wrong(
     };
     let (name, args) = parse_call(call_text).expect("a call");
     let got = match run.observed(&name, args, &mut |_, _, _| {}) {
-        Ok((v, _)) => v.to_string(),
-        Err(Stop::Trap(t)) => {
+        Ok(Ok((v, _))) => v.to_string(),
+        Ok(Err(Stop::Trap(t))) => {
             if let TrapKind::Narrowing {
                 value: Some(v),
                 into,
@@ -1224,7 +1224,8 @@ fn wrong(
             }
             format!("trap[{}]", t.kind.name())
         }
-        Err(stop) => format!("{stop}"),
+        Ok(Err(stop)) => format!("{stop}"),
+        Err(failure) => return Some(format!("`{call_text}`: {failure}")),
     };
     (got != value).then(|| format!("`{call_text}` gives {got}, and not {value}"))
 }
