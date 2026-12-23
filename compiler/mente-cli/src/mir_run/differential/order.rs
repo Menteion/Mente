@@ -601,9 +601,11 @@ pub fn check(module: &CheckedModule, calls: &[CallArgs], limits: Limits) -> Seen
                     Stop::OutOfSteps
                     | Stop::TooLarge(_)
                     | Stop::NoFunction(_)
-                    | Stop::BadArguments(_)
-                    | Stop::Broken(_),
+                    | Stop::BadArguments(_),
                 ) => {}
+                Err(stop @ (Stop::Broken(_) | Stop::Panicked(_))) => {
+                    run.seen.problems.push(format!("{}: {}", name, stop));
+                }
             }
             let mut landings = Landings {
                 functions: &functions,
@@ -735,6 +737,48 @@ pub fn f(x: u8, y: u8) -> u16 {
             assert!(all.kinds.contains(w), "no run completed `{}`", w);
         }
         assert!(all.landings > 100, "{:?}", all);
+    }
+
+    /// A run the interpreter panics in, or that reaches a state the checks rule out, is a problem
+    /// that says so, and no run that ended: here the last function called has lost its bindings
+    /// by hand, deep enough that the panic ends the call alone, or its result's type.
+    #[test]
+    fn test_a_run_the_interpreter_fails_in_is_a_problem() {
+        let ends = "} else {\n  last(0)\n}\n".repeat(8);
+        let deep = "if n > 0 {\n".repeat(8);
+        let text = format!(
+            "module m\n\npub fn f(n: u8) -> u8 {{\n  if q(3000) > 1 {{\n    return 1\n  }}\n  n\n}}\n\nfn q(n: u32) -> u32 = {deep}q(n - 1)\n{ends}\nfn last(a: u32) -> u32 = a\n"
+        );
+        let module = mente_sema::check_program(&text).unwrap();
+        let calls = [mente_interp::parse_call_modes("f(1)").unwrap()];
+        let limits = Limits::default();
+        assert_eq!(
+            check(&module, &calls, limits).problems,
+            Vec::<String>::new()
+        );
+        let last = module.functions.len() - 1;
+        let mut bare = module.clone();
+        bare.functions[last]
+            .as_mut()
+            .unwrap()
+            .resolution
+            .bindings
+            .clear();
+        let problems = check(&bare, &calls, limits).problems;
+        assert!(
+            matches!(&problems[..], [p] if p.starts_with("f: the interpreter panicked: index out of bounds")),
+            "{problems:?}"
+        );
+        let mut broken = module.clone();
+        let f = broken.functions[last].as_mut().unwrap();
+        for ty in &mut f.syntax.tree.types {
+            ty.kind = mente_syntax::tree::TypeKind::Bool;
+        }
+        let problems = check(&broken, &calls, limits).problems;
+        assert!(
+            matches!(&problems[..], [p] if p.starts_with("f: broken interpreter state: ")),
+            "{problems:?}"
+        );
     }
 
     /// And on the conformance programs, whose runs end in most kinds of trap.

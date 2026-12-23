@@ -8767,7 +8767,9 @@ fn always_traps(
                 Ok(_) => "it returns".to_string(),
                 Err(stop) => stop.to_string(),
             };
-            if let Err(stop @ mente_interp::Stop::Panicked(_)) = &end {
+            if let Err(stop @ (mente_interp::Stop::Broken(_) | mente_interp::Stop::Panicked(_))) =
+                &end
+            {
                 problems.push(wrong(&stop.to_string()));
                 break;
             }
@@ -10541,26 +10543,38 @@ pub fn f(a: u8, c: bool) -> i16
         assert_eq!(seen[0].nearest.as_deref(), Some("300"));
     }
 
-    /// A run the interpreter panics in is a problem of its own, not a call that never reached
-    /// the claim: here the last call of a recursion, on a segment of its own of the host stack,
-    /// is of a function that has lost its bindings by hand.
+    /// A run the interpreter panics in, or that reaches a state the checks rule out, is a problem
+    /// of its own, not a call that never reached the claim: here the last call of a recursion, on
+    /// a segment of its own of the host stack, is of a function that has lost its bindings by
+    /// hand, or its result's type.
     #[test]
     fn test_a_panic_while_a_claim_is_checked_is_a_problem() {
         let program = written(
             "pub fn f(x: u8) -> u8 {\n  if q(3000) > 1 {\n    return 1\n  }\n  val y: i16 = 0 - x - 1\n  y\n}\npub fn q(n: u32) -> u32 = if n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nq(n - 1)\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\npub fn last(a: u32) -> u32 = a\n",
         );
         let diagnostics = mente_sema::check_program(&program.text).err().unwrap();
-        let mut kept = mente_sema::check_program_without_proofs(&program.text).unwrap();
-        if let Some(last) = kept.functions.last_mut().unwrap() {
-            last.resolution.bindings.clear();
+        let kept = mente_sema::check_program_without_proofs(&program.text).unwrap();
+        let last = kept.functions.len() - 1;
+        let mut bare = kept.clone();
+        let mut broken = kept;
+        bare.functions[last]
+            .as_mut()
+            .unwrap()
+            .resolution
+            .bindings
+            .clear();
+        for ty in &mut broken.functions[last].as_mut().unwrap().syntax.tree.types {
+            ty.kind = mente_syntax::tree::TypeKind::Bool;
         }
-        let mut problems = Vec::new();
-        always_traps(&kept, &program, 0, &diagnostics[0], &mut problems);
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(
-            problems[0].contains("the interpreter panicked: index out of bounds"),
-            "{problems:?}"
-        );
+        for (module, said) in [
+            (bare, "the interpreter panicked: index out of bounds"),
+            (broken, "broken interpreter state: "),
+        ] {
+            let mut problems = Vec::new();
+            always_traps(&module, &program, 0, &diagnostics[0], &mut problems);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].contains(said), "{problems:?}");
+        }
     }
 
     /// The claim of a check that traps at two returns of a routed `ensures` is what both prove
