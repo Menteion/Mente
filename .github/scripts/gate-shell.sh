@@ -27,6 +27,16 @@
 # attack: outside the sandbox the change's code can write that file as it can the record of the tools.
 # In the sandbox it can neither read nor write it, which the sandbox's check proves. No step follows a
 # job's last line, so nothing says what that line wrote; nothing reads it either.
+#
+# Three kinds of writes pass unseen, and none changes what a line runs with. One that gives a name the
+# value it already has. One to a name of STEP_VARIES, over which the runner sets the step's own value. And
+# on Windows one to a name bash sets itself as it starts: msys makes /proc/self/environ of what bash
+# exports, not of what the process was given, so bash's own value, or none, stands there in place of the
+# one written. Those are BASHPID, BASH_ARGV0, BASH_COMMAND, BASH_MONOSECONDS, BASH_SUBSHELL,
+# BASH_VERSINFO, COMP_WORDBREAKS, HISTCMD, OLDPWD, PPID, PWD, RANDOM, SHLVL and SRANDOM (each name
+# that stands in Git's bash 5.3 was tried); the declared line is given none of them as written, since
+# its environment is built from the list above.
+#
 # The dynamic loader's variables still reach this shell, and code they load runs before the first
 # line here. Outside a declared line the workflow's text has no place to set one (B-4;
 # policy/required-checks.test.mjs plants each): of the keys the rule allows, only a run step's
@@ -50,8 +60,9 @@
 # Every hop is an exec, and nothing here forks: the script runs as the process the runner started,
 # whose pid a root half's watcher and the runner's signals of a timeout or a cancel follow.
 
-# The environment this shell was started with, whole and before anything here changes it: bash's own
-# list of its variables leaves out each name it cannot set, an imported function's among them.
+# The environment this shell was started with, before anything here changes it: bash's own list of its
+# variables leaves out each name it cannot set, an imported function's among them. Whole on Linux; on
+# Windows without what was written to the names bash sets itself, as the header says.
 mapfile -d '' -t gate_raw < /proc/self/environ
 PATH=/usr/bin:/bin
 # The ranges of the patterns below are bytes, whatever locale the step was given.

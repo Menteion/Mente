@@ -2014,10 +2014,44 @@ mod tests {
         Ok(baselines)
     }
 
+    /// Whether `measured`, the medians of the modules here, stay within `PROJECTION_TOLERANCE` of the
+    /// base's. A module the base has no median for is new and is not judged; a base that has one for
+    /// none of them leaves nothing compared, and is refused.
+    fn projection_judged(
+        measured: &[(String, f64)],
+        baselines: &[(String, f64)],
+    ) -> Result<(), String> {
+        let mut compared = 0;
+        let mut regressions = Vec::new();
+        for (name, median) in measured {
+            let Some((_, base)) = baselines.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            compared += 1;
+            let bound = base * PROJECTION_TOLERANCE;
+            if *median > bound {
+                regressions.push(format!(
+                    "{}: median {:.1} µs, above {:.1} µs (the base branch's {:.1} µs × {})",
+                    name, median, bound, base, PROJECTION_TOLERANCE
+                ));
+            }
+        }
+        if compared == 0 {
+            return Err(String::from(
+                "the base's medians name no module of examples/, so nothing was compared",
+            ));
+        }
+        if !regressions.is_empty() {
+            return Err(format!("projection regressed:\n{}", regressions.join("\n")));
+        }
+        Ok(())
+    }
+
     /// The `mn view --spec` latency protocol in ROADMAP.md. CI measures the base branch and then
     /// this change on one runner; with `MENTE_BENCH_BASELINE` naming the base's medians and
     /// `MENTE_BENCH_ENFORCE=1`, a median above the base's by more than `PROJECTION_TOLERANCE`
-    /// fails it, and so does a base with no median, or with none of a module that is here:
+    /// fails it, and so does a base with no median, or with none of a module that is here
+    /// (`projection_base`, `projection_judged`):
     /// `cargo test --release -p mente-cli -- --ignored --nocapture view_projection_protocol`.
     #[test]
     #[ignore = "benchmark; run on demand"]
@@ -2029,9 +2063,8 @@ mod tests {
             enforce,
         )
         .unwrap();
-        let mut compared = 0;
+        let mut measured = Vec::new();
         let mut table = String::from("| Module | Median (µs) | 99th percentile (µs) | Base branch (µs) |\n| :--- | ---: | ---: | ---: |\n");
-        let mut regressions = Vec::new();
         for file in collect_mn_files(&manifest.join("../../examples")) {
             let name = file.file_name().unwrap().to_string_lossy().into_owned();
             let src = fs::read_to_string(&file).unwrap();
@@ -2057,34 +2090,18 @@ mod tests {
                 p99,
                 baseline.map_or_else(|| String::from("not measured"), |b| format!("{:.1}", b))
             ));
-            if let Some(b) = baseline {
-                compared += 1;
-                if median > b * PROJECTION_TOLERANCE {
-                    regressions.push(format!(
-                        "{}: median {:.1} µs, above {:.1} µs (the base branch's {:.1} µs × {})",
-                        name,
-                        median,
-                        b * PROJECTION_TOLERANCE,
-                        b,
-                        PROJECTION_TOLERANCE
-                    ));
-                }
-            }
+            measured.push((name, median));
         }
         if let Some(summary) = env::var_os("GITHUB_STEP_SUMMARY") {
             let mut text = fs::read_to_string(&summary).unwrap_or_default();
             text.push_str(&format!("## Projection benchmark\n\n{}\n", table));
             fs::write(&summary, text).unwrap();
         }
-        assert!(
-            !enforce || compared > 0,
-            "the base's medians name no module of examples/, so nothing was compared"
-        );
-        assert!(
-            !enforce || regressions.is_empty(),
-            "projection regressed:\n{}",
-            regressions.join("\n")
-        );
+        if enforce {
+            if let Err(e) = projection_judged(&measured, &baselines) {
+                panic!("{}", e);
+            }
+        }
     }
 
     #[test]
@@ -2131,6 +2148,33 @@ mod tests {
         }
         // A base that is named and cannot be read is a mistake on demand too.
         assert!(projection_base(gone(), false).is_err());
+    }
+
+    #[test]
+    fn test_an_enforced_projection_compares_some_module_and_refuses_a_slower_one() {
+        let medians = |list: &[(&str, f64)]| -> Vec<(String, f64)> {
+            list.iter().map(|(n, m)| (n.to_string(), *m)).collect()
+        };
+        let here = medians(&[("01_a.mn", 13.0), ("02_b.mn", 62.0)]);
+        // At the tolerance and below it; and a module the base does not name, which is new.
+        assert_eq!(
+            projection_judged(&here, &medians(&[("01_a.mn", 10.0), ("02_b.mn", 70.0)])),
+            Ok(())
+        );
+        assert_eq!(
+            projection_judged(&here, &medians(&[("02_b.mn", 62.0)])),
+            Ok(())
+        );
+        // Nothing compared: a base of other modules, and one with none.
+        for base in [medians(&[("03_c.mn", 41.5)]), Vec::new()] {
+            let said = projection_judged(&here, &base).unwrap_err();
+            assert!(said.contains("name no module of examples/"), "{}", said);
+        }
+        // Slower than the tolerance allows, whatever the other modules do.
+        let slow = projection_judged(&here, &medians(&[("01_a.mn", 9.9), ("02_b.mn", 70.0)]));
+        let said = slow.unwrap_err();
+        assert!(said.contains("01_a.mn: median 13.0"), "{}", said);
+        assert!(!said.contains("02_b.mn"), "{}", said);
     }
 
     #[test]

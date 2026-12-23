@@ -225,9 +225,9 @@ check("overflow-proof.sh counts each crate's own overflow test, under a cargo th
   }
 });
 
-check("bench-base.sh writes the medians the base's run prints, and fails when it prints none or fails", () => {
-  // Stand-ins for git, which makes the worktree's directory, and for timeout, which prints the run's
-  // lines in cargo's place.
+check("bench-base.sh writes the medians the base's run prints, and fails unless each of the base's modules has one, or when the run fails", () => {
+  // Stand-ins for git, which makes the worktree with the base's modules, and for timeout, which prints
+  // the run's lines in cargo's place.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-base-"));
   try {
     const tree = path.join(dir, "tree");
@@ -235,9 +235,11 @@ check("bench-base.sh writes the medians the base's run prints, and fails when it
     for (const d of [tree, bin]) fs.mkdirSync(d);
     const slashed = (p) => p.replace(/\\/g, "/");
     const medians = path.join(dir, "base-medians.txt");
-    const base = (printed, status = 0) => {
+    const base = (printed, status = 0, modules = ["01_a.mn", "02_b.mn", "02_b.expected", "README.md"]) => {
       fs.rmSync(medians, { force: true });
-      for (const [name, text] of [["git", 'echo "git $*" >&2; mkdir -p ../base'], ["timeout", `printf '%s\\n' ${printed.map((l) => `'${l}'`).join(" ")}\nexit ${status}`]]) {
+      fs.rmSync(path.join(dir, "base"), { recursive: true, force: true });
+      const make = `echo "git $*" >&2; mkdir -p ../base/examples; cd ../base/examples${modules.map((m) => `; : > ${m}`).join("")}`;
+      for (const [name, text] of [["git", make], ["timeout", `printf '%s\\n' ${printed.map((l) => `'${l}'`).join(" ")}\nexit ${status}`]]) {
         fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n${text}\n`);
         fs.chmodSync(path.join(bin, name), 0o755);
       }
@@ -250,10 +252,20 @@ check("bench-base.sh writes the medians the base's run prints, and fails when it
     assert.equal(good.status, 0, good.out);
     assert.match(good.out, /git worktree add \.\.\/base origin\/main/);
     assert.equal(good.wrote, "01_a.mn 41.5\n02_b.mn 62.0\n");
-    for (const [what, printed] of [["no median", ["running 1 test", "test result: ok."]], ["medians in another form", ["01_a.mn: 41.5 us in the median"]]]) {
-      const r = base(printed);
+    const [one, two] = [lines[1], lines[2]];
+    const said = (measured, modules = "01_a.mn 02_b.mn") => `::error::the base branch's run did not print one median for each of its modules; modules: ${modules}; medians: ${measured}\n`;
+    for (const [what, printed, words, modules] of [
+      ["no median", ["running 1 test", "test result: ok."], said("")],
+      ["medians in another form", ["01_a.mn: 41.5 us in the median"], said("")],
+      ["a median of one module alone", [one], said("01_a.mn")],
+      ["one module's line in another form", [one, "02_b.mn: 62.0 us in the median"], said("01_a.mn")],
+      ["a module's median twice", [one, two, two], said("01_a.mn 02_b.mn 02_b.mn")],
+      ["a median of no module of its own", [one, two, "03_c.mn: median 1.0 us, p99 2.0 us"], said("01_a.mn 02_b.mn 03_c.mn")],
+      ["no module and no median", ["test result: ok."], said("", "*.mn"), []],
+    ]) {
+      const r = base(printed, 0, modules);
       assert.equal(r.status, 1, `a base with ${what} passes`);
-      assert.match(r.out, /::error::the base branch's run printed no median/, what);
+      assert.ok(r.out.includes(words), `${what}: ${r.out}`);
     }
     assert.notEqual(base(lines, 101).status, 0, "a base whose run failed passes");
   } finally {
@@ -3886,6 +3898,17 @@ check("a step under GATE_SHELL is given what its job's first line was, or fails 
     ]) {
       const env = Object.fromEntries(Object.entries({ ...job, ...planted }).filter(([, v]) => v !== undefined));
       refused(run(line, env), what, words);
+    }
+    // A known limit, on Windows alone: a name bash sets itself as it starts passes there, since msys makes
+    // /proc/self/environ of what bash exports. The declared line is not given what was written to it.
+    const itself = { ...job, RANDOM: "SECRET" };
+    if (linux) refused(run(step, itself), "a name bash sets itself", changed("added RANDOM"));
+    else {
+      assert.ok(ran(run(step, itself)), "RANDOM is refused on Windows too: mend the header of gate-shell.sh, which says it passes");
+      const told = path.join(dir, "told.sh");
+      fs.writeFileSync(told, "/usr/bin/env\n");
+      const r = run(told, itself);
+      assert.ok(r.status === 0 && r.stdout.includes("GITHUB_JOB=j\n") && !r.stdout.includes("RANDOM"), `the declared line is given RANDOM: ${r.stdout}${r.stderr}`);
     }
     // The first line takes none of a step's own names, and writes nothing then.
     const early = first({ ...job, GATE_IN_EMPTY: "" });

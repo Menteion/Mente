@@ -64,9 +64,9 @@ export const PINNED_FILES = new Map([
   [".github/scripts/policy/modules.json", "66ebcb0d073d15b334bb349f086491d8a6acffcaeac3b2b096d364483be408a2"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/gate-env.mjs", "27ea7ec71b6b90fa31af1236c95ee17035dc1c1e817bc0ca6004974722c875e5"],
-  [".github/scripts/gate-shell.sh", "7912776d1ea5eb62325be60fcdc4822586e73d4a0aba0ba4a020d7e11883c05c"],
+  [".github/scripts/gate-shell.sh", "36809872cb7ec327b323e346bcecc20e1f937d380faa02628b9d5cf8bae276f1"],
   [".github/scripts/gate-stage.sh", "1c300adfea6ec84774c459991eecfd91c33c831d3735cd9b0c4b0f933c9e3090"],
-  [".github/scripts/bench-base.sh", "a942b9a26d50c47b1bc0e0206199288a6575d90dd17ca9966784fe9a9c97ce70"],
+  [".github/scripts/bench-base.sh", "cfe7aa46935b46db35e12cfe07c17e06a9b9c55064815029996495656c636cdc"],
   [".github/scripts/install-lint.sh", "9f6628d259ba3e3fbc006c66e6c2cc9ef86fb769efc299d772d3978a057140a9"],
   [".github/scripts/lint-sh.sh", "99acc07cabf3bf31c132b946353401da822996ae5c31fccd4c498ae6a4e0a429"],
   [".github/scripts/no-leaked-secret.sh", "007783b7f20e79cdaa700f6b5b656e423ae3f5eb55c7c3612d69770a165eb6a3"],
@@ -86,7 +86,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/test-list.mjs", "9aab6d21844be4b964bcfa9e19257c4b2c61ce3cf40f03a0319b1a759bc05b6b"],
   [".github/scripts/lib/test-times.mjs", "66c7820f5430f9e89255ba1862ec58cf3940f20bcaa295d6d024492cce9f72a2"],
   [".github/scripts/test-times.mjs", "7041e78b2628b34f1c6afc6b5eb69b7ace80fa90b221b28ffc195b0ed27a15a4"],
-  [".github/scripts/tools.sh", "225879a047f3321bb29f8ea02f15d717093ad5990fa8c496f2cc09e8e0073778"],
+  [".github/scripts/tools.sh", "9db105c92cda38c3274f2f741163d0b316842338100a1f5c82dffdec11c86138"],
   [".github/scripts/test-sandbox.sh", "88124e7bcf1a59d3ac1fd6788d19ebec0e1ab44ce4ae782f4c50abb7b77dbfe5"],
   // The sandbox's one program, cargo's runner and the namespace's first process, which
   // test-sandbox.sh builds at setup and every command runs through.
@@ -107,7 +107,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-launch.mjs", "c32e63b25b75dedd781af5b9bc762ade5ed0ab1053971c2d3f7bf99d56a5f43d"],
   [".github/scripts/lib/gate-files.mjs", "6cdd77f3528807175769d02b91afa82f43c88b080e2dbd7ed82b292711fc0da2"],
   [".github/scripts/policy-collect.mjs", "55f32dd98b8a4a9dd3ba0739ff7fc13b591676542ae5ba22d44f97f1e4238727"],
-  [".github/scripts/policy-run.test.mjs", "18481f40ca30f702d1568d66c32b3037165070d53b0218e742ca91daf0ce8fbd"],
+  [".github/scripts/policy-run.test.mjs", "966101254042d991a84180253531e2a051af4f32d987a48619fe5b48c82017d2"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -266,13 +266,13 @@ export const PINNED_FILES = new Map([
 /// the build-time check before anything else of the change, so that a step put before them, an
 /// input of its checkout, or a variable of the job is a change to a gate review sees.
 export const PINNED_JOBS = new Map([
-  ["ci.yml#rust", "adce2ae964aad7d3b160ddf2466cf28522b8ffffdb37af2e2db8148cc188da0f"],
+  ["ci.yml#rust", "38323b35816b47b4c9cacc833ad585b2967e79871c97b33951c720a2b15859d1"],
   ["mutants.yml#plan", "a13a733683622b5149435a55f9f7b5f334383df878d1006b0a4093ee06a5b3bc"],
   ["mutants.yml#shard", "31a49e3e1a5bdef6d0a3654d776de993517e2197a93464d3fd61f8925347a971"],
   ["mutants.yml#aggregate", "579f212be0eb40ba5b554285629ca1d61b5cc8f78d8e5aa56db6f8e26fa73ac4"],
   ["mutants-full.yml#build", "2c983a54519f8d1007516cc85819127a66bba1008c017d70a6fbf9bb5a4d437a"],
   ["mutants-full.yml#full", "8e8916294e7d85232ea2ab470836220eabdd912be0a65a8719438847eeacf184"],
-  ["ci.yml#execution-paths", "19da9563a451782af6beb38b5d05103d87bcf2923333972a826b999170b0d9bf"],
+  ["ci.yml#execution-paths", "8d36d1c6b1001a61de9eb47fe275463834525434bc055b8a5e9b8e5040a9a71b"],
   ["generated.yml#paths", "e5da13151fa0b007ca0e8f1f226cc44edff46c76b7800d0e77951aae7d4050a4"],
   ["ci.yml#docs", "d38fa3b54f21e62ff10088fb6496c16989dac3c640aef04dd7ef90e42dd2c23a"],
   ["commits.yml#commits", "b6f6d2f12b478587b1bf0b5b1ac6b217c108b25fa6a261a5aed2461ae9cc69f5"],

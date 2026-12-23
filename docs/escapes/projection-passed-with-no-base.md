@@ -12,8 +12,14 @@ module and passed, also under `MENTE_BENCH_ENFORCE`. A base whose run prints its
 form gives such a file. The final review of pull request 285 found it by reading; no run is known to have
 passed that way.
 
-Removed at the root: the protocol states what a base must hold. Under `MENTE_BENCH_ENFORCE` it needs at
-least one median, and one of a module that is here; a file that is named and cannot be read, or a line
-that is no module and median, fails it in any run. A module the base does not name is new, and still
-says "not measured". `bench-base.sh` fails too when the base's run printed no median, which a check of
-`.github/scripts/policy-run.test.mjs` holds.
+Removed at the root, in two halves, each with its guard.
+
+- What the base measured is whole. `bench-base.sh` fails unless the base's run printed one median for each
+  module of the base's `examples/`, which is what the protocol measures. So its `sed` drops no module's
+  line without a word, and a module the file does not name is one the base does not have. Its guard is the
+  check of `bench-base.sh` in `.github/scripts/policy-run.test.mjs`.
+- The protocol states what it needs. Under `MENTE_BENCH_ENFORCE` that is at least one median, whose guard
+  this record names, and one of a module that is here, whose guard is
+  `test_an_enforced_projection_compares_some_module_and_refuses_a_slower_one` in mente-cli. A file that is
+  named and cannot be read, or a line that is no module and median, fails it in any run. A module the base
+  does not name is new, and still says "not measured".

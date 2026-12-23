@@ -57,7 +57,9 @@ export const SANDBOX_SHELLS = ["install-nextest.sh", "limits.sh", "overflow-proo
 /// of the tests' runs, read a step's own lines, in their order: where the code of the change starts,
 /// what stands before and after it, what is written for the steps after. A line of theirs in another
 /// file would be out of their sight, and a rule that searches for it would say nothing. So a step names
-/// no shell file but those of SANDBOX_SHELLS, and runs no script of package.json.
+/// no shell file but those of SANDBOX_SHELLS, and starts nothing through npm or npx. Another program that
+/// runs a script of package.json, such as `node --run`, is not read here: in a job under the gate shell the
+/// closed lists of its lines refuse it, and in mutants.yml the job's pin and review hold it.
 export function outOfSight(s, textOf = read) {
   const found = [];
   for (const { text } of stepScripts(s.run, textOf)) {
