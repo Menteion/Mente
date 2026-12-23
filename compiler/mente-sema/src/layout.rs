@@ -13,7 +13,8 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use mente_syntax::diagnostics::{insertion_point, Applicability, Diagnostic};
+use mente_syntax::diagnostics::{insertion_point, Diagnostic};
+use mente_syntax::producer::Producer;
 use mente_syntax::{
     int_literal, int_literal_value, Attr, BitStructDecl, ItemDecl, ModuleFile, Span, StructDecl,
     StructFieldDecl,
@@ -295,8 +296,8 @@ pub fn verify_explicit_struct_layout(
             ),
         );
         return Err(match align.next_power_of_two() {
-            Some(next) => d.with_fix(
-                Applicability::Suggestion,
+            Some(next) => d.proposing(
+                Producer::AlignToPowerOfTwo,
                 format!("align it to {} bytes", next),
                 layout,
                 layout_text(expected_size, next),
@@ -314,8 +315,8 @@ pub fn verify_explicit_struct_layout(
             ),
         );
         return Err(match expected_size.round_up_to(align) {
-            Some(rounded) => d.with_fix(
-                Applicability::Suggestion,
+            Some(rounded) => d.proposing(
+                Producer::RoundSizeUp,
                 format!("round the size up to {} bytes", rounded),
                 layout,
                 layout_text(rounded, align),
@@ -366,11 +367,9 @@ pub fn verify_explicit_struct_layout(
                     let range = format!("@bytes({}..{})", cursor, next);
                     let message = format!("give `{}` the bytes {}..{}", f.name, cursor, next);
                     match written {
-                        Some(a) => {
-                            d.with_fix(Applicability::MachineApplicable, message, a.span, range)
-                        }
-                        None => d.with_fix(
-                            Applicability::MachineApplicable,
+                        Some(a) => d.proposing(Producer::WriteByteRange, message, a.span, range),
+                        None => d.proposing(
+                            Producer::WriteByteRange,
                             message,
                             insertion_point(f.span),
                             format!("{} ", range),
@@ -409,8 +408,8 @@ pub fn verify_explicit_struct_layout(
             let d = Diagnostic::error("E0413", bytes, format!("struct `{}` has {}", s.name, what));
             let width = end.checked_sub(start).unwrap_or(LayoutNum::ZERO);
             return Err(match cursor.checked_add(width) {
-                Some(moved) => d.with_fix(
-                    Applicability::Suggestion,
+                Some(moved) => d.proposing(
+                    Producer::MoveField,
                     format!("start `{}` at byte {}", f.name, cursor),
                     bytes,
                     format!("@bytes({}..{})", cursor, moved),
@@ -428,8 +427,8 @@ pub fn verify_explicit_struct_layout(
                 ),
             );
             return Err(match known.and_then(|n| Some((n, start.checked_add(n)?))) {
-                Some((n, wide)) => d.with_fix(
-                    Applicability::Suggestion,
+                Some((n, wide)) => d.proposing(
+                    Producer::GiveFieldItsBytes,
                     format!("give `{}` its {} bytes", f.name, n),
                     bytes,
                     format!("@bytes({}..{})", start, wide),
@@ -478,8 +477,8 @@ pub fn verify_explicit_struct_layout(
                 ),
             );
             return Err(match start.checked_add(expected_field_bytes) {
-                Some(wide) => d.with_fix(
-                    Applicability::Suggestion,
+                Some(wide) => d.proposing(
+                    Producer::FitFieldToType,
                     format!("make `{}` {} bytes wide", f.name, expected_field_bytes),
                     bytes,
                     format!("@bytes({}..{})", start, wide),
@@ -499,8 +498,8 @@ pub fn verify_explicit_struct_layout(
                         s.name, f.name, f.ty, field_align, start
                     ),
                 )
-                .with_fix(
-                    Applicability::Suggestion,
+                .proposing(
+                    Producer::MarkPacked,
                     format!(
                         "mark `{}` `@packed`, so its fields may be unaligned",
                         s.name
@@ -519,8 +518,8 @@ pub fn verify_explicit_struct_layout(
                     ),
                 );
                 return Err(if expected_size.is_multiple_of(field_align) {
-                    d.with_fix(
-                        Applicability::Suggestion,
+                    d.proposing(
+                        Producer::RaiseAlignment,
                         format!("raise `{}`'s alignment to {}", s.name, field_align),
                         layout,
                         layout_text(expected_size, field_align),
@@ -548,8 +547,8 @@ pub fn verify_explicit_struct_layout(
         );
         return Err(
             if cursor > LayoutNum::ZERO && cursor.is_multiple_of(align) {
-                d.with_fix(
-                    Applicability::Suggestion,
+                d.proposing(
+                    Producer::DeclareFieldsSize,
                     format!("declare the size its fields take, {} bytes", cursor),
                     layout,
                     layout_text(cursor, align),
@@ -703,8 +702,8 @@ pub fn verify_bitstruct_layout(
             ),
         );
         return Err(match int_bits(&bs.backing_type).and_then(backing_for) {
-            Some(w) => d.with_fix(
-                Applicability::Suggestion,
+            Some(w) => d.proposing(
+                Producer::BackWithUnsigned,
                 format!("back it with `u{}`", w),
                 bs.backing_span,
                 format!("u{}", w),
@@ -774,8 +773,8 @@ pub fn verify_bitstruct_layout(
             );
             let width = end.checked_sub(start).unwrap_or(LayoutNum::ZERO);
             return Err(match cursor.checked_add(width).filter(|&m| m <= widest) {
-                Some(moved) => d.with_fix(
-                    Applicability::Suggestion,
+                Some(moved) => d.proposing(
+                    Producer::MoveBits,
                     format!("start `{}` at bit {}", f.name, cursor),
                     bits,
                     format!("@bits({}..{})", cursor, moved),
@@ -832,8 +831,8 @@ pub fn verify_bitstruct_layout(
                 None
             };
             return Err(match fitted {
-                Some(t) => d.with_fix(
-                    Applicability::Suggestion,
+                Some(t) => d.proposing(
+                    Producer::FitTypeToBits,
                     format!("make `{}` a `{}`", f.name, t),
                     f.ty_span,
                     t,
@@ -854,8 +853,8 @@ pub fn verify_bitstruct_layout(
             ),
         );
         return Err(match backing_bits(&format!("u{}", cursor)) {
-            Some(w) => d.with_fix(
-                Applicability::Suggestion,
+            Some(w) => d.proposing(
+                Producer::FitBacking,
                 format!("back it with `u{}`, as wide as its fields", w),
                 bs.backing_span,
                 format!("u{}", w),

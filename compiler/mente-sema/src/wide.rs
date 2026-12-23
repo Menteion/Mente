@@ -956,7 +956,7 @@ impl Wide<'_> {
             });
         }
         let mut d = Diagnostic::error("E0222", at, message);
-        d.fixes = fixes;
+        d.proposals = fixes;
         d
     }
 
@@ -996,7 +996,9 @@ impl Wide<'_> {
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::{apply_fix, Applicability};
+    use mente_syntax::diagnostics::Applicability;
+
+    use crate::gate::apply_fix;
 
     use super::{arithmetic, may_be_negative, Arith, Num, Range};
     use crate::check_source;

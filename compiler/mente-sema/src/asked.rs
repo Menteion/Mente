@@ -3,7 +3,7 @@
 //! A literal takes its type from what stands beside it (`core-calculus.md`, item 5), so a fix
 //! that takes something away, moves a value beside a new one, or gives a neighbour another type
 //! may give another type, and so another value, to an expression it does not edit. No rule here
-//! models that: each such fix is a [`Proposal`], and [`answer`] applies it to the function's
+//! models that: each such fix is a [`Asked`], and [`answer`] applies it to the function's
 //! text, reads and types the function again as the first check did, and offers the fix only
 //! where every expression that stays keeps what the checker holds of it and no error is new.
 //! Anything it cannot match withholds the fix, whose diagnostic then says why, and what to do
@@ -20,12 +20,14 @@ use crate::always_traps::NOT_OFFERED;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
 
-use mente_syntax::diagnostics::{apply_fix, Applicability, Diagnostic, Edit, Fix};
+use mente_syntax::diagnostics::{apply_edits, Diagnostic, Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{BinaryOp, ExprId, ExprKind, FnSyntax, Tree, UnaryOp};
 use mente_syntax::Span;
 
 use crate::check::{self, Signature, Typing};
 use crate::ends;
+use crate::gate::{self, Shown};
 use crate::literals;
 use crate::names::{self, Resolution};
 use crate::structs::{self, Structs};
@@ -42,12 +44,12 @@ const MOST: usize = 16;
 const GUESSES_NOTHING: [&str; 3] = ["E0230", "E0232", "E0233"];
 
 /// A fix that may change what an expression it does not edit is worth, with its diagnostic's
-/// place in the list it is handed over with. It is no [`Fix`] and its parts are private, so
+/// place in the list it is handed over with. It is no [`Proposal`] and its parts are private, so
 /// nothing shows it before [`answer`] has asked: a caller that forgets to ask shows no fix.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Proposal {
+pub struct Asked {
     of: usize,
-    fix: Fix,
+    fix: Proposal,
     kind: Kind,
     /// What the diagnostic says to do where the fix would change what an expression is worth.
     otherwise: String,
@@ -87,14 +89,14 @@ impl Kind {
     }
 }
 
-impl Proposal {
+impl Asked {
     /// The fix of `E0230`, which removes an arm no value reaches at `line`.
-    pub(crate) fn removes_arm(of: usize, line: Span) -> Proposal {
-        Proposal {
+    pub(crate) fn removes_arm(of: usize, line: Span) -> Asked {
+        Asked {
             of,
-            fix: Fix {
+            fix: Proposal {
                 message: "remove the arm".into(),
-                applicability: Applicability::MachineApplicable,
+                producer: Producer::RemoveArm,
                 edits: vec![Edit {
                     span: line,
                     replacement: String::new(),
@@ -108,8 +110,8 @@ impl Proposal {
 
     /// The fix of an `E0508` that writes `unreachable` in place of an operation whose operand,
     /// written `operand`, always traps it.
-    pub(crate) fn traps(of: usize, fix: Fix, operand: &str) -> Proposal {
-        Proposal {
+    pub(crate) fn traps(of: usize, fix: Proposal, operand: &str) -> Asked {
+        Asked {
             of,
             fix,
             kind: Kind::Traps,
@@ -119,8 +121,8 @@ impl Proposal {
 
     /// The fix of `E0232`, which writes the `match` `whole` as a transition, each of `values`
     /// the value of an arm in place of an assignment.
-    pub(crate) fn moves(of: usize, fix: Fix, whole: ExprId, values: Vec<ExprId>) -> Proposal {
-        Proposal {
+    pub(crate) fn moves(of: usize, fix: Proposal, whole: ExprId, values: Vec<ExprId>) -> Asked {
+        Asked {
             of,
             fix,
             kind: Kind::Moves { whole, values },
@@ -129,8 +131,8 @@ impl Proposal {
     }
 
     /// The fix of `E0233` that states the type of a literal of `comparison`.
-    pub(crate) fn states(of: usize, fix: Fix, comparison: ExprId) -> Proposal {
-        Proposal {
+    pub(crate) fn states(of: usize, fix: Proposal, comparison: ExprId) -> Asked {
+        Asked {
             of,
             fix,
             kind: Kind::States(comparison),
@@ -140,8 +142,8 @@ impl Proposal {
     }
 
     /// The proposal for a diagnostic that `at` maps from one list to another.
-    pub(crate) fn moved_to(self, at: impl FnOnce(usize) -> usize) -> Proposal {
-        Proposal {
+    pub(crate) fn moved_to(self, at: impl FnOnce(usize) -> usize) -> Asked {
+        Asked {
             of: at(self.of),
             ..self
         }
@@ -154,7 +156,7 @@ impl Proposal {
                 if self.kind == Kind::RemovesArm {
                     d.message.push_str("; remove it");
                 }
-                d.fixes.push(self.fix);
+                d.proposals.push(self.fix);
                 return;
             }
             Answer::Retypes => ("would change how another expression is typed".into(), None),
@@ -237,8 +239,8 @@ pub(crate) struct Prover<'a> {
 pub(crate) struct Checked {
     pub(crate) resolution: Resolution,
     pub(crate) typing: Typing,
-    /// Every diagnostic but Tier 1's, which its report holds.
-    pub(crate) found: Vec<Diagnostic>,
+    /// Every diagnostic, Tier 1's last.
+    pub(crate) found: Vec<Shown>,
     pub(crate) proven: Option<(tier1::Report, tier1::Extras)>,
 }
 
@@ -271,11 +273,7 @@ impl<'a> Module<'a> {
 
     /// The names, the types and the widths of `f`, which `src` holds: what the first check and
     /// each edited function are read by.
-    fn types(
-        &self,
-        f: &FnSyntax,
-        src: &str,
-    ) -> (Resolution, Typing, Vec<Diagnostic>, Vec<Proposal>) {
+    fn types(&self, f: &FnSyntax, src: &str) -> (Resolution, Typing, Vec<Diagnostic>, Vec<Asked>) {
         let (resolution, mut found) = names::resolve(f, self.names, self.signatures, self.structs);
         let (typing, typed, proposals) =
             check::check(f, &resolution, self.signatures, self.structs, src);
@@ -290,7 +288,7 @@ impl<'a> Module<'a> {
     }
 
     /// The whole check of `f`, which `src` holds and whose body parsed: its names and its types,
-    /// then Tier 1 by `prover` where those report nothing, then each [`Proposal`] of either.
+    /// then Tier 1 by `prover` where those report nothing, then each [`Asked`] of either.
     pub(crate) fn check(&self, f: &FnSyntax, src: &str, prover: Option<Prover>) -> Checked {
         let (resolution, typing, mut found, proposals) = self.types(f, src);
         let guessed = if found.iter().any(|d| !GUESSES_NOTHING.contains(&d.code)) {
@@ -315,6 +313,12 @@ impl<'a> Module<'a> {
                 self.answer(first, self.refused(), &mut report.diagnostics, proposals);
                 (report, extras)
             });
+        let mut found = gate::unread(found);
+        found.extend(
+            proven
+                .iter()
+                .flat_map(|(r, _)| gate::unread(r.diagnostics.clone())),
+        );
         Checked {
             resolution,
             typing,
@@ -339,7 +343,7 @@ impl<'a> Module<'a> {
         first: (&FnSyntax, &Typing, &str),
         guessed: Option<Answer>,
         found: &mut [Diagnostic],
-        proposals: Vec<Proposal>,
+        proposals: Vec<Asked>,
     ) {
         let mut away: Vec<Edit> = proposals
             .iter()
@@ -456,12 +460,7 @@ impl Edited<'_> {
                 })
             })
             .collect::<Option<Vec<Edit>>>()?;
-        let fix = Fix {
-            message: String::new(),
-            applicability: Applicability::Suggestion,
-            edits: within,
-        };
-        let text = apply_fix(src.get(start..f.span.end)?, &fix).ok()?;
+        let text = apply_edits(src.get(start..f.span.end)?, &within).ok()?;
         Some(Edited { text, start, edits })
     }
 
@@ -653,7 +652,7 @@ mod tests {
     use crate::check_program;
 
     /// Every diagnostic of a function `f` with the parameters `params` and `body`.
-    fn found(params: &str, body: &str) -> Vec<Diagnostic> {
+    fn found(params: &str, body: &str) -> Vec<Shown> {
         let src = format!(
             "module m\npub enum L {{\n  A\n  B\n}}\npub fn f({}) -> i64 {{\n{}\n}}\n",
             params, body
@@ -827,7 +826,7 @@ mod tests {
     #[test]
     fn test_a_fix_that_is_withheld_says_why_and_what_to_do_instead() {
         let mut d = Diagnostic::error("E0230", span(0, 1), "no value reaches this arm");
-        let arm = || Proposal::removes_arm(0, span(0, 1));
+        let arm = || Asked::removes_arm(0, span(0, 1));
         for (answer, wanted) in [
             (
                 Answer::Retypes,
@@ -860,7 +859,7 @@ mod tests {
                 d.message,
                 format!("no value reaches this arm; removing it here {}", wanted)
             );
-            assert!(d.fixes.is_empty());
+            assert!(d.proposals.is_empty());
         }
         // The others say how to write the part another way, whatever the fix would change.
         for kind in [
@@ -876,7 +875,7 @@ mod tests {
         d.message = "no value reaches this arm".into();
         arm().tell(Answer::Keeps, &mut d);
         assert_eq!(d.message, "no value reaches this arm; remove it");
-        assert_eq!(d.fixes, [arm().fix]);
+        assert_eq!(d.proposals, [arm().fix]);
     }
 
     #[test]
@@ -995,7 +994,7 @@ mod tests {
             for (code, body) in [("E0230", arm), ("E0508", trap)] {
                 let src = format!("module m\npub enum L {{\n  A\n  B\n}}\n{}{}", declared, body);
                 let all = check_program(&src).err().unwrap_or_default();
-                let of: Vec<&Diagnostic> = all.iter().filter(|d| d.code == code).collect();
+                let of: Vec<&Shown> = all.iter().filter(|d| d.code == code).collect();
                 if code == "E0508" && !proves {
                     assert!(of.is_empty(), "{}: {:?}", src, all);
                     continue;

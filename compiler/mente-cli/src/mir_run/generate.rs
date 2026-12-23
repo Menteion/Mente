@@ -31,10 +31,10 @@ use std::ops::Range;
 use std::panic;
 
 use mente_interp::{Int, Shown, Value};
+use mente_sema::gate;
 use mente_sema::octagon::RELATIONAL_LIMIT;
 use mente_sema::structs::Structs;
 use mente_sema::CheckedModule;
-use mente_syntax::diagnostics::Diagnostic;
 use mente_syntax::tree::{AssignOp, Bound, ExprKind, StmtKind, Tree, TypeId, TypeKind};
 use mente_syntax::Span;
 
@@ -8620,7 +8620,7 @@ fn always_traps(
     kept: &CheckedModule,
     program: &Program,
     k: usize,
-    d: &Diagnostic,
+    d: &gate::Shown,
     problems: &mut Vec<String>,
 ) -> AlwaysTraps {
     let name = &program.functions[k].0;
@@ -10361,14 +10361,14 @@ pub fn f(a: u8, c: bool) -> i16
             line: 2,
             col: u32::try_from(start - line_start + 1).unwrap_or(0),
         };
-        let d = Diagnostic::error(
+        let d = mente_syntax::diagnostics::Diagnostic::error(
             "E0508",
             span,
             "Tier 1 proves `c` is 0 here, which no divisor may be, so this division always traps",
         );
         let kept = mente_sema::check_program_without_proofs(&p.text).unwrap();
         let mut problems = Vec::new();
-        let seen = always_traps(&kept, &p, 0, &d, &mut problems);
+        let seen = always_traps(&kept, &p, 0, &gate::Shown::without_fixes(d), &mut problems);
         assert!(seen.reached > 0, "{:?}", seen);
         assert_eq!(problems.len(), 1, "{:?}", problems);
         assert!(
@@ -10718,8 +10718,11 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             .filter(|d| d.code == "E0508")
             .map(|d| {
                 assert!(d.message.contains(from), "{}", d.message);
-                let mut d = d.clone();
-                d.message = d.message.replace(from, to);
+                let d = gate::Shown::without_fixes(mente_syntax::diagnostics::Diagnostic::error(
+                    d.code,
+                    d.primary,
+                    d.message.replace(from, to),
+                ));
                 always_traps(&kept, program, 0, &d, &mut problems)
             })
             .collect();

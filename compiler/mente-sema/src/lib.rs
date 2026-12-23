@@ -20,6 +20,7 @@ mod conditions;
 pub mod effects;
 pub mod ends;
 pub mod frames;
+pub mod gate;
 mod guard;
 pub mod incremental;
 pub mod layout;
@@ -32,9 +33,11 @@ pub mod tier1;
 pub mod types;
 pub mod wide;
 
-use mente_syntax::diagnostics::{in_source_order, Applicability, Diagnostic};
+use mente_syntax::diagnostics::Diagnostic;
+use mente_syntax::producer::Producer;
 use mente_syntax::{parse_module, FnDecl, ItemDecl, ModuleFile, ParamMode, Span, TokenKind};
 
+use gate::{in_source_order, Shown};
 use layout::{element_type, layout_attr};
 pub use layout::{verify_bitstruct_layout, verify_explicit_struct_layout, LayoutNum};
 pub use types::checked;
@@ -65,7 +68,7 @@ pub struct ModuleVerificationReport {
 }
 
 /// Parses and checks the source of one module: what `mn check` reports for it.
-pub fn check_source(src: &str) -> Result<ModuleVerificationReport, Vec<Diagnostic>> {
+pub fn check_source(src: &str) -> Result<ModuleVerificationReport, Vec<Shown>> {
     check_source_listed(src).verdict.map(|(_, report)| report)
 }
 
@@ -75,7 +78,7 @@ pub fn check_source(src: &str) -> Result<ModuleVerificationReport, Vec<Diagnosti
 /// nothing.
 #[derive(Clone, Debug)]
 pub struct SourceChecked {
-    pub verdict: Result<(ModuleFile, ModuleVerificationReport), Vec<Diagnostic>>,
+    pub verdict: Result<(ModuleFile, ModuleVerificationReport), Vec<Shown>>,
     pub listings: Listings,
 }
 
@@ -85,13 +88,13 @@ pub struct SourceChecked {
 /// seconds made the corpus's diagnostics test run past its limit (pull request 183 brought the
 /// program, 207 the first fix, and its review this structure).
 pub fn check_source_listed(src: &str) -> SourceChecked {
-    match parse_module(src) {
+    match gate::parsed(src) {
         Err(d) => SourceChecked {
-            verdict: Err(vec![d]),
+            verdict: Err(vec![*d]),
             listings: Listings::default(),
         },
         Ok(module) => {
-            let (verdict, listings) = verdict_listed(&module, bodies(src, &module, true));
+            let (verdict, listings) = verdict_listed(bodies(src, &module, true));
             SourceChecked {
                 verdict: verdict.map(|report| (module, report)),
                 listings,
@@ -106,30 +109,21 @@ pub fn check_source_listed(src: &str) -> SourceChecked {
 /// diagnostics in the order of the source; and the todos and trusted clauses, moved out of the run.
 /// It takes the one run's bodies and no source, so it cannot run the checker a second time for
 /// either half, as `mn check` once did for the listings.
-fn verdict_listed(
-    module: &ModuleFile,
-    checked: Bodies,
-) -> (Result<ModuleVerificationReport, Vec<Diagnostic>>, Listings) {
+fn verdict_listed(checked: Bodies) -> (Result<ModuleVerificationReport, Vec<Shown>>, Listings) {
     let Bodies {
+        verified,
         errors,
         reports,
         todos,
-        structs,
         ..
     } = checked;
     let mut axioms: Vec<(Span, String)> = reports.into_iter().flat_map(|(_, r)| r.axioms).collect();
     axioms.sort_by_key(|t| t.0.start);
-    (
-        combine(verify_module_with(module, &structs), errors),
-        Listings { todos, axioms },
-    )
+    (combine(verified, errors), Listings { todos, axioms })
 }
 
 /// The declaration checks' verdict and the bodies' diagnostics, in the order of the source.
-fn combine<T>(
-    verified: Result<T, Vec<Diagnostic>>,
-    body_errors: Vec<Diagnostic>,
-) -> Result<T, Vec<Diagnostic>> {
+fn combine<T>(verified: Result<T, Vec<Shown>>, body_errors: Vec<Shown>) -> Result<T, Vec<Shown>> {
     let mut errors = match verified {
         Ok(report) if body_errors.is_empty() => return Ok(report),
         Ok(_) => body_errors,
@@ -268,21 +262,21 @@ impl CheckedModule {
 
 /// Parses and checks a module, and returns its checked functions when no check reports
 /// anything, for the reference interpreter to run.
-pub fn check_program(src: &str) -> Result<CheckedModule, Vec<Diagnostic>> {
+pub fn check_program(src: &str) -> Result<CheckedModule, Vec<Shown>> {
     program(src, true)
 }
 
 /// [`check_program`] without Tier 1: for running programs whose refinements and contracts may
 /// fail, as the reference interpreter's own tests do to check its run-time checks.
-pub fn check_program_without_proofs(src: &str) -> Result<CheckedModule, Vec<Diagnostic>> {
+pub fn check_program_without_proofs(src: &str) -> Result<CheckedModule, Vec<Shown>> {
     program(src, false)
 }
 
-fn program(src: &str, prove: bool) -> Result<CheckedModule, Vec<Diagnostic>> {
-    let module = parse_module(src).map_err(|d| vec![d])?;
+fn program(src: &str, prove: bool) -> Result<CheckedModule, Vec<Shown>> {
+    let module = gate::parsed(src).map_err(|d| vec![*d])?;
     let b = bodies(src, &module, prove);
     let (functions, body_errors, structs) = (b.functions, b.errors, b.structs);
-    combine(verify_module_with(&module, &structs), body_errors)?;
+    combine(b.verified, body_errors)?;
     let frames = functions
         .iter()
         .map(|f| f.as_ref().map(|f| frames::frame(f, &structs)))
@@ -345,11 +339,12 @@ pub fn dump_typed(src: &str) -> String {
 /// the body parser reports nothing in, then, when `prove`, runs Tier 1 on each one those report
 /// nothing in, function by function in source order. Tier 1 reads each callee's header as it
 /// parsed, from the module's functions in order.
-/// What checking a module's bodies gives: each function checked when its body parsed cleanly,
-/// every diagnostic, Tier 1's report of each function it ran on, and every `todo`.
+/// What checking a module's bodies gives: the declaration checks' verdict, each function checked
+/// when its body parsed cleanly, every other diagnostic, Tier 1's report of each function it ran on, and every `todo`.
 struct Bodies {
+    verified: Result<ModuleVerificationReport, Vec<Shown>>,
     functions: Vec<Option<CheckedFn>>,
-    errors: Vec<Diagnostic>,
+    errors: Vec<Shown>,
     reports: Vec<(String, tier1::Report)>,
     /// For each report, what Tier 1 wrote besides it, as asked.
     extras: Vec<tier1::Extras>,
@@ -374,7 +369,9 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
         .collect();
     let (structs, declared) = structs::declare(module, &parsed_structs, &parsed_enums);
     errors.extend(declared);
-    errors.sort_by_key(|d| d.primary.start);
+    let mut errors = gate::unread(errors);
+    in_source_order(&mut errors);
+    let verified = verify_module_with(module, &structs).map_err(gate::unread);
     // Tier 1 reads the types the declarations give, so it proves no function of a module with a
     // struct or an enum whose declaration `declare` refused, such as one that contains itself
     // (`E0225`), whose field paths go on without end; each body is checked all the same. An
@@ -438,7 +435,7 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
     let mut reports = Vec::new();
     let mut discharged = Vec::new();
     for (p, routing) in parsed.iter().zip(&routings) {
-        errors.extend(p.errors.iter().cloned());
+        errors.extend(gate::unread(p.errors.clone()));
         let done = match (&p.syntax, p.errors.is_empty()) {
             (Some(syntax), true) => {
                 let prover = (prove && types_hold).then_some(asked::Prover {
@@ -449,14 +446,13 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
                 let asked::Checked {
                     resolution,
                     typing,
-                    mut found,
+                    found,
                     proven,
                 } = around.check(syntax, src, prover);
                 let mut obligations = Vec::new();
                 let mut variables = 0;
                 let mut steps = 0;
                 if let Some((report, written)) = proven {
-                    found.extend(report.diagnostics.iter().cloned());
                     obligations = report.obligations.clone();
                     variables = report.variables;
                     steps = report.steps;
@@ -489,6 +485,7 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
         })
         .collect();
     Bodies {
+        verified,
         functions,
         errors,
         reports,
@@ -640,8 +637,8 @@ pub fn verify_function_contracts(f: &FnDecl) -> Result<(), Diagnostic> {
                     .filter(|p| p.mode != ParamMode::Own)
                     .collect();
                 return Err(match kept.as_slice() {
-                    [only] => d.with_fix(
-                        Applicability::Suggestion,
+                    [only] => d.proposing(
+                        Producer::BorrowFromOnly,
                         format!("borrow from `{}`", only.name),
                         at,
                         only.name.clone(),
@@ -710,6 +707,7 @@ pub fn verify_function_contracts(f: &FnDecl) -> Result<(), Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mente_syntax::diagnostics::Applicability;
 
     /// A reference type, `&T` or `&mut T`, is no type of Mente (CLAUDE.md, invariant 2), wherever a
     /// type stands, as `mn check` reads a module: a parameter's, a result's, a field's, a
@@ -1361,7 +1359,7 @@ pub struct Rec {
     }
 
     /// The first diagnostic of a module that must fail, and the text its primary span covers.
-    fn diagnosed(src: &str) -> (Diagnostic, String) {
+    fn diagnosed(src: &str) -> (Shown, String) {
         let d = check_source(src).unwrap_err().remove(0);
         let text = src[d.primary.start..d.primary.end].to_string();
         (d, text)
@@ -1396,7 +1394,7 @@ pub struct Rec {
         let (d, _) = diagnosed(src);
         assert_eq!(d.code, "E0412");
         assert_eq!(d.fixes[0].applicability, Applicability::MachineApplicable);
-        let fixed = mente_syntax::diagnostics::apply_fix(src, &d.fixes[0]).unwrap();
+        let fixed = gate::apply_fix(src, &d.fixes[0]).unwrap();
         assert!(fixed.contains("  @bytes(4..8) pub b: u32\n"), "{}", fixed);
         assert!(check_source(&fixed).is_ok(), "{}", fixed);
         // When the size of the type is unknown, no range is certain and no fix is offered.
@@ -1424,7 +1422,7 @@ pub struct Rec {
             let (d, _) = diagnosed(&src);
             assert_eq!(d.code, code, "{}", d);
             assert_eq!(d.fixes[0].applicability, Applicability::Suggestion, "{}", d);
-            let fixed = mente_syntax::diagnostics::apply_fix(&src, &d.fixes[0]).unwrap();
+            let fixed = gate::apply_fix(&src, &d.fixes[0]).unwrap();
             assert!(
                 check_source(&fixed).is_ok(),
                 "{} did not repair:\n{}\n{:?}",
@@ -1690,7 +1688,7 @@ pub struct Rec {
             ),
             ("@bytes(4)", "@bytes(4..8)")
         );
-        let fixed = mente_syntax::diagnostics::apply_fix(&src, &d.fixes[0]).unwrap();
+        let fixed = gate::apply_fix(&src, &d.fixes[0]).unwrap();
         assert!(check_source(&fixed).is_ok(), "{}", fixed);
     }
 

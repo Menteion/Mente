@@ -6,7 +6,8 @@
 //! type matter: an unannotated binding, the operands of `&`, `|` and `^`, and a `mut` argument.
 //! Refinements are Tier 1's to prove and are not part of a [`Ty`].
 
-use mente_syntax::diagnostics::{Applicability, Diagnostic};
+use mente_syntax::diagnostics::Diagnostic;
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{Bound, Tree, TypeId, TypeKind};
 
 pub mod checked;
@@ -105,8 +106,8 @@ pub fn bound_beyond_128_bits(tree: &Tree, t: TypeId) -> Option<Diagnostic> {
             } else {
                 "0".to_string()
             };
-            d.with_fix(
-                Applicability::MachineApplicable,
+            d.proposing(
+                Producer::WriteLeastBound,
                 format!("write `{}`, the least value of `{}`", least, name),
                 node.span,
                 format!("{}[{}{}{}]", name, least, dots, text(&r.hi)),

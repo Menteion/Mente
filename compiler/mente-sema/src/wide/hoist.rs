@@ -17,7 +17,8 @@
 use std::rc::Rc;
 
 use mente_syntax::checks::Performer;
-use mente_syntax::diagnostics::{Applicability, Edit, Fix};
+use mente_syntax::diagnostics::{Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     ArmBody, AssignOp, BinaryOp, Body, ExprId, ExprKind, Holder, Holders, Site, Step, StmtId,
     StmtKind, UnaryOp,
@@ -57,7 +58,7 @@ enum Goes {
 impl Wide<'_> {
     /// The fix that binds `e` to `to` before what computes it; none where no binding can be
     /// written there, or where it might change the program's value.
-    pub(super) fn binding(&mut self, e: ExprId, to: &Ty) -> Option<Fix> {
+    pub(super) fn binding(&mut self, e: ExprId, to: &Ty) -> Option<Proposal> {
         let region = self.region(e)?;
         if !self.keeps_types(e, to) {
             return None;
@@ -96,9 +97,9 @@ impl Wide<'_> {
                 )
             }
         };
-        let fix = Fix {
+        let fix = Proposal {
             message: format!("bind `{}` to `{}: {}` {}", text, name, to.spelling(), place),
-            applicability: Applicability::Suggestion,
+            producer: Producer::BindWide,
             edits,
         };
         self.given.push(name);

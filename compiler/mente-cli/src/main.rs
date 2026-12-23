@@ -33,9 +33,9 @@ use std::time::Instant;
 use mente_ast::project_spec_blueprint;
 use mente_cli::{escapes, evidence, pressure, records};
 use mente_mir::{run_in_memory_mutation_gate, MirOp, MirRegionSoA, MirType, NodeId, ValueLattice};
+use mente_sema::gate::{self, render_json, render_text, FileDiagnostics, Shown};
 use mente_sema::{Listings, SourceChecked};
-use mente_syntax::diagnostics::{line_col, render_json, render_text, Diagnostic, FileDiagnostics};
-use mente_syntax::parse_module;
+use mente_syntax::diagnostics::line_col;
 
 mod catalogue;
 mod fuzz;
@@ -514,7 +514,7 @@ fn cmd_view(args: &[String]) {
     });
     // Timed from source text in memory, as the ROADMAP.md protocol measures it: file I/O excluded.
     let t0 = Instant::now();
-    let module = parse_module(&src).unwrap_or_else(|e| {
+    let module = gate::parsed(&src).unwrap_or_else(|e| {
         eprint!("{}", render_text(&e, path_str, &src));
         process::exit(1);
     });
@@ -543,7 +543,7 @@ fn cmd_view_checks(args: &[String]) {
             process::exit(2);
         }
     };
-    if let Err(d) = parse_module(&src) {
+    if let Err(d) = gate::parsed(&src) {
         eprint!("{}", render_text(&d, path, &src));
         process::exit(1);
     }
@@ -783,7 +783,7 @@ enum Stream {
 struct FileChecked {
     shown: String,
     src: String,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Vec<Shown>,
     listings: Listings,
 }
 
@@ -1523,6 +1523,7 @@ fn cmd_spec(_args: &[String]) {
 mod tests {
     use super::*;
     use mente_sema::verify_module;
+    use mente_syntax::parse_module;
 
     /// A scratch directory of its own for a test, with the `.mn` files given, by name and text.
     fn scratch_files(name: &str, files: &[(&str, &str)]) -> (PathBuf, Vec<PathBuf>) {
@@ -1582,6 +1583,11 @@ mod tests {
             line: 1,
             col: 1,
         };
+        let reported = || {
+            Shown::without_fixes(mente_syntax::diagnostics::Diagnostic::error(
+                "E0222", mark, REPORTED,
+            ))
+        };
         for json in [false, true] {
             let mut runs = 0;
             let mut emitted = Vec::new();
@@ -1594,9 +1600,7 @@ mod tests {
                     checked.listings.todos.push((mark, LISTED.to_string()));
                     match &mut checked.verdict {
                         Ok((_, report)) => report.module_path = NAMED.to_string(),
-                        Err(diagnostics) => {
-                            diagnostics.push(Diagnostic::error("E0222", mark, REPORTED))
-                        }
+                        Err(diagnostics) => diagnostics.push(reported()),
                     }
                     checked
                 },
@@ -1607,7 +1611,7 @@ mod tests {
             for (f, src) in run.files.iter().zip(sources) {
                 let mut own = mente_sema::check_source(src).err().unwrap_or_default();
                 if !own.is_empty() {
-                    own.push(Diagnostic::error("E0222", mark, REPORTED));
+                    own.push(reported());
                 }
                 assert_eq!(f.diagnostics, own, "{}", f.shown);
                 assert_eq!(

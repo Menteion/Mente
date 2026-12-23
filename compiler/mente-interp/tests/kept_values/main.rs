@@ -12,8 +12,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use mente_interp::{call, parse_call, Limits, Stop};
+use mente_sema::gate::{apply_fix, Shown};
 use mente_sema::{check_program, CheckedModule};
-use mente_syntax::diagnostics::{apply_fix, Diagnostic};
 
 mod generated;
 
@@ -369,7 +369,7 @@ fn edited(src: &str, (from, to): (&str, &str)) -> String {
 /// is a problem.
 fn repaired(
     src: &str,
-    found: &[Diagnostic],
+    found: &[Shown],
     most: usize,
     problems: &mut Vec<String>,
 ) -> Vec<(String, CheckedModule)> {
@@ -426,7 +426,7 @@ fn test_every_fix_keeps_what_the_program_means() {
 fn test_a_result_no_run_reached_is_narrowed_once_a_run_reaches_it() {
     let src = "module kept\npub fn f(x: i64, d: i64, c: bool) -> u8 {\n  var y: i64 = x\n  if c { y /= 0 } else { y %= 0 }\n  y\n}\n";
     let found = check_program(src).err().unwrap_or_default();
-    let traps: Vec<&Diagnostic> = found.iter().filter(|d| d.code == "E0508").collect();
+    let traps: Vec<&Shown> = found.iter().filter(|d| d.code == "E0508").collect();
     let [first, second] = traps[..] else {
         panic!("{found:?}");
     };
@@ -679,7 +679,7 @@ fn test_a_fix_waits_for_the_error_that_hides_a_type() {
     let mut problems = Vec::new();
     for h in hidden() {
         let found = check_program(&h.program).err().unwrap_or_default();
-        let own: Vec<&Diagnostic> = found.iter().filter(|d| d.code == h.code).collect();
+        let own: Vec<&Shown> = found.iter().filter(|d| d.code == h.code).collect();
         if own.is_empty() {
             problems.push(format!("no {} in {found:?}, in\n{}", h.code, h.program));
         }

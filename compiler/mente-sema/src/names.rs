@@ -10,7 +10,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
+use mente_syntax::diagnostics::{Diagnostic, Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     ArmBody, BinaryOp, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax,
     Pattern, PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind, UnaryOp,
@@ -342,7 +343,7 @@ impl<'a> Resolver<'a> {
         };
         let mut d = Diagnostic::error("E0201", span, message);
         if let Some(c) = close {
-            d = d.with_fix(Applicability::Suggestion, format!("write `{}`", c), span, c);
+            d = d.proposing(Producer::WriteCloseName, format!("write `{}`", c), span, c);
         }
         self.errors.push(d);
     }
@@ -789,8 +790,8 @@ impl<'a> Resolver<'a> {
                         b.name
                     ),
                 )
-                .with_fix(
-                    Applicability::MachineApplicable,
+                .proposing(
+                    Producer::DeclareVal,
                     "declare it with `val`",
                     Span {
                         end: stmt.start + 3,
@@ -819,8 +820,8 @@ impl<'a> Resolver<'a> {
                     b.name
                 ),
             )
-            .with_fix(
-                Applicability::MachineApplicable,
+            .proposing(
+                Producer::BindFieldToNothing,
                 format!("bind `{}`'s field to `_`", b.name),
                 b.span,
                 "_",
@@ -873,8 +874,8 @@ impl<'a> Resolver<'a> {
             } else {
                 "call"
             };
-            return error(&format!("keep its {what} alone, which gives no value")).with_fix(
-                Applicability::Suggestion,
+            return error(&format!("keep its {what} alone, which gives no value")).proposing(
+                Producer::KeepStatement,
                 format!("keep the {what} alone, which gives no value"),
                 Span {
                     end: tree.expr(*init).written.start,
@@ -893,16 +894,21 @@ impl<'a> Resolver<'a> {
                 .to_string(),
         };
         if effects::of(tree, Body::Expr(*init), &self.resolution.targets).is_silent() {
-            return error("remove it").with_fix(
-                Applicability::Suggestion,
+            let producer = if unchecked.is_empty() {
+                Producer::RemoveBinding
+            } else {
+                Producer::RemoveCheckedBinding
+            };
+            return error("remove it").proposing(
+                producer,
                 format!("remove `{}`{}", b.name, unchecked),
                 stmt.span,
                 "",
             );
         }
         let named = ty.map_or(name_span.end, |t| tree.ty(t).span.end);
-        error("discard its value with `_ = ...`").with_fix(
-            Applicability::Suggestion,
+        error("discard its value with `_ = ...`").proposing(
+            Producer::DiscardBinding,
             format!("discard the value, which still runs{}", unchecked),
             Span {
                 end: named,
@@ -1140,9 +1146,9 @@ impl<'a> Resolver<'a> {
                     });
                 }
             }
-            self.errors[at].fixes.push(Fix {
+            self.errors[at].proposals.push(Proposal {
                 message: format!("rename this `{}` and its uses to `{}`", b.name, fresh),
-                applicability: Applicability::Suggestion,
+                producer: Producer::RenameBinding,
                 edits,
             });
         }
@@ -1190,10 +1196,11 @@ fn distance(a: &str, b: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::Diagnostic;
+    use mente_syntax::diagnostics::Applicability;
 
     use super::*;
     use crate::check_source;
+    use crate::gate::Shown;
 
     const NONE: [&str; 0] = [];
 
@@ -1202,14 +1209,14 @@ mod tests {
     }
 
     /// Every diagnostic of the module.
-    fn all_diagnostics(src: &str) -> Vec<Diagnostic> {
+    fn all_diagnostics(src: &str) -> Vec<Shown> {
         check_source(&module(src)).err().unwrap_or_default()
     }
 
     /// The diagnostics of the module but unused values and bindings (`E0217`, `E0218`): these
     /// programs bind and compute values only to check them, and those codes have tests of
     /// their own.
-    fn diagnostics(src: &str) -> Vec<Diagnostic> {
+    fn diagnostics(src: &str) -> Vec<Shown> {
         all_diagnostics(src)
             .into_iter()
             .filter(|d| !matches!(d.code, "E0217" | "E0218"))
@@ -1221,7 +1228,10 @@ mod tests {
     }
 
     fn messages(src: &str) -> Vec<String> {
-        diagnostics(src).into_iter().map(|d| d.message).collect()
+        diagnostics(src)
+            .into_iter()
+            .map(|d| d.message.clone())
+            .collect()
     }
 
     /// Every place a name is looked up in, each with one name misspelled: the fix writes the
@@ -1682,13 +1692,13 @@ mod tests {
         }
         // A binding nobody reads is `_`, and the fix binds its field to `_`.
         let src = module(&arm("Shape.Rect(w: a, h: b)", "a"));
-        let d: Vec<Diagnostic> = check_source(&src).err().unwrap_or_default();
+        let d: Vec<Shown> = check_source(&src).err().unwrap_or_default();
         assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0218"]);
         assert_eq!(
             d[0].message,
             "`b` is never read; a field the arm does not need is bound to `_`"
         );
-        let fixed = mente_syntax::diagnostics::apply_fix(&src, &d[0].fixes[0]).unwrap();
+        let fixed = crate::gate::apply_fix(&src, &d[0].fixes[0]).unwrap();
         assert!(fixed.contains("Shape.Rect(w: a, h: _) => a"), "{}", fixed);
         assert_eq!(check_source(&fixed).err(), None);
         // An enum is no value, and is called or built as a struct is not.

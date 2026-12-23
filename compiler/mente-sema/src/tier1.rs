@@ -20,7 +20,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
+use mente_syntax::diagnostics::{Diagnostic, Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Contract, ContractKind, Else,
     ExprId, ExprKind, FnSyntax, Holder, Param, PatternKind, Payload, Refinement, Site as Node,
@@ -29,7 +30,7 @@ use mente_syntax::tree::{
 use mente_syntax::{Attr, Span};
 
 use crate::always_traps::Rule;
-use crate::asked::Proposal;
+use crate::asked::Asked;
 use crate::bounds;
 use crate::check::Typing;
 use crate::checked::{self, AtOperator, Operands};
@@ -248,7 +249,7 @@ pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     /// The fixes of `diagnostics` the checker is asked about before they are offered
     /// (`crate::asked`), which leaves none here.
-    pub proposals: Vec<Proposal>,
+    pub proposals: Vec<Asked>,
     pub axioms: Vec<(Span, String)>,
     /// How many variables the function has: Tier 1 relates their values up to
     /// [`RELATIONAL_LIMIT`], and holds each one's bounds alone in a function of more.
@@ -749,12 +750,12 @@ struct Trap {
 /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
 /// [`review-round-limit`]: ../../docs/design-review.md#review-round-limit
 mod refusal {
-    use mente_syntax::diagnostics::{Diagnostic, Fix, Label};
+    use mente_syntax::diagnostics::{Diagnostic, Label, Proposal};
     use mente_syntax::Span;
 
     use super::{Check, Fx, Needs, Octagon, Outside};
     use crate::always_traps::{Refusal, Rule, Said};
-    use crate::asked::Proposal;
+    use crate::asked::Asked;
 
     /// What one state shows of a run-time check (`verdict`): no path reaches it there; it may
     /// pass; or it traps for every value the state allows, with what Tier 1 proves of the value.
@@ -824,7 +825,7 @@ mod refusal {
     #[derive(Debug, Default)]
     pub(super) struct Told {
         list: Vec<Diagnostic>,
-        proposals: Vec<Proposal>,
+        proposals: Vec<Asked>,
     }
 
     impl Told {
@@ -842,19 +843,19 @@ mod refusal {
         }
 
         /// Adds `fix` to diagnostic `k`.
-        pub(super) fn fix(&mut self, k: usize, fix: Fix) {
+        pub(super) fn fix(&mut self, k: usize, fix: Proposal) {
             if let Some(d) = self.list.get_mut(k) {
-                d.fixes.push(fix);
+                d.proposals.push(fix);
             }
         }
 
         /// Hands over, for diagnostic `k`, whose operand is written `operand`, the fix that writes
         /// `unreachable` in place of the operation, to be asked about (`crate::asked`).
-        fn propose(&mut self, k: usize, fix: Fix, operand: &str) {
-            self.proposals.push(Proposal::traps(k, fix, operand));
+        fn propose(&mut self, k: usize, fix: Proposal, operand: &str) {
+            self.proposals.push(Asked::traps(k, fix, operand));
         }
 
-        pub(super) fn into_lists(self) -> (Vec<Diagnostic>, Vec<Proposal>) {
+        pub(super) fn into_lists(self) -> (Vec<Diagnostic>, Vec<Asked>) {
             (self.list, self.proposals)
         }
     }
@@ -867,9 +868,9 @@ mod refusal {
         /// The value's text, none for a value no text names.
         pub(super) what: Option<String>,
         pub(super) rule: Rule,
-        pub(super) fix: Option<Fix>,
+        pub(super) fix: Option<Proposal>,
         /// The fix that writes `unreachable` in place of the operation, and its operand's text.
-        pub(super) unreachable: Option<(Fix, String)>,
+        pub(super) unreachable: Option<(Proposal, String)>,
     }
 
     /// What the states where one check traps prove of its value together: where each lies below
@@ -2968,7 +2969,7 @@ fn checked(f: &Function, callees: &[Option<Callee>], src: &str, ask: Ask) -> (Re
     let (mut report, retries, extras) = run(f, callees, src, ask, &mut steps);
     for r in &retries {
         if let Some(fix) = refined_var_fix(f, callees, src, &report.diagnostics, r, &mut steps) {
-            report.diagnostics[r.diagnostic].fixes.insert(0, fix);
+            report.diagnostics[r.diagnostic].proposals.insert(0, fix);
         }
     }
     report.steps = steps.count();
@@ -3062,7 +3063,7 @@ fn refined_var_fix(
     before: &[Diagnostic],
     r: &Retry,
     steps: &mut Steps,
-) -> Option<Fix> {
+) -> Option<Proposal> {
     let (name, refinement) = &r.declared;
     let key = |d: &Diagnostic| (d.code, d.primary.start, d.primary.end);
     let failed = key(&before[r.diagnostic]);
@@ -3101,9 +3102,9 @@ fn refined_var_fix(
             .all(|d| before.iter().any(|o| key(o) == key(d)));
         if fixed && nothing_new {
             let text = refined_type_text(name, refinement);
-            return Some(Fix {
+            return Some(Proposal {
                 message: format!("declare `{}` as `{}`", bindings[b].name, text),
-                applicability: Applicability::MachineApplicable,
+                producer: Producer::DeclareRefined,
                 edits: vec![Edit {
                     span: tree.ty(t).span,
                     replacement: text,
@@ -4392,9 +4393,9 @@ impl<'a> Fx<'a> {
         if let Ok((line, edit)) = placed {
             self.told.fix(
                 k,
-                Fix {
+                Proposal {
                     message: format!("insert `{}`", line),
-                    applicability: Applicability::Suggestion,
+                    producer: Producer::InsertGuard,
                     edits: vec![edit],
                 },
             );
@@ -4619,9 +4620,9 @@ impl<'a> Fx<'a> {
             if self.routing.checked {
                 continue;
             }
-            let fix = |attr: &str, effect: &str| Fix {
+            let fix = |attr: &str, effect: &str| Proposal {
                 message: format!("mark `{}` `@{}`: {}", name, attr, effect),
-                applicability: Applicability::Suggestion,
+                producer: Producer::MarkClauses,
                 edits: vec![Edit {
                     span: point(self.src, line_start(self.src, named)),
                     replacement: format!("{}@{}\n", indent(self.src, named), attr),
@@ -4936,12 +4937,12 @@ impl<'a> Fx<'a> {
         } else {
             format!("in the {}'s place", trap.rule.operation())
         };
-        let fix = Fix {
+        let fix = Proposal {
             message: format!(
                 "where the trap is meant, write `unreachable` {}; otherwise change `{}`",
                 place, text
             ),
-            applicability: Applicability::Suggestion,
+            producer: Producer::WriteUnreachable,
             edits: vec![Edit {
                 span: whole,
                 replacement: format!("unreachable(\"{}\")", trap.reason),
@@ -4986,7 +4987,7 @@ impl<'a> Fx<'a> {
     /// a refinement whose bounds are names, get none: a suggestion Tier 1 cannot show checks,
     /// such as `~(1_u8 << 1) - 1` into `u8[0..=252]`, which it cannot rule out at -1 and 253,
     /// is not offered (Norman's decision on self-verifying fixes, 2026-11-15).
-    fn suffix_fix(&self, span: Span, t: IntTy, refine: Option<&Refine>) -> Option<Fix> {
+    fn suffix_fix(&self, span: Span, t: IntTy, refine: Option<&Refine>) -> Option<Proposal> {
         let tree = self.tree;
         let e = (0..tree.exprs.len())
             .map(|i| ExprId(i as u32))
@@ -5031,12 +5032,12 @@ impl<'a> Fx<'a> {
         if !complemented || held != Some(true) {
             return None;
         }
-        Some(Fix {
+        Some(Proposal {
             message: format!(
                 "write the literal as `{}`, `{}`, so that `~` works in it",
                 t.name, replacement
             ),
-            applicability: Applicability::MachineApplicable,
+            producer: Producer::StateComplementType,
             edits: vec![Edit {
                 span: at,
                 replacement,
@@ -8807,12 +8808,13 @@ impl<'a> Fx<'a> {
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::apply_fix;
+    use crate::gate::{apply_fix, Shown};
     use mente_syntax::ItemDecl;
 
     use super::*;
     use crate::check::Signature;
     use crate::check_source;
+    use mente_syntax::diagnostics::Applicability;
 
     fn module(src: &str) -> String {
         format!("module t\n{}\n", src)
@@ -9032,7 +9034,7 @@ mod tests {
         reports(src).pop().unwrap_or_default()
     }
 
-    fn diagnostics(src: &str) -> Vec<Diagnostic> {
+    fn diagnostics(src: &str) -> Vec<Shown> {
         check_source(&module(src)).err().unwrap_or_default()
     }
 
@@ -9041,7 +9043,10 @@ mod tests {
     }
 
     fn messages(src: &str) -> Vec<String> {
-        diagnostics(src).into_iter().map(|d| d.message).collect()
+        diagnostics(src)
+            .into_iter()
+            .map(|d| d.message.clone())
+            .collect()
     }
 
     /// The kind, `must` and `proven` of each obligation of the last function.
@@ -9554,7 +9559,7 @@ mod tests {
         );
         // Its guard is one Tier 1 can use: applied, the function checks.
         let src = format!("module m\n{}", with("pub fn f(y: u128) -> u128 = take(y)"));
-        let fixed = mente_syntax::diagnostics::apply_fix(&src, &d[0].fixes[0]).unwrap();
+        let fixed = crate::gate::apply_fix(&src, &d[0].fixes[0]).unwrap();
         assert!(
             fixed.contains(&format!("guard y < {} else", u)),
             "{}",
@@ -11622,84 +11627,76 @@ pub fn f(x: u8, y: u16) -> u16 = needs(P(a: x, b: y))",
         );
     }
 
-    /// An `E0508` of `~` of a literal offers, machine-applicable, the literal written with
-    /// the place's type, and once applied the module checks: `~3` into a `u8` becomes `~3_u8`,
+    /// An `E0508` of `~` of a literal offers, as a suggestion, since it changes the
+    /// value (Norman, 2026-12-22), the literal written with the place's type, and once applied the
+    /// module checks: `~3` into a `u8` becomes `~3_u8`,
     /// at a binding, an argument, a field, an element, a result and an assignment, in a hex
     /// literal too. No such fix is offered where the literal does not lie in the type, nor
     /// for a value of another form, whose suffix would not keep it within the type.
     #[test]
     fn test_a_narrowing_of_literals_alone_is_fixed_by_their_suffix() {
         let decls = "struct P {\n  m: u8\n}\nfn mask(m: u8) -> u8 = m\n";
-        // Each case, the text its fix writes, none where it has no fix, and whether the fix is
-        // machine-applicable. Only a fix known to check is offered, a machine-applicable one; a
-        // suggestion Tier 1 could not show checks is not (Norman's decision on self-verifying
-        // fixes, 2026-11-15).
-        for (f, fixed, machine) in [
+        // Each case, and the text its fix writes, none where it has no fix. Only a fix known to
+        // check is offered (Norman's decision on self-verifying fixes, 2026-11-15).
+        for (f, fixed) in [
             (
                 "pub fn f() -> u8 {\n  val m: u8 = ~3\n  m\n}",
                 "val m: u8 = ~3_u8",
-                true,
             ),
-            ("pub fn f() -> u8 = mask(~3)", "mask(~3_u8)", true),
-            ("pub fn f() -> u8 = P(m: ~3).m", "P(m: ~3_u8)", true),
-            ("pub fn f() -> [2]u8 = [~3, 1]", "[~3_u8, 1]", true),
-            ("pub fn f() -> u8 = ~0", "~0_u8", true),
+            ("pub fn f() -> u8 = mask(~3)", "mask(~3_u8)"),
+            ("pub fn f() -> u8 = P(m: ~3).m", "P(m: ~3_u8)"),
+            ("pub fn f() -> [2]u8 = [~3, 1]", "[~3_u8, 1]"),
+            ("pub fn f() -> u8 = ~0", "~0_u8"),
             (
                 "pub fn f() -> u16 {\n  var m: u16 = 0\n  m = ~0x0F\n  m\n}",
                 "m = ~0x0F_u16",
-                true,
             ),
-            ("pub fn f() -> u8 = ~255", "~255_u8", true),
-            ("pub fn f() -> i8 = ~127 - 1", "", false),
-            ("pub fn f() -> u8 = ~256", "", false),
-            ("pub fn f() -> i8 = ~-129", "", false),
-            ("pub fn f() -> u8 = ~3_i8", "", false),
+            ("pub fn f() -> u8 = ~255", "~255_u8"),
+            ("pub fn f() -> i8 = ~127 - 1", ""),
+            ("pub fn f() -> u8 = ~256", ""),
+            ("pub fn f() -> i8 = ~-129", ""),
+            ("pub fn f() -> u8 = ~3_i8", ""),
             // Any other expression of literals alone gets none, at a result, a binding and an
             // argument alike: `~(1_u8 << 1) - 1` is 252 and still fails in `u8[0..=252]`.
-            ("pub fn f() -> u8 = ~3 + 1", "", false),
-            ("pub fn f() -> u8 = ~3 | 1", "", false),
-            ("pub fn f() -> u8 = -1 + 0", "", false),
-            ("pub fn f() -> u8[0..=252] = ~(1 << 1) - 1", "", false),
+            ("pub fn f() -> u8 = ~3 + 1", ""),
+            ("pub fn f() -> u8 = ~3 | 1", ""),
+            ("pub fn f() -> u8 = -1 + 0", ""),
+            ("pub fn f() -> u8[0..=252] = ~(1 << 1) - 1", ""),
             (
                 "pub fn f() -> u8 {
   val m: u8[0..=252] = ~(1 << 1) - 1
   m
 }",
                 "",
-                false,
             ),
             // A refinement the suffix's value leaves gets no fix, nor one whose bound is a name;
             // one it lies in does.
-            ("pub fn f() -> u8[0..10] = ~3", "", false),
-            ("pub fn f() -> u8[200..=255] = ~3", "~3_u8", true),
-            ("pub fn f() -> u8[0..252] = ~3", "", false),
-            ("pub fn f() -> u8[0..253] = ~3", "~3_u8", true),
-            ("pub fn f(n: u8) -> u8[0..n] = ~3", "", false),
+            ("pub fn f() -> u8[0..10] = ~3", ""),
+            ("pub fn f() -> u8[200..=255] = ~3", "~3_u8"),
+            ("pub fn f() -> u8[0..252] = ~3", ""),
+            ("pub fn f() -> u8[0..253] = ~3", "~3_u8"),
+            ("pub fn f(n: u8) -> u8[0..n] = ~3", ""),
             // An argument keeps its parameter's refinement in view, as a result does.
             (
                 "fn take(x: u8[0..10]) -> u8 = x
 pub fn f() -> u8 = take(~3)",
                 "",
-                false,
             ),
             (
                 "fn take(x: u8[200..=255]) -> u8 = x
 pub fn f() -> u8 = take(~3)",
                 "take(~3_u8)",
-                true,
             ),
-            // An argument gets only a fix known to check, a machine-applicable one.
+            // An argument gets only a fix known to check.
             (
                 "fn take(n: u8, x: u8[0..n]) -> u8 = x
 pub fn f(n: u8) -> u8 = take(n, ~3)",
                 "",
-                false,
             ),
             (
                 "fn take(x: u8[0..=252]) -> u8 = x
 pub fn f() -> u8 = take(~(1 << 1) - 1)",
                 "",
-                false,
             ),
         ] {
             let src = format!("{}{}", decls, f);
@@ -11712,21 +11709,11 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
                 continue;
             }
             let fix = &d[0].fixes[0];
-            let expected = if machine {
-                Applicability::MachineApplicable
-            } else {
-                Applicability::Suggestion
-            };
-            assert_eq!(fix.applicability, expected, "{}", f);
+            assert_eq!(fix.applicability, Applicability::Suggestion, "{}", f);
             let applied = apply_fix(&text, fix).unwrap();
             assert!(applied.contains(fixed), "{}: {}", f, applied);
             let left = crate::check_program(&applied).err().unwrap_or_default();
-            assert!(
-                left.iter().all(|d| d.code != "E0508") && (left.is_empty() || !machine),
-                "{}: {:?}",
-                applied,
-                left
-            );
+            assert!(left.is_empty(), "{}: {:?}", applied, left);
         }
         assert_eq!(
             messages("pub fn f() -> u8 = ~3")[0],
@@ -14012,7 +13999,7 @@ pub struct S0 {{
         );
         // Applied, the guard proves it.
         let src = module(&negative);
-        let fixed = mente_syntax::diagnostics::apply_fix(&src, &d[0].fixes[0]).unwrap();
+        let fixed = crate::gate::apply_fix(&src, &d[0].fixes[0]).unwrap();
         assert!(crate::check_source(&fixed).is_ok(), "{}", fixed);
         // Of a call's result, which Tier 1 does not follow: no guard, and the message says so.
         let opaque = with("pub fn f(c: C) -> u32\n  decreases c.s\n{\n  if c.s == 0 {\n    return 0\n  }\n  f(next(c))\n}");
@@ -14080,8 +14067,7 @@ pub struct S0 {{
                 f,
                 d[0].fixes[0].message
             );
-            let fixed =
-                mente_syntax::diagnostics::apply_fix(&module(&src), &d[0].fixes[0]).unwrap();
+            let fixed = crate::gate::apply_fix(&module(&src), &d[0].fixes[0]).unwrap();
             assert!(crate::check_source(&fixed).is_ok(), "{}", fixed);
         }
         for (f, there) in [

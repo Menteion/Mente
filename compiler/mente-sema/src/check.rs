@@ -14,7 +14,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use mente_syntax::diagnostics::{insertion_point, Applicability, Diagnostic, Edit, Fix};
+use mente_syntax::diagnostics::{insertion_point, Diagnostic, Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, ContractKind, Else, ExprId,
     ExprKind, FieldInit, FnSyntax, PatBinding, PatternKind, Payload, StmtId, StmtKind, Tree,
@@ -22,7 +23,7 @@ use mente_syntax::tree::{
 };
 use mente_syntax::Span;
 
-use crate::asked::Proposal;
+use crate::asked::Asked;
 use crate::effects;
 use crate::ends::{self, block_ends, branch_ty, branches, Last};
 use crate::literals::{self, Taken};
@@ -103,7 +104,7 @@ pub(crate) fn check(
     signatures: &[Option<Signature>],
     structs: &Structs,
     src: &str,
-) -> (Typing, Vec<Diagnostic>, Vec<Proposal>) {
+) -> (Typing, Vec<Diagnostic>, Vec<Asked>) {
     let tree = &f.tree;
     let result = f.result.map(|t| Ty::of(tree, t));
     let bindings = resolution
@@ -730,12 +731,12 @@ impl Checker<'_> {
             } else {
                 format!("{} {} {}", text(other), new.symbol(), bound)
             };
-            d.fixes.push(Fix {
+            d.proposals.push(Proposal {
                 message: format!(
                     "write `{}`, which says the same over `{}`",
                     replacement, t.name
                 ),
-                applicability: Applicability::MachineApplicable,
+                producer: Producer::MoveBound,
                 edits: vec![Edit {
                     span: self.span(e),
                     replacement,
@@ -750,18 +751,18 @@ impl Checker<'_> {
             .find(|u| v.fits(**u))
             .filter(|_| !kept && !many);
         let mut stated = None;
-        if let (None, Some(written), Some(holder)) = (&d.fixes.first(), written, holder) {
+        if let (None, Some(written), Some(holder)) = (&d.proposals.first(), written, holder) {
             // The suffix joins the digits, inside any parentheses around them.
             let digits = self.span(written);
             let bare = self.src.get(digits.start..digits.end).unwrap_or("");
             let replacement = format!("{}_{}", bare, holder.name);
             let shown = text(lit).replacen(bare, &replacement, 1);
-            stated = Some(Fix {
+            stated = Some(Proposal {
                 message: format!(
                     "state the literal's type, `{}`, so that it is compared exactly",
                     shown
                 ),
-                applicability: Applicability::Suggestion,
+                producer: Producer::StateLiteralType,
                 edits: vec![Edit {
                     span: digits,
                     replacement,
@@ -770,7 +771,7 @@ impl Checker<'_> {
         }
         // The type stated for one literal is the type of those beside it.
         match stated {
-            Some(fix) => self.propose(d, |of| Proposal::states(of, fix, e)),
+            Some(fix) => self.propose(d, |of| Asked::states(of, fix, e)),
             None => self.errors.push(d),
         }
     }
@@ -889,7 +890,7 @@ struct Checker<'a> {
     pattern_decls: HashMap<BindingId, (&'a Tree, TypeId)>,
     errors: Vec<Diagnostic>,
     /// The fixes of `errors` the checker is asked about before they are offered.
-    proposals: Vec<Proposal>,
+    proposals: Vec<Asked>,
 }
 
 impl Checker<'_> {
@@ -1082,15 +1083,15 @@ impl Checker<'_> {
         let message = "discard it on purpose";
         let span = self.whole(e);
         let d = match (in_arm, self.src.get(span.start..span.end)) {
-            (true, Some(text)) => d.with_fix(
-                Applicability::Suggestion,
+            (true, Some(text)) => d.proposing(
+                Producer::DiscardValue,
                 message,
                 span,
                 format!("{{ _ = {} }}", text),
             ),
             (true, None) => d,
-            (false, _) => d.with_fix(
-                Applicability::Suggestion,
+            (false, _) => d.proposing(
+                Producer::DiscardValue,
                 message,
                 insertion_point(span),
                 "_ = ",
@@ -1299,8 +1300,8 @@ impl Checker<'_> {
                 };
                 let mut d = Diagnostic::error("E0215", name_span, message);
                 if let Some(c) = close {
-                    d = d.with_fix(
-                        Applicability::Suggestion,
+                    d = d.proposing(
+                        Producer::WriteCloseName,
                         format!("write `{}`", c),
                         name_span,
                         c,
@@ -1361,9 +1362,9 @@ impl Checker<'_> {
                 ),
             );
             if in_order {
-                d.fixes.push(Fix {
+                d.proposals.push(Proposal {
                     message: "pass the arguments by position".into(),
-                    applicability: Applicability::Suggestion,
+                    producer: Producer::PassByPosition,
                     edits,
                 });
             }
@@ -1435,8 +1436,8 @@ impl Checker<'_> {
                 };
                 let mut d = Diagnostic::error("E0226", f.name_span, message);
                 if let Some(c) = close {
-                    d = d.with_fix(
-                        Applicability::Suggestion,
+                    d = d.proposing(
+                        Producer::WriteCloseName,
                         format!("write `{}`", c),
                         f.name_span,
                         c,
@@ -1528,9 +1529,9 @@ impl Checker<'_> {
                     ),
                 );
                 if args.len() == declared.len() && !args.iter().any(|a| a.is_mut) {
-                    d.fixes.push(Fix {
+                    d.proposals.push(Proposal {
                         message: "name each field".into(),
-                        applicability: Applicability::MachineApplicable,
+                        producer: Producer::NameFields,
                         edits: args
                             .iter()
                             .zip(&declared)
@@ -1600,8 +1601,8 @@ impl Checker<'_> {
                     ),
                 );
                 if is_place(self.tree, a.value) {
-                    d = d.with_fix(
-                        Applicability::MachineApplicable,
+                    d = d.proposing(
+                        Producer::MarkMutArgument,
                         "mark the argument `mut`",
                         insertion_point(self.whole(a.value)),
                         "mut ",
@@ -1676,8 +1677,8 @@ impl Checker<'_> {
                 line: b.span.line,
                 col: b.span.col + width,
             };
-            d = d.with_fix(
-                Applicability::Suggestion,
+            d = d.proposing(
+                Producer::DeclareType,
                 format!("declare `{}` as `{}`", b.name, p.ty.spelling()),
                 at,
                 format!(": {}", p.ty.spelling()),
@@ -1897,8 +1898,8 @@ impl Checker<'_> {
                     action, b.name, b.name
                 ),
             )
-            .with_fix(
-                Applicability::Suggestion,
+            .proposing(
+                Producer::MakeParameterMut,
                 format!("make `{}` a `mut` parameter", b.name),
                 insertion_point(b.span),
                 "mut ",
@@ -2171,8 +2172,8 @@ impl Checker<'_> {
                 line: name_span.line,
                 col: name_span.col + width,
             };
-            d = d.with_fix(
-                Applicability::Suggestion,
+            d = d.proposing(
+                Producer::DeclareType,
                 format!("declare `{}` as `{}`", name, found.with_int(h).spelling()),
                 at,
                 format!(": {}", found.with_int(h).spelling()),
@@ -2381,8 +2382,8 @@ impl<'a> Checker<'a> {
                     ),
                 );
                 if matches!(payload, Payload::Positional(args) if args.is_empty()) {
-                    d = d.with_fix(
-                        Applicability::MachineApplicable,
+                    d = d.proposing(
+                        Producer::RemoveEmptyArguments,
                         "remove the parentheses",
                         parens,
                         "",
@@ -2435,9 +2436,9 @@ impl<'a> Checker<'a> {
                     ),
                 );
                 if args.len() == declared.len() && !args.iter().any(|a| a.is_mut) {
-                    d.fixes.push(Fix {
+                    d.proposals.push(Proposal {
                         message: "name each field".into(),
-                        applicability: Applicability::MachineApplicable,
+                        producer: Producer::NameFields,
                         edits: args
                             .iter()
                             .zip(&declared)
@@ -2476,7 +2477,7 @@ impl<'a> Checker<'a> {
         };
         let mut d = Diagnostic::error("E0215", at, message);
         if let Some(c) = close {
-            d = d.with_fix(Applicability::Suggestion, format!("write `{}`", c), at, c);
+            d = d.proposing(Producer::WriteCloseName, format!("write `{}`", c), at, c);
         }
         d
     }
@@ -2796,8 +2797,8 @@ impl<'a> Checker<'a> {
                         ),
                     );
                     if let Some(cut) = cut {
-                        d = d.with_fix(
-                            Applicability::MachineApplicable,
+                        d = d.proposing(
+                            Producer::RemovePatternSuffix,
                             format!("remove the suffix `{}`", text.get(cut..).unwrap_or("")),
                             Span {
                                 start: p.span.start + cut,
@@ -2859,8 +2860,8 @@ impl<'a> Checker<'a> {
                         path, path, bound
                     ),
                 )
-                .with_fix(
-                    Applicability::MachineApplicable,
+                .proposing(
+                    Producer::BindEachField,
                     "bind each field to `_`",
                     after_name,
                     format!("({})", bound),
@@ -2881,8 +2882,8 @@ impl<'a> Checker<'a> {
                         path, path
                     ),
                 )
-                .with_fix(
-                    Applicability::MachineApplicable,
+                .proposing(
+                    Producer::RemoveEmptyArguments,
                     "remove the parentheses",
                     parens,
                     "",
@@ -2900,9 +2901,9 @@ impl<'a> Checker<'a> {
                 ),
             );
             if bs.len() == names.len() && bs.iter().all(|b| b.field.is_none()) {
-                d.fixes.push(Fix {
+                d.proposals.push(Proposal {
                     message: "name each field".into(),
-                    applicability: Applicability::MachineApplicable,
+                    producer: Producer::NameFields,
                     edits: bs
                         .iter()
                         .zip(&names)
@@ -2928,8 +2929,8 @@ impl<'a> Checker<'a> {
                 };
                 let mut d = Diagnostic::error("E0226", *fspan, message);
                 if let Some(c) = close {
-                    d = d.with_fix(
-                        Applicability::Suggestion,
+                    d = d.proposing(
+                        Producer::WriteCloseName,
                         format!("write `{}`", c),
                         *fspan,
                         c,
@@ -3026,8 +3027,8 @@ impl<'a> Checker<'a> {
                 .map(|p| format!("{} => {}", p, body))
                 .collect::<Vec<_>>()
                 .join(&format!("\n{}", indent));
-            d = d.with_fix(
-                Applicability::Suggestion,
+            d = d.proposing(
+                Producer::SplitWildcard,
                 "write an arm for each value left",
                 arm.span,
                 text,
@@ -3055,7 +3056,7 @@ impl<'a> Checker<'a> {
             if let Some(w) = wild {
                 let d = unreached("`_` before it matches every value left".into())
                     .with_related(w, "`_` is here");
-                self.propose(d, |of| Proposal::removes_arm(of, line));
+                self.propose(d, |of| Asked::removes_arm(of, line));
                 continue;
             }
             match v {
@@ -3063,7 +3064,7 @@ impl<'a> Checker<'a> {
                     if let Read::Int(lo, hi, _) = read {
                         if covered(&seen, *lo, *hi).is_none() {
                             let d = unreached("the arms before it match every value".into());
-                            self.propose(d, |of| Proposal::removes_arm(of, line));
+                            self.propose(d, |of| Asked::removes_arm(of, line));
                             continue;
                         }
                     }
@@ -3086,7 +3087,7 @@ impl<'a> Checker<'a> {
                                     text, x
                                 )
                             };
-                            self.propose(unreached(why), |of| Proposal::removes_arm(of, line));
+                            self.propose(unreached(why), |of| Asked::removes_arm(of, line));
                             continue;
                         }
                     }
@@ -3094,7 +3095,7 @@ impl<'a> Checker<'a> {
                         let at = *at;
                         let d = unreached("an arm before it matches the same value".into())
                             .with_related(at, "matched first here");
-                        self.propose(d, |of| Proposal::removes_arm(of, line));
+                        self.propose(d, |of| Asked::removes_arm(of, line));
                         continue;
                     }
                     seen.insert(*v);
@@ -3165,8 +3166,8 @@ impl<'a> Checker<'a> {
                     )
                 })
                 .collect();
-            d = d.with_fix(
-                Applicability::Suggestion,
+            d = d.proposing(
+                Producer::AddMissingArms,
                 "add an arm for each value left",
                 insertion_after(last.span),
                 text,
@@ -3176,7 +3177,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Reports `d`, whose fix is the proposal `fix` gives for its place in the list.
-    fn propose(&mut self, d: Diagnostic, fix: impl FnOnce(usize) -> Proposal) {
+    fn propose(&mut self, d: Diagnostic, fix: impl FnOnce(usize) -> Asked) {
         self.proposals.push(fix(self.errors.len()));
         self.errors.push(d);
     }
@@ -3259,7 +3260,7 @@ impl<'a> Checker<'a> {
             .with_related(self.span(scrutinee), "matched here");
             match &transition {
                 Some((fix, values)) => {
-                    self.propose(d, |of| Proposal::moves(of, fix.clone(), m, values.clone()));
+                    self.propose(d, |of| Asked::moves(of, fix.clone(), m, values.clone()));
                 }
                 None => self.errors.push(d),
             }
@@ -3279,7 +3280,7 @@ impl<'a> Checker<'a> {
         arms: &[Arm],
         found: &[Vec<ExprId>],
         text: &str,
-    ) -> Option<(Fix, Vec<ExprId>)> {
+    ) -> Option<(Proposal, Vec<ExprId>)> {
         // The fix writes the scrutinee's place left of `=`, whose indexes are evaluated before
         // any arm runs, and as the value of an arm that leaves the place alone, read after the
         // arm: so each index is a literal, or a name no arm changes, or there is no fix.
@@ -3385,12 +3386,12 @@ impl<'a> Checker<'a> {
                 replacement: String::new(),
             });
         }
-        let fix = Fix {
+        let fix = Proposal {
             message: format!(
                 "write it as a transition, `{} = match {} {{ ... }}`",
                 text, text
             ),
-            applicability: Applicability::Suggestion,
+            producer: Producer::WriteTransition,
             edits,
         };
         Some((fix, values))
@@ -3618,10 +3619,11 @@ fn below_works_in_a_type(tree: &Tree, e: ExprId) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::Diagnostic;
+    use mente_syntax::diagnostics::Applicability;
 
     use super::*;
     use crate::check_source;
+    use crate::gate::Shown;
 
     /// A module with a few functions to call, then `src`.
     fn module(src: &str) -> String {
@@ -3632,14 +3634,14 @@ mod tests {
     }
 
     /// Every diagnostic of the module.
-    fn all_diagnostics(src: &str) -> Vec<Diagnostic> {
+    fn all_diagnostics(src: &str) -> Vec<Shown> {
         check_source(&module(src)).err().unwrap_or_default()
     }
 
     /// The diagnostics of the module but unused values and bindings (`E0217`, `E0218`): these
     /// programs bind and compute values only to check them, and those codes have tests of
     /// their own.
-    fn diagnostics(src: &str) -> Vec<Diagnostic> {
+    fn diagnostics(src: &str) -> Vec<Shown> {
         all_diagnostics(src)
             .into_iter()
             .filter(|d| !matches!(d.code, "E0217" | "E0218"))
@@ -3651,7 +3653,10 @@ mod tests {
     }
 
     fn messages(src: &str) -> Vec<String> {
-        diagnostics(src).into_iter().map(|d| d.message).collect()
+        diagnostics(src)
+            .into_iter()
+            .map(|d| d.message.clone())
+            .collect()
     }
 
     /// The type of each binding of the module's last function.
@@ -3827,7 +3832,7 @@ mod tests {
                 "{}",
                 f
             );
-            let applied = mente_syntax::diagnostics::apply_fix(&module(f), fix).unwrap();
+            let applied = crate::gate::apply_fix(&module(f), fix).unwrap();
             assert!(applied.contains(fixed), "{}: {}", f, applied);
             assert!(
                 check_source(&applied).is_ok(),
@@ -3925,7 +3930,7 @@ mod tests {
         let f = "pub fn f(a: u8, b: u8, c: bool) -> bool = a + b == (if c { 300 } else { 1 })";
         let d = diagnostics(f);
         assert_eq!(d.len(), 1, "{:?}", d);
-        let applied = mente_syntax::diagnostics::apply_fix(&module(f), &d[0].fixes[0]).unwrap();
+        let applied = crate::gate::apply_fix(&module(f), &d[0].fixes[0]).unwrap();
         assert!(
             applied.contains("if c { 300_u16 } else { 1 }"),
             "{}",
@@ -4377,7 +4382,7 @@ pub struct Box2 {
 pub fn f() -> Pair = Pair(0, 1)",
         )[0];
         assert_eq!(
-            mente_syntax::diagnostics::apply_fix(
+            crate::gate::apply_fix(
                 &module(
                     "pub struct Pair {
   i: u8
@@ -5340,7 +5345,7 @@ pub enum Light {
     /// fixed text with what checking it reports.
     fn fixed_and_checked(src: &str) -> (String, Vec<&'static str>) {
         let d = &check_source(src).err().unwrap()[0];
-        let fixed = mente_syntax::diagnostics::apply_fix(src, &d.fixes[0]).unwrap();
+        let fixed = crate::gate::apply_fix(src, &d.fixes[0]).unwrap();
         let codes = check_source(&fixed)
             .err()
             .unwrap_or_default()
@@ -6020,7 +6025,7 @@ pub enum E {
                 d[0].fixes[0].applicability,
                 Applicability::MachineApplicable
             );
-            let applied = mente_syntax::diagnostics::apply_fix(&src, &d[0].fixes[0]).unwrap();
+            let applied = crate::gate::apply_fix(&src, &d[0].fixes[0]).unwrap();
             assert_eq!(applied, fixed);
             assert_eq!(codes(&applied), [""; 0], "{}", applied);
         }

@@ -6,7 +6,7 @@
 #![allow(clippy::expect_used)]
 
 use mente_sema::check_source;
-use mente_syntax::diagnostics::{apply_fix, Diagnostic};
+use mente_sema::gate::{apply_fix, Shown};
 
 /// The functions the cases call, before each of them.
 const HEAD: &str = "module m
@@ -24,10 +24,10 @@ pub fn sub(a: u8, b: u8) -> bool = a > b
 ";
 
 /// The one diagnostic of `code` that `body` is refused with.
-fn refused(code: &str, body: &str) -> (String, Diagnostic) {
+fn refused(code: &str, body: &str) -> (String, Shown) {
     let src = format!("{HEAD}{body}");
     let found = check_source(&src).err().unwrap_or_default();
-    let mut of: Vec<Diagnostic> = found.iter().filter(|d| d.code == code).cloned().collect();
+    let mut of: Vec<Shown> = found.iter().filter(|d| d.code == code).cloned().collect();
     assert_eq!(of.len(), 1, "{code} of {body}: {found:?}");
     (src, of.remove(0))
 }

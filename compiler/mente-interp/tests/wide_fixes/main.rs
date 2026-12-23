@@ -14,8 +14,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mente_interp::{parse_call, with_calls, Limits, Stop, TrapKind};
+use mente_sema::gate::{apply_fix, Shown};
 use mente_sema::{check_program, CheckedModule};
-use mente_syntax::diagnostics::{apply_fix, Diagnostic};
 
 mod generated;
 
@@ -1112,7 +1112,7 @@ enum E {
 
 /// How many fixes in a row a program that has the errors `found` may need before it checks: past
 /// it, they repair nothing.
-fn most_fixes(found: &[Diagnostic]) -> usize {
+fn most_fixes(found: &[Shown]) -> usize {
     MOST_PER_ERROR * found.len()
 }
 
@@ -1124,9 +1124,9 @@ const MOST_PER_ERROR: usize = 6;
 type Bound = Vec<(String, String)>;
 
 /// How a program is checked: [`check_program`], or without Tier 1.
-type Check = fn(&str) -> Result<CheckedModule, Vec<Diagnostic>>;
+type Check = fn(&str) -> Result<CheckedModule, Vec<Shown>>;
 
-fn diagnostics(src: &str) -> Vec<Diagnostic> {
+fn diagnostics(src: &str) -> Vec<Shown> {
     check_program(src).err().unwrap_or_default()
 }
 
@@ -1353,7 +1353,7 @@ fn alone(src: &str) -> Vec<(String, String)> {
 #[test]
 fn test_the_first_chain_of_fixes_without_an_end_is_the_only_one_tried() {
     const REFUSED: &str = "module m\npub fn f(a: i128, b: u128) -> i128 = a + b\n";
-    fn nothing_repairs(_: &str) -> Result<CheckedModule, Vec<Diagnostic>> {
+    fn nothing_repairs(_: &str) -> Result<CheckedModule, Vec<Shown>> {
         Err(diagnostics(REFUSED))
     }
     let most = most_fixes(&diagnostics(REFUSED));
@@ -1368,7 +1368,7 @@ fn test_the_first_chain_of_fixes_without_an_end_is_the_only_one_tried() {
 /// its function.
 #[test]
 fn test_every_fix_of_e0222_in_the_conformance_programs_keeps_its_value() {
-    let refused = |found: &[Diagnostic]| found.iter().filter(|d| d.code == "E0222").count();
+    let refused = |found: &[Shown]| found.iter().filter(|d| d.code == "E0222").count();
     let mut problems = Vec::new();
     let mut seen = Vec::new();
     for (file, src) in programs() {
