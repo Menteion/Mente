@@ -6,7 +6,10 @@
 //! again is each stage's own; what the answer means is decided here, once.
 
 mod edited;
+#[cfg(test)]
+mod growth;
 mod shown;
+pub(crate) mod work;
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -26,6 +29,7 @@ pub use shown::{
     apply_fix, render_json, render_text, FileDiagnostics, Fix, Parts, Shown, JSON_VERSION,
 };
 pub(crate) use shown::{in_source_order, moved_to};
+use work::List;
 
 /// The most fixes the check of one item reads the item again for: a function, whatever its fixes
 /// are for, the declarations of a module together, or the part of a text the parser refused.
@@ -67,7 +71,7 @@ pub(crate) struct Told {
     /// Whether it was reported before the edits.
     pub(crate) known: bool,
     /// The edits that wrote the place it stands at.
-    by: Vec<Rc<Edit>>,
+    by: List<Rc<Edit>>,
 }
 
 impl Told {
@@ -99,7 +103,7 @@ pub(crate) enum Read {
 /// out once for each reading, however many fixes share it.
 struct Answered {
     reading: Rc<Reading>,
-    told: Vec<Told>,
+    told: List<Told>,
 }
 
 /// The readings one run of the gate asked for. They are the gate's alone: what Tier 1 leaves, or

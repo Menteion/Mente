@@ -6,6 +6,7 @@ use std::rc::Rc;
 use mente_syntax::diagnostics::{apply_edits, Edit};
 use mente_syntax::Span;
 
+use super::work::List;
 use super::{Left, Told};
 use crate::text::line_start;
 
@@ -14,7 +15,7 @@ pub(crate) struct Edited {
     pub(crate) text: String,
     /// Where the part starts in the source the edits were written for.
     start: usize,
-    edits: Vec<Edit>,
+    edits: List<Edit>,
 }
 
 /// Where a place of the source may stand in the edited text.
@@ -54,6 +55,7 @@ impl Edited {
         let mut edits = edits.to_vec();
         // The order `apply_edits` writes them in.
         edits.sort_by_key(|e| (e.span.start, e.span.end));
+        let edits = edits.into_iter().collect();
         Some(Edited { text, start, edits })
     }
 
@@ -125,7 +127,7 @@ impl Edited {
     /// The errors `left` of the edited text, with what the edits make of each, where `known`
     /// holds those reported before them. It looks for each of `known` in the edits, and for each
     /// error left in `known` and in the edits, so what asks for many fixes asks for this once.
-    pub(crate) fn told(&self, left: &[Left], known: &[(&'static str, Span)]) -> Vec<Told> {
+    pub(crate) fn told(&self, left: &[Left], known: &[(&'static str, Span)]) -> List<Told> {
         let stood: Vec<_> = known
             .iter()
             .map(|(c, at)| (*c, self.standing(*at)))
@@ -178,7 +180,7 @@ mod tests {
         let edited = Edited {
             text: "abefXYZghIJj".into(),
             start: 100,
-            edits: edits.to_vec(),
+            edits: edits.iter().cloned().collect(),
         };
         for ((start, end), text) in [
             ((100, 102), "ab"),
@@ -242,7 +244,7 @@ mod tests {
                 at,
                 stage: Stage::Names,
             }];
-            edited.told(&left, &[])[0].is_of(of)
+            edited.told(&left, &[]).iter().all(|t| t.is_of(of))
         };
         assert!(wrote(&edits, (2, 4)) && wrote(&edits, (3, 4)));
         assert!(wrote(&edits, (6, 7)) && !wrote(&edits, (3, 5)));

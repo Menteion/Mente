@@ -4,14 +4,15 @@
 //! it once for each guard would cost a pass for each error, so every guard that can stand beside
 //! the others is written at once, and the function is proven once behind them all.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mente_syntax::diagnostics::{Diagnostic, Edit};
 use mente_syntax::producer::Producer;
 use mente_syntax::Span;
 
 use super::{Again, Edition, Prover};
-use crate::gate::{fits, Left, Ruling, Stage, Told, Why};
+use crate::gate::work::List;
+use crate::gate::{fits, Edited, Left, Ruling, Stage, Told, Why};
 use crate::tier1;
 
 /// The steps a function's guards may always take, however few its first pass took: a millisecond
@@ -133,14 +134,14 @@ fn behind(
     let (left, steps) = proof(again, prover, &edition);
     let before = report.diagnostics.iter();
     let known: Vec<(&'static str, Span)> = before.map(|d| (d.code, d.primary)).collect();
-    let told = edition.reading.edited.told(&left, &known);
+    let proven = Proven::of(&edition.reading.edited, &left, &known, &fine);
     for (at, edits) in &fine {
         let fails = if repeats(again, &report.diagnostics[at.0]) {
             BIND_IT
         } else {
             NOT_ENOUGH
         };
-        let ruling = ruling(*at, edits, &fine, report, &edition, &told);
+        let ruling = proven.ruling(known[at.0], edits);
         ruled.insert(*at, ruling.unwrap_or(Ruling::Fails(Why::Guard(fails))));
     }
     (fine, steps)
@@ -171,41 +172,68 @@ fn proof(again: &Again, prover: Prover, edition: &Edition) -> (Vec<Left>, u64) {
     (left, steps)
 }
 
-/// What `told`, the errors behind every guard of `group`, says of the one at `at`, of `edits`;
-/// none where the error it is for stays.
-fn ruling(
-    at: Place,
-    edits: &[Edit],
-    group: &[(Place, Vec<Edit>)],
-    report: &tier1::Report,
-    edition: &Edition,
-    told: &[Told],
-) -> Option<Ruling> {
-    let edited = &edition.reading.edited;
-    let own = &report.diagnostics[at.0];
-    // One place may have the same error more than once, some with a guard here and some without.
-    let stood = edited.standing(own.primary);
-    let stay = told
-        .iter()
-        .filter(|t| t.left.code == own.code && stood.holds(t.left.at));
-    let unguarded = report.diagnostics.iter().enumerate().filter(|(k, d)| {
-        let same = d.code == own.code && d.primary == own.primary;
-        same && !group.iter().any(|((g, _), _)| g == k)
-    });
-    let again = |t: &Told| t.left.code == own.code && t.is_of(edits);
-    if stay.count() > unguarded.count() || told.iter().any(again) {
-        return None;
+/// What one proof says of every guard it was run behind, worked out once: each guard then asks
+/// only of its own error and its own edits.
+struct Proven<'a> {
+    edited: &'a Edited,
+    /// The errors left, each with what the guards that wrote its place write, every one once.
+    told: List<(Told, List<&'a [Edit]>)>,
+    /// The errors of the first pass that no guard in the proof is for.
+    unguarded: List<(&'static str, Span)>,
+}
+
+impl<'a> Proven<'a> {
+    /// Of the errors `left` behind every guard of `group`, where `known` are those of the first
+    /// pass.
+    fn of(
+        edited: &'a Edited,
+        left: &[Left],
+        known: &[(&'static str, Span)],
+        group: &'a [(Place, Vec<Edit>)],
+    ) -> Proven<'a> {
+        let mut written: Vec<&[Edit]> = Vec::new();
+        for (_, edits) in group {
+            if !written.contains(&edits.as_slice()) {
+                written.push(edits);
+            }
+        }
+        let guarded: HashSet<usize> = group.iter().map(|((k, _), _)| *k).collect();
+        let unguarded = known.iter().enumerate();
+        let unguarded = unguarded.filter(|(k, _)| !guarded.contains(k));
+        let writers = |t: &Told| written.iter().copied().filter(|e| t.is_of(e)).collect();
+        let told = edited.told(left, known).into_iter();
+        Proven {
+            edited,
+            told: told
+                .map(|t| {
+                    let by = writers(&t);
+                    (t, by)
+                })
+                .collect(),
+            unguarded: unguarded.map(|(_, e)| *e).collect(),
+        }
     }
-    let others = |t: &Told| {
-        let mut guards = group.iter().filter(|(_, e)| e != edits);
-        guards.any(|(_, e)| t.is_of(e))
-    };
-    let mut brought = told.iter().filter(|t| !t.known && !others(t));
-    Some(
-        brought
-            .next()
-            .map_or(Ruling::Holds, |t| Ruling::Leaves(t.left.code)),
-    )
+
+    /// What the proof says of the guard of `edits` for the error `own`; none where that stays.
+    fn ruling(&self, own: (&'static str, Span), edits: &[Edit]) -> Option<Ruling> {
+        // One place may have the same error more than once, some with a guard here and some
+        // without.
+        let stood = self.edited.standing(own.1);
+        let told = self.told.iter();
+        let stay = told.filter(|(t, _)| t.left.code == own.0 && stood.holds(t.left.at));
+        let unguarded = self.unguarded.iter().filter(|e| **e == own);
+        let again = |(t, _): &(Told, _)| t.left.code == own.0 && t.is_of(edits);
+        if stay.count() > unguarded.count() || self.told.iter().any(again) {
+            return None;
+        }
+        let others = |by: &List<&[Edit]>| by.iter().any(|e| *e != edits);
+        let mut brought = self.told.iter().filter(|(t, by)| !t.known && !others(by));
+        Some(
+            brought
+                .next()
+                .map_or(Ruling::Holds, |(t, _)| Ruling::Leaves(t.left.code)),
+        )
+    }
 }
 
 /// Whether the guards of `a` and of `b` can both be written: they are one guard, which [`union`]

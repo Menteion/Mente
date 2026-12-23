@@ -26,7 +26,7 @@ One more is of the language card, whose sentence on `guard` changed with the gat
 ## Negative Scope
 
 - No change to what a fix writes, nor to which fixes a check proposes.
-- No change to the limits' purpose. The gate reads an item for at most `MOST` sets of edits and once for all the machine-applicable ones together, and starts no proof of guards once those before it took twice the steps of the first proof, or `FLOOR` where that is more. Beside the readings and the proofs, what it does for an item grows with the square of the item's errors, since each fix asks of each error left, and never with the cube.
+- No change to the limits' purpose. The gate reads an item for at most `MOST` sets of edits and once for all the machine-applicable ones together, and starts no proof of guards once those before it took twice the steps of the first proof, or `FLOOR` where that is more. Beside the readings and the proofs, what it does for an item grows with the square of the item's errors, since each fix asks of each error left, and never with the cube (`compiler/mente-sema/src/gate/growth.rs`).
 
 ## Invariants
 
