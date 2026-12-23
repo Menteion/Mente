@@ -976,6 +976,9 @@ mod tests {
             ("pub struct P {\n  a: u8\n  a: i64\n}\n", false, false),
             ("pub enum E {\n  X\n  X\n}\n", false, false),
             ("pub enum E {\n  X(a: u8, a: i64)\n}\n", false, false),
+            // A name shared with a type whose values come later.
+            ("@layout(size = 1)\npub struct g {\n  a: u8 @bytes(0..1)\n}\npub fn g(b: u8) -> u8 = b\n", false, true),
+            ("pub bitstruct g: u8 {\n  a: u8 @bits(0..8)\n}\npub fn g(b: u8) -> u8 = b\n", false, true),
             // A size no value may have.
             ("pub struct P {\n  a: [4294967295]u16\n}\n", false, false),
             ("pub enum E {\n  X(a: [4294967295]u16)\n}\n", false, false),

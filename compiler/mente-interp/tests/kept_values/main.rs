@@ -12,7 +12,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use mente_interp::{call, parse_call, Limits, Stop};
-use mente_sema::check_program;
+use mente_sema::{check_program, CheckedModule};
 use mente_syntax::diagnostics::{apply_fix, Diagnostic};
 
 mod generated;
@@ -335,6 +335,7 @@ const CASES: &[Case] = &[
     ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, c: bool) -> i64 {\n  if c {\n    val y = todo(\"later\")\n    return y\n  }\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => 4\n  }\n  ~r\n}\n", 1, &[("f(Light.Green, false)", "-6")]),
     ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, c: bool) -> i64 {\n  val z: i64 = if c { return 3 } else { 1 }\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => 4\n  }\n  ~r + z\n}\n", 1, &[("f(Light.Green, true)", "3"), ("f(Light.Green, false)", "-5")]),
     ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn next(l: Light) -> Light = l\npub fn f(l: Light) -> i64 {\n  val k = next(Light.Green)\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => 4\n  }\n  match k {\n    Light.Green => ~r\n    Light.Amber => r\n    Light.Red => r\n  }\n}\n", 1, &[("f(Light.Green)", "-6")]),
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => { return b }\n  }\n  ~r\n}\n", 1, &[("f(Light.Green, 1)", "-6")]),
 ];
 
 /// How many fixes in a row a program here may need before it checks.
@@ -342,16 +343,28 @@ const MOST: usize = 3;
 
 /// What `text` gives in the program `src`, which checks.
 fn outcome(src: &str, text: &str) -> String {
-    let module = check_program(src).expect("a program that checks");
+    outcome_in(&check_program(src).expect("a program that checks"), text)
+}
+
+/// What a call gives in a module already checked: a program with many calls is checked once.
+fn outcome_in(module: &CheckedModule, text: &str) -> String {
     let (name, args) = parse_call(text).expect("a call");
-    match call(&module, &name, args, Limits::default()) {
+    match call(module, &name, args, Limits::default()) {
         Ok(v) => v.to_string(),
         Err(Stop::Trap(_)) => TRAP.to_string(),
         Err(stop) => stop.to_string(),
     }
 }
 
-/// Every program that checks and that a chain of the fixes offered for `src` leads to. A chain
+/// `src` with the one place that holds `from` rewritten. A place that is not there, or is there
+/// twice, fails, since the program would then not be the one its row says.
+fn edited(src: &str, (from, to): (&str, &str)) -> String {
+    assert_eq!(src.matches(from).count(), 1, "{from} in\n{src}");
+    src.replacen(from, to, 1)
+}
+
+/// Every program that checks and that a chain of the fixes offered for `src` leads to, as text
+/// and as the module the checker made of it. A chain
 /// that ends in a program still refused, with no fix or past `most` of them, repaired nothing and
 /// is a problem.
 fn repaired(
@@ -359,12 +372,12 @@ fn repaired(
     found: &[Diagnostic],
     most: usize,
     problems: &mut Vec<String>,
-) -> Vec<String> {
+) -> Vec<(String, CheckedModule)> {
     let mut all = Vec::new();
     for fix in found.iter().flat_map(|d| &d.fixes) {
         let next = apply_fix(src, fix).expect("edits that apply");
         match check_program(&next) {
-            Ok(_) => all.push(next),
+            Ok(module) => all.push((next, module)),
             Err(left) if most == 1 || left.iter().all(|d| d.fixes.is_empty()) => {
                 problems.push(format!("`{}` leaves {left:?}, in\n{next}", fix.message));
             }
@@ -394,9 +407,9 @@ fn test_every_fix_keeps_what_the_program_means() {
         if all.len() != *chains {
             problems.push(format!("{} programs that check, of\n{body}", all.len()));
         }
-        for next in &all {
+        for (next, module) in &all {
             for (text, want) in *calls {
-                let got = outcome(next, text);
+                let got = outcome_in(module, text);
                 if got != *want {
                     problems.push(format!("`{text}` gives {got}, and not {want}, in\n{next}"));
                 }
@@ -424,7 +437,7 @@ fn test_a_result_no_run_reached_is_narrowed_once_a_run_reaches_it() {
         assert_eq!(outcome(&both, text), TRAP, "{text} in\n{both}");
     }
     let one = apply_fix(src, &first.fixes[0]).expect("edits that apply");
-    let one = one.replace("y %= 0", "y %= d");
+    let one = edited(&one, ("y %= 0", "y %= d"));
     for (text, want) in [
         ("f(7, 1000, true)", TRAP),
         ("f(7, 1000, false)", "7"),
@@ -590,12 +603,16 @@ fn hidden() -> Vec<Hidden> {
             code: "E0508",
             because: DECLARED,
             program: and(
-                dead_arm("", "  val xs = [g(n), g(n)]\n", true, "xs[1]")
-                    .replace(
-                        "Light.Red => 9\n    Light.Red => xs[1]",
-                        "Light.Red => xs[7]",
-                    )
-                    .replace("  r\n}\npub", "  r + xs[0]\n}\npub"),
+                edited(
+                    &edited(
+                        &dead_arm("", "  val xs = [g(n), g(n)]\n", true, "xs[1]"),
+                        (
+                            "Light.Red => 9\n    Light.Red => xs[1]",
+                            "Light.Red => xs[7]",
+                        ),
+                    ),
+                    ("  r\n}\n", "  r + xs[0]\n}\n"),
+                ),
                 "pub fn g(b: u8) -> u16 = b\npub fn g(b: u8) -> u8 = b\n",
             ),
             mend: ("pub fn g(b: u8) -> u8", "pub fn h(b: u8) -> u8"),
@@ -661,10 +678,6 @@ fn hidden() -> Vec<Hidden> {
 fn test_a_fix_waits_for_the_error_that_hides_a_type() {
     let mut problems = Vec::new();
     for h in hidden() {
-        let edited = |src: &str, (from, to): (&str, &str)| {
-            assert_eq!(src.matches(from).count(), 1, "{from} in\n{src}");
-            src.replacen(from, to, 1)
-        };
         let found = check_program(&h.program).err().unwrap_or_default();
         let own: Vec<&Diagnostic> = found.iter().filter(|d| d.code == h.code).collect();
         if own.is_empty() {

@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 
 use mente_sema::check_program;
 
-use super::{outcome, repaired, MOST};
+use super::{outcome_in, repaired, MOST};
 
 /// The programs of one producer.
 const PROGRAMS: usize = 160;
@@ -369,10 +369,13 @@ fn keeps_what_the_twin_means(
             problems.push(format!("{} beside {code}, in\n{src}", d.message));
             continue;
         }
-        if let Err(errors) = check_program(&twin) {
-            problems.push(format!("{errors:?}, in\n{twin}"));
-            continue;
-        }
+        let meant = match check_program(&twin) {
+            Ok(meant) => meant,
+            Err(errors) => {
+                problems.push(format!("{errors:?}, in\n{twin}"));
+                continue;
+            }
+        };
         let mut ends = Vec::new();
         let all = repaired(&src, &found, MOST, &mut ends);
         if beside == Beside::Nothing {
@@ -391,9 +394,9 @@ fn keeps_what_the_twin_means(
         for &(l, c, b, w, n, m) in CALLS {
             for d in [true, false] {
                 let call = format!("f(L.{l}, {c}, {d}, {b}, {w}, {n}, {m}, 0, 0)");
-                let want = outcome(&twin, &call);
-                for next in &all {
-                    let got = outcome(next, &call);
+                let want = outcome_in(&meant, &call);
+                for (next, module) in &all {
+                    let got = outcome_in(module, &call);
                     if got != want {
                         problems.push(format!("`{call}` gives {got}, and not {want}, in\n{next}"));
                     }
