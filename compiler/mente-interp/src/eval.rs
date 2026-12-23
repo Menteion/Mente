@@ -333,14 +333,18 @@ impl<'m> Machine<'m> {
     /// Calls the function `name` from outside the program: the program's outcome, or what the
     /// interpreter failed by.
     pub(crate) fn enter(&mut self, name: &str, args: Vec<Value>) -> Result<Ended, Failure> {
-        match self.from_outside(name, args) {
+        match self.enter_from_outside(name, args) {
             Ok(v) => Ok(Ok(v)),
             Err(Halt::Stop(s)) => Ok(Err(s)),
             Err(Halt::Failed(f)) => Err(f),
         }
     }
 
-    fn from_outside(&mut self, name: &str, args: Vec<Value>) -> Result<(Value, Vec<Value>), Halt> {
+    fn enter_from_outside(
+        &mut self,
+        name: &str,
+        args: Vec<Value>,
+    ) -> Result<(Value, Vec<Value>), Halt> {
         if let Err(why) = self.host {
             return Err(Halt::Failed(Failure::NotStarted(why.to_string())));
         }
