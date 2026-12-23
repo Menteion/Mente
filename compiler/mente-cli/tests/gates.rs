@@ -859,6 +859,57 @@ fn package_scripts(text: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+/// The words with which a line of the Documentation job, or of a shell file it runs, would change the
+/// environment, the path or the verdict of a later step.
+const LATER_STEP_WORDS: [&str; 6] = [
+    "GITHUB_ENV",
+    "GITHUB_PATH",
+    "NODE_OPTIONS",
+    "continue-on-error",
+    "shell:",
+    "npm install",
+];
+
+/// Each of LATER_STEP_WORDS that a line of the job names, comments aside, or a line of a shell file:
+/// each word of a line that ends in `.sh` is read as a file by its path, whatever starts it, and so
+/// are the files that one names. A name that is no such file is a problem too, so that no file goes
+/// unread.
+fn later_step_problems(job: &[&str], read: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut texts = vec![("the Documentation job".to_string(), job.join("\n"))];
+    while let Some((place, text)) = texts.pop() {
+        let code: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim().starts_with('#'))
+            .collect();
+        for word in LATER_STEP_WORDS {
+            if code.iter().any(|l| l.contains(word)) {
+                problems.push(format!("{place} names {word}"));
+            }
+        }
+        let names = code.iter().flat_map(|l| {
+            l.split(|c: char| !c.is_ascii_alphanumeric() && !"_./-".contains(c))
+                .map(|w| w.trim_start_matches("./").trim_end_matches('.'))
+                .filter(|w| w.ends_with(".sh") && *w != ".sh")
+        });
+        for name in names {
+            if !seen.insert(name.to_string()) {
+                continue;
+            }
+            match read(name) {
+                Some(file) => {
+                    texts.push((format!("{name}, which the Documentation job runs,"), file))
+                }
+                None => problems.push(format!(
+                    "{place} names {name}, which is no file by its path"
+                )),
+            }
+        }
+    }
+    problems
+}
+
 /// The steps of ci.yml's Documentation job that run the workflow policy, exactly: each a name and one
 /// command, with no shell, environment, directory or condition of its own, run through node itself.
 /// The judge takes NODE_OPTIONS, which the job's shell sets, off its own start: policy-judge.mjs
@@ -1088,9 +1139,9 @@ fn policy_dir_problems(
 /// The workflow policy runs where it blocks a merge, as written. ci.yml's Documentation job, a
 /// required check, runs it first, after only the checkout, node and gate-env.mjs, through node
 /// itself, in steps of a name and a command alone; `npm ci` runs after it with no install script;
-/// the job sets nothing but its name, runner, time limit, steps and the gate shell, and none of its
-/// scripts writes the environment or the path of a later step; the workflow sets no shell and no
-/// environment. The npm
+/// the job sets nothing but its name, runner, time limit, steps and the gate shell, and neither its
+/// lines nor the shell files they name write the environment or the path of a later step; the
+/// workflow sets no shell and no environment. The npm
 /// scripts are exactly SCRIPTS, with no hook, and no `.npmrc` changes npm. The policy's suites mark
 /// no test skipped, todo or only, and each module declares a floor equal to its number of checks,
 /// which a run that skips any fails; the policy's directory holds exactly the files its list
@@ -1177,22 +1228,45 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
         steps.contains(&"      - run: npm ci --ignore-scripts"),
         "npm ci runs install scripts"
     );
-    for word in [
-        "GITHUB_ENV",
-        "GITHUB_PATH",
-        "NODE_OPTIONS",
-        "continue-on-error",
-        "shell:",
-        "npm install",
-    ] {
-        assert!(
-            !job.iter()
-                .filter(|l| !l.trim().starts_with('#'))
-                .filter(|l| !POLICY_STEPS.contains(l) && !DOCS_DEFAULTS.contains(l))
-                .any(|l| l.contains(word)),
-            "the Documentation job names {word}"
+    let lines: Vec<&str> = job
+        .iter()
+        .filter(|l| !POLICY_STEPS.contains(l) && !DOCS_DEFAULTS.contains(l))
+        .copied()
+        .collect();
+    let read = |f: &str| fs::read_to_string(root.join(f)).ok();
+    assert_eq!(later_step_problems(&lines, read), Vec::<String>::new());
+    // Each word is refused in a line of the job, and in a file a line names whatever starts it, or
+    // that such a file names in turn; a comment is not, and a name that is no file is.
+    for word in LATER_STEP_WORDS {
+        assert_eq!(
+            later_step_problems(&[&format!("        run: x {word} y")], |_| None),
+            vec![format!("the Documentation job names {word}")]
         );
+        for start in ["bash", "sh", "bash -e", "env A=1 bash", "timeout 5m bash"] {
+            let planted = |f: &str| match f {
+                "a/b.sh" => Some("#!/bin/bash\n. ./a/c.sh\n".to_string()),
+                "a/c.sh" => Some(format!("# {word}\nx {word} y\n")),
+                _ => None,
+            };
+            assert_eq!(
+                later_step_problems(&[&format!("        run: {start} a/b.sh")], planted),
+                vec![format!(
+                    "a/c.sh, which the Documentation job runs, names {word}"
+                )]
+            );
+        }
     }
+    assert_eq!(
+        later_step_problems(
+            &["        run: cd a && bash b.sh", "        # c.sh"],
+            |_| None
+        ),
+        vec!["the Documentation job names b.sh, which is no file by its path".to_string()]
+    );
+    assert!(
+        lines.iter().any(|l| l.contains(".sh")),
+        "the Documentation job names no shell file"
+    );
     assert!(
         job.iter()
             .filter(|l| !l.trim().starts_with('#') && l.contains("npm ci"))

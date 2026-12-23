@@ -2,6 +2,7 @@
 # `<OS>-<architecture> NAME=value` with its reason in the line above it. gate-shell.sh and
 # parseEnvFile of .github/scripts/lib/tool-env.mjs refuse any other; a PATH is one whole value, its
 # order included.
+# That each value here is the right one, and its reason true, is held by review only.
 # The files of the jobs with a secret are held by their own rules and take nothing from here.
 
 # where the image's own programs are found, for a job that runs no cargo

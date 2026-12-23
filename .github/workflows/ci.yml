@@ -267,9 +267,9 @@ jobs:
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    # In bash on every runner: Windows' own shell finds its timeout.exe, which only waits.
     env:
       CARGO_TERM_COLOR: always
+    # In bash on every runner: Windows' own shell finds its timeout.exe, which only waits.
     defaults:
       run:
         shell: bash

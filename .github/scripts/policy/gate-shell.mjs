@@ -108,8 +108,9 @@ const SECRET_IS_SET = /^\$\{\{ secrets\.[A-Z][A-Z0-9_]* != '' \}\}$/;
 export const REQUIRED_PINS = new Map([["CI", { value: "true", why: "the harness and the tools read it, and refuse in CI what they let a laptop skip" }]]);
 
 /// Every line of a job under the rule that runs none of the change's code, by job, each with its
-/// reason. The change's code is what a pull request can change without its code owner. What the files
-/// a line starts import or start in turn is held by review only.
+/// reason. The change's code is what a pull request can change without its code owner. The scripts
+/// a line names and what their modules import the policy holds to the code owner; what they start in
+/// turn is held by review only.
 export const NO_CHANGE_CODE = [
   { lines: [GATE_ENV_LINE], jobs: [...GATE_SHELL_JOBS.keys()], why: "it is pinned" },
   { lines: ["node .github/scripts/commits.mjs"], jobs: ["commits.yml#commits"], why: "it is pinned, and reads the change as text" },

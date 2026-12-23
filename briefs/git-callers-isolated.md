@@ -25,9 +25,13 @@ each in a job on main or before any code of the change.
 Each gets an isolated function of its own, held as `heldOutCommitProblems` holds
 `held-out-commit.sh`'s, and its kind becomes `isolated`.
 
+When `bench-base.sh` moves, take out its `*) base="HEAD~1"` arm and the words on a dispatched run
+above it: `ci.yml#bench` runs on a pull request, a merge group and a push alone, so an event it does
+not know should fail (the first review of 285, N3).
+
 ## Left for the gate shell
 
-Two facts the gate shell (B0 of the gate classes) takes, beside `env -i`, the `PATH` of the job's
+Two facts the gate shell (B0 of the gate classes) takes, beside its empty environment, the `PATH` of the job's
 pinned file and `--disallow-code-generation-from-strings`:
 
 - `NoDefaultCurrentDirectoryInExePath=1` on Windows, so that a start by a bare name outside
@@ -43,7 +47,7 @@ code (the verification of 281 and its two final passes):
 
 - Prove on a runner that the sandbox keeps the change's code from writing the runner's
   `$GITHUB_ENV` file, before any text says that the sandbox holds that route. The next step's outer
-  bash loads what the file sets, a variable of the dynamic loader included, before `env -i`.
+  bash loads what the file sets, a variable of the dynamic loader included, before the shell empties it.
 - Make the key sets of `policy/gate-shell.mjs` per job, as `GATE_STEP_ENV` is, so that a key B1
   adds for one job is not allowed on another.
 - Require `HOME`, `CARGO_HOME` and `RUSTUP_HOME` in a pinned file to be absolute, in both readers:

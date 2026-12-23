@@ -3635,6 +3635,7 @@ const ENV_TEXTS = [
   ["every name", "PATH=/usr/bin:/bin\nHOME=/home/runner\nCARGO_HOME=/c\nRUSTUP_HOME=/r\nCI=true\n", null],
   ["the names a gate job alone pins", "PATH=/usr/bin:/bin\nRUSTFLAGS=-D warnings\nCARGO_TERM_COLOR=always\n", null, NO_LINE],
   ["RUSTFLAGS as one word", "PATH=/usr/bin:/bin\nRUSTFLAGS=-Clinker=/x\n", NOT_LISTED, NO_LINE],
+  ["RUSTFLAGS a secret job's line can hold, refused there by its name alone", "PATH=/usr/bin:/bin\nRUSTFLAGS=-Awarnings\n", NOT_LISTED, NO_NAME],
   ["cargo's colours alone", "PATH=/usr/bin:/bin\nCARGO_TERM_COLOR=always\n", null, NO_NAME],
   ["a listed value with a space, a backslash and a tilde", "PATH=/usr/bin:/bin\nHOME=/a b\\c~\n", null, NO_LINE],
   ["a home beside the checkout", "PATH=/usr/bin:/bin\nHOME=.\n", NOT_LISTED, null],

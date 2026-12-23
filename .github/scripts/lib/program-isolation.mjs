@@ -38,7 +38,7 @@ export function locate(name, pathValue, platform, statOf) {
 }
 
 /// The environment `program` runs with, from `env`, the process's: git's isolated (gitEnv); cargo's
-/// the process's own, which the job sets (B0's gate shell empties it with env -i).
+/// the process's own, which the job sets (the gate shell builds it from an empty one).
 export function envFor(program, env) {
   if (known(program) === "git") return gitEnv({ ...env });
   if (program === "cargo") return { ...env };

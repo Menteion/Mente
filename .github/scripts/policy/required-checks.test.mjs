@@ -30,7 +30,7 @@ import { ALLOWED_FILE, ENV_NAMES, GATE_ENV_NAMES } from "../lib/tool-env.mjs";
 import { GATE_FILES, owns } from "./pins.mjs";
 import { SANDBOX_SOURCES, runnersOf } from "./sandbox.mjs";
 import { SHARD_LOOP } from "./secrets.mjs";
-import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, SHELLS_APART, STEP_SHELLS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, needsOf, normalize, repoPaths, requiredChecks, requiredJobs, scriptTexts, startedShells, stepKey, steps, triggers, workflows } from "./workflows.mjs";
+import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, SHELLS_APART, STEP_SHELLS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, namedShells, needsOf, normalize, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, stepKey, stepScripts, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -436,32 +436,34 @@ export function ignoredTestProblems(script, inBash, pipefail) {
   return out;
 }
 
+/// What ignoredTestProblems says of each script of a step (stepScripts). A file of STEP_SHELLS runs in
+/// bash whatever the step's shell, and has pipefail only where it sets it; npm runs a script of
+/// package.json in the system's shell, which is not bash everywhere.
+export function stepIgnoredTests(s, shell, textOf) {
+  return stepScripts(s.run, textOf).flatMap(({ file, text }) => {
+    const found = file === null ? ignoredTestProblems(text, shell !== "other", shell === "gate" || shell === "bash") : ignoredTestProblems(text, file !== "package.json", false);
+    return found.map((p) => (p === null ? null : `${file ?? "run:"} ${p}`));
+  });
+}
+
 check("every ignored test a required job runs has a time limit of its own", () => {
   let found = 0;
   for (const { file, doc, id, job } of requiredJobs()) {
     for (const s of steps(job)) {
       const shell = stepShell(`${file}#${id}`, doc, job, s);
-      found += ignoredTestProblems(s.run ?? "", shell !== "other", shell === "gate" || shell === "bash").reduce((n, p) => {
-        assert.equal(p, null, `${stepKey(file, id, s)} ${p}`);
-        return n + 1;
-      }, 0);
-      // A file of STEP_SHELLS a line of it starts runs in bash whatever the step's shell, and has
-      // pipefail only where it sets it.
-      for (const [script, text] of startedShells(s.run).filter(([f]) => STEP_SHELLS.includes(f))) {
-        for (const p of ignoredTestProblems(text, true, false)) {
-          assert.equal(p, null, `${stepKey(file, id, s)}, by ${script}, ${p}`);
-          found++;
-        }
-      }
+      const lines = stepIgnoredTests(s, shell);
+      assert.deepEqual(lines.filter((p) => p !== null), [], stepKey(file, id, s));
+      found += lines.length;
     }
   }
   assert.ok(found >= 6, "the policy reads the commands that run ignored tests");
-  // A file a declared line starts is read as its step is: bench-base.sh, with its limit taken out.
-  const [[, base]] = startedShells("bash .github/scripts/bench-base.sh");
-  const planted = base.replace(`timeout ${IGNORED_TEST_LIMIT} `, "");
-  assert.notEqual(planted, base, "bench-base.sh runs its tests under no limit");
-  assert.ok(ignoredTestProblems(base, true, false).every((p) => p === null));
-  assert.match(String(ignoredTestProblems(planted, true, false)), /^runs ignored tests without their limit/);
+  const refused = (s, textOf) => stepIgnoredTests(s, "gate", textOf).filter((p) => p !== null);
+  refusedWherever(refused, "cargo test --release -- --ignored x", /runs ignored tests without their limit/);
+  // bench-base.sh, with its own limit taken out.
+  const base = ".github/scripts/bench-base.sh";
+  const unlimited = read(base).replace(`timeout ${IGNORED_TEST_LIMIT} `, "");
+  assert.notEqual(unlimited, read(base), "bench-base.sh runs its tests under no limit");
+  assert.match(String(refused({ run: `bash ${base}` }, (f) => (f === base ? unlimited : read(f)))), /^\.github\/scripts\/bench-base\.sh runs ignored tests without their limit/);
   const line = `timeout ${IGNORED_TEST_LIMIT} cargo test -- --ignored x`;
   assert.match(String(ignoredTestProblems(line, false, true)), /^runs timeout in another shell than bash/);
   assert.match(String(ignoredTestProblems(`${line} | tee y`, true, false)), /^pipes ignored tests/);
@@ -753,9 +755,19 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   };
   for (const { lines } of NO_CHANGE_CODE) for (const line of lines) assert.deepEqual(unowned(line), [], `NO_CHANGE_CODE names ${line}, which names a file with no owner`);
   assert.deepEqual(unowned("node site/build.mjs --out x"), ["site/build.mjs", "site/check.mjs", "site/markdown.mjs"]);
-  // Every shell file a gate job's line starts is read as a step's script, or stands apart with why.
-  const shells = new Set(gateJobs.flatMap(({ lines }) => lines.flatMap((l) => startedShells(l).map(([f]) => f))));
-  assert.deepEqual([...shells].sort(), [...STEP_SHELLS, ...SHELLS_APART.keys()].sort(), "STEP_SHELLS and SHELLS_APART list exactly the shell files the lines of the jobs under GATE_SHELL start");
+  // Every shell file a gate job's line names, or a file of STEP_SHELLS in turn, is read as a step's
+  // script, or stands apart with why, whatever starts it.
+  const named = (run, textOf) => stepScripts(run, textOf).flatMap(({ text }) => namedShells(text));
+  const listed = [...STEP_SHELLS, ...SHELLS_APART.keys()];
+  const shells = new Set(gateJobs.flatMap(({ lines }) => lines.flatMap((l) => named(l))));
+  assert.deepEqual([...shells].sort(), listed.toSorted(), "STEP_SHELLS and SHELLS_APART list exactly the shell files the lines of the jobs under GATE_SHELL name");
+  const unlisted = (s, textOf) => named(s.run, textOf).filter((f) => !listed.includes(f));
+  for (const start of ["bash", "sh", "bash -e", "env A=1 bash", "timeout 5m /usr/bin/bash", "A=1 bash", ".", "exec", "cat"]) {
+    refusedWherever(unlisted, `${start} .github/scripts/test-sandbox.sh ran`, /^\.github\/scripts\/test-sandbox\.sh$/);
+  }
+  refusedWherever(unlisted, "cd .github/scripts && bash ./test-sandbox.sh", /^\.github\/scripts\/test-sandbox\.sh$/);
+  refusedWherever(unlisted, 'bash "$GITHUB_WORKSPACE/.github/scripts/test-sandbox.sh"', /^\.github\/scripts\/test-sandbox\.sh$/);
+  assert.deepEqual(namedShells("# bash .github/scripts/test-sandbox.sh\nx # sh test-sandbox.sh\n"), []);
   const TIER1 = "ci.yml#tier1-latency";
   const BENCH = "ci.yml#bench";
   const planted = (key, change) => gateJobs.map((j) => (j.key === key ? { ...j, lines: change([...j.lines]) } : j));

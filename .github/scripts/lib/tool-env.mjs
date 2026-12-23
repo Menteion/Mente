@@ -15,7 +15,8 @@ export const ENV_NAMES = new Map([
   ["CI", "the tools' and the sandbox check's reading of a run in CI"],
 ]);
 /// The names a gate job's file may pin beside ENV_NAMES, each with its reason. A secret job's file may
-/// not: nothing but its name refuses RUSTFLAGS=-Clinker=/x there, where no table lists the values.
+/// not: no table lists the values there, so a flag of one word, such as RUSTFLAGS=-Awarnings, is a
+/// line ENV_LINE takes, and nothing but the name refuses it.
 export const GATE_ENV_NAMES = new Map([
   ["RUSTFLAGS", "the flags of every rustc cargo starts: a warning fails the build"],
   ["CARGO_TERM_COLOR", "cargo's colours in the log"],

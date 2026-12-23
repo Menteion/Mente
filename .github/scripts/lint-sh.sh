@@ -3,7 +3,7 @@
 # only the run scripts whose shell it knows as bash or sh, and a job under gate-shell.sh has none, so
 # the files those scripts and its lines start are read here: every .sh file as bash, and git's two
 # hooks, which have no extension, as sh. The policy refuses any other tracked file that starts with #!
-# and names a shell (SHEBANG_FILES in policy/starters.mjs). A file of another name with no such line,
+# and names a shell (SHEBANG_FILES in policy/repo.mjs). A file of another name with no such line,
 # which a step starts as `bash x` or sources, is not read here: that there is none is held by review
 # only.
 #

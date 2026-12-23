@@ -14,7 +14,7 @@ import { filesUnder, read, tomlSubset, tracked, workspace } from "./repo.mjs";
 import { GATE_ONLY } from "./sandbox.mjs";
 import { SECRET_JOBS } from "./secrets.mjs";
 import { BEFORE_TOOLCHAIN, NODE_INPUTS, PERMISSION, beforeToolchainProblems, toolchainSteps } from "./toolchain.mjs";
-import { WORKFLOWS, allJobs, isPlain, logicalLines, requiredJobs, startedShells, stepKey, steps, workflows } from "./workflows.mjs";
+import { WORKFLOWS, allJobs, isPlain, logicalLines, namedShells, refusedWherever, requiredJobs, stepKey, stepScripts, steps, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -52,7 +52,7 @@ export function overflowTextProblems(file, text) {
 check("overflow checks stay on in every build", () => {
   // Where a gate job's step has its line, its environment and what the line starts.
   const held = new Set([".github/gate-commands.txt", ...[...tracked()].filter((f) => f.startsWith(`${ENV_DIR}/`))]);
-  for (const { job } of allJobs()) for (const s of steps(job)) for (const [f] of startedShells(s.run)) held.add(f);
+  for (const { job } of allJobs()) for (const s of steps(job)) for (const { text } of stepScripts(s.run)) for (const f of namedShells(text)) held.add(f);
   assert.ok(held.has(".github/scripts/bench-base.sh") && held.has(ALLOWED_FILE));
   for (const f of held) assert.deepEqual(overflowTextProblems(f, read(f)), []);
   for (const line of ["RUSTFLAGS=-C overflow-checks=off", "ci.yml#rust: RUSTFLAGS='-Coverflow_checks=no' cargo test", "export CARGO_PROFILE_RELEASE_OVERFLOW=0", "Linux-X64 CARGO_PROFILE_DEV_OPT_LEVEL=3"]) {
@@ -385,6 +385,19 @@ check("as cargo reads the manifests and the lock, no package of the workspace ru
   }
 });
 
+/// Each line of a step after the toolchain's, in its own script or one it reaches, that changes the
+/// toolchain the check has read, but in the base branch's own worktree.
+export function laterToolchainProblems(s, textOf) {
+  const found = [];
+  for (const { file, text } of stepScripts(s.run, textOf)) {
+    for (const line of logicalLines(text).map((l) => l.trim())) {
+      if (/^\(cd \.\.\/base && /.test(line)) continue;
+      if (/\brustup\s+(toolchain|default|override|component|target)\b/.test(line)) found.push(`${file ?? "run:"} changes the toolchain after the check: ${line}`);
+    }
+  }
+  return found;
+}
+
 check("every required or pinned job but those of GATE_ONLY and SECRET_JOBS checks, before anything of the workspace is built or installed, that nothing of the change can run where cargo builds", () => {
   // Every such job carries the check, whatever its steps run: a rule that asked which jobs build,
   // by the names of the tools in their scripts, missed a tool spelled otherwise (the third review
@@ -403,13 +416,14 @@ check("every required or pinned job but those of GATE_ONLY and SECRET_JOBS check
     // rust-toolchain.toml is the base's (the performance jobs build the base's compiler there).
     const [[, at]] = toolchainSteps(all, GATE_SHELL_JOBS.has(key));
     for (const s of all.slice(at + 1)) {
-      for (const line of logicalLines(s.run ?? "").map((l) => l.trim())) {
-        if (/^\(cd \.\.\/base && /.test(line)) continue;
-        assert.doesNotMatch(line, /\brustup\s+(toolchain|default|override|component|target)\b/, `${stepKey(file, id, s)} changes the toolchain after the check: ${line}`);
-      }
+      assert.deepEqual(laterToolchainProblems(s), [], stepKey(file, id, s));
     }
   }
   assert.equal(checked, keys.size - GATE_ONLY.size - SECRET_JOBS.size, "a required or pinned job was left out of the check");
+  for (const change of ["toolchain install nightly", "default nightly", "override set nightly", "component add miri", "target add wasm32-wasip1"]) {
+    refusedWherever(laterToolchainProblems, `rustup ${change}`, /changes the toolchain after the check: rustup /);
+  }
+  assert.deepEqual(laterToolchainProblems({ run: "(cd ../base && rustup toolchain install)" }), [], "the base's own toolchain is refused in its worktree");
   // The plants of the second review of 4e896ca, on the Documentation job and on a Rust job: each
   // is refused by this rule, by TOOL_ENV or by the pin.
   const ci = workflows().find((w) => w.file === "ci.yml").doc;

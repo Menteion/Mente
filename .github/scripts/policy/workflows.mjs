@@ -1,12 +1,13 @@
 // The workflow policy's reading of the workflows (README.md in this directory): every workflow
 // parsed, its jobs and their checks' names, the required ones, and the forms a step's condition takes.
 
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
 import { JS_MODULE, jsImports, readModule } from "./js.mjs";
-import { ROOT, filesUnder, moduleSource, read, tracked } from "./repo.mjs";
+import { HOOKS, ROOT, filesUnder, isShellFile, moduleSource, read, tracked } from "./repo.mjs";
 export const WORKFLOWS = ".github/workflows";
 export const REQUIRED_FILE = ".github/required-checks.txt";
 export const WATCH = "steps.watch.outputs.run != 'false'";
@@ -257,46 +258,77 @@ export function logicalLines(script) {
   return out;
 }
 
-/// The shell files that hold what a step's own script held before its job came under GATE_SHELL:
-/// the rules read them as they read a step's script, so that a line moved to a file is in their sight.
+/// The shell files that hold what a step's own script held before its job came under GATE_SHELL.
 export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/install-lint.sh", ".github/scripts/lint-sh.sh", ".github/scripts/no-leaked-secret.sh"];
-/// The other shell files the lines of a job under GATE_SHELL start, each with why the rules of a
-/// step's script do not read it. A file in neither list fails the policy.
+/// The other shell files the lines of a job under GATE_SHELL name, or a file of STEP_SHELLS names in
+/// turn, each with why the rules of a step's script do not read it. A file in neither list fails.
 export const SHELLS_APART = new Map([
   [".github/scripts/overflow-proof.sh", "a gate file pinned whole, with rules and a run test of its own: every job that builds in release starts it"],
+  ...HOOKS.map((f) => [f, "lint-sh.sh hands it to shellcheck as text, and no job starts it"]),
 ]);
-/// The tracked shell files a step's script starts by a line that is `bash <file>` and its arguments,
-/// after any NAME=value, as `[file, text]`.
-export function startedShells(run) {
-  const out = [];
-  for (const line of String(run ?? "").split("\n")) {
-    const m = /^\s*(?:[A-Za-z_]\w*=(?:"[^"]*"|[^\s"]*)\s+)*(?:\/usr\/bin\/)?bash\s+(\.?[\w./-]+\.sh)(?=\s|$)/.exec(line);
-    if (m && tracked().has(m[1])) out.push([m[1], read(m[1])]);
+
+/// The tracked shell files a script names, its comments aside, whatever starts them (`sh`, `bash -e`,
+/// `env`, `timeout`) or nothing does: by the file's path, or by its name alone, which stands for
+/// every file of that name. A name the script puts together as it runs is held by review only.
+export function namedShells(script) {
+  const shells = [...tracked()].filter(isShellFile);
+  const out = new Set();
+  const code = String(script)
+    .split("\n")
+    .filter((l) => !/^\s*#/.test(l))
+    .map((l) => l.replace(/\s#\s.*$/, ""))
+    .join("\n");
+  for (const [found] of code.matchAll(/[\w./-]+/g)) {
+    const word = found.replace(/\.+$/, "");
+    const same = shells.filter((f) => path.posix.basename(f) === path.posix.basename(word));
+    const exact = same.filter((f) => word === f || word.endsWith(`/${f}`));
+    for (const f of exact.length > 0 ? exact : same) out.add(f);
   }
+  return [...out];
+}
+
+/// The scripts of a step, as `{ file, text }`: its `run:`, whose file is null, and each text that
+/// script reaches, in turn: the files of STEP_SHELLS it names, and the package.json scripts its
+/// `npm run`s run. This is the one definition of what a step runs. A rule on a step's lines reads
+/// every text of it, never `run:` alone, or a line moved to a file is out of its sight (the first
+/// review of 285, M1). `textOf` gives a file's text: a plant's own, or the tree's.
+export function stepScripts(run, textOf = read) {
+  const out = [];
+  if (typeof run !== "string") return out;
+  const npm = JSON.parse(textOf("package.json")).scripts ?? {};
+  const seen = new Set();
+  const once = (name) => !seen.has(name) && seen.add(name);
+  const add = (file, text) => {
+    out.push({ file, text });
+    for (const [, name] of text.matchAll(/\bnpm run (?:-\S+ )*([\w:-]+)/g)) if (Object.hasOwn(npm, name) && once(`npm run ${name}`)) add("package.json", npm[name]);
+    for (const f of namedShells(text)) if (STEP_SHELLS.includes(f) && once(f)) add(f, textOf(f));
+  };
+  add(null, run);
   return out;
 }
 
-/// The texts a job's scripts read: every run: script, every file of STEP_SHELLS one of its lines
-/// starts, every env value (the workflow's, the job's, each step's), and the package.json script behind
-/// every `npm run`, recursively.
-export function scriptTexts(doc, job) {
+/// Asserts that a rule refuses `line` wherever a step can hold it: in its `run:`, and in each file of
+/// STEP_SHELLS. `problemsOf(step, textOf)` is the rule, which finds nothing in those files as they
+/// are, and in each place with the line one refusal or more, all `refusal`.
+export function refusedWherever(problemsOf, line, refusal) {
+  const places = [["a step's run:", line, read]];
+  for (const f of STEP_SHELLS) {
+    assert.deepEqual(problemsOf({ run: `bash ${f}` }, read), [], `${f} as it is`);
+    places.push([f, `bash ${f}`, (g) => (g === f ? `${read(f)}\n${line}\n` : read(g))]);
+  }
+  for (const [where, run, textOf] of places) {
+    const found = problemsOf({ run }, textOf);
+    assert.ok(found.length > 0 && found.every((p) => refusal.test(p)), `${line}, in ${where}: the rule says ${JSON.stringify(found)}, not ${refusal}`);
+  }
+}
+
+/// The texts a job's scripts read: every env value (the workflow's, the job's, each step's), and
+/// every script of each step (stepScripts).
+export function scriptTexts(doc, job, textOf = read) {
   const texts = [];
-  const scripts = JSON.parse(read("package.json")).scripts ?? {};
-  const addNpm = (text, seen) => {
-    for (const m of text.matchAll(/\bnpm run ([\w:-]+)/g)) {
-      if (seen.has(m[1]) || !(m[1] in scripts)) continue;
-      seen.add(m[1]);
-      texts.push(scripts[m[1]], "package.json");
-      addNpm(scripts[m[1]], seen);
-    }
-  };
   const envs = [doc.env, job.env, ...steps(job).map((s) => s.env)].filter(Boolean);
   for (const env of envs) texts.push(...Object.values(env).map(String));
-  for (const s of steps(job)) {
-    if (typeof s.run !== "string") continue;
-    texts.push(s.run, ...startedShells(s.run).filter(([f]) => STEP_SHELLS.includes(f)).map(([, text]) => text));
-    addNpm(s.run, new Set());
-  }
+  for (const s of steps(job)) for (const { file, text } of stepScripts(s.run, textOf)) texts.push(text, ...(file === "package.json" ? [file] : []));
   return texts;
 }
 
