@@ -3,7 +3,7 @@ date: 2026-12-23
 fixed-by: https://github.com/Menteion/Mente/pull/291
 area: harness
 missed-by: The unit test of the baselines' reader, which held that a line it does not read is passed over, and the Projection benchmark job, whose base had printed medians on every run. No test gave the enforced protocol a base with none.
-guard: cargo test_an_enforced_projection_needs_the_medians_of_its_base
+guard: fn test_an_enforced_projection_needs_the_medians_of_its_base in mente-cli
 ---
 
 The job "Projection benchmark" compares each median of a change with the base branch's. The protocol
