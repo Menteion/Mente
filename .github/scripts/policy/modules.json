@@ -17,6 +17,7 @@
   ],
   "libraries": [
     ".github/scripts/policy/gate-shell.mjs",
+    ".github/scripts/policy/handler-region.mjs",
     ".github/scripts/policy/js.mjs",
     ".github/scripts/policy/pins.mjs",
     ".github/scripts/policy/repo.mjs",
@@ -27,7 +28,7 @@
     ".github/scripts/policy/workflows.mjs"
   ],
   "checks": {
-    ".github/scripts/policy/actions-and-permissions.test.mjs": 14,
+    ".github/scripts/policy/actions-and-permissions.test.mjs": 17,
     ".github/scripts/policy/build-and-toolchain.test.mjs": 10,
     ".github/scripts/policy/commits.test.mjs": 6,
     ".github/scripts/policy/instruments.test.mjs": 10,

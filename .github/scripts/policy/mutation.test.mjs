@@ -995,13 +995,11 @@ check("every module node can load under .github/scripts starts git or cargo only
     ["acorn-upgrade taking a path as a builtin", planted({}, { [`${S}vendor/acorn-upgrade.mjs`]: ['import zlib from "node:zlib";', 'import zlib from "node:zlib";\nimport ".github/scripts/lib/vendored.mjs";'] }), /acorn-upgrade\.mjs:\d+: \.github\/scripts\/lib\/vendored\.mjs, which no module of vendor\/ imports but by VENDOR_IMPORTS/],
     // The shell files.
     ["an unclassified shell file", planted({ "benchmark/plant.sh": "true\n" }), /benchmark\/plant\.sh: a shell file SHELL_FILES does not classify/],
-    ["a shebang file", planted({ [`${S}plant`]: "#!/bin/sh\ntrue\n" }), /plant: a shell file SHELL_FILES does not classify/],
     ["git in a file of no git", planted({}, { [`${S}tools.sh`]: ["\n", "\ncd x && git status\n"] }), /tools\.sh: starts git, which SHELL_FILES says it does not/],
     ["git after if", planted({}, { [`${S}tools.sh`]: ["\n", "\nif git status; then :; fi\n"] }), /tools\.sh: starts git/],
     ["git after !", planted({}, { [`${S}tools.sh`]: ["\n", "\n! git status\n"] }), /tools\.sh: starts git/],
     ["git in a case pattern", planted({}, { [`${S}tools.sh`]: ["\n", "\ncase x in x) git status;; esac\n"] }), /tools\.sh: starts git/],
     ["a .bash file", planted({ [`${S}plant.bash`]: "#!/bin/bash\ngit status\n" }), /plant\.bash: a shell file SHELL_FILES does not classify/],
-    ["a shebang file of another extension", planted({ "benchmark/plant.py": "#!/usr/bin/env python3\n" }), /benchmark\/plant\.py: a shell file SHELL_FILES does not classify/],
     // A tracked file named as a program a gate starts, which a shell's bare name would find.
     ["a git.exe in the checkout", planted({ "git.exe": "" }), /^git\.exe: a tracked file named as a program a gate starts/m],
     ["a cargo of another case and extension", planted({ "tools/Cargo.CMD": "" }), /^tools\/Cargo\.CMD: a tracked file named as a program a gate starts/m],

@@ -1018,6 +1018,15 @@ impl Cls {
             _ => None,
         }
     }
+
+    /// Whether arithmetic may join an operand of this class and one of `o`: not one taken as
+    /// `i128` and one taken as `u128`, which no type holds and `E0222` rejects
+    /// (`core-calculus.md`, item 4). Every place that writes arithmetic of two operands whose
+    /// types it did not choose together asks this: an expression of a body, a compound assignment,
+    /// whose place counts as its type, a clause and a guard.
+    fn adds_to(self, o: Cls) -> bool {
+        self.wide().zip(o.wide()).is_none_or(|(a, b)| a == b)
+    }
 }
 
 /// An integer expression, with its operands' type and its static range.
@@ -2947,10 +2956,10 @@ impl Gen {
     fn combined(op: Op, a: G, b: G) -> Option<G> {
         let cls = a.cls.join(b.cls);
         let lit = Self::joined_lit(cls, a.lit, b.lit)?;
-        let wide = match (a.cls.wide(), b.cls.wide()) {
-            (Some(x), Some(y)) if x != y => return None,
-            (x, y) => x.or(y),
-        };
+        if !a.cls.adds_to(b.cls) {
+            return None;
+        }
+        let wide = a.cls.wide().or(b.cls.wide());
         let r = match wide {
             Some(t) => t.range(),
             // The operands meet the value in one machine type, so they must fit it with it.
@@ -4561,6 +4570,11 @@ impl Gen {
                 Req::Order(a, op, b) => self.stated(op, arg(a), arg(b)),
                 Req::Sum(a, b, c) => {
                     let ((x, xc, xk), (y, yc, yk)) = (arg(a), arg(b));
+                    // No guard states the sum of an `i128` and a `u128` name.
+                    if !xc.adds_to(yc) {
+                        self.restore(m);
+                        return None;
+                    }
                     let sum = (
                         E::bin(Op::Add, x, y),
                         xc.join(yc),
@@ -5467,7 +5481,7 @@ impl Gen {
                                 .is_some_and(|r| r.hull(place_range).hull(v.r).fits());
                         // A 128-bit place beside a value taken as the other 128-bit type is
                         // `E0222` (`core-calculus.md`, item 4): the place counts as its type.
-                        let pair = t.bits == 128 && v.cls.wide().is_some_and(|w| w != *t);
+                        let pair = !Cls::One(*t).adds_to(v.cls);
                         // `p op= v` is one expression of the place and the value, whose type
                         // their literals take (`Gen::joined_lit`).
                         let typed = Self::joined_lit(Cls::One(*t).join(v.cls), None, v.lit);
@@ -6838,7 +6852,8 @@ impl Gen {
                 }
                 2 if ints.len() > 1 => {
                     let b = *self.rng.pick(&ints);
-                    if a == b {
+                    let Ty::Int(tb) = params[b].ty else { continue };
+                    if a == b || !Cls::One(ta).adds_to(Cls::One(tb)) {
                         continue;
                     }
                     let c = self.value_in(R {
@@ -7987,11 +8002,12 @@ pub fn claims_summary(regenerated: &Regenerated, claims: &[(u64, AlwaysTraps)]) 
     s
 }
 
-/// The program of `seed` that passes every check. A function with a narrowing Tier 1 proves
-/// always traps is refused (`E0508`): the reference interpreter first runs the function on
-/// generated arguments, and every value the narrowed expression takes must lie outside the type
-/// as Tier 1 claims, or the claim is reported as a problem; then the function's body is
-/// generated again, under the same signature. Nothing else may refuse a generated program.
+/// The program of `seed` that passes every check. A function with a narrowing or an operation
+/// Tier 1 proves always traps is refused (`E0508`): the reference interpreter first runs the
+/// function on generated arguments, and every value the narrowed expression or the operand takes
+/// must be one that traps, as Tier 1 claims, or the claim is reported as a problem; then the
+/// function's body is generated again, under the same signature. Nothing else may refuse a
+/// generated program.
 pub fn checked(seed: u64) -> Checked {
     checked_within(seed, MAX_FUNCTION_NODES)
 }
@@ -9953,6 +9969,56 @@ mod tests {
                     none
                 );
                 assert_eq!(both > 200, small, "{} with two names", both);
+            }
+        }
+    }
+
+    /// No `requires` adds an `i128` parameter to a `u128` one, and no guard of a call adds an
+    /// `i128` name to a `u128` one, which the checker refuses (`E0222`); every other pair of
+    /// types is still added, by a clause and by a guard
+    /// (`docs/escapes/clause-summed-two-wide-types.md`).
+    #[test]
+    fn test_no_clause_or_guard_adds_an_i128_to_a_u128() {
+        let param = |name: &str, t: IntT| Param {
+            name: name.into(),
+            is_mut: false,
+            ty: Ty::Int(t),
+            refine: None,
+        };
+        for ta in INTS {
+            for tb in INTS {
+                let held = !(ta.bits == 128 && tb.bits == 128 && ta.signed != tb.signed);
+                let params = vec![param("a", ta), param("b", tb)];
+                let summed = (0..200).any(|seed| {
+                    Gen::new(seed, Mode::Refined)
+                        .requires(&params)
+                        .iter()
+                        .any(|r| matches!(r, Req::Sum(..)))
+                });
+                assert_eq!(summed, held, "a clause adds {} and {}", ta.name, tb.name);
+                // A call whose related arguments name an `x` of the one type and a `y` of the
+                // other, whatever its parameters' types are.
+                let sig = Sig {
+                    name: "callee".into(),
+                    params: vec![param("a", INTS[2]), param("b", INTS[2])],
+                    ret: None,
+                    ret_range: None,
+                    requires: vec![Req::Sum(0, 1, Num::small(9))],
+                    cost: 0,
+                };
+                let stated = (0..200).any(|seed| {
+                    let mut g = Gen::new(seed, Mode::Refined);
+                    g.scopes = vec![Vec::new()];
+                    g.small = true;
+                    g.declare("x".into(), Ty::Int(ta), Kind::Val, None);
+                    g.declare("y".into(), Ty::Int(tb), Kind::Val, None);
+                    let Some(E::Call(_, args)) = g.arguments(&sig, false, 0) else {
+                        return false;
+                    };
+                    let reads = |n: &str| args.iter().any(|(_, e)| names(e, &|m| m == n));
+                    reads("x") && reads("y")
+                });
+                assert_eq!(stated, held, "a guard adds {} and {}", ta.name, tb.name);
             }
         }
     }
