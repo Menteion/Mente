@@ -3866,7 +3866,7 @@ check("a step under GATE_SHELL is given what its job's first line was, or fails 
       ["a value changed", { HOME: "/SECRET" }, changed("changed HOME")],
       ["a value emptied", { HOME: "" }, changed("changed HOME")],
       ["the end of a value changed", { LINES_OF: "a\nSECRET=b\n" }, changed("changed LINES_OF")],
-      ["a name removed", { HOME: undefined }, changed("removed HOME")],
+      ["a name removed", { EMPTY: undefined }, changed("removed EMPTY")],
       ["an entry before PATH, as $GITHUB_PATH leaves it", { PATH: "/SECRET:/usr/bin:/bin" }, changed("changed PATH")],
       ["a new name of the runner's", { GITHUB_NEW: "SECRET" }, changed("added GITHUB_NEW")],
       ["another commit", { GITHUB_SHA: "SECRETabd" }, changed("changed GITHUB_SHA")],
@@ -3878,7 +3878,7 @@ check("a step under GATE_SHELL is given what its job's first line was, or fails 
       ["a name with a hyphen", { "npm-x": "SECRET" }, changed("added npm-x")],
       ["a name with a blank and a line's end", { "a b\nc": "SECRET" }, changed("added $'a b\\nc'")],
       ["BASH_ENV", { BASH_ENV: "/SECRET" }, changed("added BASH_ENV")],
-      ["two of them", { HOME: undefined, PLANTED: "SECRET" }, changed("removed HOME added PLANTED")],
+      ["two of them", { EMPTY: undefined, PLANTED: "SECRET" }, changed("removed EMPTY added PLANTED")],
       ["a name of its own the line does not declare", { ...own, GATE_IN_OTHER: "SECRET" }, undeclared("GATE_IN_OTHER")],
       ["the token on a line that declares none", { GITHUB_TOKEN: "SECRET" }, undeclared("GITHUB_TOKEN"), other],
       ["two declared names as one", { "GITHUB_TOKEN GATE_IN_EMPTY": "SECRET" }, changed("added GITHUB_TOKEN\\ GATE_IN_EMPTY")],
@@ -4110,9 +4110,10 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     refused(underGate([step]), "a name in another case", NO_LINE);
     const { BASH_ENV: _, ...noEnvFile } = runs;
     fs.writeFileSync(envPath, envText);
-    firstLine(dir, (first) => run([...words.slice(1, -2), shellScript, first], withoutStepOwn(noEnvFile)));
+    const unprivileged = [...words.slice(1, -2).filter((w) => w !== "-p"), shellScript];
+    firstLine(dir, (first) => run([...unprivileged, first], withoutStepOwn(noEnvFile)));
     fs.writeFileSync(envPath, "PATH=/usr/bin:/bin\nhome=/home/runner\n");
-    const open = run([...words.slice(1, -2).filter((w) => w !== "-p"), shellScript, step], noEnvFile);
+    const open = run([...unprivileged, step], noEnvFile);
     assert.ok(words.includes("-p") && open.status === 1 && /^::error::gate-stage\.sh: no name with a length: 'home'/.test(open.stderr), `nocasematch did not reach gate-shell.sh without -p, so the plant proves nothing: ${open.stderr}`);
     fs.writeFileSync(envPath, envText);
     // What gate-shell.sh alone refuses, each in its words, before the step runs.

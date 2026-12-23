@@ -829,7 +829,7 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   // message.
   const texts = { [GATE_SHELL_SCRIPT]: read(GATE_SHELL_SCRIPT), [GATE_STAGE_SCRIPT]: read(GATE_STAGE_SCRIPT) };
   for (const [what, from, to, message, f = GATE_SHELL_SCRIPT] of [
-    ["the line pattern widened", "=~ ^[A-Z][A-Z0-9_]*= ]]", "=~ ^[^=]*= ]]", /^it does not hold the line pattern/],
+    ["the line pattern widened", "=~ ^[A-Z][A-Z0-9_]*= ]] ||", "=~ ^[^=]*= ]] ||", /^it does not hold the line pattern/],
     ["the table's pattern widened", "=~ ^[A-Za-z]+-[A-Z0-9]+\\ ", "=~ ^.*\\ ", /^it does not hold the table's pattern/],
     ["a name added to those a file pins", "PATH | HOME | ", "PATH | LD_PRELOAD | HOME | ", /^it does not take exactly the names/],
     ["a family added", '"${!GATE_IN_@}"; do', '"${!GATE_IN_@}" "${!NODE_@}"; do', /^it does not pass exactly the families/],
