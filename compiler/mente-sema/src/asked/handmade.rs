@@ -309,8 +309,26 @@ fn test_fixes_that_fail_together_are_suggestions() {
         )
     };
     let one = (String::new(), vec![(MACHINE, String::from("by hand"))]);
-    let shown = shown(src, &[fix("cuont + cuott"), fix("cuott")]);
-    assert_eq!(shown, [one.clone(), one]);
+    let over_one = shown(src, &[fix("cuont + cuott"), fix("cuott")]);
+    assert_eq!(over_one, [one.clone(), one.clone()]);
+    // Nor are two that insert at one point, where nothing says which comes first.
+    let src = "fn f(a: u8) -> u8 {\n  _ = cuont\n  _ = cuott\n  a\n}\n";
+    let binds = |old: &str, value: &str| {
+        let line = format!("val z = {value}\n  _ = z\n  ");
+        let edits = [("{\n  ", "", line.as_str()), ("", old, "a")];
+        ("E0201", proposal(src, Producer::NameFields, &edits))
+    };
+    let at_one = shown(src, &[binds("cuont", "a"), binds("cuott", "1")]);
+    assert_eq!(at_one, [one.clone(), one]);
+    // Two that leave no text to read together: each takes one side of the `-`.
+    let src = "fn f(a: u8) -> u8 {\n  _ = (cuont - cuott)\n  a\n}\n";
+    let takes = |old: &str| {
+        let p = proposal(src, Producer::NameFields, &[("", old, "")]);
+        ("E0201", p)
+    };
+    let suggested = (String::new(), vec![(SUGGESTION, String::from("by hand"))]);
+    let unread = shown(src, &[takes("cuont"), takes("- cuott")]);
+    assert_eq!(unread, [suggested.clone(), suggested]);
 }
 
 /// A fix that writes above the function is read with the lines it writes on, still as one
@@ -384,6 +402,14 @@ fn test_guards_are_proven_together() {
         let shown = shown(src, &[guard(x, first), guard(y, second)]);
         assert_eq!(shown, expected, "{first}, {second}");
     }
+    // One that leaves an error outside what it writes, where no guard is told of it: nothing is
+    // proven of a function that is refused.
+    let line = "val y: u8[0..5] = b";
+    let guards = "guard b < 5 else {\n    todo(\"\")\n  }";
+    let unbinds = proposal(src, Producer::InsertGuard, &[("", line, guards)]);
+    let shown = shown(src, &[guard(x, "a < 5"), ("E0502", unbinds)]);
+    let refused = "; its fix is not shown, since the program would still be refused there";
+    assert_eq!(shown, [withheld(refused), withheld(refused)]);
 }
 
 /// How many of `guards` guards of a function that starts with the lines `more` are proven, where

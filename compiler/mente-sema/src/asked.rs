@@ -428,7 +428,7 @@ struct Typed {
 }
 
 /// A function read again with edits applied, for every question about it: the ones this module
-/// asks and the gate's, which read one text once between them, and so at most [`MOST`].
+/// asks and the gate's, which read one text once between them, up to the limit of [`Seen`].
 struct Again<'a> {
     module: &'a Module<'a>,
     f: &'a FnSyntax,

@@ -523,7 +523,8 @@ pub(crate) fn declarations(
     (shown, verified)
 }
 
-/// The readings of one item, one for each different set of edits, at most [`MOST`].
+/// The readings of one item, one for each different set of edits: at most [`MOST`], and that of
+/// every machine-applicable fix together.
 pub(crate) struct Seen<R>(Vec<(Vec<Edit>, Option<Rc<R>>)>);
 
 impl<R> Default for Seen<R> {
@@ -670,6 +671,26 @@ mod tests {
                 "{edit:?} in {body}"
             );
         }
+    }
+
+    /// Two fixes of one error that fail for one reason: the message says it once, and each
+    /// reason where they differ.
+    #[test]
+    fn test_a_reason_two_fixes_share_is_said_once() {
+        let src = "module m\npub fn f(a: bool, b: bool) -> bool = !(a and b)\n";
+        let said = |second: &str| {
+            let writes =
+                |new: &str| by_hand(src, ("E0124", "!"), Producer::WriteWordOperator, ("!", new));
+            let mut d = writes("a or +");
+            d.proposals.append(&mut writes(second).proposals);
+            let shown = unparsed(src, vec![d]);
+            assert_eq!((shown.len(), shown[0].fixes.len()), (1, 0));
+            shown[0].message.clone()
+        };
+        let refused = "; its fix is not shown, since the program would still be refused there";
+        let unread = "; its fix is not shown, since it leaves a text this check cannot read";
+        assert_eq!(said("b or +"), format!("by hand{refused}"));
+        assert_eq!(said("a\nfoo "), format!("by hand{refused}{unread}"));
     }
 
     /// An item is read alone: an error of another says nothing of it, and an edit that reaches

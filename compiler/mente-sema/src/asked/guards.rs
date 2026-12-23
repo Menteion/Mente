@@ -11,7 +11,7 @@ use mente_syntax::producer::Producer;
 use mente_syntax::Span;
 
 use super::{Again, Edition, Prover};
-use crate::gate::{Left, Ruling, Stage, Told, Why};
+use crate::gate::{fits, Left, Ruling, Stage, Told, Why};
 use crate::tier1;
 
 /// The steps a function's guards may always take, however few its first pass took: a millisecond
@@ -208,22 +208,22 @@ fn ruling(
     )
 }
 
-/// Whether the guards of `a` and of `b` can both be written: neither replaces what the other does,
-/// and where both write at one point each is a line of its own. A guard that opens a block writes
-/// its end too, and no line of a guard is written where a block opens, so one tells of both.
+/// Whether the guards of `a` and of `b` can both be written: they are one guard, which [`union`]
+/// writes once, or they can be applied together, or each is a line of its own at one point. A
+/// guard that opens a block writes its end too, and no line of a guard is written where a block
+/// opens, so one tells of both.
 fn stand(a: &[Edit], b: &[Edit]) -> bool {
     let line = a.len() == 1;
-    a.iter().all(|x| {
-        b.iter().all(|y| {
-            let (x, y) = (x.span, y.span);
-            let apart = x.end <= y.start || y.end <= x.start;
-            let touch = (x.start, x.end) == (y.start, y.end);
-            apart && (line || !touch)
-        })
-    })
+    // A line only inserts, and never inside what the guard of a body replaces: its `=`.
+    debug_assert!(
+        !line || fits(a, b) || a[0].span == b[0].span,
+        "a guard's line lies inside another guard: {a:?}, {b:?}"
+    );
+    a == b || fits(a, b) || line
 }
 
-/// The edits of every guard of `group`, each written once.
+/// The edits of every guard of `group`, each written once: two errors may have one guard, and a
+/// block opened twice is no block.
 fn union(group: &[(Place, Vec<Edit>)]) -> Vec<Edit> {
     let mut all: Vec<Edit> = Vec::new();
     for e in group.iter().flat_map(|(_, e)| e) {

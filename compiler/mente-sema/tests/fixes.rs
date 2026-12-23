@@ -546,6 +546,11 @@ fn test_guards_at_one_place_are_proven_together_where_each_is_a_line() {
             format!("{{\n  match c {{\n    0 => {value}\n    _ => 1\n  }}\n}}"),
             "",
         ),
+        // Two blocks apart from each other are both written.
+        (
+            "{\n  match c {\n    0 => h(a)\n    _ => h(b)\n  }\n}".to_string(),
+            "; proven with the other guards offered in this function",
+        ),
     ] {
         let src = format!("{HEAD}{h}pub fn f(a: u8, b: u8, c: u8) -> u8 {body}\n");
         let found = check_source(&src).err().unwrap_or_default();
@@ -558,5 +563,32 @@ fn test_guards_at_one_place_are_proven_together_where_each_is_a_line() {
             format!("insert `guard {x} < 5 else {{ todo(\"{x} < 5 is false here\") }}`{together}")
         };
         assert_eq!(said, [insert("a"), insert("b")], "{body}");
+    }
+}
+
+/// Every error with the same guard is proven by one proof of it, also where the guard opens a
+/// block: were each to cost one, the last of them would pass the limit of a function's proofs.
+#[test]
+fn test_a_guard_of_many_errors_is_proven_once() {
+    let g = "pub fn g(a: u8) -> u8\n  requires a < 10\n= a\n";
+    let calls = ["g(a)"; 8].join(" & ");
+    let bounds = "  requires b < c and c < d and d < e and e < h\n";
+    for body in [
+        format!("= {calls}"),
+        format!("{{\n  match b {{\n    0 => {calls}\n    _ => 1\n  }}\n}}"),
+    ] {
+        let params = "a: u8, b: u8, c: u8, d: u8, e: u8, h: u8";
+        let src = format!("{HEAD}{g}pub fn f({params}) -> u8\n{bounds}{body}\n");
+        let found = check_source(&src).err().unwrap_or_default();
+        let said: Vec<Vec<&str>> = found
+            .iter()
+            .map(|d| d.fixes.iter().map(|f| f.message.as_str()).collect())
+            .collect();
+        let insert = "insert `guard a < 10 else { todo(\"a < 10 is false here\") }`";
+        assert_eq!(said, vec![vec![insert]; 8], "{body}");
+        for fix in found.iter().flat_map(|d| &d.fixes) {
+            let written = apply_fix(&src, fix).expect("edits that apply");
+            assert_eq!(check_source(&written).err(), None, "{written}");
+        }
     }
 }
