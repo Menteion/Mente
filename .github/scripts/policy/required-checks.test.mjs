@@ -737,17 +737,17 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
     ["a step's working directory", (p) => (p.job.steps[at.commits]["working-directory"] = "x"), /^the step Check .* has the key working-directory,/],
     ["a step that may fail quietly", (p) => (p.job.steps[at.commits]["continue-on-error"] = true), /^the step Check .* has the key continue-on-error,/],
     ["a gate that runs only on failure", (p) => (p.job.steps[at.commits].if = "failure()"), /^the step Check .* has the key if,/],
-    ["a loader's variable in a step's env:", (p) => (p.job.steps[at.commits].env.LD_PRELOAD = "/x.so"), /^the step Check .*: its env: maps LD_PRELOAD, which no entry/],
-    ["a family's name in the first step's env:", (p) => (p.job.steps[at.gateEnv].env = { GITHUB_JOB: "x" }), /^the step Hold .*: its env: maps GITHUB_JOB, which no entry/],
+    ["a loader's variable in a step's env:", (p) => (p.job.steps[at.commits].env.LD_PRELOAD = "/x.so"), /^the step Check .*: its env: maps LD_PRELOAD, which \.github\/tool-env\/step-env\.txt does not declare/],
+    ["a family's name in the first step's env:", (p) => (p.job.steps[at.gateEnv].env = { GITHUB_JOB: "x" }), /^the step Hold .*: its env: maps GITHUB_JOB, which \.github\/tool-env\/step-env\.txt does not declare/],
     ["another value of a declared name", (p) => (p.job.steps[at.commits].env.GITHUB_TOKEN = "${{ secrets.OTHER }}"), /^the step Check .*: its env: maps GITHUB_TOKEN to "\$\{\{ secrets\.OTHER \}\}", not to its declared/],
     ["a declared name left out", (p) => delete p.job.steps[at.commits].env, /^the step Check .*: its env: maps GITHUB_TOKEN to undefined, not to its declared/],
     [
-      "a declared name gate-shell.sh drops",
+      "a declared name that is none a step may map",
       (p) => {
         p.job.steps[at.gateEnv].env = { LD_PRELOAD: "/x.so" };
         p.sets.stepEnv.set(`${KEY}: ${GATE_ENV_LINE}`, new Map([["LD_PRELOAD", { value: "/x.so", why: "planted" }]]));
       },
-      /^the step Hold .*: GATE_STEP_ENV declares LD_PRELOAD, a name of no passed family/,
+      /^the step Hold .*: \.github\/tool-env\/step-env\.txt declares LD_PRELOAD, no name a step may map/,
     ],
     // The secrets context in each way an expression names it, its case aside.
     ...["${{ secrets.OTHER }}", "${{ secrets['OTHER'] }}", "${{ toJSON(Secrets) }}", "${{ secrets.OTHER != '' && secrets.OTHER }}", "${{ secrets.OTHER != '' }}${{ secrets.OTHER }}"].map((value) => [
@@ -756,12 +756,13 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
         p.job.steps[at.commits].env.GITHUB_TOKEN = value;
         p.sets.stepEnv.set(`${KEY}: ${p.lines[1]}`, new Map([["GITHUB_TOKEN", { value, why: "planted" }]]));
       },
-      /^the step Check .*: GATE_STEP_ENV declares GITHUB_TOKEN as a secret/,
+      /^the step Check .*: \.github\/tool-env\/step-env\.txt declares GITHUB_TOKEN as a secret/,
     ]),
     ["a run: that is no string", (p) => p.job.steps.push({ name: "Planted", run: 1 }), /^the step Planted: its run: is no string/],
     ["two lines in one step", extra("node a.mjs\nnode b.mjs"), /^the step Planted: its script is more than one line/],
     ["an expression the runner substitutes", extra('node a.mjs "${{ github.sha }}"'), /^the step Planted: its script holds an expression/],
     ["a name the line expands that nothing pins or passes", extra('node a.mjs "$HOME" "$RUNNER_TEMP" "$BASH_ENV"'), /^the step Planted: expands \$BASH_ENV, which/],
+    ["a name the line expands that another line declares", extra('node a.mjs "$GITHUB_TOKEN"'), /^the step Planted: expands \$GITHUB_TOKEN, which \.github\/tool-env\/step-env\.txt does not declare for its line$/],
     [
       "gate-env.mjs left out, and its line",
       (p) => {
@@ -840,7 +841,17 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
     ["more of the table passed over", "=~ ^Windows-[A-Z0-9]+\\ node\\ ", "=~ ^Windows-[A-Z0-9]+\\ ", /^it does not pass over exactly the lines of/],
     ["the second stage without -p", "--norc -p .github/scripts/gate-stage.sh", "--norc .github/scripts/gate-stage.sh", /^it does not set NODE_OPTIONS last and exec/],
     ["node's flag dropped", "gate_add NODE_OPTIONS --disallow-code-generation-from-strings\n", "", /^it does not set NODE_OPTIONS last and exec/],
-    ["its own PATH dropped", "\nPATH=/usr/bin:/bin\n", "\n", /^it does not set its own PATH$/],
+    ["its own PATH dropped", "\nPATH=/usr/bin:/bin\n", "\nPATH=/bin\n", /^it does not set its own PATH$/],
+    ["the names it was given from bash's own list", "\nmapfile -d '' -t gate_raw < /proc/self/environ\n", "\nmapfile -t gate_raw < <(compgen -e)\n", /^it does not read what it was given whole, before it changes anything$/],
+    ["a job's line widened", "=~ ^[a-z0-9-]+\\.yml#", "=~ ^.*#", /^it does not read \.github\/tool-env\/step-env\.txt by/],
+    ["a mapped name widened", "=~ ^[A-Z][A-Z0-9_]*= ]]; then", "=~ ^.*= ]]; then", /^it does not read \.github\/tool-env\/step-env\.txt by/],
+    ["a name added to those whose value varies", " | GITHUB_STEP_SUMMARY) ", " | GITHUB_STEP_SUMMARY | GITHUB_SHA) ", /^it does not hold every name it was given but/],
+    ["a varying name's presence not held", " gate_line=$gate_name= ;;", " continue ;;", /^it does not hold every name it was given but/],
+    ["a family of names not held", "    GITHUB_TOKEN | GATE_IN_*)", "    GITHUB_* | GATE_IN_*)", /^it does not hold every name it was given but/],
+    ["an undeclared name let through", '      [ -n "${gate_mapped["k:$gate_name"]+x}" ] || gate_bad+=" $gate_word"\n', "", /^it does not hold every name it was given but/],
+    ["another line that writes what the job was given", 'if [ "$gate_step" = "node .github/scripts/gate-env.mjs" ]; then', 'if [[ "$gate_step" = node* ]]; then', /^it does not write what the job was given on/],
+    ["what the job was given written over", "\n  set -C\n", "\n", /^it does not write what the job was given once, for its owner alone$/],
+    ["what the job was given for every user", "\n  umask 077\n", "\n", /^it does not write what the job was given once, for its owner alone$/],
     ["its own locale dropped", "\nLC_ALL=C\n", "\n", /^it does not set its own locale$/],
     ["TMPDIR left as the step has it", "\nunset TMPDIR\n", "\n", /^it does not choose where its here-string's file goes$/],
     ["the script run without pipefail", "-euo pipefail \"$1\"", "-eu \"$1\"", /^its second stage does not close fd 3 and exec the script last$/, GATE_STAGE_SCRIPT],

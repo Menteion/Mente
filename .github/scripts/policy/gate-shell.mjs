@@ -2,7 +2,8 @@
 // GATE_SHELL in an environment built from a list. The jobs come under it one set at a time, as
 // GATE_SHELL_JOBS lists them; the register's entry `gate-shell-every-gate-job` holds the step that
 // replaces the list with every gate job.
-import { ALLOWED_FILE, ALLOWED_LINE, ENV_NAMES, GATE_ENV_NAMES, GATE_LINE, HOP_SETS, NODE_LINE, PASSED_FAMILIES, SHELL_SETS, envFile, parseAllowed, parseEnvFile, runnerPlatform } from "../lib/tool-env.mjs";
+import { ALLOWED_FILE, ALLOWED_LINE, ENV_NAMES, GATE_ENV_NAMES, GATE_LINE, HOP_SETS, NODE_LINE, PASSED_FAMILIES, SHELL_SETS, STEP_ENV_FILE, STEP_LINE, STEP_NAME, STEP_OWN, STEP_OWN_FAMILY, STEP_VARIES, envFile, isStepOwn, parseAllowed, parseEnvFile, parseStepEnv, runnerPlatform } from "../lib/tool-env.mjs";
+import { read } from "./repo.mjs";
 import { BOUND, CHECK, RAN, RECORD, SANDBOX_SOURCES, SETUP, VERIFY, runnersOf, runsCode, runsCodeUnread } from "./sandbox.mjs";
 import { isPlain, normalize, steps } from "./workflows.mjs";
 
@@ -141,36 +142,13 @@ export const GATE_ACTIONS = new Map([
   ]),
 ]);
 /// The names a run step maps in its `env:`, by the job and the step's line, each with its one value
-/// and its reason. gate-shell.sh passes a step's names only of the passed families, so an entry of
-/// another name is refused: it would never reach the line, only the shell before it. A value that
+/// and its reason: STEP_ENV_FILE, which gate-shell.sh reads too. An entry is a name a step may map
+/// (isStepOwn): the shell would hold any other to what the job's first line was given. A value that
 /// names the secrets context is refused, but for the one form that says whether a secret is there
 /// (SECRET_IS_SET), whose value is true or false. A secret that comes under another name, such as a
 /// step's output, is held by review only, and so is that no tool but the gate's own script the line
 /// starts reads the family `GATE_IN_`.
-export const GATE_STEP_ENV = new Map([
-  [
-    "commits.yml#commits: node .github/scripts/commits.mjs",
-    new Map([["GITHUB_TOKEN", { value: "${{ github.token }}", why: "the script reads the pull request's text from the API, as it stands" }]]),
-  ],
-  [
-    "ci.yml#bench: bash .github/scripts/bench-base.sh",
-    new Map([
-      ["GATE_IN_GROUP_BASE", { value: "${{ github.event.merge_group.base_sha }}", why: "the commit a merge group stands on, whose medians the change's are compared with" }],
-      ["GATE_IN_PUSH_BEFORE", { value: "${{ github.event.before }}", why: "the same for a push to main: the commit main was at" }],
-    ]),
-  ],
-  [
-    "ci.yml#docs: bash .github/scripts/no-leaked-secret.sh",
-    new Map([
-      ["GATE_IN_KEY_LEAKED", { value: "${{ secrets.ANTHROPIC_API_KEY != '' }}", why: "whether this job, which has no environment, sees the API key" }],
-      ["GATE_IN_HELD_OUT_LEAKED", { value: "${{ secrets.MENTE_BENCH_HELDOUT_TOKEN != '' }}", why: "whether it sees the held-out set's token" }],
-    ]),
-  ],
-  [
-    "ci.yml#rust: node .github/scripts/test-times.mjs",
-    new Map([["GATE_IN_RUNNER", { value: "${{ matrix.os }}", why: "the runner the report names, whose tests' stops it compares with" }]]),
-  ],
-]);
+export const GATE_STEP_ENV = parseStepEnv(read(STEP_ENV_FILE));
 /// The one form in which a step's `env:` may name the secrets context: whether one secret is set.
 const SECRET_IS_SET = /^\$\{\{ secrets\.[A-Z][A-Z0-9_]* != '' \}\}$/;
 /// The values the pinned files must hold, each with the jobs whose every file holds it and its reason; no
@@ -362,9 +340,9 @@ const GATE_SETS = { workflowKeys: GATE_WORKFLOW_KEYS, jobKeys: GATE_JOB_KEYS, ru
 /// legs and not on others, so that a step that runs nowhere, or a condition that says nothing, is
 /// refused. A step's `env:` maps exactly the names declared for its line, each at its
 /// value, which names the secrets context only to say whether a secret is set; every `$NAME` a line
-/// expands is pinned in the job's file or of a passed family; and the job's file stands for each
-/// platform it runs on, as parseEnvFile reads it, each with the same names and with what the job
-/// needs (pinProblems).
+/// expands is pinned in the job's file, declared for the line, or of a passed family and none a step
+/// maps; and the job's file stands for each platform it runs on, as parseEnvFile reads it, each with
+/// the same names and with what the job needs (pinProblems).
 export function gateShellProblems(file, doc, id, job, lines, read, sets = GATE_SETS) {
   const key = `${file}#${id}`;
   const of = (set, k = key) => sets[set].get(k) ?? new Map();
@@ -423,15 +401,16 @@ export function gateShellProblems(file, doc, id, job, lines, read, sets = GATE_S
     }
     if (/[\r\n]/.test(text)) found.push(`${where}: its script is more than one line`);
     if (text.includes("${{")) found.push(`${where}: its script holds an expression the runner substitutes`);
+    const declared = sets.stepEnv.get(`${key}: ${text}`) ?? new Map();
     for (const m of text.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
       if (!pinned.has(m[1]) && !passes(m[1])) found.push(`${where}: expands $${m[1]}, which the job's file does not pin and no family passes`);
+      else if (isStepOwn(m[1]) && !declared.has(m[1])) found.push(`${where}: expands $${m[1]}, which ${STEP_ENV_FILE} does not declare for its line`);
     }
-    const declared = sets.stepEnv.get(`${key}: ${text}`) ?? new Map();
     const env = s.env ?? {};
-    for (const n of Object.keys(env)) if (!declared.has(n)) found.push(`${where}: its env: maps ${n}, which no entry of GATE_STEP_ENV declares for its line`);
+    for (const n of Object.keys(env)) if (!declared.has(n)) found.push(`${where}: its env: maps ${n}, which ${STEP_ENV_FILE} does not declare for its line`);
     for (const [n, { value }] of declared) {
-      if (!passes(n)) found.push(`${where}: GATE_STEP_ENV declares ${n}, a name of no passed family, which never reaches the line`);
-      if (/\bsecrets\b/i.test(value) && !SECRET_IS_SET.test(value)) found.push(`${where}: GATE_STEP_ENV declares ${n} as a secret, not as whether one is set`);
+      if (!isStepOwn(n)) found.push(`${where}: ${STEP_ENV_FILE} declares ${n}, no name a step may map`);
+      if (/\bsecrets\b/i.test(value) && !SECRET_IS_SET.test(value)) found.push(`${where}: ${STEP_ENV_FILE} declares ${n} as a secret, not as whether one is set`);
       if (env[n] !== value) found.push(`${where}: its env: maps ${n} to ${JSON.stringify(env[n])}, not to its declared ${JSON.stringify(value)}`);
     }
   }
@@ -583,9 +562,9 @@ export function afterCodeProblems(jobs, noChange = NO_CHANGE_CODE, after = AFTER
 /// Why the texts of gate-shell.sh and gate-stage.sh do not apply what this module and
 /// lib/tool-env.mjs define: the patterns of a job's file and of the table, node's forms among it, the
 /// names a job's file may pin, the passed families, the names the shell sets itself last on each OS, on
-/// Windows with the one /usr/bin/env sets, the second stage it hands them to
-/// with an empty environment, the shell that runs the script, and their own PATH, locale and
-/// directory of here-strings. What they refuse beside them, the run test holds, by its tables of texts
+/// Windows with the one /usr/bin/env sets, what a step maps and what a step was given beside the job's
+/// first line, the second stage it hands them to with an empty environment, the shell that runs the
+/// script, and their own PATH, locale and directory of here-strings. What they refuse beside them, the run test holds, by its tables of texts
 /// through them and parseEnvFile.
 export function gateShellScriptProblems(text, stage) {
   const found = [];
@@ -613,6 +592,22 @@ export function gateShellScriptProblems(text, stage) {
   if (!text.replace(/^#.*\n/gm, "").endsWith(`\nesac\n${last}`)) {
     found.push(`it does not set ${[...linux.keys()].join(", ")} last and exec ${GATE_STAGE_SCRIPT} with an empty environment, the values on its fd 3`);
   }
+  const line = STEP_LINE.source.split(" ").join("\\ ");
+  if (!text.includes(`[[ "$gate_line" =~ ${line} ]]`) || !text.includes(`[[ "$gate_line" =~ ${STEP_NAME.source} ]]; then`)) found.push(`it does not read ${STEP_ENV_FILE} by ${line} and ${STEP_NAME.source}`);
+  if (!text.includes("\nmapfile -d '' -t gate_raw < /proc/self/environ\nPATH=")) found.push("it does not read what it was given whole, before it changes anything");
+  const varies = `  case "$gate_name" in
+    # Exactly STEP_VARIES of lib/tool-env.mjs: the name is held, its value is not.
+    ${[...STEP_VARIES.keys()].join(" | ")}) gate_line=$gate_name= ;;
+    ${[...STEP_OWN, `${STEP_OWN_FAMILY}*`].join(" | ")})
+      [ -n "\${gate_mapped["k:$gate_name"]+x}" ] || gate_bad+=" $gate_word"
+      continue
+      ;;
+  esac
+  gate_given+=("$gate_line")
+`;
+  if (!text.includes(varies)) found.push(`it does not hold every name it was given but the values of ${[...STEP_VARIES.keys()].join(", ")} and what the step maps`);
+  if (!text.includes(`\nif [ "$gate_step" = "${GATE_ENV_LINE}" ]; then\n`)) found.push(`it does not write what the job was given on ${GATE_ENV_LINE} alone`);
+  if (!text.includes(`  umask 077\n  set -C\n  printf '%s\\0' "\${gate_given[@]}" > "$gate_first" || gate_fail `)) found.push("it does not write what the job was given once, for its owner alone");
   if (!/^PATH=\/usr\/bin:\/bin$/m.test(text)) found.push("it does not set its own PATH");
   if (!/^LC_ALL=C$/m.test(text)) found.push("it does not set its own locale");
   if (!/^unset TMPDIR$/m.test(text)) found.push("it does not choose where its here-string's file goes");
