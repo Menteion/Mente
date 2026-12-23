@@ -76,7 +76,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/nightly-alarm.mjs", "8143c8769943856b8563f370f118c7824d47416d0b7a9e3171b4f67931e0f900"],
   [".github/scripts/lib/nightly-alarm.mjs", "6ec77c6bcf004da4da9896d70839f1b843e7c0ba44f324c18231dc697741a5df"],
   [".github/scripts/install-mdbook.sh", "1bbc5b95423f7c849ab9e2e036108fc198120177beee4bf6d8d239bb7832eef6"],
-  [".github/scripts/lint-sh.sh", "bd159559c3fb1b669387d39ec42f00901d05ca4a5a0c49c7aee65dac73d626cb"],
+  [".github/scripts/lint-sh.sh", "37bb0d0fab7cd40a8f26224db058514d853ebe40a0a228fd6c987f1054e2b083"],
   [".github/scripts/test-list.mjs", "6aa8a0c532adf0a5ccef1e65b9a4a0f05090929db3be40d667d9ebefc828df09"],
   [".github/scripts/lib/coverage-drops.mjs", "21357fa9b7506a5f0d6db9c2554c60c46a90e729b0bb361e3ddb37aba0c08e38"],
   [".github/scripts/lib/test-list.mjs", "9aab6d21844be4b964bcfa9e19257c4b2c61ce3cf40f03a0319b1a759bc05b6b"],
