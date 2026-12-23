@@ -206,6 +206,7 @@ export const PINNED_FILES = new Map([
   [".github/tool-env/passed.txt", "8f3ad0d8f5555ac1ca269afd149ee0ebd055302cc3cc8c8ca6795e905f3891d0"],
   [".github/tool-env/prelim.prelim.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
   [".github/tool-env/probe.write.Linux-X64.env", "36ed80cae7350755647fd8ed6cc378545a508ffbf620599b93ea8812147b137c"],
+  [".github/tool-env/step-env.txt", "0d45694709f4a7494a0c923a0b9a6c6a901c76e2bf69ff98785c2cb4433906d3"],
   ["benchmark/check.test.mjs", "e96a906cd53306daa9fd9c1d9d493ccade477ad71b700fba1600112cdabeaffc"],
   ["benchmark/reference.mjs", "7be4412421d8e0377e7aabe4b816e947c3679b93c27b529d55cd79c806d02be8"],
   ["benchmark/harness/api.ts", "148e64b85cbd17d7444d14209348c333464281fe4a47800b92e709ba28723a7d"],
