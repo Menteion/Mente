@@ -293,6 +293,12 @@ export function namedShells(script) {
   return [...out];
 }
 
+/// A shell script's text without what may be a comment: each line up to a `#` at a word's start, in
+/// quotes or not. A rule that asks whether a file is still named reads this, so that no comment keeps
+/// a stale entry of a list alive (the verification of 285, L4): a name behind a quoted ` # ` counts as
+/// gone, which fails.
+export const outsideComments = (text) => String(text).replace(/(^|[\s;&|()])#.*$/gm, "$1");
+
 /// The scripts of a step, as `{ file, text }`: its `run:`, whose file is null, and each text that
 /// script reaches, in turn: the files of STEP_SHELLS it names, and the package.json scripts its
 /// `npm run`s run. This is the one definition of what a step runs. A rule on a step's lines reads

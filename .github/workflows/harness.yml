@@ -559,9 +559,9 @@ jobs:
         # step's shell alone. Each root half watches the shell its line names (--caller "$$") and,
         # once it is gone, ends its namespace, kills its own runs' processes and gives back what
         # they own under its grant (benchmark/harness/timeout-plant.sh). Two root halves of the one
-        # shell: the first in the background, the last started some ten seconds before the runner's
-        # timeout, so that a root half started right before the shell's end is ended with it too
-        # (condition 1 of V3). The step must time out; the next one fails the job unless it did and
+        # shell: the first in the background, the last started some eight to ten seconds before the
+        # runner's timeout, so that a root half started right before the shell's end is ended with it
+        # too (condition 1 of V3). The step must time out; the next one fails the job unless it did and
         # left nothing of either.
         id: timedout
         if: steps.watch.outputs.run != 'false'

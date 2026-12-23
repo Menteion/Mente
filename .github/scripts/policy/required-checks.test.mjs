@@ -3,7 +3,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { FACTS, HOOKS, read, tracked } from "./repo.mjs";
+import { FACTS, HOOKS, isShellFile, read, tracked } from "./repo.mjs";
 import {
   AFTER_CHANGE_CODE,
   GATE_ACTIONS,
@@ -31,7 +31,7 @@ import { ALLOWED_FILE, ENV_NAMES, GATE_ENV_NAMES } from "../lib/tool-env.mjs";
 import { GATE_FILES, owns } from "./pins.mjs";
 import { SANDBOX_SOURCES, runnersOf } from "./sandbox.mjs";
 import { SHARD_LOOP } from "./secrets.mjs";
-import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, SHELLS_APART, STEP_SHELLS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, namedShells, needsOf, normalize, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, stepKey, stepScripts, steps, triggers, workflows } from "./workflows.mjs";
+import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, SHELLS_APART, STEP_SHELLS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, namedShells, needsOf, normalize, outsideComments, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, stepKey, stepScripts, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -779,6 +779,18 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   const listed = [...STEP_SHELLS, ...SHELLS_APART.keys()];
   const shells = new Set(gateJobs.flatMap(({ lines }) => lines.flatMap((l) => named(l))));
   assert.deepEqual([...shells].sort(), listed.toSorted(), "STEP_SHELLS and SHELLS_APART list exactly the shell files the lines of the jobs under GATE_SHELL name");
+  // Whether an entry is still named is asked of the code alone: planted, a name in a comment after
+  // code, in a line or in a file a line runs, counts as named above and keeps no entry alive here.
+  const still = (run, textOf = read) => named(outsideComments(run), (f) => (isShellFile(f) ? outsideComments(textOf(f)) : textOf(f)));
+  const alive = new Set(gateJobs.flatMap(({ lines }) => lines.flatMap((l) => still(l))));
+  assert.deepEqual(listed.filter((f) => !alive.has(f)), [], "STEP_SHELLS and SHELLS_APART name a shell file no line of the jobs under GATE_SHELL names outside a comment");
+  const OVERFLOW = ".github/scripts/overflow-proof.sh";
+  for (const comment of [`true # ${OVERFLOW}`, `true;# ${OVERFLOW}`, `true\t#${OVERFLOW}`, `echo "$#" # ${OVERFLOW}`]) {
+    assert.deepEqual([named(comment), still(comment)], [[OVERFLOW], []], comment);
+    const inFile = (f) => (f === STEP_SHELLS[0] ? `${comment}\n` : read(f));
+    assert.deepEqual([named(`bash ${STEP_SHELLS[0]}`, inFile), still(`bash ${STEP_SHELLS[0]}`, inFile)], [[STEP_SHELLS[0], OVERFLOW], [STEP_SHELLS[0]]], comment);
+  }
+  assert.deepEqual(still(`echo "$#"; bash ${OVERFLOW} a#b`), [OVERFLOW]);
   const unlisted = (s, textOf) => named(s.run, textOf).filter((f) => !listed.includes(f));
   for (const start of ["bash", "sh", "bash -e", "env A=1 bash", "timeout 5m /usr/bin/bash", "A=1 bash", ".", "exec", "cat"]) {
     refusedWherever(unlisted, `${start} .github/scripts/test-sandbox.sh ran`, /^\.github\/scripts\/test-sandbox\.sh$/);
