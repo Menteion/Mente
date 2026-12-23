@@ -20,7 +20,9 @@ use mente_syntax::Span;
 use crate::check::Signature;
 use crate::effects;
 use crate::ends::{self, Typed};
+use crate::literals::Exact;
 use crate::structs::{unknown_type, Structs};
+use crate::types::{IntTy, INT_TYPES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingId(pub u32);
@@ -882,7 +884,7 @@ impl<'a> Resolver<'a> {
             );
         }
         let unchecked = match ty {
-            _ if !self.may_miss(tree, *ty, *init) => String::new(),
+            _ if !self.may_miss(tree, *ty, *init, false) => String::new(),
             Some(t) => format!(
                 ", and no longer check that it fits `{}`",
                 tree.render_type(*t)
@@ -955,16 +957,20 @@ impl<'a> Resolver<'a> {
 
     /// Whether a check where the value `e` lands, in a binding of the type `ty` or of none
     /// written, may fail: one of a refinement, of an operation, whose exact value may leave its
-    /// type, or of a value that comes from elsewhere into an integer type or an array. The
-    /// checker refuses a literal outside its type, so it is checked against a refinement alone,
-    /// and what gives no value lands nowhere.
-    fn may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId) -> bool {
+    /// type, or of a value that comes from elsewhere into an integer type or an array. A literal
+    /// may lie outside its type too: the checker refuses it only where it always lands, and not
+    /// in a branch or an arm. What gives no value lands nowhere. `chosen` says that `e` stands in
+    /// a branch or an arm already.
+    fn may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId, chosen: bool) -> bool {
         let values = self.values(tree, e).unwrap_or_default();
-        values.iter().any(|x| self.value_may_miss(tree, ty, *x))
+        let chosen = chosen || tree.expr(e).kind.is_choice();
+        values
+            .iter()
+            .any(|x| self.value_may_miss(tree, ty, *x, chosen))
     }
 
     /// [`Self::may_miss`], of one of the [`Self::values`] of an expression.
-    fn value_may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId) -> bool {
+    fn value_may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId, chosen: bool) -> bool {
         let kind = ty.map(|t| &tree.ty(t).kind);
         let element = match kind {
             Some(TypeKind::Array { elem, .. }) => Some(*elem),
@@ -979,19 +985,27 @@ impl<'a> Resolver<'a> {
         };
         // Bits of a type stay in it, so with no type written only what they are taken of may
         // miss one.
-        let bits = |x: ExprId| ty.is_some() || self.may_miss(tree, None, x);
+        let bits = |x: ExprId| ty.is_some() || self.may_miss(tree, None, x, chosen);
         match &tree.expr(e).kind {
-            ExprKind::Int { .. } => match kind {
-                Some(TypeKind::Int { refinement, .. }) => refinement.is_some(),
-                Some(
-                    TypeKind::Array { .. }
-                    | TypeKind::Bool
-                    | TypeKind::Named(_)
-                    | TypeKind::Enum(_)
-                    | TypeKind::Error,
-                )
-                | None => false,
-            },
+            ExprKind::Int { value, suffix } => {
+                let literal = Exact::new(false, *value);
+                match kind {
+                    Some(TypeKind::Int { name, refinement }) => {
+                        refinement.is_some() || IntTy::named(name).is_some_and(|t| !literal.fits(t))
+                    }
+                    // Another branch may give a literal without a type of its own any type.
+                    None => {
+                        chosen && suffix.is_none() && !INT_TYPES.iter().all(|t| literal.fits(*t))
+                    }
+                    Some(
+                        TypeKind::Array { .. }
+                        | TypeKind::Bool
+                        | TypeKind::Named(_)
+                        | TypeKind::Enum(_)
+                        | TypeKind::Error,
+                    ) => false,
+                }
+            }
             ExprKind::Unary { op, operand } => match op {
                 UnaryOp::Neg => true,
                 UnaryOp::BitNot => bits(*operand),
@@ -1016,8 +1030,14 @@ impl<'a> Resolver<'a> {
                 | BinaryOp::Gt
                 | BinaryOp::Ge => false,
             },
-            ExprKind::Array(items) => items.iter().any(|x| self.may_miss(tree, element, *x)),
-            ExprKind::Repeat { value, .. } => self.may_miss(tree, element, *value),
+            ExprKind::Array(items) => items
+                .iter()
+                .any(|x| self.may_miss(tree, element, *x, chosen)),
+            ExprKind::Repeat { value, .. } => self.may_miss(tree, element, *value, chosen),
+            // An element of an array written here takes its type as the array's elements do.
+            ExprKind::Index { base, .. } if ty.is_none() => {
+                self.may_miss(tree, None, *base, chosen)
+            }
             ExprKind::Name(_)
             | ExprKind::Index { .. }
             | ExprKind::Field { .. }

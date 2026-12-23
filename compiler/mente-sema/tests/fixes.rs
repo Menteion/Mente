@@ -112,6 +112,7 @@ fn test_a_fix_names_the_check_a_dropped_value_loses() {
     };
     let none = "";
     let u8s = ", and no longer check that it fits `u8`";
+    let u16s = ", and no longer check that it fits `u16`";
     let few = ", and no longer check that it fits `u8[0..=9]`";
     let pair = ", and no longer check that it fits `[2]u8`";
     let exact = ", and no longer check that what it computes fits the type it is computed in";
@@ -166,6 +167,30 @@ fn test_a_fix_names_the_check_a_dropped_value_loses() {
         (
             "val x: u8 = match c {\n    true => { a }\n    false => 2\n  }",
             u8s,
+        ),
+        // A literal outside its type is refused only where it always lands, so one in a branch
+        // or an arm is checked where it does.
+        ("val x = if c { a } else { 300 }", exact),
+        ("val x: u8 = if c { 1 } else { 300 }", u8s),
+        ("val x: u8 = if c { 1 } else { 255 }", none),
+        ("val x: u16 = if c { a } else { 300 }", u16s),
+        ("val x: u16 = if c { 1 } else { 300 }", none),
+        ("val x = if c { a } else { 127 }", none),
+        ("val x = if c { a } else { 300_u16 }", none),
+        ("val x: [2]u8 = if c { [1, 2] } else { [1, 300] }", pair),
+        ("val x: [2]u8 = if c { [1, 2] } else { [3; 2] }", none),
+        ("val x = if c { xs } else { [1, 300] }", exact),
+        ("val x = if c { xs } else { [300; 2] }", exact),
+        ("val x = if c { a } else { ~300 }", exact),
+        ("val x = if c { a } else { a | 300 }", exact),
+        ("val x = a | (if c { return 1 } else { 300 })", exact),
+        ("val x = if c { a } else { [1, 300][0] }", exact),
+        ("val x = if c { a } else { [1, 100][0] }", none),
+        ("val x = if c { a } else { xs[0] }", none),
+        ("val x = 300", none),
+        (
+            "val x = match c {\n    true => a\n    false => 300\n  }",
+            exact,
         ),
     ] {
         let (_, d) = refused("E0218", &f(line));
