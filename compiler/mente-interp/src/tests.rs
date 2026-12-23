@@ -13,11 +13,12 @@ fn module(src: &str) -> CheckedModule {
     }
 }
 
+/// The outcome of a call of the program `src`; a run the interpreter fails in fails the test.
 fn run_with(src: &str, call_text: &str, limits: Limits) -> Result<Value, Stop> {
     let Some((name, args)) = parse_call(call_text) else {
         panic!("not a call: {}", call_text);
     };
-    call(&module(src), &name, args, limits)
+    call(&module(src), &name, args, limits).unwrap()
 }
 
 /// The value a call returns, or its stop as `mn run` prints it.
@@ -52,7 +53,7 @@ fn test_an_observer_sees_each_integer_an_expression_gives() {
                 }
             },
         );
-        let result = |r: Result<(Value, Vec<Value>), Stop>| match r {
+        let result = |r: Result<Ended, Failure>| match r.unwrap() {
             Ok((v, _)) => v.to_string(),
             Err(s) => s.to_string(),
         };
@@ -669,7 +670,7 @@ fn test_the_interpreter_derives_the_type_of_an_expression_of_operators_itself() 
         let Some((name, args)) = parse_call(call) else {
             panic!("not a call: {}", call);
         };
-        let got = match self::call(&m, &name, args, Limits::default()) {
+        let got = match self::call(&m, &name, args, Limits::default()).unwrap() {
             Ok(v) => v.to_string(),
             Err(s) => s.to_string(),
         };
@@ -981,7 +982,7 @@ fn test_calls_from_outside_name_a_function_and_its_arguments() {
     let main = "pub fn main() -> bool = true";
     assert_eq!(
         run_main(&module(main), Limits::default()),
-        Ok(Value::Bool(true))
+        Ok(Ok(Value::Bool(true)))
     );
 }
 
@@ -1093,6 +1094,86 @@ fn test_calls_and_values_read_and_print_canonically() {
         Stop::TooLarge(5).to_string(),
         "an array of 5 elements is over the limit"
     );
+    for (failure, text) in [
+        (
+            Failure::Broken("why".to_string()),
+            "broken interpreter state: why",
+        ),
+        (
+            Failure::Panicked("why".to_string()),
+            "the interpreter panicked: why",
+        ),
+        (
+            Failure::NotStarted("why".to_string()),
+            "the interpreter could not start: why",
+        ),
+    ] {
+        assert_eq!(failure.to_string(), text);
+    }
+}
+
+/// A panic of the interpreter is no outcome of the program but a failure around it, whichever way the run was started and
+/// whichever segment of the host stack it panics on: here a checked function has lost its
+/// bindings by hand, and the interpreter looks its parameter's up.
+#[test]
+fn test_a_panic_is_a_failure_of_its_own_on_every_way_in() {
+    let limits = Limits::default();
+    let one = || vec![Value::Int(Int::from_u128(1))];
+    let mut m = module("pub fn f(a: u8) -> u8 = a");
+    for f in m.functions.iter_mut().flatten() {
+        f.resolution.bindings.clear();
+    }
+    let panicked = |what: &str, got: Option<Failure>| {
+        assert!(
+            matches!(&got, Some(Failure::Panicked(why)) if why.starts_with("index out of bounds")),
+            "{what}: {got:?}"
+        );
+    };
+    panicked("call", call(&m, "f", one(), limits).err());
+    let (counted, steps) = call_counted(&m, "f", one(), limits);
+    panicked("call_counted", counted.err());
+    assert_eq!(steps, 0);
+    let (measured, host) = host_per_call(&m, "f", one(), limits);
+    panicked("host_per_call", measured.err());
+    assert_eq!(host, 0);
+    let shared = with_calls(&m, limits, |calls| {
+        calls.observed("f", one(), &mut |_, _, _| {}).is_ok()
+    });
+    panicked("with_calls", shared.err());
+
+    // The last call of a recursion that fills many segments panics on the last of them.
+    let mut m = module(&format!(
+        "{}\npub fn last(a: u32) -> u32 = a\n",
+        nested_ifs(8).replace("  0\n", "  last(0)\n")
+    ));
+    let deep = || vec![Value::Int(Int::from_u128(calls_that_fit(&m) / 2))];
+    assert_eq!(
+        call(&m, "q", deep(), limits),
+        Ok(Ok(Value::Int(Int::ZERO))),
+        "the recursion fits the budget"
+    );
+    let deep = deep();
+    let last = m.index("last").unwrap();
+    if let Some(f) = &mut m.functions[last] {
+        f.resolution.bindings.clear();
+    }
+    panicked("a segment", call(&m, "q", deep, limits).err());
+}
+
+/// What a panic said is kept whether it is a `String` or a `&str`, and one that says nothing
+/// is a panic all the same.
+#[test]
+fn test_a_panic_keeps_what_it_said() {
+    let m = module("pub fn f() -> u8 = 1");
+    let said = |with: &(dyn Fn() + Sync)| with_calls(&m, Limits::default(), |_| with());
+    let panicked = |why: &str| Err(Failure::Panicked(why.to_string()));
+    let n = 7;
+    assert_eq!(said(&|| panic!("planted")), panicked("planted"));
+    assert_eq!(said(&|| panic!("planted {n}")), panicked("planted 7"));
+    assert_eq!(
+        said(&|| std::panic::panic_any(n)),
+        panicked("a panic without a message")
+    );
 }
 
 #[test]
@@ -1127,7 +1208,8 @@ fn test_calls_from_outside_mark_mut_arguments_and_see_what_they_leave() {
             Value::Int(Int::from_u128(7)),
         ],
         Limits::default(),
-    );
+    )
+    .unwrap();
     assert_eq!(
         leaving.map(|(v, finals)| (
             v.to_string(),
@@ -1231,7 +1313,7 @@ fn test_a_program_tier1_proves_never_trips_its_checks() {
         for a in (0..=255u128).step_by(5) {
             for b in (0..=255u128).step_by(7) {
                 let args = vec![Value::Int(Int::from_u128(a)), Value::Int(Int::from_u128(b))];
-                if let Err(Stop::Trap(t)) = call(&m, "f", args, Limits::default()) {
+                if let Err(Stop::Trap(t)) = call(&m, "f", args, Limits::default()).unwrap() {
                     assert!(
                         !contracts.contains(&t.kind.name()),
                         "{} trapped on f({}, {}): {}",
@@ -1331,6 +1413,7 @@ fn test_structs_are_values_built_in_field_order() {
         ],
         Limits::default(),
     )
+    .unwrap()
     .unwrap();
     assert_eq!(v.to_string(), "2");
     assert_eq!(
@@ -1551,7 +1634,7 @@ fn test_a_state_the_checks_rule_out_stops_the_run() {
             tamper(f);
             let (name, args) = parse_call(call_text).unwrap();
             match call(&m, &name, args, Limits::default()) {
-                Err(Stop::Broken(found)) if found.contains(why) => {}
+                Err(Failure::Broken(found)) if found.contains(why) => {}
                 other => panic!("{}: {:?}, not a run broken by {}", src, other, why),
             }
         };
@@ -1647,7 +1730,7 @@ fn test_a_pattern_or_a_place_the_checks_rule_out_stops_the_run() {
             tamper(f);
             let (name, args) = parse_call(call_text).unwrap();
             match call(&m, &name, args, Limits::default()) {
-                Err(Stop::Broken(found)) if found.contains(why) => {}
+                Err(Failure::Broken(found)) if found.contains(why) => {}
                 other => panic!("{}: {:?}, not a run broken by {}", src, other, why),
             }
         };
@@ -1732,7 +1815,7 @@ fn test_no_type_is_chosen_for_a_literal_beside_integers_no_type_holds() {
         Limits::default(),
     );
     assert!(
-        matches!(&got, Err(Stop::Broken(why)) if why.contains("no type holds")),
+        matches!(&got, Err(Failure::Broken(why)) if why.contains("no type holds")),
         "{:?}",
         got
     );
@@ -1775,7 +1858,7 @@ pub fn u(b: u128) -> u128 = b",
             Limits::default(),
         );
         assert!(
-            matches!(&got, Err(Stop::Broken(why)) if why == crate::eval::PAIR),
+            matches!(&got, Err(Failure::Broken(why)) if why == crate::eval::PAIR),
             "{name}: {got:?}"
         );
     }
@@ -1973,7 +2056,13 @@ fn test_no_step_outgrows_the_host_step() {
                 Err(d) => panic!("{} does not check: {:?}", name, d),
             };
             let (outcome, step) = deepest_step(&m, "f", args);
-            assert!(outcome.is_ok(), "{} {} deep: {:?}", name, n, outcome);
+            assert!(
+                matches!(outcome, Ok(Ok(_))),
+                "{} {} deep: {:?}",
+                name,
+                n,
+                outcome
+            );
             println!("{:16} {:3} levels: largest step {} bytes", name, n, step);
             if step > widest.0 {
                 widest = (step, name);
@@ -2036,7 +2125,7 @@ fn test_a_recursion_through_nested_ifs_runs_to_the_budget() {
     let last = Value::Int(Int::from_u128(fit - 1));
     assert_eq!(
         call(&m, "q", vec![last], Limits::default()),
-        Ok(Value::Int(Int::ZERO))
+        Ok(Ok(Value::Int(Int::ZERO)))
     );
     let over = call(
         &m,
@@ -2045,7 +2134,7 @@ fn test_a_recursion_through_nested_ifs_runs_to_the_budget() {
         Limits::default(),
     );
     assert!(
-        matches!(&over, Err(Stop::Trap(t)) if t.kind == TrapKind::StackOverflow && t.span.line == 10),
+        matches!(&over, Ok(Err(Stop::Trap(t))) if t.kind == TrapKind::StackOverflow && t.span.line == 10),
         "{:?}",
         over
     );
@@ -2113,7 +2202,7 @@ fn test_a_tracer_sees_each_point_and_value_of_the_walk() {
         })
     })
     .unwrap();
-    assert_eq!(traced.map(|(v, _)| v.to_string()).unwrap(), "2");
+    assert_eq!(traced.unwrap().map(|(v, _)| v.to_string()).unwrap(), "2");
     let points: Vec<&String> = seen
         .iter()
         .filter(|s| !s.contains('`') || s.contains("before"))
@@ -2178,7 +2267,7 @@ fn test_a_value_where_control_never_comes_is_a_broken_run() {
     };
     let got = call(&m, &name, args, Limits::default());
     assert!(
-        matches!(&got, Err(Stop::Broken(why)) if why.contains("control never reaches")),
+        matches!(&got, Err(Failure::Broken(why)) if why.contains("control never reaches")),
         "{:?}",
         got
     );
@@ -2216,7 +2305,7 @@ fn test_a_jump_reaching_a_loop_it_does_not_target_is_a_broken_run() {
             Limits::default(),
         );
         assert!(
-            matches!(&got, Err(Stop::Broken(why)) if why.contains("a loop it does not target")),
+            matches!(&got, Err(Failure::Broken(why)) if why.contains("a loop it does not target")),
             "{:?}: {:?}",
             wrong,
             got
@@ -2237,7 +2326,7 @@ fn test_a_jump_reaching_a_loop_it_does_not_target_is_a_broken_run() {
         Limits::default(),
     );
     assert!(
-        matches!(&got, Err(Stop::Broken(why)) if why.contains("left its function")),
+        matches!(&got, Err(Failure::Broken(why)) if why.contains("left its function")),
         "{:?}",
         got
     );
@@ -2266,7 +2355,7 @@ fn test_a_return_leaving_a_clause_is_a_broken_run() {
         Limits::default(),
     );
     assert!(
-        matches!(&got, Err(Stop::Broken(why)) if why.contains("a `return` left a contract clause")),
+        matches!(&got, Err(Failure::Broken(why)) if why.contains("a `return` left a contract clause")),
         "{:?}",
         got
     );

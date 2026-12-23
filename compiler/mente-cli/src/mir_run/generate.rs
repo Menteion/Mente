@@ -30,7 +30,7 @@ use std::fmt;
 use std::ops::Range;
 use std::panic;
 
-use mente_interp::{Int, Shown, Value};
+use mente_interp::{panic_message, Int, Shown, Value};
 use mente_sema::octagon::RELATIONAL_LIMIT;
 use mente_sema::structs::Structs;
 use mente_sema::CheckedModule;
@@ -7507,16 +7507,6 @@ fn req_text(r: &Req, params: &[Param]) -> String {
 
 // -------------------------------------------------------------------- programs that check
 
-/// What a panic carried, for the problem that reports it: its message, so that a run names
-/// the internal error and not only that there was one.
-pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-        .unwrap_or_else(|| "a panic with no message".to_string())
-}
-
 /// Each bit operation of literals alone of `program` the checker types otherwise than the
 /// generator wrote it (`Program::bits`), as a problem. The generator's model of the type such
 /// literals take (`core-calculus.md`, item 5; `G::lit`) is checked here against the checker's
@@ -8654,6 +8644,13 @@ fn always_traps(
             program.seed, at.line, at.col, d.message, why
         )
     };
+    // The runs that would check the claim have no outcome, which says nothing of the checker.
+    let unchecked = |failure: &mente_interp::Failure| {
+        format!(
+            "seed {}: the claim of E0508 at {}:{} is not checked, since the reference interpreter fails: {}\n  {}",
+            program.seed, at.line, at.col, failure, d.message
+        )
+    };
     if !claim.traps() {
         problems.push(wrong(&format!(
             "a value that is {} may {}, so the claim does not say it always traps",
@@ -8763,6 +8760,13 @@ fn always_traps(
                     }
                 },
             );
+            let end = match end {
+                Ok(end) => end,
+                Err(failure) => {
+                    problems.push(unchecked(&failure));
+                    break;
+                }
+            };
             probe.end = match &end {
                 Ok(_) => "it returns".to_string(),
                 Err(stop) => stop.to_string(),
@@ -8824,11 +8828,8 @@ fn always_traps(
     });
     let best = match searched {
         Ok(best) => best,
-        Err(stop) => {
-            problems.push(wrong(&format!(
-                "the reference interpreter stopped checking it: {}",
-                stop
-            )));
+        Err(failure) => {
+            problems.push(unchecked(&failure));
             None
         }
     };
@@ -10537,6 +10538,44 @@ pub fn f(a: u8, c: bool) -> i16
         assert_eq!(seen[0].nearest.as_deref(), Some("300"));
     }
 
+    /// A run the interpreter panics in, or that reaches a state the checks rule out, is a problem
+    /// of its own, neither a call that never reached the claim nor a claim that is wrong: here the last call of a recursion, on
+    /// a segment of its own of the host stack, is of a function that has lost its bindings by
+    /// hand, or its result's type.
+    #[test]
+    fn test_a_panic_while_a_claim_is_checked_is_a_problem() {
+        let program = written(
+            "pub fn f(x: u8) -> u8 {\n  if q(3000) > 1 {\n    return 1\n  }\n  val y: i16 = 0 - x - 1\n  y\n}\npub fn q(n: u32) -> u32 = if n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nq(n - 1)\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\npub fn last(a: u32) -> u32 = a\n",
+        );
+        let diagnostics = mente_sema::check_program(&program.text).err().unwrap();
+        let kept = mente_sema::check_program_without_proofs(&program.text).unwrap();
+        let last = kept.functions.len() - 1;
+        let mut bare = kept.clone();
+        let mut broken = kept;
+        bare.functions[last]
+            .as_mut()
+            .unwrap()
+            .resolution
+            .bindings
+            .clear();
+        for ty in &mut broken.functions[last].as_mut().unwrap().syntax.tree.types {
+            ty.kind = mente_syntax::tree::TypeKind::Bool;
+        }
+        for (module, said) in [
+            (bare, "the interpreter panicked: index out of bounds"),
+            (broken, "broken interpreter state: "),
+        ] {
+            let mut problems = Vec::new();
+            always_traps(&module, &program, 0, &diagnostics[0], &mut problems);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(
+                problems[0].contains("is not checked, since the reference interpreter fails: ")
+                    && problems[0].contains(said),
+                "{problems:?}"
+            );
+        }
+    }
+
     /// The claim of a check that traps at two returns of a routed `ensures` is what both prove
     /// together, which holds at each: `at least 256` where both lie above the type, and `at most
     /// -5 or at least 300` where they lie on either side of it, or of an array's indexes. The final
@@ -11196,7 +11235,7 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         );
         assert_eq!(
             said(panic::catch_unwind(|| -> u8 { panic::panic_any(7_u8) })),
-            "a panic with no message"
+            "a panic without a message"
         );
         assert_eq!(said(panic::catch_unwind(|| planted(3))), "3");
     }
