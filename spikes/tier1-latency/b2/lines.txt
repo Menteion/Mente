@@ -14,3 +14,11 @@ matched echo 'b2-problem spikes/tier1-latency/b2/lines.txt:1: planted'
 soft exit 7
 plain env | cut -d= -f1 | sort | tr '\n' ' '
 fail exit 9
+toolchain rustup toolchain install
+setup /usr/bin/bash .github/scripts/test-sandbox.sh setup
+check /usr/bin/bash .github/scripts/test-sandbox.sh check
+build . .github/scripts/test-sandbox-env.sh; cargo test --release --locked -p mente-cli --no-run
+generated . .github/scripts/test-sandbox-env.sh; MENTE_GEN_FIRST_SEED=0 MENTE_GEN_PROGRAMS="$GITHUB_RUN_ATTEMPT" MENTE_GEN_SHOW=50 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture --exact mir_run::differential::tests::generated_programs_run_alike_on_the_three_paths 2>&1 | tee "$RUNNER_TEMP/generated.txt"
+ran /usr/bin/bash .github/scripts/test-sandbox.sh ran
+read grep -E '^[0-9]+ programs, ' "$RUNNER_TEMP/generated.txt"
+piped . .github/scripts/test-sandbox-env.sh; MENTE_GEN_SHOW=50 timeout 15m cargo test --no-such-flag 2>&1 | tee "$RUNNER_TEMP/piped.txt"

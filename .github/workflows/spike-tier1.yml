@@ -1,5 +1,6 @@
 # Throwaway, never for main: step ids, step and job outputs and the workflow commands under the gate
-# shell, for page B2 (spikes/tier1-latency/b2/step.sh).
+# shell, for page B2 (spikes/tier1-latency/b2/step.sh). The deciding step's id is `decide`, since `watch`
+# is an instrument's. Every leg ends red on purpose, for the steps after a failure.
 name: Tier-1 latency spike
 
 on:
@@ -23,14 +24,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: ubuntu-24.04
+          - name: x86-64 Linux
             os: ubuntu-24.04
-          - name: windows-2025
+          - name: x86-64 Windows
             os: windows-2025
-          - name: ubuntu-24.04-arm
+          - name: AArch64 Linux
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -45,7 +46,7 @@ jobs:
       - name: first
         run: . spikes/tier1-latency/b2/step.sh first
       - name: watch
-        id: watch
+        id: decide
         run: . spikes/tier1-latency/b2/step.sh watch
       - name: skip
         id: skip
@@ -55,7 +56,7 @@ jobs:
         run: . spikes/tier1-latency/b2/step.sh silent
       - name: runs, watch said true
         id: w1
-        if: steps.watch.outputs.run != 'false'
+        if: steps.decide.outputs.run != 'false'
         run: . spikes/tier1-latency/b2/step.sh plain
       - name: skipped, skip said false
         id: s1
@@ -65,6 +66,39 @@ jobs:
         id: n1
         if: steps.silent.outputs.run != 'false'
         run: . spikes/tier1-latency/b2/step.sh plain
+      - name: toolchain
+        id: toolchain
+        if: steps.decide.outputs.run != 'false'
+        run: . spikes/tier1-latency/b2/step.sh toolchain
+      - name: setup
+        id: setup
+        if: steps.decide.outputs.run != 'false'
+        run: . spikes/tier1-latency/b2/step.sh setup
+      - name: check
+        id: check
+        if: steps.decide.outputs.run != 'false'
+        run: . spikes/tier1-latency/b2/step.sh check
+      - name: build
+        id: build
+        if: steps.decide.outputs.run != 'false'
+        run: . spikes/tier1-latency/b2/step.sh build
+      - name: generated
+        id: generated
+        if: steps.decide.outputs.run != 'false'
+        run: . spikes/tier1-latency/b2/step.sh generated
+      - name: ran
+        id: ran
+        if: steps.decide.outputs.run != 'false'
+        run: . spikes/tier1-latency/b2/step.sh ran
+      - name: read
+        id: read
+        if: steps.decide.outputs.run != 'false'
+        run: . spikes/tier1-latency/b2/step.sh read
+      - name: piped
+        id: piped
+        if: steps.decide.outputs.run != 'false'
+        continue-on-error: true
+        run: . spikes/tier1-latency/b2/step.sh piped
       - name: noid
         run: . spikes/tier1-latency/b2/step.sh noid
       - name: says
@@ -74,13 +108,13 @@ jobs:
         run: . spikes/tier1-latency/b2/step.sh reach
       - name: runs, no other step reached watch
         id: w2
-        if: steps.watch.outputs.run != 'false'
+        if: steps.decide.outputs.run != 'false'
         run: . spikes/tier1-latency/b2/step.sh plain
       - name: mask
         run: . spikes/tier1-latency/b2/step.sh mask
       - name: runs, a masked value still compares
         id: w3
-        if: steps.watch.outputs.run == 'true'
+        if: steps.decide.outputs.run == 'true'
         run: . spikes/tier1-latency/b2/step.sh plain
       - name: stop
         id: stop
@@ -102,128 +136,27 @@ jobs:
       - name: runs after a soft failure
         id: w4
         run: . spikes/tier1-latency/b2/step.sh plain
+      - name: fail, red on purpose
+        id: fail
+        run: . spikes/tier1-latency/b2/step.sh fail
+      - name: skipped after a failure
+        id: d1
+        if: steps.decide.outputs.run != 'false'
+        run: . spikes/tier1-latency/b2/step.sh plain
+      - name: runs after a failure
+        id: d2
+        if: ${{ !cancelled() && steps.decide.outputs.run != 'false' }}
+        run: . spikes/tier1-latency/b2/step.sh plain
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.watch.outputs.run != 'false'
+        id: upload
+        if: always() && steps.decide.outputs.run != 'false'
         with:
           name: b2-${{ matrix.os }}
           path: spikes/tier1-latency/b2/lines.txt
           retention-days: 1
       - name: runs after an action
         id: w5
-        run: . spikes/tier1-latency/b2/step.sh plain
-      - name: every step
         if: always()
-        env:
-          DUMP: ${{ toJSON(steps) }}
-        run: printf '%s\n' "$DUMP" | sed 's/^/DUMP /'
-
-  plan:
-    name: Plan
-    outputs:
-      watch: ${{ steps.watch.outputs.run }}
-      skip: ${{ steps.skip.outputs.run }}
-      silent: ${{ steps.silent.outputs.run }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.22.1
-          package-manager-cache: false
-      - name: first
-        run: . spikes/tier1-latency/b2/step.sh first
-      - name: watch
-        id: watch
-        run: . spikes/tier1-latency/b2/step.sh watch
-      - name: skip
-        id: skip
-        run: . spikes/tier1-latency/b2/step.sh skip
-      - name: silent
-        id: silent
-        run: . spikes/tier1-latency/b2/step.sh silent
-      - name: mask
-        run: . spikes/tier1-latency/b2/step.sh mask
-
-  reader:
-    name: Reader
-    needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: needs
-        env:
-          DUMP: ${{ toJSON(needs) }}
-        run: printf '%s\n' "$DUMP" | sed 's/^/DUMP /'
-
-  gated:
-    name: Gated, runs
-    needs: plan
-    if: needs.plan.outputs.watch != 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: needs
-        env:
-          DUMP: ${{ toJSON(needs) }}
-        run: printf '%s\n' "$DUMP" | sed 's/^/DUMP /'
-
-  shut:
-    name: Gated, skipped
-    needs: plan
-    if: needs.plan.outputs.skip != 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: needs
-        env:
-          DUMP: ${{ toJSON(needs) }}
-        run: printf '%s\n' "$DUMP" | sed 's/^/DUMP /'
-
-  failing:
-    name: Failing, red on purpose
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.22.1
-          package-manager-cache: false
-      - name: first
-        run: . spikes/tier1-latency/b2/step.sh first
-      - name: watch
-        id: watch
-        run: . spikes/tier1-latency/b2/step.sh watch
-      - name: fail
-        id: fail
-        run: . spikes/tier1-latency/b2/step.sh fail
-      - name: skipped after a failure
-        id: d1
-        if: steps.watch.outputs.run != 'false'
-        run: . spikes/tier1-latency/b2/step.sh plain
-      - name: runs after a failure
-        id: d2
-        if: ${{ !cancelled() && steps.watch.outputs.run != 'false' }}
         run: . spikes/tier1-latency/b2/step.sh plain
       - name: every step
         if: always()
