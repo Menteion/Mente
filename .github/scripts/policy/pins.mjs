@@ -157,8 +157,8 @@ export const PINNED_FILES = new Map([
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
-  ["benchmark/harness/no-sandbox-left.sh", "b06969a8e2744d5b1daf83c04478cfc993d1f1cc2165d87921d211ef3f597d63"],
-  ["benchmark/harness/timeout-plant.sh", "f0c72d972b506ee67a55eb663b41b16f0dbcff9130957c99d80700818bc7a68a"],
+  ["benchmark/harness/no-sandbox-left.sh", "cd7065583377989c5fb3acb1fc9d1b6ceb148c23e93b3b93a68a3f900c82d9f6"],
+  ["benchmark/harness/timeout-plant.sh", "45236fc35891362efac1d6468bb8eafe56f1bdace650bc4da857fd4e9bf848be"],
   ["benchmark/harness/copy-records.sh", "82d0d74724998d2edb60f2eb2e38cbfa1c9a342302d62deaa24a453870ec36af"],
   ["benchmark/harness/regular-files.sh", "0edf0322f3953e99a23429437f9fdbbae08559e2018b44b4d60a547ae3811550"],
   ["benchmark/harness/fetch-held-out.sh", "134b589593c17d649e88f61cea3fbbaa6e237191ba24f3d0d6c5dd665604d559"],
@@ -209,7 +209,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "7ce03677be41cefdfd72ad15b9919f960fc54c7fb3f6e879026743b95e8758e7"],
   ["benchmark/harness/step-fs.test.ts", "d688e72acd82a05cdbeb1e300f2832fec141d46070cd14d5b6dddf2bb0e1ab8b"],
-  ["benchmark/harness/harness.test.ts", "6aac6718b5f728e4746aa5117179b8f189702c2b74e2eddf21f681a3eb666dbf"],
+  ["benchmark/harness/harness.test.ts", "5909fa3524625697a5566b48952628471a038d19db7289306281d1f6f8d4da1b"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
