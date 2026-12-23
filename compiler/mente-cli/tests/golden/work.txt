@@ -290,6 +290,7 @@ core-calculus/variant_built_without_its_payload.mn 0 0 - -
 core-calculus/variant_declared_twice.mn 0 0 - -
 core-calculus/variant_the_enum_lacks.mn 0 0 - -
 core-calculus/variant_without_payload_given_one.mn 0 0 - -
+core-calculus/written_place_evaluates_every_index_first.mn 33110 27 428 28
 core-calculus/wrong_number_of_arguments.mn 995 1 - -
 core-calculus/wrong_type.mn 0 0 - -
 diagnostics/function_before_struct.mn 0 0 - -

@@ -680,8 +680,8 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "Every `val` and `var` is read somewhere: a binding nobody reads is often a value \
          computed and then forgotten, such as a clamped value with the unclamped one returned. \
          Assigning a binding does not read it. Parameters are exempt, since a signature is an \
-         interface its callers fix. Removing the binding is suggested; a name a `match` \
-         pattern binds and nobody reads is bound to `_` instead, which the fix writes.",
+         interface its callers fix. A name a `match` pattern binds and nobody reads is bound to \
+         `_` instead.",
         "module m\npub fn f(a: u8) -> u8 {\n  val clamped = a\n  a\n}\n",
         "module m\npub fn f(a: u8) -> u8 {\n  val clamped = a\n  clamped\n}\n",
     ),
@@ -806,8 +806,7 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "spec/core-calculus.md",
         "Named arguments in a call of a function",
         "Arguments are positional or named, never both: a named list builds a struct, and a \
-         function takes its arguments by position, in the order of its parameters. Removing the \
-         names is suggested; check that the values are in the parameters' order.",
+         function takes its arguments by position, in the order of its parameters.",
         "module m\nfn add(a: u8, b: u8) -> u8 = a + b\npub fn f() -> u8 = add(a: 1, b: 2)\n",
         "module m\nfn add(a: u8, b: u8) -> u8 = a + b\npub fn f() -> u8 = add(1, 2)\n",
     ),
@@ -846,8 +845,8 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "An arm no value reaches",
         "A `match` runs the first arm whose pattern matches, so an arm whose value an earlier arm \
          matches, an arm after `_`, `_` after arms that match every value, and a literal \
-         outside the scrutinee's type or refinement are never run: each is an error, whose fix \
-         removes the arm.",
+         outside the scrutinee's type or refinement are never run: each is an error. The fix \
+         removes the arm, and is offered where every expression that stays keeps its type.",
         "module m\npub fn f(x: u8[0..2]) -> u8 = match x {\n  0 => 1\n  1 => 2\n  2 => 3\n}\n",
         "module m\npub fn f(x: u8[0..2]) -> u8 = match x {\n  0 => 1\n  1 => 2\n}\n",
     ),
@@ -875,7 +874,7 @@ pub const CATALOGUE: &[CodeEntry] = &[
          counting. Another field of the same binding changes freely. A new value for the place \
          is written as a transition, `state = match state { ... }`, each arm giving the new \
          value, which the fix writes for a `match` statement whose arms end by assigning the \
-         place or leave it as it is.",
+         place or leave it as it is, where every expression that stays keeps its type.",
         "module m\npub enum Cell {\n  Empty\n  Held(n: u8)\n}\npub fn f(mut c: Cell) -> u8 = match c {\n  Cell.Held(n: n) => {\n    c = Cell.Empty\n    n\n  }\n  Cell.Empty => 0\n}\n",
         "module m\npub enum Cell {\n  Empty\n  Held(n: u8)\n}\npub fn f(mut c: Cell) -> u8 {\n  val k = match c {\n    Cell.Held(n: n) => n\n    Cell.Empty => 0\n  }\n  c = Cell.Empty\n  k\n}\n",
     ),
@@ -1249,8 +1248,8 @@ pub const CATALOGUE: &[CodeEntry] = &[
          time. The message names a valuation Tier 1 cannot rule out; octagons over-approximate, \
          so no run may reach it. When declaring a `var` refined lets Tier 1 prove the value, \
          the first fix does that, and leaves no run-time check. Otherwise the fix inserts a \
-         `guard` before the statement, whose `else` leaves by `todo` or `return`: decide what the \
-         function does there.",
+         `guard` before the statement, whose `else` is a `todo`: decide what the function \
+         does there. Where no `guard` can state it, the message says why.",
         "module m\npub fn next(x: u8) -> u8[1..=255] {\n  return x + 1\n}\n",
         "module m\npub fn next(x: u8) -> u8[1..=255] {\n  guard x < 255 else {\n    return 1\n  }\n  return x + 1\n}\n",
     ),
@@ -1272,7 +1271,7 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "Tier 1 cannot prove a requires clause at a call",
         "Each call proves the callee's `requires` from what the caller knows: its own refinements \
          and `requires`, conditions and `guard`s, and its callees' `ensures`. The message names a \
-         valuation Tier 1 cannot rule out, and the fix guards the call.",
+         valuation Tier 1 cannot rule out, with a `guard` or why none can state the clause.",
         "module m\npub fn pick(lo: u8, hi: u8) -> u8\n  requires lo < hi\n= lo\npub fn f(n: u8) -> u8 = pick(0, n)\n",
         "module m\npub fn pick(lo: u8, hi: u8) -> u8\n  requires lo < hi\n= lo\npub fn f(n: u8) -> u8 {\n  guard n > 0 else {\n    return 0\n  }\n  pick(0, n)\n}\n",
     ),
@@ -1282,8 +1281,8 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "spec/core-calculus.md",
         "Tier 1 cannot prove an ensures clause at a return",
         "Every return, the end of the body included, proves the function's `ensures` with \
-         `result` the returned value. The message names a valuation Tier 1 cannot rule out, and \
-         the fix guards the return.",
+         `result` the returned value. The message names a valuation Tier 1 cannot rule out, \
+         with a `guard` or why none can state the clause.",
         "module m\npub fn inc(x: u8) -> u8\n  ensures result > x\n= x\n",
         "module m\npub fn inc(x: u8[0..255]) -> u8\n  ensures result > x\n= x + 1\n",
     ),
@@ -1293,8 +1292,8 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "spec/ghost-contracts-and-totality.md",
         "Tier 1 cannot prove a loop invariant",
         "A written `invariant` holds when the loop is entered and after every round of its body. \
-         The message says which fails and names a valuation Tier 1 cannot rule out; the fix \
-         guards the loop's entry, or the end of its body.",
+         The message says which fails and names a valuation Tier 1 cannot rule out, with a \
+         `guard` or why none can state it.",
         "module m\npub fn count(n: u8) -> u8 {\n  var i: u8 = 0\n  while i < n invariant i <= 5 {\n    i += 1\n  }\n  i\n}\n",
         "module m\npub fn count(n: u8) -> u8 {\n  var i: u8 = 0\n  while i < n invariant i <= n {\n    i += 1\n  }\n  i\n}\n",
     ),
@@ -1306,9 +1305,7 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "A written `decreases` measure is never negative, and gets smaller at every round of its \
          loop, in lexicographic order when there are several, or at every recursive call; the \
          call's measure is never negative at any call. The message names a valuation Tier 1 \
-         cannot rule out. Where a `guard` can make the measure non-negative, the fix inserts \
-         one; a measure that does not get smaller has no fix, since only the loop or the call \
-         can change.",
+         cannot rule out. No `guard` makes a measure smaller: there the loop or the call changes.",
         "module m\npub fn count(n: u8) -> u8 {\n  var i: u8 = 0\n  while i < n decreases n - i {\n    i += 0\n  }\n  i\n}\n",
         "module m\npub fn count(n: u8) -> u8 {\n  var i: u8 = 0\n  while i < n decreases n - i {\n    i += 1\n  }\n  i\n}\n",
     ),

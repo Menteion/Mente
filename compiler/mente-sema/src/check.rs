@@ -22,6 +22,8 @@ use mente_syntax::tree::{
 };
 use mente_syntax::Span;
 
+use crate::asked::Proposal;
+use crate::effects;
 use crate::ends::{self, block_ends, branch_ty, branches, Last};
 use crate::literals::{self, Taken};
 use crate::names::{closest, BindingId, BindingKind, Resolution};
@@ -92,14 +94,16 @@ pub struct Typing {
 
 /// Checks the types of `f`, whose names `resolution` binds. `signatures` holds, for each
 /// function of the module in order, its signature when its body was parsed, and `structs` the
-/// module's structs.
-pub fn check(
+/// module's structs. Besides the types and the errors it gives the fixes of those errors that the
+/// checker is to be asked about first (`crate::asked`), each naming its error by its place in the
+/// list.
+pub(crate) fn check(
     f: &FnSyntax,
     resolution: &Resolution,
     signatures: &[Option<Signature>],
     structs: &Structs,
     src: &str,
-) -> (Typing, Vec<Diagnostic>) {
+) -> (Typing, Vec<Diagnostic>, Vec<Proposal>) {
     let tree = &f.tree;
     let result = f.result.map(|t| Ty::of(tree, t));
     let bindings = resolution
@@ -134,6 +138,7 @@ pub fn check(
         src,
         pattern_decls: HashMap::new(),
         errors: Vec::new(),
+        proposals: Vec::new(),
     };
     for contract in &f.contracts {
         match contract.kind {
@@ -167,7 +172,7 @@ pub fn check(
     c.unheld_literals();
     let pure = crate::conditions::effects_in_conditions(f, resolution, &c.typing, src);
     c.errors.extend(pure);
-    (c.typing, c.errors)
+    (c.typing, c.errors, c.proposals)
 }
 
 /// The comparison `e` is, with its operator and its operands; none for any other expression.
@@ -609,7 +614,7 @@ impl Checker<'_> {
     ) {
         let constant_here = kept && whole && !many;
         let text = |x: ExprId| {
-            let s = self.span(x);
+            let s = self.whole(x);
             self.src.get(s.start..s.end).unwrap_or("").to_string()
         };
         // The comparison as `other op lit`.
@@ -744,22 +749,30 @@ impl Checker<'_> {
             .iter()
             .find(|u| v.fits(**u))
             .filter(|_| !kept && !many);
+        let mut stated = None;
         if let (None, Some(written), Some(holder)) = (&d.fixes.first(), written, holder) {
-            let replacement = format!("{}_{}", text(written), holder.name);
-            let shown = text(lit).replacen(&text(written), &replacement, 1);
-            d.fixes.push(Fix {
+            // The suffix joins the digits, inside any parentheses around them.
+            let digits = self.span(written);
+            let bare = self.src.get(digits.start..digits.end).unwrap_or("");
+            let replacement = format!("{}_{}", bare, holder.name);
+            let shown = text(lit).replacen(bare, &replacement, 1);
+            stated = Some(Fix {
                 message: format!(
                     "state the literal's type, `{}`, so that it is compared exactly",
                     shown
                 ),
                 applicability: Applicability::Suggestion,
                 edits: vec![Edit {
-                    span: self.span(written),
+                    span: digits,
                     replacement,
                 }],
             });
         }
-        self.errors.push(d);
+        // The type stated for one literal is the type of those beside it.
+        match stated {
+            Some(fix) => self.propose(d, |of| Proposal::states(of, fix, e)),
+            None => self.errors.push(d),
+        }
     }
 }
 
@@ -875,11 +888,19 @@ struct Checker<'a> {
     /// The declared type of each pattern binding: its payload field's, in its enum's tree.
     pattern_decls: HashMap<BindingId, (&'a Tree, TypeId)>,
     errors: Vec<Diagnostic>,
+    /// The fixes of `errors` the checker is asked about before they are offered.
+    proposals: Vec<Proposal>,
 }
 
 impl Checker<'_> {
     fn span(&self, e: ExprId) -> Span {
         self.tree.expr(e).span
+    }
+
+    /// Where `e` is written, its parentheses included: what a fix quotes, replaces or writes
+    /// before.
+    fn whole(&self, e: ExprId) -> Span {
+        self.tree.expr(e).written
     }
 
     fn as_result(&self) -> String {
@@ -1059,6 +1080,7 @@ impl Checker<'_> {
             ),
         );
         let message = "discard it on purpose";
+        let span = self.whole(e);
         let d = match (in_arm, self.src.get(span.start..span.end)) {
             (true, Some(text)) => d.with_fix(
                 Applicability::Suggestion,
@@ -1310,11 +1332,21 @@ impl Checker<'_> {
             for f in fields {
                 self.value(f.value);
             }
+            // Values run as they stand, so the names go only where they name every parameter in
+            // its order: in another, the call would run its arguments in another order.
+            let in_order = self.resolution.calls[at.0 as usize]
+                .and_then(|i| self.signatures.get(i)?.as_ref())
+                .is_some_and(|s| {
+                    s.params
+                        .iter()
+                        .map(|p| &p.name)
+                        .eq(fields.iter().map(|f| &f.name))
+                });
             let edits = fields
                 .iter()
                 .map(|f| Edit {
                     span: Span {
-                        end: self.span(f.value).start,
+                        end: self.whole(f.value).start,
                         ..f.name_span
                     },
                     replacement: String::new(),
@@ -1328,11 +1360,13 @@ impl Checker<'_> {
                     name
                 ),
             );
-            d.fixes.push(Fix {
-                message: "pass the arguments by position, in the order of the parameters".into(),
-                applicability: Applicability::Suggestion,
-                edits,
-            });
+            if in_order {
+                d.fixes.push(Fix {
+                    message: "pass the arguments by position".into(),
+                    applicability: Applicability::Suggestion,
+                    edits,
+                });
+            }
             self.errors.push(d);
             return Ty::Any;
         }
@@ -1501,7 +1535,7 @@ impl Checker<'_> {
                             .iter()
                             .zip(&declared)
                             .map(|(a, (n, _))| Edit {
-                                span: insertion_point(self.span(a.value)),
+                                span: insertion_point(self.whole(a.value)),
                                 replacement: format!("{}: ", n),
                             })
                             .collect(),
@@ -1569,7 +1603,7 @@ impl Checker<'_> {
                     d = d.with_fix(
                         Applicability::MachineApplicable,
                         "mark the argument `mut`",
-                        insertion_point(span),
+                        insertion_point(self.whole(a.value)),
                         "mut ",
                     );
                 }
@@ -2408,7 +2442,7 @@ impl<'a> Checker<'a> {
                             .iter()
                             .zip(&declared)
                             .map(|(a, (n, _))| Edit {
-                                span: insertion_point(self.span(a.value)),
+                                span: insertion_point(self.whole(a.value)),
                                 replacement: format!("{}: ", n),
                             })
                             .collect(),
@@ -2981,7 +3015,7 @@ impl<'a> Checker<'a> {
         };
         let mut d = Diagnostic::error("E0231", arm.pattern.span, message);
         let body_span = match arm.body {
-            ArmBody::Expr(x) => self.span(x),
+            ArmBody::Expr(x) => self.whole(x),
             ArmBody::Block(b) => self.tree.block(b).span,
         };
         let body = self.src.get(body_span.start..body_span.end);
@@ -3009,32 +3043,27 @@ impl<'a> Checker<'a> {
         let mut first: Vec<(Value, Span)> = Vec::new();
         let mut wild: Option<Span> = None;
         for (arm, v) in arms.iter().zip(values) {
+            // Its fix removes the arm, whose value may be what gives a literal its type.
+            let line = self.arm_line(arm);
             let unreached = |why: String| {
                 Diagnostic::error(
                     "E0230",
                     arm.pattern.span,
-                    format!("no value reaches this arm: {}; remove it", why),
-                )
-                .with_fix(
-                    Applicability::MachineApplicable,
-                    "remove the arm",
-                    self.arm_line(arm),
-                    "",
+                    format!("no value reaches this arm: {}", why),
                 )
             };
             if let Some(w) = wild {
-                self.errors.push(
-                    unreached("`_` before it matches every value left".into())
-                        .with_related(w, "`_` is here"),
-                );
+                let d = unreached("`_` before it matches every value left".into())
+                    .with_related(w, "`_` is here");
+                self.propose(d, |of| Proposal::removes_arm(of, line));
                 continue;
             }
             match v {
                 None => {
                     if let Read::Int(lo, hi, _) = read {
                         if covered(&seen, *lo, *hi).is_none() {
-                            self.errors
-                                .push(unreached("the arms before it match every value".into()));
+                            let d = unreached("the arms before it match every value".into());
+                            self.propose(d, |of| Proposal::removes_arm(of, line));
                             continue;
                         }
                     }
@@ -3057,16 +3086,15 @@ impl<'a> Checker<'a> {
                                     text, x
                                 )
                             };
-                            self.errors.push(unreached(why));
+                            self.propose(unreached(why), |of| Proposal::removes_arm(of, line));
                             continue;
                         }
                     }
                     if let Some((_, at)) = first.iter().find(|(f, _)| f == v) {
                         let at = *at;
-                        self.errors.push(
-                            unreached("an arm before it matches the same value".into())
-                                .with_related(at, "matched first here"),
-                        );
+                        let d = unreached("an arm before it matches the same value".into())
+                            .with_related(at, "matched first here");
+                        self.propose(d, |of| Proposal::removes_arm(of, line));
                         continue;
                     }
                     seen.insert(*v);
@@ -3147,6 +3175,12 @@ impl<'a> Checker<'a> {
         self.errors.push(d);
     }
 
+    /// Reports `d`, whose fix is the proposal `fix` gives for its place in the list.
+    fn propose(&mut self, d: Diagnostic, fix: impl FnOnce(usize) -> Proposal) {
+        self.proposals.push(fix(self.errors.len()));
+        self.errors.push(d);
+    }
+
     /// An arm's whole line, its newline included, for the fix that removes it; or its span, when
     /// another arm shares its line.
     fn arm_line(&self, arm: &Arm) -> Span {
@@ -3199,11 +3233,7 @@ impl<'a> Checker<'a> {
         // The places each arm changes that the scrutinee's place holds or is part of.
         let mut found: Vec<Vec<ExprId>> = Vec::new();
         for arm in arms {
-            let mut changed = Vec::new();
-            match arm.body {
-                ArmBody::Expr(x) => changed_places(self.tree, x, &mut changed),
-                ArmBody::Block(b) => changed_places_block(self.tree, b, &mut changed),
-            }
+            let mut changed = effects::writes(self.tree, arm.body.into());
             changed.retain(|&place| {
                 self.root(place) == Some(root) && overlaps(&frozen, &self.path(place))
             });
@@ -3218,7 +3248,7 @@ impl<'a> Checker<'a> {
             self.transition(m, scrutinee, arms, &found, &text)
         };
         for place in found.into_iter().flatten() {
-            let mut d = Diagnostic::error(
+            let d = Diagnostic::error(
                 "E0232",
                 self.span(place),
                 format!(
@@ -3227,18 +3257,21 @@ impl<'a> Checker<'a> {
                 ),
             )
             .with_related(self.span(scrutinee), "matched here");
-            if let Some(fix) = &transition {
-                d.fixes.push(fix.clone());
+            match &transition {
+                Some((fix, values)) => {
+                    self.propose(d, |of| Proposal::moves(of, fix.clone(), m, values.clone()));
+                }
+                None => self.errors.push(d),
             }
-            self.errors.push(d);
         }
     }
 
     /// The fix that writes a `match` statement whose arms change its scrutinee as a
     /// transition, `state = match state { ... }`: each arm a block that ends by assigning the
     /// whole place, which then gives the value instead, or that changes nothing of it, which
-    /// then gives the place's value as it is. `None` for any other shape, whose message names
-    /// the form.
+    /// then gives the place's value as it is. With it, the value each such assignment gave, which
+    /// the fix leaves where it is written: it removes only what stands around it. `None` for any
+    /// other shape, whose message names the form.
     fn transition(
         &self,
         m: ExprId,
@@ -3246,17 +3279,13 @@ impl<'a> Checker<'a> {
         arms: &[Arm],
         found: &[Vec<ExprId>],
         text: &str,
-    ) -> Option<Fix> {
+    ) -> Option<(Fix, Vec<ExprId>)> {
         // The fix writes the scrutinee's place left of `=`, whose indexes are evaluated before
         // any arm runs, and as the value of an arm that leaves the place alone, read after the
         // arm: so each index is a literal, or a name no arm changes, or there is no fix.
         let mut changed = Vec::new();
         for arm in arms {
-            let mut places = Vec::new();
-            match arm.body {
-                ArmBody::Expr(x) => changed_places(self.tree, x, &mut places),
-                ArmBody::Block(b) => changed_places_block(self.tree, b, &mut places),
-            }
+            let places = effects::writes(self.tree, arm.body.into());
             changed.extend(places.into_iter().filter_map(|p| self.root(p)));
         }
         let mut step = scrutinee;
@@ -3290,7 +3319,7 @@ impl<'a> Checker<'a> {
             }
             step = *base;
         }
-        let at = self.span(m);
+        let at = self.whole(m);
         let mut edits = vec![Edit {
             span: Span {
                 end: at.start,
@@ -3298,6 +3327,7 @@ impl<'a> Checker<'a> {
             },
             replacement: format!("{} = ", text),
         }];
+        let mut values = Vec::new();
         for (arm, changed) in arms.iter().zip(found) {
             let ArmBody::Block(b) = arm.body else {
                 return None;
@@ -3344,20 +3374,26 @@ impl<'a> Checker<'a> {
             if changed.as_slice() != [*place] || place_text != Some(text) {
                 return None;
             }
-            let value = self.span(*value);
+            values.push(*value);
+            let (statement, value) = (self.tree.stmt(last).span, self.whole(*value));
+            // The statement ends where its value does.
             edits.push(Edit {
-                span: self.tree.stmt(last).span,
-                replacement: self.src.get(value.start..value.end)?.to_string(),
+                span: Span {
+                    end: value.start,
+                    ..statement
+                },
+                replacement: String::new(),
             });
         }
-        Some(Fix {
+        let fix = Fix {
             message: format!(
                 "write it as a transition, `{} = match {} {{ ... }}`",
                 text, text
             ),
             applicability: Applicability::Suggestion,
             edits,
-        })
+        };
+        Some((fix, values))
     }
 
     /// A place's steps from its root: each field by its name, each index as any element.
@@ -3427,120 +3463,6 @@ fn insertion_after(span: Span) -> Span {
     Span {
         start: span.end,
         ..span
-    }
-}
-
-/// Every place an expression changes: the place of each assignment, and of each `mut`
-/// argument, in it and in every block it holds.
-pub fn changed_places(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
-    match &tree.expr(e).kind {
-        ExprKind::Call { args, .. } => {
-            for a in args {
-                if a.is_mut {
-                    out.push(a.value);
-                }
-                changed_places(tree, a.value, out);
-            }
-        }
-        ExprKind::Variant { payload, .. } => match payload {
-            Payload::None => {}
-            Payload::Named(fields) => {
-                for f in fields {
-                    changed_places(tree, f.value, out);
-                }
-            }
-            Payload::Positional(args) => {
-                for a in args {
-                    if a.is_mut {
-                        out.push(a.value);
-                    }
-                    changed_places(tree, a.value, out);
-                }
-            }
-        },
-        ExprKind::Construct { fields, .. } => {
-            for f in fields {
-                changed_places(tree, f.value, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            changed_places(tree, *scrutinee, out);
-            for a in arms {
-                match a.body {
-                    ArmBody::Expr(x) => changed_places(tree, x, out),
-                    ArmBody::Block(b) => changed_places_block(tree, b, out),
-                }
-            }
-        }
-        ExprKind::Unary { operand, .. } => changed_places(tree, *operand, out),
-        ExprKind::Binary { lhs, rhs, .. } => {
-            changed_places(tree, *lhs, out);
-            changed_places(tree, *rhs, out);
-        }
-        ExprKind::Index { base, index } => {
-            changed_places(tree, *base, out);
-            changed_places(tree, *index, out);
-        }
-        ExprKind::Field { base, .. } => changed_places(tree, *base, out),
-        ExprKind::Array(items) => {
-            for &i in items {
-                changed_places(tree, i, out);
-            }
-        }
-        ExprKind::Repeat { value, .. } => changed_places(tree, *value, out),
-        ExprKind::If {
-            cond,
-            then,
-            otherwise,
-        } => {
-            changed_places(tree, *cond, out);
-            changed_places_block(tree, *then, out);
-            match otherwise {
-                Some(Else::Block(b)) => changed_places_block(tree, *b, out),
-                Some(Else::If(i)) => changed_places(tree, *i, out),
-                None => {}
-            }
-        }
-        ExprKind::Int { .. }
-        | ExprKind::Bool(_)
-        | ExprKind::Name(_)
-        | ExprKind::Todo(_)
-        | ExprKind::Unreachable(_)
-        | ExprKind::Error => {}
-    }
-}
-
-/// [`changed_places`] of every statement of a block.
-pub fn changed_places_block(tree: &Tree, b: BlockId, out: &mut Vec<ExprId>) {
-    for &s in &tree.block(b).stmts {
-        match &tree.stmt(s).kind {
-            StmtKind::Assign { place, value, .. } => {
-                out.push(*place);
-                changed_places(tree, *place, out);
-                changed_places(tree, *value, out);
-            }
-            StmtKind::Binding { init: e, .. }
-            | StmtKind::Discard(e)
-            | StmtKind::Expr(e)
-            | StmtKind::Return(Some(e)) => changed_places(tree, *e, out),
-            StmtKind::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-            } => {
-                changed_places(tree, *cond, out);
-                for &x in invariants.iter().chain(decreases) {
-                    changed_places(tree, x, out);
-                }
-                changed_places_block(tree, *body, out);
-            }
-            StmtKind::Guard { cond, otherwise } => {
-                changed_places(tree, *cond, out);
-                changed_places_block(tree, *otherwise, out);
-            }
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
-        }
     }
 }
 
@@ -3750,8 +3672,8 @@ mod tests {
         let parsed_structs = mente_syntax::parse_structs(&text, &module);
         let parsed_enums = mente_syntax::parse_enums(&text, &module);
         let (structs, _) = crate::structs::declare(&module, &parsed_structs, &parsed_enums);
-        let (resolution, _) = crate::names::resolve(&f, &names, &structs);
-        let (typing, errors) = check(&f, &resolution, &signatures, &structs, &text);
+        let (resolution, _) = crate::names::resolve(&f, &names, &signatures, &structs);
+        let (typing, errors, _) = check(&f, &resolution, &signatures, &structs, &text);
         assert_eq!(errors, Vec::new());
         assert_eq!(typing.exprs.len(), f.tree.exprs.len());
         resolution
