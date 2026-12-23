@@ -10,7 +10,7 @@
 //! mistake yields one diagnostic. A construct of a later milestone is reported as such
 //! (`E0109`), naming the milestone that brings it.
 
-use crate::diagnostics::{around, Diagnostic, Edit, Proposal};
+use crate::diagnostics::{around, Diagnostic, Edit};
 use crate::producer::Producer;
 use crate::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, Block, BlockId, Body, Bound, Contract, ContractKind,
@@ -928,6 +928,14 @@ impl Parser {
                 variant
             )
         };
+        let (producer, written) = if unnamed.is_empty() {
+            (
+                Producer::ParenthesizePayload,
+                "write the payload in parentheses",
+            )
+        } else {
+            (Producer::NamePayloadFields, "name the fields")
+        };
         let d = Diagnostic::error(
             "E0130",
             Span {
@@ -935,21 +943,8 @@ impl Parser {
                 ..open
             },
             message,
-        );
-        let mut d = d;
-        d.proposals.push(Proposal {
-            message: if unnamed.is_empty() {
-                "write the payload in parentheses".into()
-            } else {
-                "name the fields".into()
-            },
-            producer: if unnamed.is_empty() {
-                Producer::ParenthesizePayload
-            } else {
-                Producer::NamePayloadFields
-            },
-            edits,
-        });
+        )
+        .proposing_all(producer, written, edits);
         self.error(d);
         // The payload is read whole, to its closing bracket, so the variant goes on as one
         // whose fields are named, and the next line is the next variant's.
@@ -2056,11 +2051,11 @@ impl Parser {
                 shown = format!("({shown})");
             }
             d.message = format!("comparisons do not chain; write `{shown}`");
-            d.proposals.push(Proposal {
-                message: format!("compare `{text}` twice, joined by `and`"),
-                producer: Producer::CompareTwice,
+            d = d.proposing_all(
+                Producer::CompareTwice,
+                format!("compare `{text}` twice, joined by `and`"),
                 edits,
-            });
+            );
         } else {
             let whole = if group.is_some() {
                 ", in parentheses"
@@ -2678,18 +2673,18 @@ impl Parser {
             return None;
         }
         let close = self.bump().span;
-        let mut d = Diagnostic::error(
+        let d = Diagnostic::error(
             "E0129",
             Span {
                 end: close.end,
                 ..start
             },
             format!("Mente builds {}, not in braces", what),
-        );
-        d.proposals.push(Proposal {
-            message: "write the fields in parentheses".into(),
-            producer: Producer::ParenthesizeFields,
-            edits: vec![
+        )
+        .proposing_all(
+            Producer::ParenthesizeFields,
+            "write the fields in parentheses",
+            vec![
                 Edit {
                     span: Span {
                         start: name_end,
@@ -2706,7 +2701,7 @@ impl Parser {
                     replacement: ")".into(),
                 },
             ],
-        });
+        );
         self.note(d);
         Some(fields)
     }
@@ -3246,6 +3241,46 @@ mod tests {
         // `name::` is no named argument but a path.
         assert_eq!(expr("P(a:b)"), "(new P (a b))");
         assert_eq!(codes("_ = f(x::y)"), ["E0123"]);
+    }
+
+    /// A fix that writes around a part of the program leaves the part where it stands: no edit
+    /// covers it, so that a fix inside it still applies and an error inside it is not the fix's.
+    #[test]
+    fn test_a_fix_leaves_the_parts_it_keeps() {
+        for (src, code, kept) in [
+            (
+                "v = a - if c { 1 } else { b };",
+                "E0115",
+                &["if c { 1 } else { b }"][..],
+            ),
+            (
+                "v = match e {\n  A.B => x = y + 1\n};",
+                "E0111",
+                &["x = y + 1"],
+            ),
+            ("v = !(a < b);", "E0124", &["(a < b)"]),
+            (
+                "v = a < b ? c + 1 : d - 1;",
+                "E0125",
+                &["a < b", "c + 1", "d - 1"],
+            ),
+        ] {
+            let (_, errors) = parse(src);
+            let d = errors.iter().find(|d| d.code == code).expect(src);
+            for part in kept {
+                let at = src.find(part).unwrap();
+                for e in &d.proposals[0].edits {
+                    assert!(
+                        e.span.end <= at || at + part.len() <= e.span.start,
+                        "{src}: {e:?} writes over `{part}`"
+                    );
+                    assert!(
+                        !e.replacement.contains(part),
+                        "{src}: {e:?} copies `{part}`"
+                    );
+                }
+            }
+        }
     }
 
     /// An error inside brackets ends its statement past the block that statement opens: the

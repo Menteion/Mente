@@ -332,6 +332,53 @@ mod tests {
         assert_eq!(insertion_point(span(3, 9)), span(3, 3));
     }
 
+    /// Each edit of a rewrite says where it stands, on the line the whole starts on and on a later
+    /// one, and what is written nowhere and removes nothing is no edit.
+    #[test]
+    fn test_a_rewrite_around_parts_places_each_edit() {
+        let src = "xx a + b\n  + c yy";
+        let part = |start, end| Span {
+            start,
+            end,
+            line: 0,
+            col: 0,
+        };
+        let whole = Span {
+            start: 3,
+            end: 14,
+            line: 7,
+            col: 4,
+        };
+        let edits = around(
+            &src[3..14],
+            whole,
+            [part(3, 4), part(7, 8), part(13, 14)],
+            ["", " - ", "*"],
+            "!",
+        );
+        let placed: Vec<_> = edits
+            .iter()
+            .map(|e| {
+                let s = e.span;
+                (s.start, s.end, s.line, s.col, e.replacement.as_str())
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [(4, 7, 7, 5, " - "), (8, 13, 7, 9, "*"), (14, 14, 8, 6, "!")]
+        );
+        // A gap that goes, with nothing in its place, is an edit.
+        let edits = around(
+            &src[3..6],
+            Span { end: 6, ..whole },
+            [part(3, 4), part(5, 6)],
+            ["", ""],
+            "",
+        );
+        assert_eq!(edits.len(), 1);
+        assert_eq!((edits[0].span.start, edits[0].span.end), (4, 5));
+    }
+
     #[test]
     fn test_edits_apply_in_order_and_overlap_is_refused() {
         let fix = |edits: Vec<(usize, usize, &str)>| -> Vec<Edit> {
