@@ -1,6 +1,7 @@
 //! A text with a fix's edits applied, and where each place of it went.
 
 use std::ops::{Range, RangeInclusive};
+use std::rc::Rc;
 
 use mente_syntax::diagnostics::{apply_edits, Edit};
 use mente_syntax::Span;
@@ -122,26 +123,23 @@ impl Edited {
     }
 
     /// The errors `left` of the edited text, with what the edits make of each, where `known`
-    /// holds those reported before them. The edits and `known` are gone through once for all of
-    /// them: a long line of errors has as many fixes, and each asks of every error.
-    pub(crate) fn told<'a>(
-        &'a self,
-        left: &'a [Left],
-        known: &[(&'static str, Span)],
-    ) -> Vec<Told<'a>> {
+    /// holds those reported before them. It looks for each of `known` in the edits, and for each
+    /// error left in `known` and in the edits, so what asks for many fixes asks for this once.
+    pub(crate) fn told(&self, left: &[Left], known: &[(&'static str, Span)]) -> Vec<Told> {
         let stood: Vec<_> = known
             .iter()
             .map(|(c, at)| (*c, self.standing(*at)))
             .collect();
-        let written = self.written();
+        let written = self.written().into_iter();
+        let written: Vec<_> = written.map(|(e, w)| (Rc::new(e.clone()), w)).collect();
         left.iter()
             .map(|l| Told {
-                left: l,
+                left: *l,
                 known: stood.iter().any(|(c, s)| *c == l.code && s.holds(l.at)),
                 by: written
                     .iter()
                     .filter(|(_, w)| w.start <= l.at.0 && l.at.1 <= w.end)
-                    .map(|(e, _)| *e)
+                    .map(|(e, _)| e.clone())
                     .collect(),
             })
             .collect()

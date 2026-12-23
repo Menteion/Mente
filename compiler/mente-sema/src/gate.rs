@@ -62,18 +62,18 @@ impl Left {
 }
 
 /// An error of an edited text, with what the edits make of it ([`Edited::told`]).
-pub(crate) struct Told<'a> {
-    pub(crate) left: &'a Left,
+pub(crate) struct Told {
+    pub(crate) left: Left,
     /// Whether it was reported before the edits.
     pub(crate) known: bool,
     /// The edits that wrote the place it stands at.
-    by: Vec<&'a Edit>,
+    by: Vec<Rc<Edit>>,
 }
 
-impl Told<'_> {
+impl Told {
     /// Whether it stands in what the edits of `edits` wrote.
     pub(crate) fn is_of(&self, edits: &[Edit]) -> bool {
-        self.by.iter().any(|e| edits.contains(e))
+        self.by.iter().any(|e| edits.contains(e.as_ref()))
     }
 }
 
@@ -92,6 +92,44 @@ pub(crate) enum Read {
     Unread,
     /// [`MOST`] others were read before it.
     Over,
+}
+
+/// A reading, with what its edits make of each error it leaves, beside the errors the gate was
+/// given. Only [`Answers`] makes one, and [`ruling`] takes nothing else, so that the gate works it
+/// out once for each reading, however many fixes share it.
+struct Answered {
+    reading: Rc<Reading>,
+    told: Vec<Told>,
+}
+
+/// The readings one run of the gate asked for. They are the gate's alone: what Tier 1 leaves, or
+/// what other errors were known, is asked of [`Edited::told`] and never meets these.
+struct Answers<'a> {
+    known: &'a [(&'static str, Span)],
+    read: &'a mut dyn FnMut(&[Edit], bool) -> Read,
+    given: Vec<Answered>,
+}
+
+impl Answers<'_> {
+    /// The reading with `edits` applied, as [`gated`] says of `read`, or what the gate says of a
+    /// fix without one.
+    fn of(&mut self, edits: &[Edit], together: bool) -> Result<&Answered, Ruling> {
+        let reading = match (self.read)(edits, together) {
+            Read::Is(r) => r,
+            Read::Unread => return Err(Ruling::Fails(Why::Unread)),
+            Read::Over => return Err(Ruling::Over),
+        };
+        let mut given = self.given.iter();
+        let k = match given.position(|a| Rc::ptr_eq(&a.reading, &reading)) {
+            Some(k) => k,
+            None => {
+                let told = reading.edited.told(&reading.left, self.known);
+                self.given.push(Answered { reading, told });
+                self.given.len() - 1
+            }
+        };
+        Ok(&self.given[k])
+    }
 }
 
 /// What the gate says of one proposal.
@@ -139,9 +177,11 @@ pub(crate) struct Own {
     pub(crate) stage: Stage,
 }
 
-/// What `told`, the errors of `edited`, the item with the edits of `p` applied and maybe others',
-/// say of `p`, a proposal for `own`.
-fn ruling(p: &Proposal, own: Own, told: &[Told], edited: &Edited) -> Ruling {
+/// What the errors `answered` leaves, the item with the edits of `p` applied and maybe others', say
+/// of `p`, a proposal for `own`.
+fn ruling(p: &Proposal, own: Own, answered: &Answered) -> Ruling {
+    let Answered { reading, told } = answered;
+    let edited = &reading.edited;
     let stood = edited.standing(own.at);
     let stays = |t: &Told| t.left.code == own.code && (stood.holds(t.left.at) || t.is_of(&p.edits));
     if told.iter().any(stays) {
@@ -178,10 +218,24 @@ struct Kept {
 /// this reading: Tier 1 answers for its guards itself.
 pub(crate) fn gated(
     found: Vec<(Stage, Diagnostic)>,
-    mut ruled: impl FnMut(usize, usize) -> Option<Ruling>,
+    ruled: impl FnMut(usize, usize) -> Option<Ruling>,
     read: &mut dyn FnMut(&[Edit], bool) -> Read,
 ) -> Vec<Shown> {
     let known: Vec<(&'static str, Span)> = found.iter().map(|(_, d)| (d.code, d.primary)).collect();
+    let mut answers = Answers {
+        known: &known,
+        read,
+        given: Vec::new(),
+    };
+    gated_by(found, ruled, &mut answers)
+}
+
+/// The same, by `answers`.
+fn gated_by(
+    found: Vec<(Stage, Diagnostic)>,
+    mut ruled: impl FnMut(usize, usize) -> Option<Ruling>,
+    answers: &mut Answers,
+) -> Vec<Shown> {
     let mut shown: Vec<Kept> = Vec::new();
     for (k, (stage, mut d)) in found.into_iter().enumerate() {
         let own = Own {
@@ -195,13 +249,9 @@ pub(crate) fn gated(
         for (n, mut p) in std::mem::take(&mut d.proposals).into_iter().enumerate() {
             let (ruling, calls) = match ruled(k, n) {
                 Some(r) => (r, false),
-                None => match read(&p.edits, false) {
-                    Read::Is(r) => {
-                        let told = r.edited.told(&r.left, &known);
-                        (ruling(&p, own, &told, &r.edited), r.calls)
-                    }
-                    Read::Unread => (Ruling::Fails(Why::Unread), false),
-                    Read::Over => (Ruling::Over, false),
+                None => match answers.of(&p.edits, false) {
+                    Ok(a) => (ruling(&p, own, a), a.reading.calls),
+                    Err(r) => (r, false),
                 },
             };
             let mut applicability = p.producer.applicability();
@@ -237,7 +287,7 @@ pub(crate) fn gated(
         }
         shown.push(Kept { own, of: d, fixes });
     }
-    if !hold_together(&shown, &known, read) {
+    if !hold_together(&shown, answers) {
         for (_, a) in shown.iter_mut().flat_map(|d| &mut d.fixes) {
             *a = Applicability::Suggestion;
         }
@@ -263,11 +313,7 @@ pub(crate) fn gated(
 /// Whether the machine-applicable fixes of `shown` that can be applied together bring, all at
 /// once, no error that none of them brings alone. A fix that overlaps one before it is left out,
 /// as a tool that applies them must leave it.
-fn hold_together(
-    shown: &[Kept],
-    known: &[(&'static str, Span)],
-    read: &mut dyn FnMut(&[Edit], bool) -> Read,
-) -> bool {
+fn hold_together(shown: &[Kept], answers: &mut Answers) -> bool {
     let mut together: Vec<Edit> = Vec::new();
     let mut members: Vec<(Own, &Proposal)> = Vec::new();
     let mut sets = 0;
@@ -288,15 +334,11 @@ fn hold_together(
     if sets < 2 {
         return true;
     }
-    match read(&together, true) {
-        Read::Is(r) => {
-            let told = r.edited.told(&r.left, known);
-            members
-                .iter()
-                .all(|(own, p)| ruling(p, *own, &told, &r.edited) == Ruling::Holds)
-        }
-        Read::Unread | Read::Over => false,
-    }
+    answers.of(&together, true).is_ok_and(|a| {
+        members
+            .iter()
+            .all(|(own, p)| ruling(p, *own, a) == Ruling::Holds)
+    })
 }
 
 /// Whether `more` can be applied with `edits`: no two replace a byte twice, or write at one
@@ -695,6 +737,61 @@ mod tests {
 
     /// An item is read alone: an error of another says nothing of it, and an edit that reaches
     /// into another has both read.
+    /// Fixes that share a reading share what it makes of its errors: worked out again for each, a
+    /// long line of errors would cost the cube of its length.
+    #[test]
+    fn test_what_a_reading_leaves_is_worked_out_once() {
+        let src = "aaaaaaaa b";
+        let errors = |n: usize| {
+            let one = |k: usize| {
+                let span = Span {
+                    start: k,
+                    end: k + 1,
+                    line: 1,
+                    col: 1,
+                };
+                let d = Diagnostic::error("E0230", span, "by hand");
+                let d = d.proposing(Producer::RemoveArm, "fix", span, "");
+                (Stage::Types, d)
+            };
+            (0..n).map(one).collect::<Vec<_>>()
+        };
+        // The first `shared` letters are read as one, as fixes that take something away are.
+        for (n, shared, worked_out) in [(8, 8, 1), (8, 7, 3), (2, 0, 3), (1, 1, 1)] {
+            let found = errors(n);
+            let known: Vec<_> = found.iter().map(|(_, d)| (d.code, d.primary)).collect();
+            let mut seen: Seen<Reading> = Seen::default();
+            let away = found[..shared].iter().flat_map(|(_, d)| &d.proposals);
+            let away: Vec<Edit> = away.flat_map(|p| p.edits.iter().cloned()).collect();
+            let mut read = |edits: &[Edit], together: bool| {
+                let all = edits.iter().all(|e| away.contains(e));
+                let edits = if all { &away } else { edits };
+                seen.read(edits, together, || {
+                    let edited = Edited::of(src, 0..src.len(), edits)?;
+                    let (left, calls) = (Vec::new(), false);
+                    Some(Reading {
+                        edited,
+                        left,
+                        calls,
+                    })
+                })
+                .into()
+            };
+            let mut answers = Answers {
+                known: &known,
+                read: &mut read,
+                given: Vec::new(),
+            };
+            let shown = gated_by(found, |_, _| None, &mut answers);
+            assert_eq!(
+                answers.given.len(),
+                worked_out,
+                "{n} errors, {shared} read as one"
+            );
+            assert!(shown.iter().all(|d| d.fixes.len() == 1));
+        }
+    }
+
     #[test]
     fn test_a_fix_is_read_in_its_own_items() {
         let src = "module m\npub fn f(a: bool) -> bool = !a\npub fn g(a: u8) -> u8 = a +\npub fn h() -> u8 = 1\n";
