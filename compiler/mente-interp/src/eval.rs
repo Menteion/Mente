@@ -2,7 +2,7 @@
 //!
 //! A [`Frame`] holds one call's bindings in slots indexed like the function's resolution, which
 //! names each binding once (no shadowing), so a block needs no scope of its own. Control leaves
-//! a statement by an [`Exit`]: a `return`, a `break`, a `continue`, or a stop.
+//! a statement by an [`Exit`]: a `return`, a `break`, a `continue`, or what ends the run.
 
 use mente_sema::frames::BUDGET;
 use mente_sema::names::BindingId;
@@ -20,7 +20,9 @@ use std::sync::Arc;
 use crate::host::{self, Host};
 use crate::int::width;
 use crate::kinds::{kinds, Kind};
-use crate::{Event, Int, Limits, Observer, Shown, Stop, Tracer, Trap, TrapKind, Value};
+use crate::{
+    Ended, Event, Failure, Int, Limits, Observer, Shown, Stop, Tracer, Trap, TrapKind, Value,
+};
 
 /// A point of a function's walk that a traced run shows ([`Event`]).
 #[derive(Clone, Copy, Debug)]
@@ -30,18 +32,32 @@ enum Point {
     Head(StmtId),
 }
 
+/// What ends a run before its function returns: a stop of the program, or a failure of the
+/// interpreter. Inside a run the two take one way out; [`Machine::enter`] tells them apart for
+/// the caller.
+enum Halt {
+    Stop(Stop),
+    Failed(Failure),
+}
+
+impl From<Stop> for Halt {
+    fn from(s: Stop) -> Halt {
+        Halt::Stop(s)
+    }
+}
+
 /// How control leaves a statement other than by its end.
 enum Exit {
     Return(Value, Span),
     /// A `break` or a `continue`, by its statement.
     Break(StmtId),
     Continue(StmtId),
-    Stop(Stop),
+    Halt(Halt),
 }
 
-impl From<Stop> for Box<Exit> {
-    fn from(s: Stop) -> Box<Exit> {
-        Box::new(Exit::Stop(s))
+impl From<Halt> for Box<Exit> {
+    fn from(h: Halt) -> Box<Exit> {
+        Box::new(Exit::Halt(h))
     }
 }
 
@@ -52,25 +68,30 @@ type Flow<T> = Result<T, Box<Exit>>;
 
 /// A way out that stops the run.
 fn stopped(s: Stop) -> Box<Exit> {
-    Box::new(Exit::Stop(s))
+    Box::new(Exit::Halt(Halt::Stop(s)))
 }
 
-/// The outcome of a call's run, as its caller sees it: what stopped the run stops the caller.
-fn ended(outcome: Flow<(Value, Vec<Value>)>) -> Result<(Value, Vec<Value>), Stop> {
+/// A way out of a run the interpreter fails in.
+fn failed(f: Failure) -> Box<Exit> {
+    Box::new(Exit::Halt(Halt::Failed(f)))
+}
+
+/// The outcome of a call's run, as its caller sees it: what ended the run ends the caller.
+fn ended(outcome: Flow<(Value, Vec<Value>)>) -> Result<(Value, Vec<Value>), Halt> {
     match outcome {
         Ok(v) => Ok(v),
         Err(e) => match *e {
-            Exit::Stop(s) => Err(s),
+            Exit::Halt(h) => Err(h),
             // The body gives every `return` of it as the function's result (`Machine::body`), so
             // one that comes here left a contract clause, which the checker refuses (`E0237`).
-            Exit::Return(..) => Err(Stop::Broken(
+            Exit::Return(..) => Err(Halt::Failed(Failure::Broken(
                 "a `return` left a contract clause, which the checker refuses".to_string(),
-            )),
+            ))),
             // Every jump of a checked function targets a loop of it (`Resolution::targets`).
-            Exit::Break(_) | Exit::Continue(_) => Err(Stop::Broken(
+            Exit::Break(_) | Exit::Continue(_) => Err(Halt::Failed(Failure::Broken(
                 "a `break` or a `continue` left its function, which targets no loop of it"
                     .to_string(),
-            )),
+            ))),
         },
     }
 }
@@ -88,7 +109,7 @@ fn end_of(f: &CheckedFn, b: BlockId) -> Span {
 fn returned(e: Exit) -> Result<(Value, Span), Box<Exit>> {
     match e {
         Exit::Return(v, span) => Ok((v, span)),
-        other @ (Exit::Break(_) | Exit::Continue(_) | Exit::Stop(_)) => Err(Box::new(other)),
+        other @ (Exit::Break(_) | Exit::Continue(_) | Exit::Halt(_)) => Err(Box::new(other)),
     }
 }
 
@@ -98,7 +119,7 @@ fn trap<T>(kind: TrapKind, span: Span) -> Flow<T> {
 
 /// A state the checks rule out, reported rather than run on with a made-up value.
 fn broken<T>(what: &str) -> Flow<T> {
-    Err(stopped(Stop::Broken(what.to_string())))
+    Err(failed(Failure::Broken(what.to_string())))
 }
 
 /// An operation on an `i128` and a `u128` operand, which the checker refuses (`E0222`,
@@ -309,14 +330,23 @@ impl<'m> Machine<'m> {
         });
     }
 
-    /// Calls the function `name` from outside the program.
-    pub(crate) fn enter(
+    /// Calls the function `name` from outside the program: the program's outcome, or what the
+    /// interpreter failed by.
+    pub(crate) fn enter(&mut self, name: &str, args: Vec<Value>) -> Result<Ended, Failure> {
+        match self.enter_from_outside(name, args) {
+            Ok(v) => Ok(Ok(v)),
+            Err(Halt::Stop(s)) => Ok(Err(s)),
+            Err(Halt::Failed(f)) => Err(f),
+        }
+    }
+
+    fn enter_from_outside(
         &mut self,
         name: &str,
         args: Vec<Value>,
-    ) -> Result<(Value, Vec<Value>), Stop> {
+    ) -> Result<(Value, Vec<Value>), Halt> {
         if let Err(why) = self.host {
-            return Err(Stop::BadArguments(why.to_string()));
+            return Err(Halt::Failed(Failure::NotStarted(why.to_string())));
         }
         let index = self
             .module
@@ -330,7 +360,8 @@ impl<'m> Machine<'m> {
                 name,
                 f.syntax.params.len(),
                 args.len()
-            )));
+            ))
+            .into());
         }
         // An argument must have its parameter's shape: an integer, a `bool`, or an array of the
         // parameter's length whose elements have its element's shape. One that does not is no
@@ -341,7 +372,8 @@ impl<'m> Machine<'m> {
                 return Err(Stop::BadArguments(format!(
                     "`{}` does not have its parameter's shape",
                     v
-                )));
+                ))
+                .into());
             }
         }
         let spans = vec![f.syntax.name_span; args.len()];
@@ -360,7 +392,7 @@ impl<'m> Machine<'m> {
     /// Whether function `index` has a body to run: a stop where it has none.
     #[inline(never)]
     fn has_body(&self, index: usize) -> Flow<()> {
-        self.function(index)?;
+        self.function(index).map_err(stopped)?;
         Ok(())
     }
 
@@ -397,7 +429,7 @@ impl<'m> Machine<'m> {
         spans: &[Span],
         at: Span,
         caller: Option<(usize, Option<Vec<Int>>)>,
-    ) -> Result<(Value, Vec<Value>), Stop> {
+    ) -> Result<(Value, Vec<Value>), Halt> {
         let (mut frame, bytes) = self.counted(index, at)?;
         let at_host = host::here();
         let outer = self.host.as_mut().map_or(0, |h| h.called(at_host));
@@ -607,13 +639,13 @@ impl<'m> Machine<'m> {
     fn segment<T: Send>(&mut self, step: impl FnOnce(&mut Self) -> Flow<T> + Send) -> Flow<T> {
         let carried = match &self.host {
             Ok(h) => h.carried(host::here()),
-            Err(why) => return Err(stopped(Stop::BadArguments(why.to_string()))),
+            Err(why) => return Err(failed(Failure::NotStarted(why.to_string()))),
         };
         let started = mente_threads::alone(None, mente_threads::Stack::SEGMENT, || {
             let outer = std::mem::replace(&mut self.host, Host::start(carried));
             let outcome = match self.host {
                 Ok(_) => step(self),
-                Err(why) => Err(stopped(Stop::BadArguments(why.to_string()))),
+                Err(why) => Err(failed(Failure::NotStarted(why.to_string()))),
             };
             let inner = std::mem::replace(&mut self.host, outer);
             if let (Ok(h), Ok(i)) = (&mut self.host, &inner) {
@@ -623,11 +655,9 @@ impl<'m> Machine<'m> {
         });
         match started {
             Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => Err(stopped(Stop::BadArguments(
-                "the interpreter stopped unexpectedly".to_string(),
-            ))),
-            Err(e) => Err(stopped(Stop::BadArguments(format!(
-                "the interpreter could not start a segment of its stack: {}",
+            Ok(Err(e)) => Err(failed(Failure::panicked(&*e))),
+            Err(e) => Err(failed(Failure::NotStarted(format!(
+                "a segment of its stack: {}",
                 e
             )))),
         }
@@ -820,7 +850,7 @@ impl<'m> Machine<'m> {
                     }
                     Exit::Continue(_) => {}
                     Exit::Break(_) => return Ok(()),
-                    other @ (Exit::Return(..) | Exit::Stop(_)) => return Err(Box::new(other)),
+                    other @ (Exit::Return(..) | Exit::Halt(_)) => return Err(Box::new(other)),
                 }
             }
         }

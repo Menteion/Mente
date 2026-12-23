@@ -1184,6 +1184,27 @@ fn test_a_requires_that_stops_every_call_that_reaches_it_is_a_problem() {
     assert_eq!(run(&once), Vec::<String>::new());
 }
 
+/// A run the interpreter panics in says nothing of a routed clause, so the count of its ways is
+/// refused with what the panic said: here the last call of a recursion, on a segment of its own
+/// of the host stack, is of a function that has lost its bindings by hand.
+#[test]
+fn test_a_panic_while_routed_clauses_run_is_an_error() {
+    let text = "module m\n\n@checked\npub fn f(n: u8[0..=3]) -> u8\n  requires (if n > 1 { n > 1 } else { n != 0 })\n{\n  if q(3000) > 1 {\n    return 1\n  }\n  n\n}\n\nfn q(n: u32) -> u32 = if n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nif n > 0 {\nq(n - 1)\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\n} else {\n  last(0)\n}\nfn last(a: u32) -> u32 = a\n";
+    let mut module = mente_sema::check_program(text).unwrap();
+    if let Some(last) = module.functions.last_mut().unwrap() {
+        last.resolution.bindings.clear();
+    }
+    let fns = functions(text);
+    let routings: Vec<Routing> = fns.iter().map(|(_, r, _)| *r).collect();
+    let public: Vec<bool> = fns.iter().map(|(_, _, p)| *p).collect();
+    let ran = reached_routed_runs(0, text, &module, &routings, &public, &mut BTreeSet::new());
+    let said = ran.err().unwrap_or_default();
+    assert!(
+        said.contains("did not run: the interpreter panicked: index out of bounds"),
+        "{said:?}"
+    );
+}
+
 /// Of a class of routed clause, more with a way no run takes than its bar allows are a problem,
 /// and as many are none; a clause no run evaluates counts toward neither, and a class of clauses
 /// that take both ways by construction allows none.
@@ -1298,17 +1319,25 @@ fn reached_routed_runs(
         for (name, args) in &calls {
             let values = args.iter().map(|(_, v)| v.clone()).collect();
             let mut this_call: BTreeSet<(usize, u32)> = BTreeSet::new();
+            // A failure of the interpreter says nothing of the clauses.
             let outcome = interp.traced(name, values, &mut |e| {
                 if let Event::Given { function, expr, .. } = e {
                     this_call.insert((function, expr.0));
                 }
-            });
+            })?;
             let stopped = match outcome {
                 Err(Stop::Trap(Trap {
                     kind: TrapKind::Requires(clause),
                     ..
                 })) => Some(clause),
-                _ => None,
+                Ok(_)
+                | Err(
+                    Stop::Trap(_)
+                    | Stop::OutOfSteps
+                    | Stop::TooLarge(_)
+                    | Stop::NoFunction(_)
+                    | Stop::BadArguments(_),
+                ) => None,
             };
             for ((k, c, text), run) in clauses.iter().zip(runs.iter_mut()) {
                 if c.kind != "requires" || !this_call.contains(&(*k, c.clause.0)) {
@@ -1322,11 +1351,12 @@ fn reached_routed_runs(
             }
             given.extend(this_call);
         }
+        Ok(())
     });
-    if let Err(stop) = ran {
+    if let Err(failure) = ran.and_then(|all| all) {
         return Err(format!(
             "seed {}: the runs of its routed clauses did not run: {}",
-            seed, stop
+            seed, failure
         ));
     }
     for ((k, c, _), run) in clauses.iter().zip(runs.iter_mut()) {

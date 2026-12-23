@@ -350,7 +350,7 @@ fn outcome(src: &str, text: &str) -> String {
 /// What a call gives in a module already checked: a program with many calls is checked once.
 fn outcome_in(module: &CheckedModule, text: &str) -> String {
     let (name, args) = parse_call(text).expect("a call");
-    match call(module, &name, args, Limits::default()) {
+    match call(module, &name, args, Limits::default()).expect("a run of the interpreter") {
         Ok(v) => v.to_string(),
         Err(Stop::Trap(_)) => TRAP.to_string(),
         Err(stop) => stop.to_string(),

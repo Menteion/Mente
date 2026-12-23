@@ -294,18 +294,26 @@ fn kill_kind(printed: &Printed) -> Kill {
     }
 }
 
-/// What the reference interpreter prints for `name` on `args`, as `mn run` prints it.
-fn reference(module: &CheckedModule, name: &str, args: Vec<(bool, Value)>) -> Printed {
+/// What the reference interpreter prints for `name` on `args`, as `mn run` prints it, or how the
+/// interpreter failed, which is nothing MIR could print alike.
+fn reference(
+    module: &CheckedModule,
+    name: &str,
+    args: Vec<(bool, Value)>,
+) -> Result<Printed, mente_interp::Failure> {
     let marked: Vec<bool> = args.iter().map(|(m, _)| *m).collect();
     let values = args.into_iter().map(|(_, v)| v).collect();
-    let (v, finals) =
-        mente_interp::call_leaving(module, name, values, mente_interp::Limits::default())
-            .map_err(|s| s.to_string())?;
-    let mut printed = vec![v.to_string()];
-    for (_, last) in marked.iter().zip(finals).filter(|(m, _)| **m) {
-        printed.push(format!("leaves {}", last));
-    }
-    Ok(printed)
+    let outcome =
+        mente_interp::call_leaving(module, name, values, mente_interp::Limits::default())?;
+    Ok(outcome
+        .map(|(v, finals)| {
+            let mut printed = vec![v.to_string()];
+            for (_, last) in marked.iter().zip(finals).filter(|(m, _)| **m) {
+                printed.push(format!("leaves {}", last));
+            }
+            printed
+        })
+        .map_err(|stop| stop.to_string()))
 }
 
 /// Prepares `call` to run on mutants. A call MIR never runs, of a function without a body or
@@ -317,7 +325,7 @@ fn prepare(
     call: &str,
 ) -> Result<Option<Prepared>, String> {
     let (name, args) = mente_interp::parse_call_modes(call).ok_or("not a call")?;
-    let expected = reference(module, &name, args.clone());
+    let expected = reference(module, &name, args.clone()).map_err(|failure| failure.to_string())?;
     let through_mir = mir_run::run_lowered(lowered, &name, args.clone());
     if through_mir != expected {
         return Err(format!(
