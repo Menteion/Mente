@@ -7,7 +7,7 @@ import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
 import { JS_MODULE, jsImports, readModule } from "./js.mjs";
-import { HOOKS, ROOT, filesUnder, isShellFile, moduleSource, read, tracked } from "./repo.mjs";
+import { HOOKS, ROOT, isShellFile, moduleSource, read, tracked } from "./repo.mjs";
 export const WORKFLOWS = ".github/workflows";
 export const REQUIRED_FILE = ".github/required-checks.txt";
 export const WATCH = "steps.watch.outputs.run != 'false'";
@@ -267,11 +267,16 @@ export const SHELLS_APART = new Map([
   ...HOOKS.map((f) => [f, "lint-sh.sh hands it to shellcheck as text, and a line that names it otherwise is refused"]),
 ]);
 
+/// A path as a case-insensitive checkout reads it. No two tracked paths are equal but for their ASCII
+/// case (indexProblems in repo.mjs), so a folded path is one file's at the most.
+const foldCase = (p) => p.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
 /// The tracked shell files a script names, whatever starts them (`sh`, `bash -e`, `env`, `timeout`) or
 /// nothing does: by the file's path, or by its name alone, which stands for every file of that name.
 /// Only a line that is a comment whole is left out: a name in a comment after code counts as named,
-/// since a ` # ` in quotes starts none (the verification of 285, V1). A name the script puts together
-/// as it runs is held by review only.
+/// since a ` # ` in quotes starts none (the verification of 285, V1). A name in other capitals counts
+/// as the file's, as it opens the file on Windows (the verification of 285, "for later" 3). A name the
+/// script puts together as it runs is held by review only.
 export function namedShells(script) {
   const shells = [...tracked()].filter(isShellFile);
   const out = new Set();
@@ -280,9 +285,9 @@ export function namedShells(script) {
     .filter((l) => !/^\s*#/.test(l))
     .join("\n");
   for (const [found] of code.matchAll(/[\w./-]+/g)) {
-    const word = found.replace(/\.+$/, "");
-    const same = shells.filter((f) => path.posix.basename(f) === path.posix.basename(word));
-    const exact = same.filter((f) => word === f || word.endsWith(`/${f}`));
+    const word = foldCase(found.replace(/\.+$/, ""));
+    const same = shells.filter((f) => foldCase(path.posix.basename(f)) === path.posix.basename(word));
+    const exact = same.filter((f) => word === foldCase(f) || word.endsWith(`/${foldCase(f)}`));
     for (const f of exact.length > 0 ? exact : same) out.add(f);
   }
   return [...out];
@@ -338,10 +343,12 @@ export function scriptTexts(doc, job, textOf = read) {
 }
 
 /// The tracked files the texts name: a file, every file under a directory, every file a glob
-/// matches, and, for a script, every file it imports, recursively. Only a
-/// line that is a comment whole is left out, as in namedShells.
+/// matches, and, for a script, every file it imports, recursively. A word in other capitals names
+/// the file too, as in namedShells. Only a line that is a comment whole is left out, as there.
 export function repoPaths(texts) {
   const files = tracked();
+  const folded = new Map([...files].map((f) => [foldCase(f), f]));
+  const under = (dir) => [...folded].filter(([k]) => k.startsWith(`${foldCase(dir)}/`)).map(([, f]) => f);
   const out = new Set();
   // A file a script names is read for imports when it is a module by its name; a file a module
   // imports is read whatever its name, so that the closure misses no module of another kind (the
@@ -369,10 +376,10 @@ export function repoPaths(texts) {
       if (token.includes("*")) {
         // A glob names paths only with a directory in it: a bare `*)` is a shell case's default.
         if (!/[\w.-]\//.test(token)) continue;
-        const re = globToRegExp(token);
-        for (const f of [...files].filter((g) => re.test(g))) addScript(f);
-      } else if (files.has(token)) addScript(token);
-      else for (const f of filesUnder(token)) addScript(f);
+        const re = globToRegExp(foldCase(token));
+        for (const [k, f] of folded) if (re.test(k)) addScript(f);
+      } else if (folded.has(foldCase(token))) addScript(folded.get(foldCase(token)));
+      else for (const f of under(token)) addScript(f);
     }
   }
   return out;

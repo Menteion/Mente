@@ -107,6 +107,10 @@ const SECRET_IS_SET = /^\$\{\{ secrets\.[A-Z][A-Z0-9_]* != '' \}\}$/;
 /// one would miss a new reader.
 export const REQUIRED_PINS = new Map([["CI", { value: "true", why: "the harness and the tools read it, and refuse in CI what they let a laptop skip" }]]);
 
+/// The tracked files a line of NO_CHANGE_CODE may name with no code owner: text the line reads and
+/// nothing runs. Every other file it names, of any name or none, has an owner.
+export const READ_AS_TEXT = [/\.md$/, /\.mn$/, /^benchmark\/[\w./-]+\/results\.json$/];
+
 /// Every line of a job under the rule that runs none of the change's code, by job, each with its
 /// reason. The change's code is what a pull request can change without its code owner. The scripts
 /// a line names and what their modules import the policy holds to the code owner, and a file a program

@@ -18,6 +18,7 @@ import {
   GATE_STEP_ENV,
   GATE_WORKFLOW_KEYS,
   NO_CHANGE_CODE,
+  READ_AS_TEXT,
   afterCodeProblems,
   allowedProblems,
   gateShellProblems,
@@ -757,13 +758,21 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   for (const { lines, jobs: keys, why } of NO_CHANGE_CODE) assert.ok(lines.length > 0 && keys.length > 0 && why.length > 0);
   // A line that runs none of the change's code names no script a change may touch without its owner:
   // in the line, in the package.json script or the shell file it runs, or among what its modules
-  // import. Any other file is text they read.
+  // import. Every file they name has an owner, whatever its name, but the text of READ_AS_TEXT.
   const unowned = (line) => {
     const named = [...repoPaths([line, ...scriptTexts({}, { steps: [{ run: line }] })])];
-    return named.filter((w) => /\.([cm]?[jt]s|sh)$/.test(w) && !GATE_FILES.some((p) => owns(p, w))).sort();
+    return named.filter((w) => !READ_AS_TEXT.some((t) => t.test(w)) && !GATE_FILES.some((p) => owns(p, w))).sort();
   };
   for (const { lines } of NO_CHANGE_CODE) for (const line of lines) assert.deepEqual(unowned(line), [], `NO_CHANGE_CODE names ${line}, which names a file with no owner`);
   for (const line of ["node site/build.mjs --out x", 'A="a # b" node site/build.mjs']) assert.deepEqual(unowned(line), ["site/build.mjs", "site/check.mjs", "site/markdown.mjs"], line);
+  // A file of any other kind, in the line or in a script it runs, and a name in other capitals.
+  for (const [line, file] of [
+    ["node .github/scripts/commits.mjs LICENSE-MIT", "LICENSE-MIT"],
+    ["cat perf/README.md LICENSE-APACHE", "LICENSE-APACHE"],
+    ["bash compiler/mente-cli/tests/debuggers/CHECK.sh", "compiler/mente-cli/tests/debuggers/check.sh"],
+    ["NODE=x node Site/Check.mjs", "site/check.mjs"],
+  ]) assert.ok(unowned(line).includes(file), `${line}: ${JSON.stringify(unowned(line))}`);
+  for (const t of READ_AS_TEXT) assert.ok([...tracked()].some((f) => t.test(f) && !GATE_FILES.some((p) => owns(p, f))), `READ_AS_TEXT: ${t} matches no file without an owner`);
   // Every shell file a gate job's line names, or a file of STEP_SHELLS in turn, is read as a step's
   // script, or stands apart with why, whatever starts it.
   const named = (run, textOf) => stepScripts(run, textOf).flatMap(({ text }) => namedShells(text));
@@ -776,6 +785,7 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   }
   refusedWherever(unlisted, "cd .github/scripts && bash ./test-sandbox.sh", /^\.github\/scripts\/test-sandbox\.sh$/);
   refusedWherever(unlisted, 'bash "$GITHUB_WORKSPACE/.github/scripts/test-sandbox.sh"', /^\.github\/scripts\/test-sandbox\.sh$/);
+  for (const name of [".github/scripts/Test-Sandbox.sh", ".GITHUB/scripts/test-sandbox.sh", "./TEST-SANDBOX.SH"]) refusedWherever(unlisted, `bash ${name}`, /^\.github\/scripts\/test-sandbox\.sh$/);
   for (const start of ['A="a # b" bash', 'env "A=a # b" bash', 'echo "a # b"; bash', "x # sh"]) {
     refusedWherever(unlisted, `${start} .github/scripts/test-sandbox.sh`, /^\.github\/scripts\/test-sandbox\.sh$/);
   }
