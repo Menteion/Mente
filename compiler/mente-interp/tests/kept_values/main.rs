@@ -324,6 +324,20 @@ const CASES: &[Case] = &[
     ("E0113", "pub fn f(a: u8, b: i64, c: bool, n: u8, d: i64) -> bool = a < (if n > 3 { ~3 } else { 1 }) < b\n", 0, &[]),
     ("E0113", "pub fn f(a: u8, b: i64, c: bool, n: u8, d: i64) -> bool = a < [~3, 1][n] < b\n", 0, &[]),
     ("E0113", "pub fn f(a: u8, b: i64, c: bool, n: u8, d: i64) -> bool = a < (if c {\n  _ = todo(\"later\")\n  d\n} else { ~3 }) < b\n", 0, &[]),
+    // One beside another error, after which an expression has no type the checker knows, or one it
+    // guesses: an unknown name in the arm, one behind a branch, an array of two types, a field of a
+    // struct that is refused, and one of a type whose values come later.
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, count: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => absent\n  }\n  ~r\n}\n", 0, &[("f(Light.Green, 1)", "250")]),
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, count: u8, c: bool) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => if c { absent } else { 1 }\n  }\n  ~r\n}\n", 0, &[("f(Light.Green, 1, true)", "250")]),
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8, c: bool) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => [5, c][0]\n  }\n  ~r\n}\n", 0, &[("f(Light.Green, 1, true)", "250")]),
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, p: P) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => p.b\n  }\n  ~r\n}\npub struct P {\n  a: Missing\n}\n", 0, &[]),
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => g(b).a\n  }\n  ~r\n}\npub fn g(b: u8) -> Q = todo(\"later\")\npub bitstruct Q: u8 {\n  a: u8 @bits(0..8)\n}\n", 0, &[]),
+    // One whose guess is a type of the wrong of two declarations of one name.
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8, p: P) -> i64 {\n  ~(match l {\n    Light.Green => 5\n    Light.Amber => b\n    Light.Red => 9\n    Light.Red => p.a\n  })\n}\npub struct P {\n  a: u8\n  a: i64\n}\n", 0, &[]),
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  ~(match l {\n    Light.Green => 5\n    Light.Amber => b\n    Light.Red => 9\n    Light.Red => g(b)\n  })\n}\npub fn g(b: u8) -> i64 = b\npub fn g(b: u8) -> u8 = b\n", 0, &[("f(Light.Green, 1)", "-6")]),
+    ("E0232", "pub fn f(m: i64, count: u8) -> i64 {\n  var x: i64 = m\n  match x {\n    0 => {\n      x = ~3\n    }\n    _ => {\n      x = absent\n    }\n  }\n  x\n}\n", 0, &[("f(0, 1)", "-4")]),
+    // One beside a `todo`, which gives no type and is no error.
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => todo(\"later\")\n  }\n  ~r\n}\n", 1, &[("f(Light.Green, 1)", "-6")]),
 ];
 
 /// How many fixes in a row a program here may need before it checks.
@@ -421,5 +435,42 @@ fn test_a_result_no_run_reached_is_narrowed_once_a_run_reaches_it() {
         ("f(-1, 1000, false)", TRAP),
     ] {
         assert_eq!(outcome(&one, text), want, "{text} in\n{one}");
+    }
+}
+
+/// A name misspelled beside what a fix takes away or moves: with the fix first, and the name mended
+/// after it or gone with it, the literals took another type (-6 for the first program, 252 for the
+/// second). The name is the one fix offered, and once it is mended the checker answers.
+#[test]
+fn test_a_fix_waits_for_the_error_that_hides_a_type() {
+    for (code, body, call, means) in [
+        ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, count: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => cuont\n  }\n  ~r\n}\n", "f(Light.Green, 1)", "250"),
+        ("E0232", "pub fn f(m: i64, count: u8) -> i64 {\n  var x: i64 = m\n  match x {\n    0 => {\n      x = ~3\n    }\n    _ => {\n      x = cuont\n    }\n  }\n  x\n}\n", "f(0, 1)", "-4"),
+    ] {
+        let src = format!("module kept\n{body}");
+        let found = check_program(&src).err().unwrap_or_default();
+        let fixed: Vec<&Diagnostic> = found.iter().filter(|d| !d.fixes.is_empty()).collect();
+        let [name] = fixed[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(name.code, "E0201");
+        let waits = "is not checked while another error stands in this function or in a declaration of the module, so mend that error first";
+        assert!(
+            found.iter().any(|d| d.code == code && d.message.ends_with(waits)),
+            "{found:?}"
+        );
+        let mended = apply_fix(&src, &name.fixes[0]).expect("edits that apply");
+        let left = check_program(&mended).err().unwrap_or_default();
+        assert!(!left.is_empty());
+        for d in &left {
+            assert_eq!((d.code, d.fixes.len()), (code, 0));
+            assert!(d.message.contains("would change how another expression is typed"));
+        }
+        // What the author means, whose refused rule is out of the way.
+        let twin = match code {
+            "E0230" => mended.replace("  Red\n}", "  Red\n  Off\n}").replace("Red => count", "Off => count"),
+            _ => mended.replace("match x", "val k = x\n  match k"),
+        };
+        assert_eq!(outcome(&twin, call), means);
     }
 }

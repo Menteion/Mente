@@ -8887,11 +8887,7 @@ mod tests {
                 routing: *routing,
                 structs: &structs,
             };
-            let module = crate::asked::Module {
-                names: &names,
-                signatures: &signatures,
-                structs: &structs,
-            };
+            let module = crate::asked::Module::of(&names, &signatures, &structs);
             out.push(go(&module, &f, &callees, &text));
         }
         out

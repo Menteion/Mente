@@ -2,7 +2,7 @@
 date: 2026-12-22
 fixed-by: https://github.com/Menteion/Mente/pull/286
 area: checker
-missed-by: The programs of `kept_values`, which held no fix of `E0230`, `E0232`, `E0233` or `E0508` beside a literal that takes its type from the part the fix takes away or moves.
+missed-by: The programs of `kept_values`, which held no fix of `E0230`, `E0232`, `E0233` or `E0508` beside a literal that takes its type from the part the fix takes away or moves; and the generated programs of the same test, which held no second error beside the producer's.
 guard: fn test_every_fix_keeps_what_the_program_means in mente-interp
 ---
 
@@ -16,5 +16,14 @@ gave its type to the literals beside the compared one. Each fixed program passed
 Each fix is now asked of the checker itself: the function is typed again with the fix applied, and the
 fix is offered only where every expression that stays keeps its type and its narrowing and no error is
 new; the one narrowing that may go is that of a result no run reaches any more. Four tests
-beside the guard make such programs at random, each with a twin whose fix must be withheld, and hold
-how many fixes they show and withhold.
+beside the guard make such programs at random, each with a twin whose value the fixed program must
+give, and hold how many fixes they show and withhold.
+
+The question itself then had the same hole once more, found by a review before the pull request
+merged. With the dead arm written `L.B => cuont`, a misspelled name, the checker had no type for it,
+so its removal seemed to retype nothing; once it was gone the program passed `mn check` and gave -6
+again. An expression the checker cannot type looks like one that gives no value, and one it recovers
+with a guess looks like any other. So nothing is asked while an error stands that is not one of these
+fixes' own, in the function or in a declaration that gives a type. The generated programs had been
+refused by their own test when a second error stood in them, and that hid it: a fifth test now
+misspells one name in each.

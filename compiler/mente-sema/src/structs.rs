@@ -247,6 +247,24 @@ impl Structs {
         self.enum_index.contains_key(name)
     }
 
+    /// Whether every struct and enum of the module checks, so that what a value of one holds is
+    /// known.
+    pub(crate) fn hold(&self) -> bool {
+        self.defs.iter().all(|d| d.ok) && self.enums.iter().all(|e| e.ok)
+    }
+
+    /// Whether `ty`, as a declaration states it, is a type the language or the module has, its
+    /// elements' types included.
+    pub(crate) fn has(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Unit => true,
+            Ty::Array(_, elem) => self.has(elem),
+            Ty::Struct(name) => self.contains(name),
+            Ty::Enum(name) => self.is_enum(name),
+            Ty::Any => false,
+        }
+    }
+
     /// Whether the module declares a struct or an enum named `name`, a type M2 has.
     pub fn is_type(&self, name: &str) -> bool {
         self.contains(name) || self.is_enum(name)

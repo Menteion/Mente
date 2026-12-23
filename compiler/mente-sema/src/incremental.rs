@@ -216,6 +216,9 @@ impl Session {
         let names: Vec<String> = self.context.iter().map(|c| c.name.clone()).collect();
         let signatures: Vec<Option<Signature>> =
             self.context.iter().map(|c| c.signature.clone()).collect();
+        // A module of functions alone has no structs; one with any is checked whole.
+        let structs = Structs::default();
+        let around = asked::Module::of(&names, &signatures, &structs);
         // Check again each function whose results are stale, once per text.
         let mut fresh: HashMap<&str, Vec<Diagnostic>> = HashMap::new();
         for (_, text) in &self.items {
@@ -236,13 +239,6 @@ impl Session {
                 continue;
             }
             self.work.checked += 1;
-            // A module of functions alone has no structs; one with any is checked whole.
-            let structs = Structs::default();
-            let around = asked::Module {
-                names: &names,
-                signatures: &signatures,
-                structs: &structs,
-            };
             let prover = asked::Prover {
                 callees: &callees,
                 routing: f.routing,

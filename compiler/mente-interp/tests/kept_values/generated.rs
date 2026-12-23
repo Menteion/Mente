@@ -13,8 +13,14 @@
 //! | E0508 | the divisor `0` is a parameter, which every call gives as 0 |
 //! | E0233 | each literal has its type written on it, and the one no type holds is compared in `i64` |
 //!
+//! For E0230, E0232 and E0233 each program is also made with a name of it misspelled, an error
+//! that hides a type from the checker: in the part a fix takes away or moves, behind a branch
+//! beside a literal, or elsewhere. Its fix is one of the chain, and a chain may then end in a
+//! program still refused. E0508 has no such program, since Tier 1 runs beside no other error.
+//!
 //! Not generated: a dead arm of an integer, of `_` or in a nested pattern, a trap other than a
-//! division, a place that is an element or a field, and programs with errors of two producers.
+//! division, a place that is an element or a field, programs with errors of two producers, and a
+//! second error other than the misspelled name, one in a declaration among them.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +33,9 @@ const PROGRAMS: usize = 160;
 
 /// What the refusal of a fix that changes a type says.
 const WITHHELD: &str = "would change how another expression is typed";
+
+/// What the refusal of a fix says that is not asked about beside another error.
+const UNTYPED: &str = "is not checked while another error stands";
 
 /// Every call: a variant, a condition, a `u8`, an `i16`, a shift's amount and the place's first
 /// value. The divisors are 0.
@@ -57,9 +66,25 @@ impl Rng {
     /// An expression a name or a suffix gives its type.
     fn typed(&mut self) -> &'static str {
         if self.wide {
-            self.of(&["w", "~w", "w - 1", "w / 3", "7_i16", "w & 15"])
+            self.of(&[
+                "w",
+                "~w",
+                "w - 1",
+                "w / 3",
+                "7_i16",
+                "w & 15",
+                "(if d { w } else { 1 })",
+            ])
         } else {
-            self.of(&["b", "~b", "b + 1", "b ^ 3", "7_u8", "b % 9"])
+            self.of(&[
+                "b",
+                "~b",
+                "b + 1",
+                "b ^ 3",
+                "7_u8",
+                "b % 9",
+                "(if d { b } else { 1 })",
+            ])
         }
     }
 
@@ -267,11 +292,53 @@ fn both(body: &str, spare: &str) -> (String, String) {
     (whole("", &refused), whole(spare, &twin))
 }
 
+/// `src` with its `b` and `w` under longer names, one use of which, that `rng` chooses, is
+/// misspelled so that the checker names the one meant; none where the body uses neither.
+fn misspelled(src: &str, rng: &mut Rng) -> Option<String> {
+    let (head, body) = src.split_once("-> i64 {").expect("a body");
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let alone = |text: &str, at: usize| {
+        !text[..at].ends_with(is_word) && !text[at + 1..].starts_with(is_word)
+    };
+    let uses: Vec<usize> = body
+        .char_indices()
+        .filter(|&(at, c)| (c == 'b' || c == 'w') && alone(body, at))
+        .map(|(at, _)| at)
+        .collect();
+    if uses.is_empty() {
+        return None;
+    }
+    let wrong = rng.of(&uses);
+    let mut out = head
+        .replace("b: u8", "byte: u8")
+        .replace("w: i16", "word: i16");
+    out.push_str("-> i64 {");
+    for (at, c) in body.char_indices() {
+        match (uses.contains(&at), c == 'b', at == wrong) {
+            (false, _, _) => out.push(c),
+            (true, true, false) => out.push_str("byte"),
+            (true, true, true) => out.push_str("byet"),
+            (true, false, false) => out.push_str("word"),
+            (true, false, true) => out.push_str("wrod"),
+        }
+    }
+    Some(out)
+}
+
+/// What stands in a program beside the errors of its producer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Nothing,
+    /// A misspelled name ([`misspelled`]).
+    Misspelled,
+}
+
 /// Follows every chain of the fixes of `code` in each program `next` makes, and fails where one
 /// gives what its twin does not, and where too few programs had a fix, or had it withheld.
 fn keeps_what_the_twin_means(
     code: &str,
     next: fn(&mut Rng) -> String,
+    beside: Beside,
     [shown, withheld]: [usize; 2],
 ) {
     let mut rng = Rng {
@@ -283,11 +350,22 @@ fn keeps_what_the_twin_means(
     for _ in 0..PROGRAMS {
         rng.wide = rng.of(&[true, false]);
         let (src, twin) = both(&next(&mut rng), if code == "E0230" { "D\n" } else { "" });
+        let src = match beside {
+            Beside::Nothing => src,
+            Beside::Misspelled => match misspelled(&src, &mut rng) {
+                Some(src) => src,
+                None => continue,
+            },
+        };
         let Err(found) = check_program(&src) else {
             problems.push(format!("{code} is not refused, in\n{src}"));
             continue;
         };
-        if let Some(d) = found.iter().find(|d| d.code != code) {
+        let other = match beside {
+            Beside::Nothing => code,
+            Beside::Misspelled => "E0201",
+        };
+        if let Some(d) = found.iter().find(|d| ![code, other].contains(&d.code)) {
             problems.push(format!("{} beside {code}, in\n{src}", d.message));
             continue;
         }
@@ -295,11 +373,19 @@ fn keeps_what_the_twin_means(
             problems.push(format!("{errors:?}, in\n{twin}"));
             continue;
         }
-        let all = repaired(&src, &found, MOST, &mut problems);
+        let mut ends = Vec::new();
+        let all = repaired(&src, &found, MOST, &mut ends);
+        if beside == Beside::Nothing {
+            problems.append(&mut ends);
+        }
         if !all.is_empty() {
             *counted.entry("shown").or_default() += 1;
         }
-        if found.iter().any(|d| d.message.contains(WITHHELD)) {
+        let why = match beside {
+            Beside::Nothing => WITHHELD,
+            Beside::Misspelled => UNTYPED,
+        };
+        if found.iter().any(|d| d.message.contains(why)) {
             *counted.entry("withheld").or_default() += 1;
         }
         for &(l, c, b, w, n, m) in CALLS {
@@ -331,20 +417,27 @@ fn keeps_what_the_twin_means(
 
 #[test]
 fn test_removing_an_arm_keeps_what_a_generated_program_means() {
-    keeps_what_the_twin_means("E0230", Rng::dead_arm, [70, 20]);
+    keeps_what_the_twin_means("E0230", Rng::dead_arm, Beside::Nothing, [70, 20]);
 }
 
 #[test]
 fn test_a_transition_keeps_what_a_generated_program_means() {
-    keeps_what_the_twin_means("E0232", Rng::assigned, [60, 30]);
+    keeps_what_the_twin_means("E0232", Rng::assigned, Beside::Nothing, [60, 30]);
 }
 
 #[test]
 fn test_unreachable_in_place_of_a_trap_keeps_what_a_generated_program_means() {
-    keeps_what_the_twin_means("E0508", Rng::traps, [30, 40]);
+    keeps_what_the_twin_means("E0508", Rng::traps, Beside::Nothing, [30, 40]);
 }
 
 #[test]
 fn test_a_suffix_on_a_compared_literal_keeps_what_a_generated_program_means() {
-    keeps_what_the_twin_means("E0233", Rng::unheld, [10, 25]);
+    keeps_what_the_twin_means("E0233", Rng::unheld, Beside::Nothing, [10, 25]);
+}
+
+#[test]
+fn test_a_fix_beside_a_misspelled_name_keeps_what_a_generated_program_means() {
+    keeps_what_the_twin_means("E0230", Rng::dead_arm, Beside::Misspelled, [70, 90]);
+    keeps_what_the_twin_means("E0232", Rng::assigned, Beside::Misspelled, [40, 60]);
+    keeps_what_the_twin_means("E0233", Rng::unheld, Beside::Misspelled, [15, 20]);
 }

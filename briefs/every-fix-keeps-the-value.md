@@ -52,6 +52,8 @@ The design page is approved and its decisions are in [`every-fix-keeps-the-value
 
    with a `u8` `b`, both fixes taken leave the `5` never reached, so both would be offered. An author who takes the first alone, and changes `d / 0` to `d / e` by hand, reaches the `5`, now an `i64`, and 250 becomes -6. "Never reached" would also be a new fact to define: `ends` says whether an expression ends once it starts, not whether it starts.
 
+   Two things are left for its instrument, both from the last review of the first pull request. No generated program of `kept_values` turns on a shift: with `<<` planted among the exact operators of `asked.rs`, only the row written by hand fails. And a `match` with an `E0230` and an `E0232` offers both fixes, each of which withholds the other once it is taken; an author who works both in by hand from the one old output can still change a value, so the comparison is to ask of the two together, or the message of each is to say that they do not go together.
+
 The guard's place follows from the first answer: where the check is reached only under a condition, or after an effect, the guard is offered where it holds, or not at all.
 
 ## Negative Scope

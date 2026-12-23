@@ -8,6 +8,13 @@
 //! where every expression that stays keeps what the checker holds of it and no error is new.
 //! Anything it cannot match withholds the fix, whose diagnostic then says why, and what to do
 //! instead.
+//!
+//! The question has an answer only where the first check knew every type. An expression it could
+//! not type has [`Ty::Any`], as one that gives no value has, or a type the checker recovered with,
+//! and either would pass for the type it is meant to have. No rule here tells them apart: nothing
+//! is asked while an error stands that is not one of these fixes' own, in the function or in a
+//! declaration that gives a type ([`Module::of`]). A function without one is typed as an accepted
+//! one is, where `Any` is the type of what gives no value alone.
 
 use crate::always_traps::NOT_OFFERED;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -37,7 +44,7 @@ pub struct Proposal {
     of: usize,
     fix: Fix,
     kind: Kind,
-    /// What the diagnostic says to do where the fix is not offered.
+    /// What the diagnostic says to do where the fix would change what an expression is worth.
     otherwise: String,
 }
 
@@ -61,6 +68,16 @@ impl Kind {
         match self {
             Kind::RemovesArm | Kind::Traps => true,
             Kind::Moves { .. } | Kind::States(_) => false,
+        }
+    }
+
+    /// What to do where the fix changes no value but leaves something to mend, or to look at: an
+    /// arm no value reaches is to go all the same, so `removal` says how. The advice of the others
+    /// fits as it stands, since each says how to write the part in another way.
+    fn by_hand(&self, removal: &'static str) -> Option<&'static str> {
+        match self {
+            Kind::RemovesArm => Some(removal),
+            Kind::Traps | Kind::Moves { .. } | Kind::States(_) => None,
         }
     }
 }
@@ -127,7 +144,7 @@ impl Proposal {
 
     /// Writes what `answer` says of the fix into its diagnostic.
     fn tell(self, answer: Answer, d: &mut Diagnostic) {
-        let why = match answer {
+        let (why, instead): (String, Option<&str>) = match answer {
             Answer::Keeps => {
                 if self.kind == Kind::RemovesArm {
                     d.message.push_str("; remove it");
@@ -135,14 +152,29 @@ impl Proposal {
                 d.fixes.push(self.fix);
                 return;
             }
-            Answer::Retypes => "would change how another expression is typed".into(),
-            Answer::Brings(code) => format!("would bring another error, `{}`", code),
-            Answer::Unread => "gives a function this check cannot compare".into(),
-            Answer::Unasked => format!(
-                "is not checked, one of more than {} such fixes in this function",
-                MOST
+            Answer::Retypes => ("would change how another expression is typed".into(), None),
+            Answer::Brings(code) => (
+                format!("would bring another error, `{}`", code),
+                self.kind.by_hand("remove the arm and mend that with it"),
+            ),
+            Answer::Unread => (
+                "gives a function this check cannot compare".into(),
+                self.kind.by_hand("remove the arm by hand and check what that leaves"),
+            ),
+            Answer::Unasked => (
+                format!(
+                    "is not checked, one of more than {} such fixes in this function",
+                    MOST
+                ),
+                Some("mend the others first"),
+            ),
+            Answer::Untyped => (
+                "is not checked while another error stands in this function or in a declaration of the module"
+                    .into(),
+                Some("mend that error first"),
             ),
         };
+        let otherwise = instead.unwrap_or(&self.otherwise);
         let what = match self.kind {
             Kind::RemovesArm => "; removing it here ",
             Kind::Traps => NOT_OFFERED,
@@ -150,7 +182,7 @@ impl Proposal {
             Kind::States(_) => "; a suffix on it ",
         };
         d.message
-            .push_str(&format!("{}{}, so {}", what, why, self.otherwise));
+            .push_str(&format!("{}{}, so {}", what, why, otherwise));
     }
 }
 
@@ -167,15 +199,19 @@ enum Answer {
     Unread,
     /// More fixes than [`MOST`] stand before it.
     Unasked,
+    /// Another error stands, so that some type may not be known.
+    Untyped,
 }
 
 /// What the check of a function reads of its module: the names and signatures of its functions,
 /// in order, and its structs and enums.
 #[derive(Clone, Copy)]
 pub(crate) struct Module<'a> {
-    pub(crate) names: &'a [String],
-    pub(crate) signatures: &'a [Option<Signature>],
-    pub(crate) structs: &'a Structs,
+    names: &'a [String],
+    signatures: &'a [Option<Signature>],
+    structs: &'a Structs,
+    /// Whether every declaration that gives a type to what a function reads checks.
+    declared: bool,
 }
 
 /// Tier 1, as a function's check runs it once nothing else is reported in the function.
@@ -195,7 +231,35 @@ pub(crate) struct Checked {
     pub(crate) proven: Option<(tier1::Report, tier1::Extras)>,
 }
 
-impl Module<'_> {
+impl<'a> Module<'a> {
+    /// The module of these functions, structs and enums. Its declarations give every type they
+    /// state where each struct and enum checks, each type a signature states is one there is, and
+    /// no two declarations share a name, of which a use reads one and may mean the other. A
+    /// function without a signature gives none, and each call of it is an error (`E0224`).
+    pub(crate) fn of(
+        names: &'a [String],
+        signatures: &'a [Option<Signature>],
+        structs: &'a Structs,
+    ) -> Module<'a> {
+        let mut once = HashSet::new();
+        let declared = structs.hold()
+            && names
+                .iter()
+                .chain(structs.defs.iter().map(|d| &d.name))
+                .chain(structs.enums.iter().map(|e| &e.name))
+                .all(|name| once.insert(name))
+            && signatures.iter().flatten().all(|s| {
+                let mut stated = s.params.iter().map(|p| &p.ty).chain(&s.result);
+                stated.all(|ty| structs.has(ty))
+            });
+        Module {
+            names,
+            signatures,
+            structs,
+            declared,
+        }
+    }
+
     /// The names, the types and the widths of `f`, which `src` holds: what the first check and
     /// each edited function are read by.
     fn types(
@@ -220,7 +284,9 @@ impl Module<'_> {
     /// then Tier 1 by `prover` where those report nothing, then each [`Proposal`] of either.
     pub(crate) fn check(&self, f: &FnSyntax, src: &str, prover: Option<Prover>) -> Checked {
         let (resolution, typing, mut found, proposals) = self.types(f, src);
-        self.answer((f, &typing, src), &mut found, proposals);
+        let own: BTreeSet<usize> = proposals.iter().map(|p| p.of).collect();
+        let typed = self.declared && own.len() == found.len();
+        self.answer((f, &typing, src), typed, &mut found, proposals);
         let proven = prover
             .filter(|_| found.is_empty() && tier1::proves(self.names, &f.name))
             .map(|p| {
@@ -233,7 +299,8 @@ impl Module<'_> {
                 };
                 let (mut report, extras) = tier1::check_with(&function, p.callees, src, p.ask);
                 let proposals = std::mem::take(&mut report.proposals);
-                self.answer((f, &typing, src), &mut report.diagnostics, proposals);
+                let first = (f, &typing, src);
+                self.answer(first, self.declared, &mut report.diagnostics, proposals);
                 (report, extras)
             });
         Checked {
@@ -248,9 +315,12 @@ impl Module<'_> {
     /// its diagnostic in `found`, every one the first check reported in the function. The fixes
     /// that take something away are asked once, with every one of them applied: taking less away
     /// never leaves fewer types beside a literal, so the answer holds for any part of them.
+    /// Nothing is asked unless the function is `typed`: no error stands but those of a proposal, or
+    /// Tier 1's, which reads the types and changes none.
     fn answer(
         &self,
         first: (&FnSyntax, &Typing, &str),
+        typed: bool,
         found: &mut [Diagnostic],
         proposals: Vec<Proposal>,
     ) {
@@ -271,6 +341,7 @@ impl Module<'_> {
             };
             let known = asked.iter().find(|(e, _)| e == edits).map(|(_, a)| *a);
             let answer = match known {
+                _ if !typed => Answer::Untyped,
                 Some(a) => a,
                 None if asked.len() == MOST => Answer::Unasked,
                 None => {
@@ -321,7 +392,11 @@ impl Module<'_> {
         };
         match edited.kept((&f.tree, typing), (&again.tree, &retyped), kind, unlanded) {
             Answer::Keeps => brought.map_or(Answer::Keeps, |d| Answer::Brings(d.code)),
-            no @ (Answer::Retypes | Answer::Brings(_) | Answer::Unread | Answer::Unasked) => no,
+            no @ (Answer::Retypes
+            | Answer::Brings(_)
+            | Answer::Unread
+            | Answer::Unasked
+            | Answer::Untyped) => no,
         }
     }
 }
@@ -655,11 +730,8 @@ mod tests {
         let src = "fn f(x: u8) -> u8 {\n  val y: u8 = x\n  y\n}\n";
         let f = mente_syntax::parse_text(src).expect("a function");
         let structs = Structs::default();
-        let module = Module {
-            names: &["f".into()],
-            signatures: &[None],
-            structs: &structs,
-        };
+        let names = ["f".into()];
+        let module = Module::of(&names, &[None], &structs);
         let typed = || module.types(&f, src).1;
         let was = typed();
         let named = |name: &str| {
@@ -742,25 +814,43 @@ mod tests {
         for (answer, wanted) in [
             (
                 Answer::Retypes,
-                "would change how another expression is typed",
+                "would change how another expression is typed, so state the type where the value is used, as `5_u8`, and remove the arm then",
             ),
             (
-                Answer::Brings("E0222"),
-                "would bring another error, `E0222`",
+                Answer::Brings("E0218"),
+                "would bring another error, `E0218`, so remove the arm and mend that with it",
             ),
-            (Answer::Unread, "gives a function this check cannot compare"),
+            (
+                Answer::Unread,
+                "gives a function this check cannot compare, so remove the arm by hand and check what that leaves",
+            ),
             (
                 Answer::Unasked,
-                "is not checked, one of more than 16 such fixes in this function",
+                "is not checked, one of more than 16 such fixes in this function, so mend the others first",
+            ),
+            (
+                Answer::Untyped,
+                "is not checked while another error stands in this function or in a declaration of the module, so mend that error first",
             ),
         ] {
             d.message = "no value reaches this arm".into();
             arm().tell(answer, &mut d);
             assert_eq!(
                 d.message,
-                format!("no value reaches this arm; removing it here {}, so state the type where the value is used, as `5_u8`, and remove the arm then", wanted)
+                format!("no value reaches this arm; removing it here {}", wanted)
             );
             assert!(d.fixes.is_empty());
+        }
+        // The others say how to write the part another way, whatever the fix would change.
+        for kind in [
+            Kind::Traps,
+            Kind::States(ExprId(0)),
+            Kind::Moves {
+                whole: ExprId(0),
+                values: Vec::new(),
+            },
+        ] {
+            assert_eq!(kind.by_hand("remove the arm"), None);
         }
         d.message = "no value reaches this arm".into();
         arm().tell(Answer::Keeps, &mut d);
@@ -816,12 +906,68 @@ mod tests {
                 d.message
             );
         }
-        // An error that stands before the fix and after it is none that the fix brings.
-        let d = found(
-            "l: L, b: u8",
-            "  val r = match l {\n    L.A => b\n    L.B => 5\n    L.B => 7\n  }\n  r + missing",
+        // An error that stands before the fix and after it is none that the fix brings: each of
+        // these suffixes is asked of alone, beside the error of the other.
+        let d = found("b: u8", "  _ = b + 1 < 300\n  _ = b + 1 < 400\n  5");
+        assert_eq!(d.len(), 2);
+        assert!(
+            d.iter().all(|d| d.code == "E0233" && d.fixes.len() == 1),
+            "{:?}",
+            d
         );
-        let arm = d.iter().find(|d| d.code == "E0230").expect("the arm");
-        assert_eq!((d.len(), arm.fixes.len()), (2, 1), "{:?}", d);
+    }
+
+    const WAITS: &str = "is not checked while another error stands in this function or in a declaration of the module, so mend that error first";
+
+    #[test]
+    fn test_no_fix_is_offered_beside_an_error_of_another_kind() {
+        let dead = "  val r = match l {\n    L.A => b\n    L.B => 5\n    L.B => 7\n  }\n";
+        for (rest, fixes) in [
+            ("  r + 1", 1),
+            // An unknown name, and an error that hides no type: no list tells them apart.
+            ("  r + missing", 0),
+            ("  val unread = r\n  5", 0),
+        ] {
+            let d = found("l: L, b: u8", &format!("{}{}", dead, rest));
+            let arm = d.iter().find(|d| d.code == "E0230").expect("the arm");
+            assert_eq!(arm.fixes.len(), fixes, "{:?}", d);
+            assert_eq!(arm.message.ends_with(WAITS), fixes == 0, "{}", arm.message);
+        }
+    }
+
+    #[test]
+    fn test_no_fix_is_offered_beside_a_declaration_that_is_refused() {
+        // One fix the checker proposes, and one Tier 1 does, which runs only where every struct
+        // and enum checks.
+        let arm = "pub fn f(l: L, b: u8) -> i64 {\n  val r = match l {\n    L.A => b\n    L.B => 5\n    L.B => 7\n  }\n  r\n}\n";
+        let trap = "pub fn f(l: L, b: u8) -> i64 = if b == 0 { b / b } else { b }\n";
+        for (declared, asked, proves) in [
+            ("", true, true),
+            ("pub struct P {\n  a: u8\n}\npub enum E {\n  X(a: P)\n}\npub fn g(p: P, e: [2]E, c: bool) -> [2]P = todo(\"later\")\npub fn h(p: P) = todo(\"later\")\n", true, true),
+            ("pub struct P {\n  a: Missing\n}\n", false, false),
+            ("pub enum E {\n  X(a: Missing)\n}\n", false, false),
+            ("pub fn g(b: u8) -> u8 = b\npub fn g(b: u8) -> i64 = b\n", false, true),
+            ("pub struct g {\n  a: u8\n}\npub fn g(b: u8) -> u8 = b\n", false, true),
+            ("pub enum g {\n  X\n}\npub fn g(b: u8) -> u8 = b\n", false, true),
+            ("pub fn g(b: u8) -> Missing = todo(\"later\")\n", false, true),
+            ("pub fn g(b: u8) -> [2]Missing = todo(\"later\")\n", false, true),
+            ("pub fn g(b: Missing) -> u8 = todo(\"later\")\n", false, true),
+            ("pub fn g(b: u7) -> u8 = todo(\"later\")\n", false, true),
+        ] {
+            for (code, body) in [("E0230", arm), ("E0508", trap)] {
+                let src = format!("module m\npub enum L {{\n  A\n  B\n}}\n{}{}", declared, body);
+                let all = check_program(&src).err().unwrap_or_default();
+                let of: Vec<&Diagnostic> = all.iter().filter(|d| d.code == code).collect();
+                if code == "E0508" && !proves {
+                    assert!(of.is_empty(), "{}: {:?}", src, all);
+                    continue;
+                }
+                let [d] = of[..] else {
+                    panic!("{}: {:?}", src, all);
+                };
+                assert_eq!(d.fixes.len(), usize::from(asked), "{}: {}", src, d.message);
+                assert_eq!(d.message.ends_with(WAITS), !asked, "{}: {}", src, d.message);
+            }
+        }
     }
 }
