@@ -1075,7 +1075,7 @@ impl<'a> Resolver<'a> {
                     match self.lookup(name) {
                         None => {
                             let candidates = self.visible();
-                            self.unknown(name, span, "binding", candidates);
+                            self.unknown(name, at, "binding", candidates);
                         }
                         Some(id) => {
                             self.reads[id.0 as usize] += 1;
@@ -1222,6 +1222,124 @@ mod tests {
 
     fn messages(src: &str) -> Vec<String> {
         diagnostics(src).into_iter().map(|d| d.message).collect()
+    }
+
+    /// Every place a name is looked up in, each with one name misspelled: the fix writes the
+    /// closest name over the misspelled one, and over nothing beside it.
+    #[test]
+    fn test_the_fix_of_an_unknown_name_replaces_the_name_alone() {
+        const TYPES: &str =
+            "pub struct Pair {\n  i: u8\n}\npub enum Light {\n  Green\n  Wait(a: u8)\n}\n";
+        for (src, wrong, right) in [
+            // A value, a place that is assigned, one that is indexed, and one a call changes.
+            ("pub fn f(count: u8) -> u8 = 1 + cuont", "cuont", "count"),
+            (
+                "pub fn f(mut count: u8) {\n  cuont = 1\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(mut count: u8) {\n  cuont += 1\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(mut items: [2]u8) {\n  itmes[0] = 1\n}",
+                "itmes",
+                "items",
+            ),
+            (
+                "pub fn f(mut pair: Pair) {\n  piar.i = 1\n}",
+                "piar",
+                "pair",
+            ),
+            (
+                "pub fn g(mut x: u8) {\n  x = 1\n}\npub fn f(mut count: u8) {\n  g(mut cuont)\n}",
+                "cuont",
+                "count",
+            ),
+            // What is called, built, and named in a pattern.
+            (
+                "pub fn count(x: u8) -> u8 = x\npub fn f() -> u8 = cuont(1)",
+                "cuont",
+                "count",
+            ),
+            ("pub fn f() -> Pair = Piar(i: 0)", "Piar", "Pair"),
+            ("pub fn f() -> Light = Lihgt.Wait(a: 1)", "Lihgt", "Light"),
+            (
+                "pub fn f(l: Light) -> u8 = match l {\n  Lihgt.Green => 1\n  _ => 2\n}",
+                "Lihgt",
+                "Light",
+            ),
+            // A bound of a refinement: each end, the length of an array, in every place a type
+            // is written.
+            (
+                "pub fn f(count: u8, i: u8[0..cuont]) {\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(count: u8, i: u8[0..=cuont]) {\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(count: u8, i: u8[cuont..=9]) {\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(items: [2]u8, i: usize[0..itmes.len]) {\n}",
+                "itmes",
+                "items",
+            ),
+            ("pub fn f(count: u8) -> u8[0..=cuont] = 0", "cuont", "count"),
+            (
+                "pub fn f(count: u8) -> [2]u8[0..=cuont] = [0, 0]",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(count: u8) -> u8 {\n  val z: u8[0..=cuont] = 0\n  z\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(count: u8) -> u8 {\n  val z: [1]u8[0..=cuont] = [0]\n  z[0]\n}",
+                "cuont",
+                "count",
+            ),
+            // A clause.
+            (
+                "pub fn f(count: u8) -> u8 requires cuont > 1 = count",
+                "cuont",
+                "count",
+            ),
+        ] {
+            let src = module(&format!("{TYPES}{src}"));
+            let at = src.find(wrong).unwrap();
+            let found = check_source(&src).err().unwrap_or_default();
+            let fixes: Vec<_> = found
+                .iter()
+                .filter(|d| d.code == "E0201")
+                .flat_map(|d| &d.fixes)
+                .collect();
+            let [fix] = fixes[..] else {
+                panic!("{found:?}, in\n{src}")
+            };
+            let edits: Vec<_> = fix
+                .edits
+                .iter()
+                .map(|e| {
+                    (
+                        e.span.start,
+                        &src[e.span.start..e.span.end],
+                        &*e.replacement,
+                    )
+                })
+                .collect();
+            assert_eq!(edits, [(at, wrong, right)], "in\n{src}");
+        }
     }
 
     #[test]
