@@ -4320,13 +4320,15 @@ impl<'a> Fx<'a> {
         }
     }
 
-    /// The edit that inserts `line`, a `guard`, at `anchor`.
-    fn guard_edit(&self, anchor: Anchor, line: &str) -> Option<Edit> {
+    /// The edits that insert `line`, a `guard`, at `anchor`.
+    fn guard_edits(&self, anchor: Anchor, line: &str) -> Option<Vec<Edit>> {
         match anchor {
-            Anchor::Before(s) => line_before(self.src, self.tree.stmt(s).span.start, line),
+            Anchor::Before(s) => {
+                line_before(self.src, self.tree.stmt(s).span.start, line).map(|e| vec![e])
+            }
             Anchor::After(b) => {
                 let block = self.tree.block(b);
-                Some(match block.stmts.last() {
+                Some(vec![match block.stmts.last() {
                     Some(&s) => {
                         let span = self.tree.stmt(s).span;
                         Edit {
@@ -4338,17 +4340,10 @@ impl<'a> Fx<'a> {
                         span: point(self.src, block.span.start + 1),
                         replacement: format!("\n{}  {}", indent(self.src, block.span.start), line),
                     },
-                })
+                }])
             }
-            Anchor::Body(e) => {
-                let at = self.tree.expr(e).written;
-                body_block(self.syntax, self.src, line, self.src.get(at.start..at.end)?)
-            }
-            Anchor::Arm(x) => {
-                let at = self.tree.expr(x).written;
-                let value = self.src.get(at.start..at.end)?;
-                Some(arm_block(self.tree, self.src, x, line, value))
-            }
+            Anchor::Body(_) => body_block(self.syntax, self.src, line),
+            Anchor::Arm(x) => Some(arm_block(self.tree, self.src, x, line)),
             Anchor::Operand(_) | Anchor::Nowhere => None,
         }
     }
@@ -4375,8 +4370,8 @@ impl<'a> Fx<'a> {
                 Some(why) => Err(why),
                 None => {
                     let line = guard_line(&stated.cond);
-                    self.guard_edit(anchor, &line)
-                        .map(|edit| (line, edit))
+                    self.guard_edits(anchor, &line)
+                        .map(|edits| (line, edits))
                         .ok_or_else(|| IN_A_CLAUSE.to_string())
                 }
             },
@@ -4390,13 +4385,13 @@ impl<'a> Fx<'a> {
         if let Some((at, note)) = self.head_note() {
             self.told.relate(k, at, note);
         }
-        if let Ok((line, edit)) = placed {
+        if let Ok((line, edits)) = placed {
             self.told.fix(
                 k,
                 Proposal {
                     message: format!("insert `{}`", line),
                     producer: Producer::InsertGuard,
-                    edits: vec![edit],
+                    edits,
                 },
             );
         }
