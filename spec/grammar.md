@@ -131,8 +131,9 @@ This file is the normative grammar of the language `core-calculus.md` defines ([
      <!-- @assert-count target="compiler/mente-syntax/src/body.rs" symbol="fn test_a_tree_past_the_limit_is_cut_at_it" min="1" reason="A tree higher than the limit is cut at it, and reported where the parser did not stop" -->
    - `Implemented` **Constructs of later milestones**: a construct outside M1's calculus (`core-calculus.md`, item 1) is reported as such (`E0109`), naming the milestone that brings it, or saying that no milestone has it yet, as for `for` loops and the pipe `|>`.
      <!-- @assert-count target="compiler/mente-syntax/src/body.rs" symbol="fn test_constructs_of_later_milestones_name_their_milestone" min="1" reason="Each construct of a later milestone names its milestone" -->
-   - `Implemented` **Recovery**: after an error the parser skips to the next statement, past any brackets the statement opened, or in a header to its next clause, so one mistake yields one diagnostic.
+   - `Implemented` **Recovery**: after an error the parser skips to the next statement, past any brackets the statement opened and any block it goes on to open, or in a header to its next clause, so one mistake yields one diagnostic.
      <!-- @assert-count target="compiler/mente-syntax/src/body.rs" symbol="fn test_parse_errors_have_their_codes_and_recovery_reports_one" min="1" reason="One mistake yields one diagnostic, and the next statement parses" -->
+     <!-- @assert-count target="compiler/mente-syntax/src/body.rs" symbol="fn test_an_error_inside_brackets_skips_the_block_its_statement_opens" min="1" reason="An error inside brackets skips the block its statement opens after them" -->
    - `Implemented` **Other languages' idioms**: each idiom of `surface-syntax.md`, item 8, is reported with a diagnostic of its own.
      <!-- @assert-count target="compiler/mente-syntax/src/body.rs" symbol="fn test_other_languages_idioms_name_the_mente_spelling" min="1" reason="Each idiom has its own code" -->
 

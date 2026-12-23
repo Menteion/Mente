@@ -10,7 +10,8 @@
 //! mistake yields one diagnostic. A construct of a later milestone is reported as such
 //! (`E0109`), naming the milestone that brings it.
 
-use crate::diagnostics::{Applicability, Diagnostic, Edit, Fix};
+use crate::diagnostics::{around, Diagnostic, Edit};
+use crate::producer::Producer;
 use crate::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, Block, BlockId, Body, Bound, Contract, ContractKind,
     Else, EnumSyntax, ExprId, ExprKind, FieldInit, FieldSyntax, FnSyntax, Heights, Node, Param,
@@ -426,17 +427,21 @@ impl Parser {
     }
 
     /// Skips the rest of the statement after an error: to the end of its line, past any
-    /// brackets it opened, or to the `}` that closes the enclosing block.
+    /// brackets it opened, or to the `}` that closes the enclosing block. A bracket that was open
+    /// where the error stands may close here, and one opened after it, such as the `{` of
+    /// `match f(x::y) {`, is skipped to its end all the same.
     fn skip_statement(&mut self) {
         let mut depth = 0i32;
         let start = self.pos;
         loop {
             match self.peek() {
                 TokenKind::Eof => break,
-                TokenKind::RBrace if depth <= 0 => break,
-                _ if depth <= 0 && self.pos > start && self.newline_before() => break,
+                TokenKind::RBrace if depth == 0 => break,
+                _ if depth == 0 && self.pos > start && self.newline_before() => break,
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = (depth - 1).max(0);
+                }
                 _ => {}
             }
             self.bump();
@@ -688,12 +693,7 @@ impl Parser {
                 what
             ),
         )
-        .with_fix(
-            Applicability::MachineApplicable,
-            "remove the `,`",
-            comma,
-            "",
-        );
+        .proposing(Producer::RemoveComma, "remove the `,`", comma, "");
         self.note(d);
     }
 
@@ -871,8 +871,8 @@ impl Parser {
                     variant
                 ),
             )
-            .with_fix(
-                Applicability::MachineApplicable,
+            .proposing(
+                Producer::RemoveEmptyPayload,
                 "remove the empty parentheses",
                 Span {
                     end: end.end,
@@ -893,10 +893,10 @@ impl Parser {
         } else {
             (0..unnamed.len()).map(|k| format!("value{}", k)).collect()
         };
-        let mut edits: Vec<crate::diagnostics::Edit> = unnamed
+        let mut edits: Vec<Edit> = unnamed
             .iter()
             .zip(&names)
-            .map(|(at, n)| crate::diagnostics::Edit {
+            .map(|(at, n)| Edit {
                 span: Span {
                     end: at.start,
                     ..*at
@@ -907,12 +907,12 @@ impl Parser {
         if braced {
             edits.insert(
                 0,
-                crate::diagnostics::Edit {
+                Edit {
                     span: open,
                     replacement: "(".into(),
                 },
             );
-            edits.push(crate::diagnostics::Edit {
+            edits.push(Edit {
                 span: end,
                 replacement: ")".into(),
             });
@@ -928,6 +928,14 @@ impl Parser {
                 variant
             )
         };
+        let (producer, written) = if unnamed.is_empty() {
+            (
+                Producer::ParenthesizePayload,
+                "write the payload in parentheses",
+            )
+        } else {
+            (Producer::NamePayloadFields, "name the fields")
+        };
         let d = Diagnostic::error(
             "E0130",
             Span {
@@ -935,21 +943,8 @@ impl Parser {
                 ..open
             },
             message,
-        );
-        let mut d = d;
-        d.fixes.push(crate::diagnostics::Fix {
-            message: if unnamed.is_empty() {
-                "write the payload in parentheses".into()
-            } else {
-                "name the fields".into()
-            },
-            applicability: if unnamed.is_empty() {
-                Applicability::MachineApplicable
-            } else {
-                Applicability::Suggestion
-            },
-            edits,
-        });
+        )
+        .proposing_all(producer, written, edits);
         self.error(d);
         // The payload is read whole, to its closing bracket, so the variant goes on as one
         // whose fields are named, and the next line is the next variant's.
@@ -1236,14 +1231,14 @@ impl Parser {
                 "`;` does not end a statement in Mente; a newline does",
             );
             let d = if last_on_line {
-                d.with_fix(Applicability::MachineApplicable, "remove the `;`", at, "")
+                d.proposing(Producer::RemoveSemicolon, "remove the `;`", at, "")
             } else {
                 let to_next = Span {
                     end: self.span().start,
                     ..at
                 };
-                d.with_fix(
-                    Applicability::MachineApplicable,
+                d.proposing(
+                    Producer::SplitAtSemicolon,
                     "start the next statement on a new line",
                     to_next,
                     "\n",
@@ -1263,12 +1258,7 @@ impl Parser {
                 self.found()
             ),
         )
-        .with_fix(
-            Applicability::MachineApplicable,
-            "start it on a new line",
-            gap,
-            "\n",
-        );
+        .proposing(Producer::StartNewLine, "start it on a new line", gap, "\n");
         self.error(d);
         self.skip_statement();
     }
@@ -1390,8 +1380,8 @@ impl Parser {
             span,
             format!("Mente writes `{}`, not `{}`", mente, written),
         )
-        .with_fix(
-            Applicability::MachineApplicable,
+        .proposing(
+            Producer::WriteBinding,
             format!("write `{}`", mente),
             span,
             mente,
@@ -1500,7 +1490,6 @@ impl Parser {
             _ => "if",
         };
         let article = if word == "if" { "an" } else { "a" };
-        let wrapped = format!("({})", self.text_of(span));
         let d = Diagnostic::error(
             "E0115",
             span,
@@ -1509,11 +1498,10 @@ impl Parser {
                 article, word
             ),
         )
-        .with_fix(
-            Applicability::MachineApplicable,
+        .proposing_all(
+            Producer::ParenthesizeOperand,
             format!("put the `{}` expression in parentheses", word),
-            span,
-            wrapped,
+            around(self.text_of(span), span, [span], ["("], ")"),
         );
         self.error(d);
     }
@@ -1626,17 +1614,15 @@ impl Parser {
                     return None;
                 }
                 let whole = self.span_from(from);
-                let text = format!("{{ {} }}", self.text_of(whole));
                 let d = Diagnostic::error(
                     "E0111",
                     whole,
                     "an arm is an expression or a block, and an assignment is a statement, so it stands in a block",
                 )
-                .with_fix(
-                    Applicability::MachineApplicable,
+                .proposing_all(
+                    Producer::PutArmInBlock,
                     "put the assignment in a block",
-                    whole,
-                    text,
+                    around(self.text_of(whole), whole, [whole], ["{ "], " }"),
                 );
                 self.error(d);
                 // The assignment is read whole, so the arm's line ends here and the next
@@ -1853,8 +1839,8 @@ impl Parser {
                     span,
                     format!("Mente writes `{}`, not `{}`", word, self.text_of(span)),
                 )
-                .with_fix(
-                    Applicability::MachineApplicable,
+                .proposing(
+                    Producer::WriteWordOperator,
                     format!("write `{}`", word),
                     span,
                     word,
@@ -1931,8 +1917,8 @@ impl Parser {
             as_span,
             "Mente has no casts: an integer converts where it lands, checked there, so bind it with the type it needs, as in `val y: u8 = x`",
         )
-        .with_fix(
-            Applicability::Suggestion,
+        .proposing(
+            Producer::RemoveCast,
             format!(
                 "remove `{}`: the value is then not reduced to that type, and is checked only where it lands, and a literal beside it no longer takes that type",
                 self.text_of(self.span_from(as_span))
@@ -1967,22 +1953,21 @@ impl Parser {
             return;
         }
         let whole = self.span_from(start);
-        let rewritten = format!(
-            "if {} {{ {} }} else {{ {} }}",
-            self.text_of(condition),
-            self.text_of(then_written),
-            self.text_of(else_written)
-        );
         let d = Diagnostic::error(
             "E0125",
             question,
             "Mente has no `? :`; write `if c { a } else { b }`",
         )
-        .with_fix(
-            Applicability::MachineApplicable,
+        .proposing_all(
+            Producer::WriteIfExpression,
             "write it as an `if` expression",
-            whole,
-            rewritten,
+            around(
+                self.text_of(whole),
+                whole,
+                [condition, then_written, else_written],
+                ["if ", " { ", " } else { "],
+                " }",
+            ),
         );
         self.note(d);
         let then = self.single(then_value);
@@ -2066,11 +2051,11 @@ impl Parser {
                 shown = format!("({shown})");
             }
             d.message = format!("comparisons do not chain; write `{shown}`");
-            d.fixes.push(Fix {
-                message: format!("compare `{text}` twice, joined by `and`"),
-                applicability: Applicability::Suggestion,
+            d = d.proposing_all(
+                Producer::CompareTwice,
+                format!("compare `{text}` twice, joined by `and`"),
                 edits,
-            });
+            );
         } else {
             let whole = if group.is_some() {
                 ", in parentheses"
@@ -2191,7 +2176,7 @@ impl Parser {
                         through_name,
                         "Mente has no `await`: a function that waits declares its effects with `with`, and tasks run at once with `parallel (...)`",
                     )
-                    .with_fix(Applicability::Suggestion, "remove `.await`", through_name, "");
+                    .proposing(Producer::RemoveAwait, "remove `.await`", through_name, "");
                     self.note(d);
                     return true;
                 }
@@ -2213,8 +2198,8 @@ impl Parser {
                             name
                         ),
                     )
-                    .with_fix(
-                        Applicability::Suggestion,
+                    .proposing(
+                        Producer::RemoveUnwrap,
                         format!("remove `.{}(...)`", name),
                         call,
                         "",
@@ -2299,7 +2284,7 @@ impl Parser {
                         start,
                         "Mente has no `await`: a function that waits declares its effects with `with`, and tasks run at once with `parallel (...)`",
                     )
-                    .with_fix(Applicability::Suggestion, "remove `await`", removed, "");
+                    .proposing(Producer::RemoveAwait, "remove `await`", removed, "");
                     self.note(d);
                     return self.in_place();
                 } else if n == "async" && self.at(&TokenKind::LBrace) {
@@ -2389,19 +2374,18 @@ impl Parser {
                 let operand = self.operand(UNARY_OPERAND_BP);
                 if !self.recovering {
                     let written = self.span_from(from);
-                    let text = format!("not {}", self.text_of(written));
                     // `!a == b` is `(!a) == b`, but `not a == b` is `not (a == b)`.
                     let tight = !self.ends_here() && infix(self.peek()).is_some();
-                    let replacement = if tight { format!("({})", text) } else { text };
+                    let (not, close) = if tight { ("(not ", ")") } else { ("not ", "") };
+                    let whole = Span {
+                        end: written.end,
+                        ..bang
+                    };
                     let d = Diagnostic::error("E0124", bang, "Mente writes `not`, not `!`")
-                        .with_fix(
-                            Applicability::MachineApplicable,
+                        .proposing_all(
+                            Producer::WriteWordOperator,
                             "write `not`",
-                            Span {
-                                end: written.end,
-                                ..bang
-                            },
-                            replacement,
+                            around(self.text_of(whole), whole, [written], [not], close),
                         );
                     self.note(d);
                 }
@@ -2454,8 +2438,8 @@ impl Parser {
                 colons,
                 "Mente writes type arguments as `f<T>(...)`, without `::`",
             )
-            .with_fix(
-                Applicability::MachineApplicable,
+            .proposing(
+                Producer::WriteTypeArguments,
                 "write `<`",
                 Span {
                     end: lt.end,
@@ -2469,7 +2453,7 @@ impl Parser {
                 colons,
                 "Mente separates the parts of a path with `.`, not `::`",
             )
-            .with_fix(Applicability::Suggestion, "write `.`", colons, ".")
+            .proposing(Producer::WritePathDot, "write `.`", colons, ".")
         };
         self.error(d);
     }
@@ -2498,8 +2482,8 @@ impl Parser {
                 "remove `&`",
             )
         };
-        let d = Diagnostic::error("E0119", written, message).with_fix(
-            Applicability::Suggestion,
+        let d = Diagnostic::error("E0119", written, message).proposing(
+            Producer::RemoveReference,
             fix,
             removed,
             "",
@@ -2689,19 +2673,19 @@ impl Parser {
             return None;
         }
         let close = self.bump().span;
-        let mut d = Diagnostic::error(
+        let d = Diagnostic::error(
             "E0129",
             Span {
                 end: close.end,
                 ..start
             },
             format!("Mente builds {}, not in braces", what),
-        );
-        d.fixes.push(crate::diagnostics::Fix {
-            message: "write the fields in parentheses".into(),
-            applicability: Applicability::MachineApplicable,
-            edits: vec![
-                crate::diagnostics::Edit {
+        )
+        .proposing_all(
+            Producer::ParenthesizeFields,
+            "write the fields in parentheses",
+            vec![
+                Edit {
                     span: Span {
                         start: name_end,
                         end: first,
@@ -2709,7 +2693,7 @@ impl Parser {
                     },
                     replacement: "(".into(),
                 },
-                crate::diagnostics::Edit {
+                Edit {
                     span: Span {
                         start: self.tokens[self.pos - 2].span.end,
                         ..close
@@ -2717,7 +2701,7 @@ impl Parser {
                     replacement: ")".into(),
                 },
             ],
-        });
+        );
         self.note(d);
         Some(fields)
     }
@@ -2818,12 +2802,7 @@ impl Parser {
                     span,
                     "a call passes a place to change as `mut x`, not `&mut x`",
                 )
-                .with_fix(
-                    Applicability::MachineApplicable,
-                    "write `mut`",
-                    span,
-                    "mut",
-                );
+                .proposing(Producer::WriteMutArgument, "write `mut`", span, "mut");
                 self.note(d);
             }
             let is_mut = self.eat(&TokenKind::Mut);
@@ -3035,7 +3014,7 @@ pub(crate) fn int_suffix(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnostics::apply_fix;
+    use crate::diagnostics::{apply_fix, Applicability};
     use crate::lex;
 
     /// Parses `src`, which holds one function and nothing else.
@@ -3262,6 +3241,69 @@ mod tests {
         // `name::` is no named argument but a path.
         assert_eq!(expr("P(a:b)"), "(new P (a b))");
         assert_eq!(codes("_ = f(x::y)"), ["E0123"]);
+    }
+
+    /// A fix that writes around a part of the program leaves the part where it stands: no edit
+    /// covers it, so that a fix inside it still applies and an error inside it is not the fix's.
+    #[test]
+    fn test_a_fix_leaves_the_parts_it_keeps() {
+        for (src, code, kept) in [
+            (
+                "v = a - if c { 1 } else { b };",
+                "E0115",
+                &["if c { 1 } else { b }"][..],
+            ),
+            (
+                "v = match e {\n  A.B => x = y + 1\n};",
+                "E0111",
+                &["x = y + 1"],
+            ),
+            ("v = !(a < b);", "E0124", &["(a < b)"]),
+            (
+                "v = a < b ? c + 1 : d - 1;",
+                "E0125",
+                &["a < b", "c + 1", "d - 1"],
+            ),
+        ] {
+            let (_, errors) = parse(src);
+            let d = errors.iter().find(|d| d.code == code).expect(src);
+            for part in kept {
+                let at = src.find(part).unwrap();
+                for e in &d.fixes[0].edits {
+                    assert!(
+                        e.span.end <= at || at + part.len() <= e.span.start,
+                        "{src}: {e:?} writes over `{part}`"
+                    );
+                    assert!(
+                        !e.replacement.contains(part),
+                        "{src}: {e:?} copies `{part}`"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An error inside brackets ends its statement past the block that statement opens: the
+    /// block's arms are no statements, and nothing is said of them. The next statement is read.
+    #[test]
+    fn test_an_error_inside_brackets_skips_the_block_its_statement_opens() {
+        for subject in [
+            "x::y",
+            "f(x::y)",
+            "f([x::y])",
+            "(a - if c { 1 } else { b })",
+        ] {
+            let of = if subject.contains("if") {
+                "E0115"
+            } else {
+                "E0123"
+            };
+            let arms = "{\n  A.B => 1\n  A.C => {\n    2\n  }\n}\nz = 1;";
+            assert_eq!(codes(&format!("m = match {subject} {arms}")), [of, "E0112"]);
+        }
+        // What closes after the error may be nothing the statement opened.
+        assert_eq!(codes("m = f(x::y))\nz = 1;"), ["E0123", "E0112"]);
+        assert_eq!(codes("m = x::y]\nif c {\n  z = 1;\n}"), ["E0123", "E0112"]);
     }
 
     #[test]

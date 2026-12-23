@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use crate::producer::Producer;
 use crate::Span;
 
 /// The version of the JSON form. It rises when a field changes meaning or is removed; adding a
@@ -145,6 +146,33 @@ impl Diagnostic {
         });
         self
     }
+
+    /// A fix of one edit, as far to be trusted as its producer says.
+    pub fn proposing(
+        self,
+        producer: Producer,
+        message: impl Into<String>,
+        span: Span,
+        replacement: impl Into<String>,
+    ) -> Self {
+        self.with_fix(producer.applicability(), message, span, replacement)
+    }
+
+    /// A fix of `edits`, as far to be trusted as its producer says. One that keeps a part of the
+    /// program is written by [`around`], and never holds a copy of it.
+    pub fn proposing_all(
+        mut self,
+        producer: Producer,
+        message: impl Into<String>,
+        edits: Vec<Edit>,
+    ) -> Self {
+        self.fixes.push(Fix {
+            message: message.into(),
+            applicability: producer.applicability(),
+            edits,
+        });
+        self
+    }
 }
 
 /// One line: `error[E0413]: message`.
@@ -166,6 +194,41 @@ pub fn insertion_point(at: Span) -> Span {
         end: at.start,
         ..at
     }
+}
+
+/// The edits that rewrite `whole`, which reads `text`, and leave each part of `kept` where it
+/// stands: `written` is what comes before each part, and `last` after them all. A copy of a part
+/// would hide what stands in it: an error there would seem to be the fix's own, and a fix there
+/// could not be applied with this one.
+pub fn around<const PARTS: usize>(
+    text: &str,
+    whole: Span,
+    kept: [Span; PARTS],
+    written: [&str; PARTS],
+    last: &str,
+) -> Vec<Edit> {
+    let edit = |start: usize, end: usize, new: &str| {
+        let (line, col) = line_col(text, start - whole.start);
+        let col = col as u32 + if line == 1 { whole.col - 1 } else { 0 };
+        Edit {
+            span: Span {
+                start,
+                end,
+                line: whole.line + line as u32 - 1,
+                col,
+            },
+            replacement: new.into(),
+        }
+    };
+    let mut from = whole.start;
+    let mut edits = Vec::new();
+    for (part, before) in kept.into_iter().zip(written) {
+        edits.push(edit(from, part.start, before));
+        from = part.end;
+    }
+    edits.push(edit(from, whole.end, last));
+    edits.retain(|e| e.span.start < e.span.end || !e.replacement.is_empty());
+    edits
 }
 
 /// The 1-based line and column of a byte offset. The column counts characters, not bytes.
@@ -498,6 +561,53 @@ mod tests {
                 "  fix (suggestion): start it at byte 8\n",
             )
         );
+    }
+
+    /// Each edit of a rewrite says where it stands, on the line the whole starts on and on a later
+    /// one, and what is written nowhere and removes nothing is no edit.
+    #[test]
+    fn test_a_rewrite_around_parts_places_each_edit() {
+        let src = "xx a + b\n  + c yy";
+        let part = |start, end| Span {
+            start,
+            end,
+            line: 0,
+            col: 0,
+        };
+        let whole = Span {
+            start: 3,
+            end: 14,
+            line: 7,
+            col: 4,
+        };
+        let edits = around(
+            &src[3..14],
+            whole,
+            [part(3, 4), part(7, 8), part(13, 14)],
+            ["", " - ", "*"],
+            "!",
+        );
+        let placed: Vec<_> = edits
+            .iter()
+            .map(|e| {
+                let s = e.span;
+                (s.start, s.end, s.line, s.col, e.replacement.as_str())
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [(4, 7, 7, 5, " - "), (8, 13, 7, 9, "*"), (14, 14, 8, 6, "!")]
+        );
+        // A gap that goes, with nothing in its place, is an edit.
+        let edits = around(
+            &src[3..6],
+            Span { end: 6, ..whole },
+            [part(3, 4), part(5, 6)],
+            ["", ""],
+            "",
+        );
+        assert_eq!(edits.len(), 1);
+        assert_eq!((edits[0].span.start, edits[0].span.end), (4, 5));
     }
 
     #[test]
