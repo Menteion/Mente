@@ -407,7 +407,11 @@ mod tests {
     /// so that one added at its end cannot be missed.
     #[test]
     fn test_the_list_of_producers_is_whole() {
-        let declared: Vec<&str> = include_str!("producer.rs")
+        // Read as the test runs: code that reads its own source as it compiles would change with
+        // each mutant of it.
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/producer.rs");
+        let source = std::fs::read_to_string(file).expect("this file");
+        let declared: Vec<&str> = source
             .lines()
             .skip_while(|line| *line != "pub enum Producer {")
             .skip(1)
