@@ -12,7 +12,8 @@
 //! nobody had, by programs such as these.
 //!
 //! Each test accounts for what it leaves out: a program is dropped only for a code of [`DROPPED`],
-//! and [`LEAST`] says how often a compared call must evaluate each construct. An array literal of
+//! [`LEAST`] says how often a compared call must evaluate each construct, and [`LEAST_PLACES`] how
+//! often one must have the operation refused in each place. An array literal of
 //! elements of different integer types is evaluated by no path as item 4 says, a question
 //! `briefs/array-literal-landing-one-definition.md` holds, so a call that reaches one is not
 //! compared. Not generated: `break`, `continue` and `unreachable`; contracts and invariants; an
@@ -408,6 +409,8 @@ struct Program {
     last: E,
     /// Whether `last` is written after `return`.
     returns: bool,
+    /// Where the operation refused stands, by the names of [`LEAST_PLACES`].
+    places: BTreeSet<&'static str>,
 }
 
 fn operand(e: &E, bare_from: u8) -> String {
@@ -884,10 +887,12 @@ fn checked(op: Op, (a, of_a): (Int, Kind), (b, of_b): (Int, Kind)) -> Result<Int
     }
 }
 
-/// xorshift64, and the refinement of the program being generated.
+/// xorshift64, and of the program being generated its refinement and the places the operation
+/// refused stands in so far.
 struct Rng {
     state: u64,
     refined: Refined,
+    places: BTreeSet<&'static str>,
 }
 
 impl Rng {
@@ -1007,15 +1012,32 @@ impl Rng {
         }
     }
 
-    /// `e` in one more place.
-    fn around(&mut self, e: E) -> E {
+    /// `e` in one more place, with the place's name in [`LEAST_PLACES`].
+    fn around(&mut self, e: E) -> (&'static str, E) {
         let value = |e| Box::new(Arm::Value(e));
-        match self.below(18) {
-            0..=3 => bin(self.of(&[Op::Add, Op::Sub]), e, self.beside()),
-            4..=6 => bin(self.of(&[Op::Add, Op::Sub]), self.beside(), e),
-            7 => bin(self.of(&[Op::Mul, Op::Div, Op::Rem]), e, self.beside()),
-            8 | 9 => E::If(Box::new(self.condition()), value(e), Box::new(self.arm())),
-            10 => E::If(Box::new(self.condition()), Box::new(self.arm()), value(e)),
+        match self.below(19) {
+            0..=3 => {
+                let op = self.of(&[Op::Add, Op::Sub]);
+                ("a left operand", bin(op, e, self.beside()))
+            }
+            4..=6 => {
+                let op = self.of(&[Op::Add, Op::Sub]);
+                ("a right operand", bin(op, self.beside(), e))
+            }
+            7 => {
+                let op = self.of(&[Op::Mul, Op::Div, Op::Rem]);
+                ("a left operand", bin(op, e, self.beside()))
+            }
+            8 | 9 => {
+                let c = Box::new(self.condition());
+                let of = E::If(c, value(e), Box::new(self.arm()));
+                ("the first branch of an `if`", of)
+            }
+            10 => {
+                let c = Box::new(self.condition());
+                let of = E::If(c, Box::new(self.arm()), value(e));
+                ("the second branch of an `if`", of)
+            }
             11 | 12 => {
                 let first = match self.below(3) {
                     0 => Arm::Return(4),
@@ -1023,7 +1045,8 @@ impl Rng {
                     _ => self.arm(),
                 };
                 let last = Arm::Value(self.beside());
-                E::Match(Box::new([first, Arm::Value(e), last]))
+                let of = E::Match(Box::new([first, Arm::Value(e), last]));
+                ("an arm of a `match`", of)
             }
             13 => {
                 let other = match self.below(3) {
@@ -1034,7 +1057,8 @@ impl Rng {
                 if self.below(2) == 0 {
                     of.reverse();
                 }
-                E::Pick(Box::new(of), Box::new(self.index()))
+                let of = E::Pick(Box::new(of), Box::new(self.index()));
+                ("an element of an array literal", of)
             }
             17 => {
                 let less = Box::new(C::Less(e, self.beside()));
@@ -1042,50 +1066,79 @@ impl Rng {
                     0 => C::And(less, Rng::may_trap()),
                     _ => C::Or(less, Rng::may_trap()),
                 };
-                E::If(Box::new(c), Box::new(self.arm()), Box::new(self.arm()))
+                let of = E::If(Box::new(c), Box::new(self.arm()), Box::new(self.arm()));
+                ("the condition of an `if`", of)
             }
             16 => {
                 let at = Box::new(bin(Op::Rem, e, E::Lit(2)));
                 match self.below(2) {
-                    0 => E::Element(at),
-                    _ => E::Pick(Box::new([self.atom(), E::Lit(5)]), at),
+                    0 => ("an index of a local array", E::Element(at)),
+                    _ => {
+                        let of = E::Pick(Box::new([self.atom(), E::Lit(5)]), at);
+                        ("an index of an array literal", of)
+                    }
                 }
             }
-            14 => E::Neg(Box::new(e)),
+            14 => ("the operand of a unary `-`", E::Neg(Box::new(e))),
             _ => match self.below(3) {
-                0 => E::Low(Box::new(e)),
-                1 => E::Add(Box::new([self.beside(), e])),
-                _ => E::Add(Box::new([e, self.beside()])),
+                0 => ("the one argument of a call", E::Low(Box::new(e))),
+                1 => {
+                    let of = [self.beside(), e];
+                    ("the last argument of a call", E::Add(Box::new(of)))
+                }
+                _ => {
+                    let of = [e, self.beside()];
+                    ("the first argument of a call", E::Add(Box::new(of)))
+                }
             },
         }
     }
 
-    fn refused(&mut self) -> E {
+    /// An operation refused, in up to three places, which stands as `place`.
+    fn refused(&mut self, place: &'static str) -> E {
+        self.places.insert(place);
         let mut e = self.core();
         for _ in 0..self.below(4) {
-            e = self.around(e);
+            let (place, whole) = self.around(e);
+            self.places.insert(place);
+            e = whole;
         }
         e
     }
 
     fn first(&mut self) -> Option<S> {
-        match self.below(12) {
-            10 => Some(S::Store(self.index(), self.refused())),
-            11 => {
+        match self.below(13) {
+            10 => {
+                let at = self.index();
+                Some(S::Store(at, self.refused("the value of an element store")))
+            }
+            11 | 12 => {
+                // Few of these have a fix: a binding before the loop would run once.
                 let c = match self.below(3) {
-                    0 => C::Less(self.beside(), self.refused()),
-                    _ => self.condition(),
+                    0 => self.condition(),
+                    _ => C::Less(self.beside(), self.refused("the condition of a `while`")),
                 };
-                Some(S::Loop(c, self.of(&[XM, AM, BM]), self.refused()))
+                let n = self.of(&[XM, AM, BM]);
+                Some(S::Loop(c, n, self.refused("the body of a `while`")))
             }
             0 => {
                 let op = self.of(&[Op::Add, Op::Sub, Op::Mul, Op::Div]);
-                Some(S::Assign(self.of(&[XM, AM, BM]), Some(op), self.refused()))
+                let n = self.of(&[XM, AM, BM]);
+                let e = self.refused("the right side of a compound assignment");
+                Some(S::Assign(n, Some(op), e))
             }
-            1 => Some(S::Assign(self.of(&[XM, AM, BM]), None, self.refused())),
-            2 => Some(S::Bind(self.of(&[U128, I128]), self.refused())),
+            1 => {
+                let n = self.of(&[XM, AM, BM]);
+                let e = self.refused("the right side of an assignment");
+                Some(S::Assign(n, None, e))
+            }
+            2 => {
+                let t = self.of(&[U128, I128]);
+                Some(S::Bind(t, self.refused("the value of a binding")))
+            }
             3 => {
-                let less = Box::new(C::Less(self.refused(), self.beside()));
+                let e = self.refused("the condition of a `guard`");
+                let less = Box::new(C::Less(e, self.beside()));
                 let flag = Box::new(C::Flag);
                 Some(S::Guard(match self.below(6) {
                     0 => C::And(flag, less),
@@ -1101,6 +1154,7 @@ impl Rng {
 
     fn program(&mut self) -> Program {
         self.refined = self.of(&[Refined::No, Refined::No, Refined::Small, Refined::FromZero]);
+        self.places.clear();
         let first = self.first();
         // What a first statement writes is read after it.
         let last = match &first {
@@ -1110,7 +1164,7 @@ impl Rng {
                 bin(Op::Add, E::Element(at), self.beside())
             }
             Some(S::Bind(..) | S::Guard(_)) => self.beside(),
-            None => self.refused(),
+            None => self.refused("the result"),
         };
         Program {
             refined: self.refined,
@@ -1118,6 +1172,7 @@ impl Rng {
             first,
             last,
             returns: self.below(6) == 0,
+            places: self.places.clone(),
         }
     }
 }
@@ -1151,100 +1206,180 @@ fn values(&(flag, k, x, y, i, v, a, b): &Call, result: T) -> Run {
     }
 }
 
-/// How many programs are generated, a quarter from each of [`SEEDS`].
 /// How many programs each seed gives.
 const PROGRAMS: usize = 1_500;
-/// Each seed has a test of its own, so that none comes near the time a test may take.
-const SEEDS: [u64; 4] = [0x9E37_79B9, 0x2545_F491, 0xD1B5_4A32, 0x85EB_CA6B];
 /// Without Tier 1, which refuses a program it proves to trap, and which `E0222` keeps from running:
 /// such a program runs here, and traps as its text says.
 const CHECK: Check = check_program_without_proofs;
 /// The codes a program may be dropped for, beside `E0222` or alone: an operation over literals that
 /// no type is found for (`E0212`) or that traps in its type (`E0234`), a compared one outside the
-/// type of the other side (`E0233`), and a condition that passes a `mut` argument (`E0236`). Every other code is a fault of the generator, which means to write
-/// what the checker takes, or of the checker.
+/// type of the other side (`E0233`), and a condition that passes a `mut` argument (`E0236`).
+/// Every other code is a fault of the generator, which means to write what the checker takes, or of
+/// the checker.
 const DROPPED: &[&str] = &["E0212", "E0233", "E0234", "E0236"];
-/// The least number of calls compared in programs of each seed as they are written.
-const LEAST_AS_WRITTEN: usize = 500;
-/// The least number of calls of programs that fixes left, each compared, that evaluate each
-/// construct, for each of [`SEEDS`]: so a change of the generator, of the evaluator or of the
-/// checker that leaves one with nothing to compare fails the test. A seed gives a quarter of the
-/// four, or what it can of it and another seed the rest.
-const LEAST: &[(&str, [usize; SEEDS.len()])] = &[
-    ("a literal", [750, 750, 750, 750]),
-    ("a name", [1_750, 1_750, 1_750, 1_750]),
-    ("unary `-`", [50, 50, 50, 50]),
-    ("`~`", [250, 250, 250, 250]),
-    ("+", [750, 750, 750, 750]),
-    ("-", [500, 500, 500, 500]),
-    ("*", [750, 750, 750, 750]),
-    ("/", [250, 250, 250, 250]),
-    ("%", [225, 225, 225, 225]),
-    ("&", [100, 100, 100, 100]),
-    ("|", [25, 25, 25, 25]),
-    ("^", [25, 25, 25, 25]),
-    ("<<", [75, 75, 75, 75]),
-    (">>", [150, 150, 150, 150]),
-    ("`if`", [500, 500, 500, 500]),
-    ("a branch of an `if`", [250, 250, 250, 250]),
-    ("a branch of an `if` that returns", [23, 23, 23, 23]),
-    ("a branch of an `if` that is `todo`", [23, 23, 23, 23]),
-    ("`match`", [200, 200, 200, 200]),
-    ("an arm of a `match`", [175, 175, 175, 175]),
-    ("an arm of a `match` that returns", [8, 8, 8, 8]),
-    ("an arm of a `match` that is `todo`", [7, 10, 5, 8]),
-    ("an array literal indexed by a literal", [10, 10, 10, 10]),
-    (
-        "an array literal indexed by a computed index",
-        [75, 75, 75, 75],
-    ),
-    ("an element of a local array", [125, 125, 125, 125]),
-    ("a call of two arguments", [75, 75, 75, 75]),
-    ("a call of one argument", [75, 75, 75, 75]),
-    ("a `mut` argument", [75, 75, 75, 75]),
-    ("a `bool` name", [250, 250, 250, 250]),
-    ("a comparison", [250, 250, 250, 250]),
-    ("`and`", [150, 190, 200, 160]),
-    ("`or`", [150, 170, 280, 300]),
-    ("an assignment", [200, 200, 200, 200]),
-    ("a compound assignment", [100, 100, 100, 100]),
-    ("a binding", [175, 175, 175, 175]),
-    ("`guard`", [50, 50, 50, 50]),
-    ("an element store", [75, 75, 75, 75]),
-    ("`while`", [125, 125, 125, 125]),
-    ("no refinement", [1_000, 1_000, 1_000, 1_000]),
-    ("a refinement around 0", [250, 250, 250, 250]),
-    ("a refinement from 0 of a signed type", [250, 250, 250, 250]),
+/// The least number of calls compared in programs of a seed as they are written, set as [`LEAST`]
+/// is.
+const LEAST_AS_WRITTEN: usize = 422;
+/// The least counts of constructs or of places.
+type Floors = [(&'static str, usize)];
+/// The least number of programs of a seed that evaluate each construct in a call which a chain of
+/// their fixes ran and compared: so a change of the generator, of the evaluator or of the checker
+/// that leaves one with nothing to compare fails the test.
+///
+/// Each floor is half the least count that [`follow_each_program`] gave over the seeds 1 to 32,
+/// rounded down: run it over them again to set one anew. A change of the generator draws every
+/// program anew, as another seed does, so one that keeps a construct as frequent should hold its
+/// floor, and a construct that is lost counts 0 and fails it. One that is only rarer may still
+/// pass. A floor is the same for every seed, and they add up to no total.
+const LEAST: &Floors = &[
+    ("a literal", 106),
+    ("a name", 209),
+    ("unary `-`", 5),
+    ("`~`", 50),
+    ("+", 119),
+    ("-", 53),
+    ("*", 144),
+    ("/", 25),
+    ("%", 29),
+    ("&", 17),
+    ("|", 3),
+    ("^", 2),
+    ("<<", 10),
+    (">>", 21),
+    ("`if`", 41),
+    ("a branch of an `if`", 39),
+    ("a branch of an `if` that returns", 2),
+    ("a branch of an `if` that is `todo`", 3),
+    ("`match`", 13),
+    ("an arm of a `match`", 13),
+    ("an arm of a `match` that returns", 2),
+    ("an arm of a `match` that is `todo`", 1),
+    ("an array literal indexed by a literal", 12),
+    ("an array literal indexed by a computed index", 18),
+    ("an element of a local array", 15),
+    ("a call of two arguments", 11),
+    ("a call of one argument", 10),
+    ("a `mut` argument", 11),
+    ("a `bool` name", 42),
+    ("a comparison", 32),
+    ("`and`", 8),
+    ("`or`", 10),
+    ("an assignment", 12),
+    ("a compound assignment", 11),
+    ("a binding", 17),
+    ("`guard`", 4),
+    ("an element store", 7),
+    ("`while`", 15),
+    ("no refinement", 101),
+    ("a refinement around 0", 34),
+    ("a refinement from 0 of a signed type", 51),
 ];
+/// The least number of programs of a seed, compared after a fix, in which the operation refused
+/// stood in each place, each floor as far below the counts as those of [`LEAST`]. That says that
+/// a construct ran, and not that it held the operation. The generator names each place it writes
+/// one in, and none may be named that has no floor here.
+const LEAST_PLACES: &Floors = &[
+    ("the result", 108),
+    ("the right side of an assignment", 12),
+    ("the right side of a compound assignment", 11),
+    ("the value of a binding", 17),
+    ("the value of an element store", 7),
+    ("the condition of a `guard`", 4),
+    ("the condition of a `while`", 2),
+    ("the body of a `while`", 15),
+    ("a left operand", 30),
+    ("a right operand", 9),
+    ("the operand of a unary `-`", 5),
+    ("the condition of an `if`", 6),
+    ("the first branch of an `if`", 23),
+    ("the second branch of an `if`", 11),
+    ("an arm of a `match`", 13),
+    ("an element of an array literal", 1),
+    ("an index of an array literal", 5),
+    ("an index of a local array", 6),
+    ("the one argument of a call", 10),
+    ("the first argument of a call", 7),
+    ("the last argument of a call", 2),
+];
+
+/// How many programs of one seed were compared, and what they held.
+struct Counted {
+    /// The calls of programs compared as they are written.
+    as_written: usize,
+    /// The programs a fix of which was compared, for each construct of [`LEAST`] they evaluate.
+    after_a_fix: BTreeMap<&'static str, usize>,
+    /// The same count, for each place of [`LEAST_PLACES`] the operation refused stands in.
+    in_place: BTreeMap<&'static str, usize>,
+}
+
+/// A count of 0 for each construct or place of `least`.
+fn counts(least: &Floors) -> BTreeMap<&'static str, usize> {
+    least.iter().map(|(of, _)| (*of, 0)).collect()
+}
+
+/// Every construct or place of `least` with fewer programs in `counted` than its floor.
+fn too_few(least: &Floors, counted: &BTreeMap<&'static str, usize>) -> Vec<String> {
+    least
+        .iter()
+        .filter(|(of, least)| counted[of] < *least)
+        .map(|(of, least)| format!("{of}: {} programs, and not {least}", counted[of]))
+        .collect()
+}
+
+/// The seeds, each with a test of its own, so that none comes near the time a test may take. Two
+/// that are equal do not compile, and nor does one that no test takes, so no test repeats another's.
+#[deny(dead_code)]
+#[repr(u64)]
+enum Seed {
+    One = 0x9E37_79B9,
+    Two = 0x2545_F491,
+    Three = 0xD1B5_4A32,
+    Four = 0x85EB_CA6B,
+}
 
 #[test]
 fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_1_of_4() {
-    keeps_what_each_program_means(0);
+    keeps_what_each_program_means(Seed::One);
 }
 
 #[test]
 fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_2_of_4() {
-    keeps_what_each_program_means(1);
+    keeps_what_each_program_means(Seed::Two);
 }
 
 #[test]
 fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_3_of_4() {
-    keeps_what_each_program_means(2);
+    keeps_what_each_program_means(Seed::Three);
 }
 
 #[test]
 fn test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_4_of_4() {
-    keeps_what_each_program_means(3);
+    keeps_what_each_program_means(Seed::Four);
 }
 
-/// Follows every chain of fixes of each program of the seed at `part` of [`SEEDS`].
-fn keeps_what_each_program_means(part: usize) {
+/// Checks each program of `seed`, and that enough of them were compared.
+fn keeps_what_each_program_means(seed: Seed) {
+    let counted = follow_each_program(seed as u64);
+    let as_written = counted.as_written;
+    let mut few = too_few(LEAST, &counted.after_a_fix);
+    few.extend(too_few(LEAST_PLACES, &counted.in_place));
+    assert!(
+        few.is_empty() && as_written >= LEAST_AS_WRITTEN,
+        "{as_written} calls compared as written, and too few after a fix of {few:#?}"
+    );
+}
+
+/// Follows every chain of fixes of each program of `seed`, and fails where one changes what a
+/// program means.
+fn follow_each_program(seed: u64) -> Counted {
     let mut problems = Vec::new();
     let mut as_written = 0;
-    let mut after_a_fix: BTreeMap<&str, usize> = LEAST.iter().map(|(of, _)| (*of, 0)).collect();
+    let mut after_a_fix = counts(LEAST);
+    let mut in_place = counts(LEAST_PLACES);
     let mut rng = Rng {
-        state: SEEDS[part],
+        state: seed,
         refined: Refined::No,
+        places: BTreeSet::new(),
     };
     for _ in 0..PROGRAMS {
         let program = rng.program();
@@ -1266,7 +1401,7 @@ fn keeps_what_each_program_means(part: usize) {
             AT_THE_OPERATOR
         };
         let mut known: Vec<(String, String)> = Vec::new();
-        let mut met = Vec::new();
+        let mut met = BTreeSet::new();
         for call in CALLS.iter().filter(|call| program.refined.takes(call)) {
             let mut run = values(call, program.result);
             if let Some(want) = run.outcome(&program) {
@@ -1292,10 +1427,20 @@ fn keeps_what_each_program_means(part: usize) {
                 for fix in found.iter().flat_map(|d| &d.fixes) {
                     let next = apply_fix(&src, fix).expect("edits that apply");
                     let bound = vec![declared(&fix.message)];
-                    ran += follow(CHECK, &src, (&next, most), &bound, &calls, &mut problems);
+                    match follow(CHECK, &src, (&next, most), &bound, &calls, &mut problems) {
+                        Some(more) => ran += more,
+                        None => break,
+                    }
                 }
-                for of in met {
-                    *after_a_fix.get_mut(of).expect("a floor for each construct") += ran;
+                // A program counts once, however many chains of fixes it has, so that no few
+                // programs of many make up a floor.
+                if ran > 0 {
+                    for of in met {
+                        *after_a_fix.get_mut(of).expect("a floor for each construct") += 1;
+                    }
+                    for place in &program.places {
+                        *in_place.get_mut(place).expect("a floor for each place") += 1;
+                    }
                 }
             }
         }
@@ -1308,13 +1453,9 @@ fn keeps_what_each_program_means(part: usize) {
         problems.len(),
         shown.join("\n\n")
     );
-    let few: Vec<String> = LEAST
-        .iter()
-        .filter(|(of, least)| after_a_fix[of] < least[part])
-        .map(|(of, least)| format!("{of}: {} calls, and not {}", after_a_fix[of], least[part]))
-        .collect();
-    assert!(
-        few.is_empty() && as_written >= LEAST_AS_WRITTEN,
-        "{as_written} calls compared as written, and too few after a fix of {few:#?}"
-    );
+    Counted {
+        as_written,
+        after_a_fix,
+        in_place,
+    }
 }

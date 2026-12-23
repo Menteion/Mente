@@ -1479,6 +1479,24 @@ fn test_a_value_keeps_the_value_it_was_evaluated_to() {
     assert_eq!(run(src, &format!("rd([{}, {}], 1, 1, 1)", o, o)), "2");
 }
 
+/// A place that is written evaluates every index before it checks one, and a place that is read
+/// checks each before the next (`core-calculus.md`, item 10).
+#[test]
+fn test_a_written_place_evaluates_every_index_first() {
+    let src = "// A place that is read checks each index before it evaluates the next; one that is written, by an\n// assignment, a compound one or a `mut` argument, evaluates every index first, and checks them\n// only then (core-calculus.md, item 10). So with a first index past the array, a second\n// that returns is reached where the place is written, and not where it is read.\npub fn assigned(i: usize, c: bool) -> u8 {\n  var xs: [2][2]u8 = [[1, 2], [3, 4]]\n  xs[i][if c { return 7 } else { 0 }] = 5\n  xs[0][0]\n}\n\npub fn compound(i: usize, c: bool) -> u8 {\n  var xs: [2][2]u8 = [[1, 2], [3, 4]]\n  xs[i][if c { return 7 } else { 0 }] += 5\n  xs[0][0]\n}\n\nfn set(mut x: u8) -> u8 {\n  x = 9\n  1\n}\n\npub fn passed(i: usize, c: bool) -> u8 {\n  var xs: [2][2]u8 = [[1, 2], [3, 4]]\n  val k = set(mut xs[i][if c { return 7 } else { 0 }])\n  xs[0][0] + k\n}\n\npub fn read(i: usize, c: bool) -> u8 {\n  val xs: [2][2]u8 = [[1, 2], [3, 4]]\n  xs[i][if c { return 7 } else { 0 }]\n}";
+    for (f, kept) in [("assigned", "5"), ("compound", "6"), ("passed", "10")] {
+        assert_eq!(run(src, &format!("{}(9, true)", f)), "7");
+        assert_eq!(
+            kind(src, &format!("{}(9, false)", f)),
+            "index-out-of-bounds"
+        );
+        assert_eq!(run(src, &format!("{}(0, true)", f)), "7");
+        assert_eq!(run(src, &format!("{}(0, false)", f)), kept);
+    }
+    assert_eq!(kind(src, "read(9, true)"), "index-out-of-bounds");
+    assert_eq!(run(src, "read(0, true)"), "7");
+}
+
 /// A variant is built as a struct is, each value narrowed into its field's type and checked
 /// against its refinement in the order written; a `match` evaluates its scrutinee once and runs
 /// the first arm whose pattern matches, its bindings reading the payload.

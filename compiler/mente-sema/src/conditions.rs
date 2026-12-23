@@ -28,15 +28,15 @@
 use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
     Arg, ArmBody, BinaryOp, BlockId, Body, ContractKind, Else, ExprId, ExprKind, FnSyntax, Leave,
-    Payload, Site, StmtId, StmtKind, Tree,
+    Payload, Site, Step, StmtId, StmtKind, Tree,
 };
 use mente_syntax::Span;
 use std::collections::HashSet;
 
 use crate::check::Typing;
 use crate::names::Resolution;
+use crate::text::line_before;
 use crate::types::Ty;
-use crate::wide::line_before;
 
 /// Whether a `match` on `scrutinee` decides as an `if` does, so that its scrutinee is a
 /// condition: a scrutinee of type `bool`. Tier 1 reads the same definition.
@@ -433,29 +433,22 @@ fn holding_call(tree: &Tree, effects: &[Effect]) -> Option<ExprId> {
 /// Whether `call` is the first thing `e` evaluates: `e` itself, or the first thing its first
 /// operand evaluates.
 fn evaluated_first(tree: &Tree, e: ExprId, call: ExprId) -> bool {
-    if e == call {
-        return true;
-    }
-    match &tree.expr(e).kind {
-        ExprKind::Binary { lhs, .. } => evaluated_first(tree, *lhs, call),
-        ExprKind::Unary { operand, .. } => evaluated_first(tree, *operand, call),
-        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => {
-            evaluated_first(tree, *base, call)
+    let mut at = e;
+    while at != call {
+        match tree.evaluated(Site::Expr(at)).first() {
+            Some(&Step::Operand(first)) => at = first,
+            Some(
+                Step::Indexes(_)
+                | Step::Reads(_)
+                | Step::Lands(_)
+                | Step::Acts
+                | Step::Writes(_)
+                | Step::Region(_),
+            )
+            | None => return false,
         }
-        ExprKind::Int { .. }
-        | ExprKind::Bool(_)
-        | ExprKind::Name(_)
-        | ExprKind::Todo(_)
-        | ExprKind::Unreachable(_)
-        | ExprKind::Call { .. }
-        | ExprKind::Construct { .. }
-        | ExprKind::Variant { .. }
-        | ExprKind::Match { .. }
-        | ExprKind::Array(_)
-        | ExprKind::Repeat { .. }
-        | ExprKind::If { .. }
-        | ExprKind::Error => false,
     }
+    true
 }
 
 /// The conjuncts of `e`, a chain of `and` read left to right, or `e` alone.
@@ -489,64 +482,6 @@ fn conjuncts(tree: &Tree, e: ExprId, out: &mut Vec<ExprId>) {
     }
 }
 
-/// Where `e` is written, its parentheses included: the bytes of the source that hold it. An
-/// expression's span runs from its first operand's to its last's, and an operand's parentheses
-/// lie outside the operand's span, so that `(a or b)` spans `a or b` and `(c) == 0` spans
-/// `c) == 0`. Advice that quotes a part of a condition quotes this, so that what the program
-/// groups stays grouped.
-pub(crate) fn written(tree: &Tree, src: &str, e: ExprId) -> (usize, usize) {
-    let (start, end) = extent(tree, src, e);
-    parenthesized(src, start, end)
-}
-
-/// Where `e` is written, the parentheses of its first and its last operand included and its own
-/// left out: a span may start or end inside an operand's.
-pub(crate) fn extent(tree: &Tree, src: &str, e: ExprId) -> (usize, usize) {
-    let at = tree.expr(e).span;
-    match &tree.expr(e).kind {
-        ExprKind::Binary { lhs, rhs, .. } => (
-            written(tree, src, *lhs).0.min(at.start),
-            written(tree, src, *rhs).1.max(at.end),
-        ),
-        ExprKind::Unary { operand, .. } => (at.start, written(tree, src, *operand).1.max(at.end)),
-        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => {
-            (written(tree, src, *base).0.min(at.start), at.end)
-        }
-        // Each of these spans its own delimiters, its closing bracket, parenthesis or brace.
-        ExprKind::Int { .. }
-        | ExprKind::Bool(_)
-        | ExprKind::Name(_)
-        | ExprKind::Todo(_)
-        | ExprKind::Unreachable(_)
-        | ExprKind::Call { .. }
-        | ExprKind::Construct { .. }
-        | ExprKind::Variant { .. }
-        | ExprKind::Match { .. }
-        | ExprKind::Array(_)
-        | ExprKind::Repeat { .. }
-        | ExprKind::If { .. }
-        | ExprKind::Error => (at.start, at.end),
-    }
-}
-
-/// `start..end` widened over each pair of parentheses around it alone. Parentheses balance, so
-/// a `(` just before and a `)` just after are one pair: at worst one the program needed for
-/// another reason, such as a call's, which still groups the same expression.
-fn parenthesized(src: &str, start: usize, end: usize) -> (usize, usize) {
-    let (mut start, mut end) = (start, end);
-    loop {
-        let before = src.get(..start).unwrap_or("").trim_end();
-        let after = src.get(end..).unwrap_or("").trim_start();
-        match (before.strip_suffix('('), after.strip_prefix(')')) {
-            (Some(open), Some(rest)) => {
-                start = open.len();
-                end = src.len() - rest.len();
-            }
-            (None, _) | (_, None) => return (start, end),
-        }
-    }
-}
-
 /// What a loop's condition that changes state is told where no call can be named.
 const EVERY_ROUND: &str = "move it to the top of the loop's body, which runs every round, and leave the loop there with `guard ... else { break }`";
 
@@ -570,19 +505,19 @@ fn report(
     let root = tree.expr(open.root).span;
     let name = resolution.unused_name_besides("v", given);
     let call = holding_call(tree, &open.effects);
-    // `e` as written, its parentheses included ([`written`]).
+    // `e` as written, its parentheses included.
     let source = |e: ExprId| {
-        let (start, end) = written(tree, src, e);
-        src.get(start..end).unwrap_or("").to_string()
+        let at = tree.expr(e).written;
+        src.get(at.start..at.end).unwrap_or("").to_string()
     };
     // The same with the call replaced by the name.
     let with_name = |e: ExprId, call: ExprId| {
-        let ((start, end), c) = (written(tree, src, e), tree.expr(call).span);
+        let (at, c) = (tree.expr(e).written, tree.expr(call).span);
         format!(
             "{}{}{}",
-            src.get(start..c.start).unwrap_or(""),
+            src.get(at.start..c.start).unwrap_or(""),
             name,
-            src.get(c.end..end).unwrap_or("")
+            src.get(c.end..at.end).unwrap_or("")
         )
     };
     let leading = call.filter(|&c| evaluated_first(tree, open.root, c));
@@ -957,10 +892,19 @@ mod tests {
             d.message,
             "the condition of this `while` assigns `c`, and a condition only decides: move it to the top of the loop's body, which runs every round, and leave the loop there with `guard ... else { break }`"
         );
-        // A call that is not what the condition evaluates first, here inside a `match`, is not
-        // named: moving it would change what runs before it.
+        // A `match` evaluates its scrutinee first, before any arm.
         let (d, _) = refused(
             "pub fn f(n: u8) -> u8 {\n  var i = n\n  guard (match next(mut i) {\n    0 => false\n    _ => true\n  }) else {\n    return 0\n  }\n  i\n}",
+        );
+        assert_eq!(
+            d.message,
+            "the condition of this `guard` passes `i` as `mut`, and a condition only decides: compute `next(mut i)` into a `val` in a statement of its own where it runs, `val v = next(mut i)`, and test `(match v {\n    0 => false\n    _ => true\n  })`"
+        );
+        assert_eq!(d.fixes.len(), 1);
+        // A call that is not what the condition evaluates first, here inside an arm, is not
+        // named: moving it would change what runs before it.
+        let (d, _) = refused(
+            "pub fn f(n: u8) -> u8 {\n  var i = n\n  guard (match n {\n    0 => false\n    _ => next(mut i) > 3\n  }) else {\n    return 0\n  }\n  i\n}",
         );
         assert_eq!(
             d.message,

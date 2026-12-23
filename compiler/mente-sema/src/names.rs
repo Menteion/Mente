@@ -12,12 +12,17 @@ use std::collections::{HashMap, HashSet};
 
 use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
 use mente_syntax::tree::{
-    ArmBody, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax, Pattern,
-    PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind,
+    ArmBody, BinaryOp, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax,
+    Pattern, PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind, UnaryOp,
 };
 use mente_syntax::Span;
 
+use crate::check::Signature;
+use crate::effects;
+use crate::ends::{self, Typed};
+use crate::literals::Exact;
 use crate::structs::{unknown_type, Structs};
+use crate::types::{IntTy, INT_TYPES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingId(pub u32);
@@ -96,20 +101,27 @@ impl Resolution {
 pub struct NamedBound {
     /// The refined type the bound belongs to.
     pub ty: TypeId,
+    /// Where the bound names the binding.
+    pub at: Span,
     /// Whether it reads the binding's length, `name.len`.
     pub len: bool,
     pub binding: BindingId,
 }
 
 /// Resolves the names of `f`, whose module declares `functions`, in order, and `structs`.
+/// `signatures` holds each function's signature when its body was parsed: an argument for a
+/// `mut` parameter writes the binding it names, whether the call marks it `mut` or is refused
+/// for not marking it (`E0214`).
 pub fn resolve(
     f: &FnSyntax,
     functions: &[String],
+    signatures: &[Option<Signature>],
     structs: &Structs,
 ) -> (Resolution, Vec<Diagnostic>) {
     let count = f.tree.exprs.len();
     let mut r = Resolver {
         structs,
+        signatures,
         functions: functions
             .iter()
             .enumerate()
@@ -162,6 +174,7 @@ impl Resolver<'_> {
 
 struct Resolver<'a> {
     structs: &'a Structs,
+    signatures: &'a [Option<Signature>],
     functions: HashMap<String, usize>,
     resolution: Resolution,
     /// The bindings visible at each open block, innermost last.
@@ -182,7 +195,7 @@ struct Resolver<'a> {
     errors: Vec<Diagnostic>,
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
     fn binding(&self, id: BindingId) -> &Binding {
         &self.resolution.bindings[id.0 as usize]
     }
@@ -452,8 +465,12 @@ impl Resolver<'_> {
                     };
                     self.unknown(callee, name_span, "function", candidates);
                 }
-                for a in args {
-                    if a.is_mut {
+                let callee = self.signature(e);
+                for (i, a) in args.iter().enumerate() {
+                    let taken = callee
+                        .and_then(|s| s.params.get(i))
+                        .is_some_and(|p| p.is_mut);
+                    if a.is_mut || taken {
                         self.place(tree, a.value, true);
                     } else {
                         self.expr(tree, a.value);
@@ -482,8 +499,17 @@ impl Resolver<'_> {
                     };
                     self.unknown(name, name_span, "struct", candidates);
                 }
+                // A parameter named by its name takes its argument as one named by its place does.
+                let callee = self.signature(e);
                 for f in fields {
-                    self.expr(tree, f.value);
+                    let taken = callee
+                        .and_then(|s| s.params.iter().find(|p| p.name == f.name))
+                        .is_some_and(|p| p.is_mut);
+                    if taken {
+                        self.place(tree, f.value, true);
+                    } else {
+                        self.expr(tree, f.value);
+                    }
                 }
             }
             ExprKind::Variant {
@@ -701,6 +727,13 @@ impl Resolver<'_> {
         None
     }
 
+    /// The signature of the function the call `e` names, where there is one.
+    fn signature(&self, e: ExprId) -> Option<&'a Signature> {
+        self.signatures
+            .get(self.resolution.calls[e.0 as usize]?)?
+            .as_ref()
+    }
+
     /// A place a statement assigns or a call changes: its root binding is written, and read
     /// too when the call copies it in.
     fn place(&mut self, tree: &Tree, e: ExprId, read: bool) {
@@ -746,20 +779,7 @@ impl Resolver<'_> {
             }
             let stmt = tree.stmts[s].span;
             let d = if self.reads[id.0 as usize] == 0 {
-                Diagnostic::error(
-                    "E0218",
-                    b.span,
-                    format!(
-                        "`{}` is never read; use it where it was meant to be used, or remove it",
-                        b.name
-                    ),
-                )
-                .with_fix(
-                    Applicability::Suggestion,
-                    format!("remove `{}`", b.name),
-                    stmt,
-                    "",
-                )
+                self.never_read(tree, StmtId(s as u32), b, self.writes[id.0 as usize] > 0)
             } else if b.kind == BindingKind::Var && self.writes[id.0 as usize] == 0 {
                 Diagnostic::error(
                     "E0219",
@@ -809,6 +829,235 @@ impl Resolver<'_> {
         }
     }
 
+    /// The `E0218` of `b`, which the statement `s` declares, `assigned` where another writes it.
+    /// Its fix keeps what working out the value does: only a value that writes nothing, always
+    /// ends, cannot trap and cannot leave goes with its name; any other is discarded, which
+    /// still runs it. What the fix cannot keep, the message says: a value that lands nowhere is
+    /// not checked against the type it landed in.
+    fn never_read(&self, tree: &Tree, s: StmtId, b: &Binding, assigned: bool) -> Diagnostic {
+        let stmt = tree.stmt(s);
+        let error = |rest: &str| {
+            Diagnostic::error(
+                "E0218",
+                b.span,
+                format!(
+                    "`{}` is never read; use it where it was meant to be used, or {}",
+                    b.name, rest
+                ),
+            )
+        };
+        let (name_span, ty, init) = match &stmt.kind {
+            StmtKind::Binding {
+                name_span,
+                ty,
+                init,
+                ..
+            } => (name_span, ty, init),
+            StmtKind::Assign { .. }
+            | StmtKind::While { .. }
+            | StmtKind::Guard { .. }
+            | StmtKind::Return(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Discard(_)
+            | StmtKind::Expr(_) => return error("remove it"),
+        };
+        if assigned {
+            return error("remove it and every assignment to it");
+        }
+        // What gives nothing, a call or a choice of branches that do, has no value to discard,
+        // and stands as a statement.
+        if self.values(tree, *init).is_none() {
+            let what = if tree.expr(*init).kind.is_choice() {
+                "statement"
+            } else {
+                "call"
+            };
+            return error(&format!("keep its {what} alone, which gives no value")).with_fix(
+                Applicability::Suggestion,
+                format!("keep the {what} alone, which gives no value"),
+                Span {
+                    end: tree.expr(*init).written.start,
+                    ..stmt.span
+                },
+                "",
+            );
+        }
+        let unchecked = match ty {
+            _ if !self.may_miss(tree, *ty, *init, false) => String::new(),
+            Some(t) => format!(
+                ", and no longer check that it fits `{}`",
+                tree.render_type(*t)
+            ),
+            None => ", and no longer check that what it computes fits the type it is computed in"
+                .to_string(),
+        };
+        if effects::of(tree, Body::Expr(*init), &self.resolution.targets).is_silent() {
+            return error("remove it").with_fix(
+                Applicability::Suggestion,
+                format!("remove `{}`{}", b.name, unchecked),
+                stmt.span,
+                "",
+            );
+        }
+        let named = ty.map_or(name_span.end, |t| tree.ty(t).span.end);
+        error("discard its value with `_ = ...`").with_fix(
+            Applicability::Suggestion,
+            format!("discard the value, which still runs{}", unchecked),
+            Span {
+                end: named,
+                ..stmt.span
+            },
+            "_",
+        )
+    }
+
+    /// The expressions whose value `e` may give, through its blocks, branches and arms, or none
+    /// where `e` gives no value: a call of a function that gives none, and an `if` or a `match`
+    /// of which some branch ends with none. A branch that leaves says nothing of the others.
+    fn values(&self, tree: &Tree, e: ExprId) -> Option<Vec<ExprId>> {
+        match &tree.expr(e).kind {
+            ExprKind::If {
+                otherwise: None, ..
+            } => None,
+            ExprKind::If {
+                otherwise: Some(_), ..
+            }
+            | ExprKind::Match { .. } => {
+                let mut all = Vec::new();
+                for branch in ends::branches(tree, e) {
+                    match branch.typed() {
+                        Typed::By(x) => all.extend(self.values(tree, x)?),
+                        Typed::Unit => return None,
+                        Typed::None => {}
+                    }
+                }
+                Some(all)
+            }
+            ExprKind::Call { .. } => self
+                .signature(e)
+                .is_none_or(|s| s.result.is_some())
+                .then(|| vec![e]),
+            ExprKind::Int { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Name(_)
+            | ExprKind::Todo(_)
+            | ExprKind::Unreachable(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Variant { .. }
+            | ExprKind::Array(_)
+            | ExprKind::Repeat { .. }
+            | ExprKind::Error => Some(vec![e]),
+        }
+    }
+
+    /// Whether a check where the value `e` lands, in a binding of the type `ty` or of none
+    /// written, may fail: one of a refinement, of an operation, whose exact value may leave its
+    /// type, or of a value that comes from elsewhere into an integer type or an array. A literal
+    /// may lie outside its type too: the checker refuses it only where it always lands, and not
+    /// in a branch or an arm. What gives no value lands nowhere. `chosen` says that `e` stands in
+    /// a branch or an arm already.
+    fn may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId, chosen: bool) -> bool {
+        let values = self.values(tree, e).unwrap_or_default();
+        let chosen = chosen || tree.expr(e).kind.is_choice();
+        values
+            .iter()
+            .any(|x| self.value_may_miss(tree, ty, *x, chosen))
+    }
+
+    /// [`Self::may_miss`], of one of the [`Self::values`] of an expression.
+    fn value_may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId, chosen: bool) -> bool {
+        let kind = ty.map(|t| &tree.ty(t).kind);
+        let element = match kind {
+            Some(TypeKind::Array { elem, .. }) => Some(*elem),
+            Some(
+                TypeKind::Int { .. }
+                | TypeKind::Bool
+                | TypeKind::Named(_)
+                | TypeKind::Enum(_)
+                | TypeKind::Error,
+            )
+            | None => None,
+        };
+        // Bits of a type stay in it, so with no type written only what they are taken of may
+        // miss one.
+        let bits = |x: ExprId| ty.is_some() || self.may_miss(tree, None, x, chosen);
+        match &tree.expr(e).kind {
+            ExprKind::Int { value, suffix } => {
+                let literal = Exact::new(false, *value);
+                match kind {
+                    Some(TypeKind::Int { name, refinement }) => {
+                        refinement.is_some() || IntTy::named(name).is_some_and(|t| !literal.fits(t))
+                    }
+                    // Another branch may give a literal without a type of its own any type.
+                    None => {
+                        chosen && suffix.is_none() && !INT_TYPES.iter().all(|t| literal.fits(*t))
+                    }
+                    Some(
+                        TypeKind::Array { .. }
+                        | TypeKind::Bool
+                        | TypeKind::Named(_)
+                        | TypeKind::Enum(_)
+                        | TypeKind::Error,
+                    ) => false,
+                }
+            }
+            ExprKind::Unary { op, operand } => match op {
+                UnaryOp::Neg => true,
+                UnaryOp::BitNot => bits(*operand),
+                UnaryOp::Not => false,
+            },
+            ExprKind::Binary { op, lhs, rhs } => match op {
+                BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::BitAnd => bits(*lhs) || bits(*rhs),
+                // A shift by more than the width traps by itself, as a remainder by zero does.
+                BinaryOp::Shl
+                | BinaryOp::Shr
+                | BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem => true,
+                BinaryOp::Or
+                | BinaryOp::And
+                | BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge => false,
+            },
+            ExprKind::Array(items) => items
+                .iter()
+                .any(|x| self.may_miss(tree, element, *x, chosen)),
+            ExprKind::Repeat { value, .. } => self.may_miss(tree, element, *value, chosen),
+            // An element of an array written here takes its type as the array's elements do.
+            ExprKind::Index { base, .. } if ty.is_none() => {
+                self.may_miss(tree, None, *base, chosen)
+            }
+            ExprKind::Name(_)
+            | ExprKind::Index { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Variant { .. } => match kind {
+                Some(TypeKind::Int { .. } | TypeKind::Array { .. }) => true,
+                Some(TypeKind::Bool | TypeKind::Named(_) | TypeKind::Enum(_) | TypeKind::Error)
+                | None => false,
+            },
+            // The values of an `if` or a `match` are its branches'.
+            ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Todo(_)
+            | ExprKind::Unreachable(_)
+            | ExprKind::Error => false,
+        }
+    }
+
     /// A refinement's bound names a binding that cannot change, or `name.len` (`E0209`).
     fn ty(&mut self, tree: &Tree, t: TypeId) {
         let span = tree.ty(t).span;
@@ -817,7 +1066,7 @@ impl Resolver<'_> {
                 refinement: Some(r),
                 ..
             } => {
-                for bound in [&r.lo, &r.hi] {
+                for (bound, at) in [(&r.lo, r.at.0), (&r.hi, r.at.1)] {
                     let (name, needs_fixed) = match bound {
                         Bound::Name(n) => (n, true),
                         Bound::Len(n) => (n, false),
@@ -832,6 +1081,7 @@ impl Resolver<'_> {
                             self.reads[id.0 as usize] += 1;
                             self.resolution.bounds.push(NamedBound {
                                 ty: t,
+                                at,
                                 len: !needs_fixed,
                                 binding: id,
                             });
@@ -864,14 +1114,12 @@ impl Resolver<'_> {
         }
     }
 
-    /// Gives each `E0202` a fix that renames the second declaration and its uses.
+    /// Gives each `E0202` and each `E0220` a fix that renames the declaration and its uses, the
+    /// bounds of refinements among them.
     fn rename_duplicates(&mut self, tree: &Tree) {
         for (id, at) in std::mem::take(&mut self.duplicates) {
             let b = self.binding(id).clone();
-            let fresh = (2..)
-                .map(|n| format!("{}{}", b.name, n))
-                .find(|n| !self.declared.contains_key(n) && !self.functions.contains_key(n))
-                .unwrap_or_default();
+            let fresh = self.resolution.unused_name_besides(&b.name, &[]);
             let mut edits = vec![Edit {
                 span: b.span,
                 replacement: fresh.clone(),
@@ -880,6 +1128,14 @@ impl Resolver<'_> {
                 if *name == Some(id) {
                     edits.push(Edit {
                         span: tree.exprs[i].span,
+                        replacement: fresh.clone(),
+                    });
+                }
+            }
+            for bound in &self.resolution.bounds {
+                if bound.binding == id {
+                    edits.push(Edit {
+                        span: bound.at,
                         replacement: fresh.clone(),
                     });
                 }
@@ -1134,7 +1390,7 @@ mod tests {
         let Some(g) = parsed[1].syntax.as_ref() else {
             panic!("g has a body");
         };
-        let (r, errors) = resolve(g, &names, &Structs::default());
+        let (r, errors) = resolve(g, &names, &[], &Structs::default());
         assert_eq!(errors, Vec::new());
         assert_eq!(r.bindings.len(), 1);
         assert_eq!(r.bindings[0].name, "y");

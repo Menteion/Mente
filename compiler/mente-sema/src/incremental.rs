@@ -18,9 +18,9 @@ use mente_syntax::{
     lex, parse_bodies, parse_module, split_items, ItemDecl, ItemStart, Span, TokenKind,
 };
 
-use crate::check::{self, Signature};
+use crate::check::Signature;
 use crate::structs::{clashes, Structs};
-use crate::{check_source, names, tier1, verify_function_contracts, wide};
+use crate::{asked, check_source, tier1, verify_function_contracts};
 
 /// What parsing one item gives, every span relative to the item.
 #[derive(Clone, Debug, Default)]
@@ -216,6 +216,9 @@ impl Session {
         let names: Vec<String> = self.context.iter().map(|c| c.name.clone()).collect();
         let signatures: Vec<Option<Signature>> =
             self.context.iter().map(|c| c.signature.clone()).collect();
+        // A module of functions alone has no structs; one with any is checked whole.
+        let structs = Structs::default();
+        let around = asked::Module::of(&names, &signatures, &structs);
         // Check again each function whose results are stale, once per text.
         let mut fresh: HashMap<&str, Vec<Diagnostic>> = HashMap::new();
         for (_, text) in &self.items {
@@ -236,22 +239,15 @@ impl Session {
                 continue;
             }
             self.work.checked += 1;
-            // A module of functions alone has no structs; one with any is checked whole.
-            let structs = Structs::default();
-            let (resolution, mut found) = names::resolve(syntax, &names, &structs);
-            let (typing, typed) = check::check(syntax, &resolution, &signatures, &structs, text);
-            found.extend(typed);
-            found.extend(wide::check(syntax, &resolution, &typing, text));
-            if found.is_empty() && tier1::proves(&names, &syntax.name) {
-                let function = tier1::Function {
-                    syntax,
-                    resolution: &resolution,
-                    typing: &typing,
-                    routing: f.routing,
-                    structs: &structs,
-                };
-                found.extend(tier1::check(&function, &callees, text).diagnostics);
-            }
+            let prover = asked::Prover {
+                callees: &callees,
+                routing: f.routing,
+                ask: tier1::Ask::default(),
+            };
+            let asked::Checked {
+                mut found, proven, ..
+            } = around.check(syntax, text, Some(prover));
+            found.extend(proven.into_iter().flat_map(|(r, _)| r.diagnostics));
             fresh.insert(text, found);
         }
         drop(callees);
@@ -643,6 +639,42 @@ mod tests {
         // Renaming the second `f` proves both again.
         edited(&mut s, "fn f(a: u8, b: u8)", "fn h(a: u8, b: u8)");
         assert!(s.diagnostics().iter().all(|d| d.code != "E0228"));
+    }
+
+    /// Whether a declaration of the module is refused is a fact of every function's fixes, so an
+    /// edit that brings a clash of two names, or takes one away, answers for a function again
+    /// whose own text and whose callees stay as they were.
+    #[test]
+    fn test_a_clash_that_comes_and_goes_answers_for_every_fix_again() {
+        let trap = "fn f(a: u8, c: bool) -> u8 = if c { a / 0 } else { a }\n";
+        let arm = "fn f(l: bool) -> i64 = match l {\n  true => 5\n  false => 7\n  true => 9\n}\n";
+        for (code, f) in [("E0508", trap), ("E0230", arm)] {
+            let fixes = |s: &Session| {
+                let mut own = s.diagnostics().iter().filter(|d| d.code == code);
+                let d = own.next().expect("the error of `f`");
+                let waits = d
+                    .message
+                    .contains("while a declaration of this module is refused");
+                assert_eq!(waits, d.fixes.is_empty(), "{}", d.message);
+                d.fixes.len()
+            };
+            let mut s = Session::new(&format!(
+                "module m\n\n{f}\nfn g(b: u8) -> u8 = b\n\nfn h(b: u8) -> i64 = b\n"
+            ));
+            assert_eq!(fixes(&s), 1, "{code}");
+            edited(&mut s, "fn h(", "fn g(");
+            assert_eq!(fixes(&s), 0, "{code}");
+            // An edit of another body leaves the clash, and the answer.
+            edited(&mut s, "-> i64 = b", "-> i64 = 1");
+            assert_eq!(fixes(&s), 0, "{code}");
+            edited(&mut s, "fn g(b: u8) -> i64", "fn h(b: u8) -> i64");
+            assert_eq!(fixes(&s), 1, "{code}");
+            // A type a signature states that is none, and its mend.
+            edited(&mut s, "fn h(b: u8)", "fn h(b: U8)");
+            assert_eq!(fixes(&s), 0, "{code}");
+            edited(&mut s, "fn h(b: U8)", "fn h(b: u8)");
+            assert_eq!(fixes(&s), 1, "{code}");
+        }
     }
 
     /// A clause whose kind changes while its text stays proves its callers again, as a whole
