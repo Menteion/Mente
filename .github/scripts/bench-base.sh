@@ -17,3 +17,12 @@ git worktree add ../base "$base"
 (cd ../base && timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol) \
   | sed -n -E 's/^([^ :]+): median ([0-9.]+) .*/\1 \2/p' > "$RUNNER_TEMP/base-medians.txt"
 cat "$RUNNER_TEMP/base-medians.txt"
+# The protocol measures every module of examples/, so the base's run prints one median for each of them.
+# A line of another form, which sed drops, would leave its module compared with nothing, now and in every
+# later run, since the change reads a module the base does not name as a new one.
+modules=$(printf '%s\n' ../base/examples/*.mn | sed 's|.*/||' | sort)
+measured=$(cut -d ' ' -f 1 "$RUNNER_TEMP/base-medians.txt" | sort)
+if [ "$measured" != "$modules" ]; then
+  echo "::error::the base branch's run did not print one median for each of its modules; modules: ${modules//$'\n'/ }; medians: ${measured//$'\n'/ }"
+  exit 1
+fi

@@ -22,24 +22,77 @@ export const GATE_ENV_NAMES = new Map([
   ["CARGO_TERM_COLOR", "cargo's colours in the log"],
 ]);
 /// The families a gate step passes as it has them, each with its reason: where the job's files are
-/// and what it runs for. A name passes by its prefix alone, so one an earlier step wrote to
-/// $GITHUB_ENV under it passes too; that no tool a gate starts chooses what it runs by such a name is
-/// held by review only. gate-shell.sh passes exactly these (the policy compares its text).
+/// and what it runs for. A name passes by its prefix alone; gate-shell.sh fails a step given one, or
+/// another value, that the job's first line was not, but for STEP_VARIES and what the step declares.
+/// That no tool a gate starts chooses what it runs by such a name is held by review only.
+/// gate-shell.sh passes exactly these (the policy compares its text).
 export const PASSED_FAMILIES = new Map([
   ["GITHUB_", "the workspace, the event, the token a step maps in its env:, and the files a step writes its outputs to"],
   ["RUNNER_", "the runner's temporary directory, tool cache, OS and architecture"],
-  ["GATE_IN_", "what a step maps in its env: for its own line, each name declared (GATE_STEP_ENV); no tool reads the family"],
+  ["GATE_IN_", "what a step maps in its env: for its own line, each name declared (STEP_ENV_FILE); only the line's own script reads one"],
 ]);
-/// The names gate-shell.sh sets itself, after the job's file and the passed families, each with its
-/// one value, which no job's file pins: node's flag under which Function and eval throw, for a node
-/// that still has it in its environment; a declared line can reset it, held by review only. It stops
-/// one route of the reflection policy/starters.mjs states, not the class: a module still reaches
-/// `process` by a getter (the run test).
-export const SHELL_SETS = new Map([["NODE_OPTIONS", "--disallow-code-generation-from-strings"]]);
+/// The names whose value the runner gives each step anew, each with its reason: gate-shell.sh holds
+/// that every step of a job is given what its first line was, of these the name alone (the policy
+/// compares its text). A closed list: any other name whose value changes between two steps fails the
+/// later one, and joins the list only with the reason why the runner itself changes it.
+export const STEP_VARIES = new Map([
+  ["GITHUB_ACTION", "the step's own id, or its place among the job's run steps"],
+  ["GITHUB_OUTPUT", "a new file for the step's outputs"],
+  ["GITHUB_PATH", "a new file for the directories the step adds to the next one's PATH"],
+  ["GITHUB_ARTIFACTS_LIST", "a new file, named by the step's own id like the others"],
+  ["GITHUB_ARTIFACTS", "the same"],
+  ["GITHUB_STATE", "a new file for what an action keeps for its last part"],
+  ["GITHUB_ENV", "a new file for the variables the step gives the next ones"],
+  ["GITHUB_STEP_SUMMARY", "a new file for the step's part of the job's summary"],
+]);
+/// The names a step may map in its `env:`, beside every name of STEP_OWN_FAMILY: gate-shell.sh takes
+/// one only on a line STEP_ENV_FILE declares it for (the policy compares its text).
+export const STEP_OWN = ["GITHUB_TOKEN"];
+export const STEP_OWN_FAMILY = "GATE_IN_";
+export const isStepOwn = (name) => STEP_OWN.includes(name) || name.startsWith(STEP_OWN_FAMILY);
+/// The names gate-shell.sh sets itself, after the job's file and the passed families, by the runner's
+/// OS, each with its one value, which no job's file pins. On both: node's flag under which Function
+/// and eval throw, for a node that still has it in its environment; a declared line can reset it, held
+/// by review only. It stops one route of the reflection policy/starters.mjs states, not the class: a
+/// module still reaches `process` by a getter (the run test).
+/// On Windows, what a program there reads and no POSIX one does: SYSTEMDRIVE, which cmd and the tests'
+/// tools expand; TEMP and TMP, without which a program's temporary directory is Windows' own; COMSPEC
+/// and PATHEXT, by which cmd is started and a program found by name; PSMODULEANALYSISCACHEPATH, the
+/// image's cache, without which a pwsh reads every module; NODEFAULTCURRENTDIRECTORYINEXEPATH, under
+/// which cmd looks up no program in the checkout; and MSYSTEM, which Git's bash.exe sets, so that a
+/// later step's value is this one. That each value is the image's is held by review only.
+const NODE_FLAG = ["NODE_OPTIONS", "--disallow-code-generation-from-strings"];
+export const SHELL_SETS = new Map([
+  ["Linux", new Map([NODE_FLAG])],
+  [
+    "Windows",
+    new Map([
+      ["SYSTEMDRIVE", "C:"],
+      ["TEMP", "C:\\Users\\runneradmin\\AppData\\Local\\Temp"],
+      ["TMP", "C:\\Users\\runneradmin\\AppData\\Local\\Temp"],
+      ["COMSPEC", "C:\\Windows\\System32\\cmd.exe"],
+      ["PATHEXT", ".COM;.EXE;.BAT;.CMD"],
+      ["PSMODULEANALYSISCACHEPATH", "C:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache"],
+      ["NODEFAULTCURRENTDIRECTORYINEXEPATH", "1"],
+      ["MSYSTEM", "UCRT64"],
+      NODE_FLAG,
+    ]),
+  ],
+]);
+/// What gate-shell.sh sets on Windows through /usr/bin/env, for no shell can set the name: where rustc
+/// finds Visual Studio's linker.
+export const HOP_SETS = new Map([["ProgramFiles(x86)", "C:\\Program Files (x86)"]]);
+/// What msys gives every program it starts on Windows, whatever its environment held.
+export const MSYS_GIVES = new Map([
+  ["SYSTEMROOT", "C:\\Windows"],
+  ["WINDIR", "C:\\Windows"],
+]);
 /// The directory of the pinned environment files, one per job and runner.
 export const ENV_DIR = ".github/tool-env";
 /// Every value a gate job's file may pin, by platform, each with its reason (parseAllowed).
 export const ALLOWED_FILE = `${ENV_DIR}/allowed.txt`;
+/// What each step of a job under the gate shell maps in its `env:` for its line (parseStepEnv).
+export const STEP_ENV_FILE = `${ENV_DIR}/step-env.txt`;
 /// The names a secret step may take from the job's environment as they are, each with its reason,
 /// one `NAME: reason` a line; a step passes those of them its scripts read.
 export const PASSED_FILE = `${ENV_DIR}/passed.txt`;
@@ -62,13 +115,22 @@ export const GATE_LINE = /^([A-Z][A-Z0-9_]*)=(.*)$/s;
 /// A line of the table of values: a platform, and a gate job's line for it. gate-shell.sh holds the
 /// same pattern.
 export const ALLOWED_LINE = /^[A-Za-z]+-[A-Z0-9]+ [A-Z][A-Z0-9_]*=.*$/s;
-/// The table's lines, without its blank lines and comments, or an error: a NUL byte, or a line that
-/// is no value of a platform.
+/// A line of the table that gives the form node reads the value above it in: msys rewrites a path for a
+/// Windows program. gate-shell.sh holds the same pattern, and passes over such a line.
+export const NODE_LINE = /^Windows-[A-Z0-9]+ node [A-Z][A-Z0-9_]*=.*$/s;
+/// The table's lines of values, without its blank lines, comments and node's forms, or an error: a NUL
+/// byte, or a line that is no value of a platform.
 export function parseAllowed(text) {
   if (text.includes("\0")) throw new Error("it holds a NUL byte");
-  const lines = text.split("\n").filter((l) => l !== "" && !l.startsWith("# "));
+  const lines = text.split("\n").filter((l) => l !== "" && !l.startsWith("# ") && !NODE_LINE.test(l));
   for (const line of lines) if (!ALLOWED_LINE.test(line)) throw new Error(`the line ${JSON.stringify(line)} is no value of a platform`);
   return lines;
+}
+/// The value node reads for each line of the table that has a form of its own there: the line, as
+/// `<platform> NAME=value`, to that form, which stands right below it.
+export function nodeForms(text) {
+  const lines = text.split("\n");
+  return new Map(lines.flatMap((l, n) => (NODE_LINE.test(l) ? [[lines[n - 1] ?? "", l.slice(l.indexOf("=") + 1)]] : [])));
 }
 /// The pinned file's text, as [name, value] pairs in its order, or an error naming what is wrong: a
 /// NUL byte, a line that is no NAME=value, a name no such job pins or given twice, or no PATH, or
@@ -94,6 +156,38 @@ export function parseEnvFile(text, gate = null) {
   }
   if (!pairs.some(([n]) => n === "PATH")) throw new Error("it pins no PATH");
   return pairs;
+}
+/// A line of STEP_ENV_FILE that names a job and a step's line, and one that maps a name below it.
+/// gate-shell.sh holds the same patterns.
+export const STEP_LINE = /^[a-z0-9-]+\.yml#[a-z0-9-]+: ./s;
+export const STEP_NAME = /^[A-Z][A-Z0-9_]*=/;
+/// The table of what each step maps, as a Map from `<job>: <line>` to a Map from each name to its
+/// `value` and `why`, or an error: a NUL byte, a line that is neither, a line or a name given twice,
+/// a line that maps nothing, or a name with no reason in the comment above it. The first two
+/// gate-shell.sh refuses with the same words; the rest is the policy's alone.
+export function parseStepEnv(text) {
+  if (text.includes("\0")) throw new Error("it holds a NUL byte");
+  const table = new Map();
+  let names = null;
+  let why = "";
+  for (const line of text.split("\n")) {
+    if (line.startsWith("# ")) {
+      why += `${why && " "}${line.slice(2)}`;
+      continue;
+    }
+    if (STEP_LINE.test(line)) {
+      if (table.has(line)) throw new Error(`the line ${line} stands twice`);
+      table.set(line, (names = new Map()));
+    } else if (names !== null && STEP_NAME.test(line)) {
+      const name = line.slice(0, line.indexOf("="));
+      if (names.has(name)) throw new Error(`${name} stands twice`);
+      if (why === "") throw new Error(`${name} has no reason in the line above it`);
+      names.set(name, { value: line.slice(name.length + 1), why });
+    } else if (line !== "") throw new Error(`the line '${line}' is neither a job's line nor a name mapped for one`);
+    why = "";
+  }
+  for (const [line, own] of table) if (own.size === 0) throw new Error(`the line ${line} maps nothing`);
+  return table;
 }
 /// The passed names' file, as a Map from each name to its reason, or an error.
 export function parsePassed(text) {

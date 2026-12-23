@@ -26,34 +26,42 @@ jobs:
         include:
           - name: x86-64 Linux
             os: ubuntu-24.04
+            gate-shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
           - name: x86-64 Windows
             os: windows-2025
+            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p .github/scripts/gate-shell.sh {0}
           - name: AArch64 Linux
             os: ubuntu-24.04-arm
+            gate-shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     runs-on: ${{ matrix.os }}
     # Four times the slowest run, 10 minutes with nextest still to build: a hang in a step outside
     # nextest's limits, the doctests or the gates by name, holds the runner no longer.
     timeout-minutes: 45
-    env:
-      # A warning fails the build (ROADMAP.md, M0a: Rust hygiene).
-      RUSTFLAGS: -D warnings
-      CARGO_TERM_COLOR: always
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env for the leg's platform (.github/scripts/policy/gate-shell.mjs).
     defaults:
       run:
-        shell: bash
+        shell: ${{ matrix.gate-shell }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
-        # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
-        # alone and no cargo configuration file is there; then cargo reads the manifests and the
-        # lock, and a package with code that runs at build time, or a crate not approved, fails the
-        # job before anything is built (.github/scripts/build-time-code.mjs).
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        run: node .github/scripts/build-time-code.mjs
       - name: rustfmt
         if: matrix.os == 'ubuntu-24.04'
         run: cargo fmt --all --check
@@ -63,35 +71,36 @@ jobs:
       - name: Install cargo-nextest
         run: bash .github/scripts/install-nextest.sh
       - name: Record the tools, before any code of the change runs
-        # Every step after it runs code of the change, which could replace a tool the next step
-        # runs or set its path or environment; each checks the tools at its end
-        # (.github/scripts/tools.sh).
+        # The lines after it run code of the change, which could replace a tool the next line runs; the
+        # tools are checked again after each (.github/scripts/tools.sh).
         run: /usr/bin/bash .github/scripts/tools.sh record
-      - name: The sandbox the code of the change runs in, proven before any of it runs
+      - name: The sandbox the code of the change runs in
         # On Linux every test executable, and every binary `cargo run` starts, runs as a user of
         # its own in a root that holds the workspace read-only and none of the tools, with no
         # network and no sight of another process, so that it cannot fake the steps that judge it.
+        # Windows has no sandbox yet (docs/design-review.md, untrusted-test-isolation).
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh setup
+      - name: The sandbox proven, before any of that code runs
         # The canary tries each route as the runner's user, where it must be open, and in the
-        # sandbox, where it must be closed (.github/scripts/test-sandbox.sh). Windows has no
-        # sandbox yet (docs/design-review.md, untrusted-test-isolation).
-        run: |
-          /usr/bin/bash .github/scripts/test-sandbox.sh setup
-          /usr/bin/bash .github/scripts/test-sandbox.sh check
-          /usr/bin/bash .github/scripts/tools.sh verify
+        # sandbox, where it must be closed (.github/scripts/test-sandbox.sh).
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh check
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
       - name: Build the tests
-        run: |
-          cargo test --locked --workspace --no-run
-          /usr/bin/bash .github/scripts/tools.sh verify
-      - name: The ignored tests and those given more time, as nextest lists them
+        run: cargo test --locked --workspace --no-run
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
+      - name: The tests, as nextest lists them
+        run: . .github/scripts/limits.sh; cargo-nextest nextest list --locked --workspace --run-ignored all --message-format json > "$RUNNER_TEMP/tests.json"
+      - name: The ignored tests and those given more time
         # On each runner: a test ignored in any spelling libtest reads, unless
         # .config/ignored-tests.txt lists it, or a test given a longer limit that is ignored or
         # compiled out here, fails the job (.github/scripts/test-list.mjs).
-        run: |
-          . .github/scripts/limits.sh
-          cargo-nextest nextest list --locked --workspace --run-ignored all --message-format json > "$RUNNER_TEMP/tests.json"
-          node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"
-          /usr/bin/bash .github/scripts/test-sandbox.sh ran
-          /usr/bin/bash .github/scripts/tools.sh verify
+        run: node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"
+      - name: The sandbox ran it
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
       - name: Tests, through nextest under the ci profile's limits
         # Each test runs in a process of its own under the time limits of .config/nextest.toml: a
         # test past its time is stopped and fails, and so does one that leaves a process behind.
@@ -99,12 +108,12 @@ jobs:
         # mutation runs share: a test that allocates without end fails instead of taking the
         # runner down. The tests were built above, outside the limits. nextest runs as its own
         # binary, which install-nextest.sh checked, not through cargo, where an alias could stand in.
-        # On Linux each test runs in the sandbox, and the step fails if none did.
-        run: |
-          . .github/scripts/limits.sh
-          cargo-nextest nextest run --locked --workspace --profile ci
-          /usr/bin/bash .github/scripts/test-sandbox.sh ran
-          /usr/bin/bash .github/scripts/tools.sh verify
+        # On Linux each test runs in the sandbox, and the next step fails if none did.
+        run: . .github/scripts/limits.sh; cargo-nextest nextest run --locked --workspace --profile ci
+      - name: The sandbox ran it
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
       - name: The tests' times, as shares of their stops
         # A report, which fails nothing on a time: each test's share of its stop goes into the
         # job's summary, with a notice past 45%. Pull request 183 made a test four times slower,
@@ -113,46 +122,48 @@ jobs:
         # is its counts of work; this step fails only when the report cannot be read in full
         # (.github/scripts/lib/test-times.mjs).
         env:
-          TEST_TIMES_RUNNER: ${{ matrix.os }}
-        run: |
-          node .github/scripts/test-times.mjs
-          /usr/bin/bash .github/scripts/tools.sh verify
-      - name: No doctests
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: node .github/scripts/test-times.mjs
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
+      - name: The doctests, as rustdoc lists them
         # nextest runs no doctests, and `cargo test --doc` has no limit for one: rustdoc lists
-        # every doc example it would compile, in any spelling of a doc comment or attribute, and
-        # each library must list none (.github/scripts/test-list.mjs). Listing compiles nothing.
-        run: |
-          . .github/scripts/limits.sh
-          cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1
-          node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"
-          /usr/bin/bash .github/scripts/tools.sh verify
+        # every doc example it would compile, in any spelling of a doc comment or attribute.
+        # Listing compiles nothing.
+        run: . .github/scripts/limits.sh; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1
+      - name: No doctests
+        # Each library must list none (.github/scripts/test-list.mjs).
+        run: node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
       - name: The gate tests, by name
         # By name, so that a manifest that drops the target (autotests = false) fails here instead
         # of leaving the gates untested (compiler/mente-cli/tests/gates.rs).
-        run: |
-          . .github/scripts/limits.sh
-          cargo test --locked -p mente-cli --test gates
-          /usr/bin/bash .github/scripts/test-sandbox.sh ran
-          /usr/bin/bash .github/scripts/tools.sh verify
+        run: . .github/scripts/limits.sh; cargo test --locked -p mente-cli --test gates
+      - name: The sandbox ran it
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
       - name: mn spec
-        run: |
-          . .github/scripts/limits.sh
-          cargo run --locked --bin mn -- spec
-          /usr/bin/bash .github/scripts/test-sandbox.sh ran
-          /usr/bin/bash .github/scripts/tools.sh verify
+        run: . .github/scripts/limits.sh; cargo run --locked --bin mn -- spec
+      - name: The sandbox ran it
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
       - name: mn test --mutate
-        run: |
-          . .github/scripts/limits.sh
-          cargo run --locked --bin mn -- test --mutate
-          /usr/bin/bash .github/scripts/test-sandbox.sh ran
-          /usr/bin/bash .github/scripts/tools.sh verify
+        run: . .github/scripts/limits.sh; cargo run --locked --bin mn -- test --mutate
+      - name: The sandbox ran it
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
       - name: mn view --spec
-        run: |
-          . .github/scripts/limits.sh
-          cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn
-          /usr/bin/bash .github/scripts/test-sandbox.sh ran
-          /usr/bin/bash .github/scripts/test-sandbox.sh bound
-          /usr/bin/bash .github/scripts/tools.sh verify
+        run: . .github/scripts/limits.sh; cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn
+      - name: The sandbox ran it
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+      - name: The sandbox added no more time than its bound
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh bound
+      - name: The tools are those recorded
+        run: /usr/bin/bash .github/scripts/tools.sh verify
 
   coverage:
     # Reported, not required: line coverage of the workspace's tests, in the run summary and as lcov.
@@ -261,48 +272,57 @@ jobs:
         include:
           - name: x86-64 Linux
             os: ubuntu-24.04
+            gate-shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
           - name: x86-64 Windows
             os: windows-2025
+            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p .github/scripts/gate-shell.sh {0}
           - name: AArch64 Linux
             os: ubuntu-24.04-arm
+            gate-shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    env:
-      CARGO_TERM_COLOR: always
-    # In bash on every runner: Windows' own shell finds its timeout.exe, which only waits.
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env for the leg's platform (.github/scripts/policy/gate-shell.mjs).
     defaults:
       run:
-        shell: bash
+        shell: ${{ matrix.gate-shell }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
-        # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
-        # alone and no cargo configuration file is there; then cargo reads the manifests and the
-        # lock, and a package with code that runs at build time, or a crate not approved, fails the
-        # job before anything is built (.github/scripts/build-time-code.mjs).
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
-      - name: The sandbox the code of the change runs in, proven before any of it runs
-        # On Linux every test executable runs apart from cargo and the runner's own files, and
-        # the canary proves it on this runner (.github/scripts/test-sandbox.sh).
-        run: |
-          /usr/bin/bash .github/scripts/test-sandbox.sh setup
-          /usr/bin/bash .github/scripts/test-sandbox.sh check
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        run: node .github/scripts/build-time-code.mjs
+      - name: The sandbox the code of the change runs in
+        # On Linux every test executable runs apart from cargo and the runner's own files
+        # (.github/scripts/test-sandbox.sh).
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh setup
+      - name: The sandbox proven, before any of that code runs
+        # The canary proves it on this runner.
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh check
       - name: Overflow checks in this job's release build
-        run: |
-          . .github/scripts/test-sandbox-env.sh
-          bash .github/scripts/overflow-proof.sh
-          /usr/bin/bash .github/scripts/test-sandbox.sh ran
+        run: . .github/scripts/test-sandbox-env.sh; bash .github/scripts/overflow-proof.sh
+      - name: The sandbox ran it
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh ran
       - name: Compare
-        run: |
-          . .github/scripts/test-sandbox-env.sh
-          timeout 15m cargo test --release --locked -p mente-cli -- --ignored matches_the_reference_interpreter
-          /usr/bin/bash .github/scripts/test-sandbox.sh ran
-          /usr/bin/bash .github/scripts/test-sandbox.sh bound
+        run: . .github/scripts/test-sandbox-env.sh; timeout 15m cargo test --release --locked -p mente-cli -- --ignored matches_the_reference_interpreter
+      - name: The sandbox ran it
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+      - name: The sandbox added no more time than its bound
+        run: /usr/bin/bash .github/scripts/test-sandbox.sh bound
 
   debuggers:
     # Native code that `mn build` builds from a .mn program, stepped through by a scripted gdb
@@ -315,39 +335,40 @@ jobs:
         include:
           - name: x86-64 Linux
             os: ubuntu-24.04
+            gate-shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
           - name: x86-64 Windows
             os: windows-2025
+            gate-shell: C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -p .github/scripts/gate-shell.sh {0}
           - name: AArch64 Linux
             os: ubuntu-24.04-arm
+            gate-shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
-    env:
-      CARGO_TERM_COLOR: always
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env for the leg's platform (.github/scripts/policy/gate-shell.mjs).
     defaults:
       run:
-        shell: bash
+        shell: ${{ matrix.gate-shell }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
-        # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
-        # alone and no cargo configuration file is there; then cargo reads the manifests and the
-        # lock, and a package with code that runs at build time, or a crate not approved, fails the
-        # job before anything is built (.github/scripts/build-time-code.mjs).
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.1
           package-manager-cache: false
-      - name: The push guard, which refuses a push of a tree the quick checks have not passed
-        # tools/push.mjs and the gates' copy of main, run against repositories the test makes, on
-        # each platform: the tests only Windows can run run here alone, and the file fails when
-        # fewer of its tests ran than its platform's floor. tools/quick.mjs leaves it to CI.
-        run: node --test tools/push.test.mjs
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        run: node .github/scripts/build-time-code.mjs
       - name: The secret steps' file door, its links planted on each platform
         # benchmark/harness/step-fs.test.ts. A read takes only the regular file at its name by
         # comparing the identity lstat and fstat give; on Windows, where O_NOFOLLOW is undefined,
@@ -355,12 +376,20 @@ jobs:
         # are planted here, and on CI each plant must be made (T3, option A, in the gate classes'
         # design).
         run: node --test benchmark/harness/step-fs.test.ts
+      - name: The push guard, which refuses a push of a tree the quick checks have not passed
+        # tools/push.mjs and the gates' copy of main, run against repositories the test makes, on
+        # each platform: the tests only Windows can run run here alone, and the file fails when
+        # fewer of its tests ran than its platform's floor. tools/quick.mjs leaves it to CI.
+        run: node --test tools/push.test.mjs
+      - name: The image's package lists, for gdb
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q
       - name: Install gdb
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q gdb && gdb --version | head -1
+        run: sudo apt-get install -y -q gdb
       - name: Build mn
         run: cargo build --locked --bin mn
-      - name: Step through
+      - name: Step through, the change's own code, so the job's last line
         run: bash compiler/mente-cli/tests/debuggers/check.sh target/debug/mn
 
   tier1-latency:

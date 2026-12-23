@@ -48,7 +48,7 @@ code (the verification of 281 and its two final passes):
 - Prove on a runner that the sandbox keeps the change's code from writing the runner's
   `$GITHUB_ENV` file, before any text says that the sandbox holds that route. The next step's outer
   bash loads what the file sets, a variable of the dynamic loader included, before the shell empties it.
-- Make the key sets of `policy/gate-shell.mjs` per job, as `GATE_STEP_ENV` is, so that a key B1
+- Make the key sets of `policy/gate-shell.mjs` per job, as `.github/tool-env/step-env.txt` is, so that a key B1
   adds for one job is not allowed on another.
 - Require `HOME`, `CARGO_HOME` and `RUSTUP_HOME` in a pinned file to be absolute, in both readers:
   with `HOME=.` git reads a `.gitconfig` of the checkout. An absolute entry inside the checkout, such
