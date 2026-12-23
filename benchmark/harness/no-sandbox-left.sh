@@ -55,9 +55,20 @@ scan() {
     case "$cmd" in *"/usr/local/sbin/mente-sandbox "* | *"/usr/local/sbin/mente-step "*) roots=$((roots + 1)) ;; esac
   done
 }
-deadline=$((SECONDS + wait_for))
+# The hundredths of a second since the runner booted, of a clock nothing sets, and not bash's SECONDS:
+# that counts the wall clock's whole seconds, so that a wait begun late in one ended up to a second
+# early (docs/escapes/wait-counted-in-whole-seconds.md). The wait is over only once more than
+# [seconds] have passed, so it is never shorter than its caller asked for.
+clock() {
+  read -r now _ < /proc/uptime
+  now="${now/./}"
+}
+clock
+deadline=$((10#$now + 10#$wait_for * 100))
 scan
-while { [ "$nested" != 0 ] || [ "$roots" != 0 ]; } && [ "$SECONDS" -lt "$deadline" ]; do
+while [ "$nested" != 0 ] || [ "$roots" != 0 ]; do
+  clock
+  if [ "$((10#$now))" -gt "$deadline" ]; then break; fi
   sleep 1
   scan
 done
