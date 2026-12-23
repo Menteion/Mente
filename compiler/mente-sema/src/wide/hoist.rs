@@ -23,7 +23,6 @@ use mente_syntax::tree::{
     ArmBody, AssignOp, BinaryOp, Body, ExprId, ExprKind, Holder, Holders, Site, Step, StmtId,
     StmtKind, UnaryOp,
 };
-use mente_syntax::Span;
 
 use super::{arithmetic, may_be_negative, Arith, Range, Wide};
 use crate::check::Typing;
@@ -75,11 +74,7 @@ impl Wide<'_> {
         let line = format!("val {}: {} = {}", name, to.spelling(), value);
         let (mut edits, place) = match region {
             Region::Statement(s) => (
-                vec![line_before(
-                    self.src,
-                    self.tree.stmt(s).span.start,
-                    &line,
-                )?],
+                vec![line_before(self.src, self.tree.stmt(s).span.start, &line)?],
                 "first",
             ),
             Region::Arm(arm) => (arm_block(self.tree, self.src, arm, &line), "in its arm"),

@@ -284,8 +284,14 @@ mod tests {
     }
 
     /// `d` as the gate would show it with every proposal kept.
-    fn shown(d: Diagnostic) -> Shown {
-        crate::gate::unread(vec![d]).remove(0)
+    fn shown(mut d: Diagnostic) -> Shown {
+        let fixes = std::mem::take(&mut d.proposals).into_iter().map(|p| Fix {
+            message: p.message,
+            applicability: p.producer.applicability(),
+            producer: p.producer,
+            edits: p.edits,
+        });
+        Shown::of(d, fixes.collect())
     }
 
     #[test]

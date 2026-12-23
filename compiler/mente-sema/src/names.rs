@@ -1354,7 +1354,7 @@ mod tests {
 
     #[test]
     fn test_an_unknown_name_suggests_the_closest_visible_one() {
-        let d = diagnostics("pub fn f(count: u8) = cuont");
+        let d = diagnostics("pub fn f(count: u8) -> u8 = cuont");
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, "E0201");
         assert_eq!(

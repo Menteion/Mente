@@ -264,9 +264,12 @@ impl Session {
                 Some((f.name.clone(), moved_to(f.name_span, *at)))
             })
             .collect();
-        let mut bodies = gate::unread(clashes(
-            named.iter().map(|(n, s)| (n.as_str(), *s, "a function")),
-        ));
+        // It proposes no fix.
+        let mut bodies: Vec<Shown> =
+            clashes(named.iter().map(|(n, s)| (n.as_str(), *s, "a function")))
+                .into_iter()
+                .map(Shown::without_fixes)
+                .collect();
         for (at, text) in &self.items {
             let Some(entry) = self.cache.get(text) else {
                 continue;
@@ -319,15 +322,16 @@ fn parse_item(text: &str) -> Parsed {
         },
         [ItemDecl::Fn(f)] => {
             let parsed = parse_bodies(text, &module).into_iter().next();
-            let (syntax, body) =
-                parsed.map_or((None, Vec::new()), |p| (p.syntax, gate::unread(p.errors)));
+            let (syntax, body) = parsed.map_or((None, Vec::new()), |p| {
+                (p.syntax, gate::unparsed(text, p.errors))
+            });
             Parsed {
                 function: Some(Function {
                     name: f.name.clone(),
                     name_span: f.name_span,
                     declaration: verify_function_contracts(f)
                         .err()
-                        .and_then(|d| gate::unread(vec![d]).pop()),
+                        .and_then(|d| gate::contracts(text, vec![d]).pop()),
                     syntax,
                     body,
                     routing: tier1::Routing::of(&f.attrs),

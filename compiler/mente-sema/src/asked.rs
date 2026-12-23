@@ -16,27 +16,31 @@
 //! types: nothing is asked unless every error of the function is one of [`GUESSES_NOTHING`] and
 //! no declaration of the module is refused ([`Module::of`]).
 
+mod guards;
+
+#[cfg(test)]
+pub(crate) use guards::BIND_IT;
+
 use crate::always_traps::NOT_OFFERED;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
+use std::rc::Rc;
 
-use mente_syntax::diagnostics::{apply_edits, Diagnostic, Edit, Proposal};
+use mente_syntax::diagnostics::{Diagnostic, Edit, Proposal};
 use mente_syntax::producer::Producer;
 use mente_syntax::tree::{BinaryOp, ExprId, ExprKind, FnSyntax, Tree, UnaryOp};
 use mente_syntax::Span;
 
 use crate::check::{self, Signature, Typing};
 use crate::ends;
-use crate::gate::{self, Shown};
+use crate::gate::{self, Edited, Got, Left, Read, Reading, Seen, Shown, Stage, MOST};
 use crate::literals;
 use crate::names::{self, Resolution};
 use crate::structs::{self, Structs};
+use crate::text::line_start;
 use crate::tier1;
 use crate::types::Ty;
 use crate::wide;
-
-/// The most fixes one function's check asks about, each a reading and a typing of the function.
-const MOST: usize = 16;
 
 /// The codes of names, types and widths after which the checker still knows every type of the
 /// function: an arm no value reaches, a `match` that is no transition, and a compared literal its
@@ -235,7 +239,8 @@ pub(crate) struct Prover<'a> {
     pub(crate) ask: tier1::Ask,
 }
 
-/// What the check of a function gives. Every fix in it has been asked about.
+/// What the check of a function gives. Every fix in `found` went through the gate; those of the
+/// report did not, and nothing shows them.
 pub(crate) struct Checked {
     pub(crate) resolution: Resolution,
     pub(crate) typing: Typing,
@@ -273,32 +278,59 @@ impl<'a> Module<'a> {
 
     /// The names, the types and the widths of `f`, which `src` holds: what the first check and
     /// each edited function are read by.
-    fn types(&self, f: &FnSyntax, src: &str) -> (Resolution, Typing, Vec<Diagnostic>, Vec<Asked>) {
+    fn types(&self, f: &FnSyntax, src: &str) -> Typed {
         let (resolution, mut found) = names::resolve(f, self.names, self.signatures, self.structs);
+        let mut stages = vec![Stage::Names; found.len()];
         let (typing, typed, proposals) =
             check::check(f, &resolution, self.signatures, self.structs, src);
         let before = found.len();
         found.extend(typed);
+        stages.resize(found.len(), Stage::Types);
         found.extend(wide::check(f, &resolution, &typing, src));
+        stages.resize(found.len(), Stage::Wide);
         let proposals = proposals
             .into_iter()
             .map(|p| p.moved_to(|k| k + before))
             .collect();
-        (resolution, typing, found, proposals)
+        Typed {
+            resolution,
+            typing,
+            found,
+            stages,
+            proposals,
+        }
     }
 
     /// The whole check of `f`, which `src` holds and whose body parsed: its names and its types,
-    /// then Tier 1 by `prover` where those report nothing, then each [`Asked`] of either.
+    /// then Tier 1 by `prover` where those report nothing, then each [`Asked`] of either, then
+    /// the gate for every fix.
     pub(crate) fn check(&self, f: &FnSyntax, src: &str, prover: Option<Prover>) -> Checked {
-        let (resolution, typing, mut found, proposals) = self.types(f, src);
+        let Typed {
+            resolution,
+            typing,
+            mut found,
+            stages,
+            proposals,
+        } = self.types(f, src);
+        let mut again = Again {
+            module: self,
+            f,
+            src,
+            seen: Seen::default(),
+        };
         let guessed = if found.iter().any(|d| !GUESSES_NOTHING.contains(&d.code)) {
             Some(Answer::Beside)
         } else {
             self.refused()
         };
-        self.answer((f, &typing, src), guessed, &mut found, proposals);
+        let clean = found.is_empty();
+        let away = answer(&mut again, &typing, guessed, &mut found, proposals);
+        let found = stages.into_iter().zip(found).collect();
+        let mut found = gate::gated(found, |_, _| None, &mut |edits, together| {
+            again.with(&away, edits, together)
+        });
         let proven = prover
-            .filter(|_| found.is_empty() && tier1::proves(self.names, &f.name))
+            .filter(|_| clean && tier1::proves(self.names, &f.name))
             .map(|p| {
                 let function = tier1::Function {
                     syntax: f,
@@ -309,16 +341,24 @@ impl<'a> Module<'a> {
                 };
                 let (mut report, extras) = tier1::check_with(&function, p.callees, src, p.ask);
                 let proposals = std::mem::take(&mut report.proposals);
-                let first = (f, &typing, src);
-                self.answer(first, self.refused(), &mut report.diagnostics, proposals);
+                let refused = self.refused();
+                let away = answer(
+                    &mut again,
+                    &typing,
+                    refused,
+                    &mut report.diagnostics,
+                    proposals,
+                );
+                let mut told = report.diagnostics.clone();
+                let guards = guards::prove(&mut again, p, &report, &mut told);
+                let told = told.into_iter().map(|d| (Stage::Proof, d)).collect();
+                found.extend(gate::gated(
+                    told,
+                    |k, n| guards.get(&(k, n)).copied(),
+                    &mut |edits, together| again.with(&away, edits, together),
+                ));
                 (report, extras)
             });
-        let mut found = gate::unread(found);
-        found.extend(
-            proven
-                .iter()
-                .flat_map(|(r, _)| gate::unread(r.diagnostics.clone())),
-        );
         Checked {
             resolution,
             typing,
@@ -331,87 +371,195 @@ impl<'a> Module<'a> {
     fn refused(&self) -> Option<Answer> {
         self.refused.then_some(Answer::Refused)
     }
+}
 
-    /// Asks the checker about each of `proposals`, and adds its fix, or why it is not offered, to
-    /// its diagnostic in `found`, every one the first check reported in the function. The fixes
-    /// that take something away are asked once, with every one of them applied: taking less away
-    /// never leaves fewer types beside a literal, so the answer holds for any part of them.
-    /// Nothing is asked where the check `guessed` a type, for the reason it gives. Tier 1 runs only
-    /// where nothing else is reported in the function, and its own errors guess none.
-    fn answer(
-        &self,
-        first: (&FnSyntax, &Typing, &str),
-        guessed: Option<Answer>,
-        found: &mut [Diagnostic],
-        proposals: Vec<Asked>,
-    ) {
-        let mut away: Vec<Edit> = proposals
-            .iter()
-            .filter(|p| p.kind.takes_away())
-            .flat_map(|p| p.fix.edits.iter().cloned())
-            .collect();
-        outermost(&mut away);
-        let errors: Vec<(&'static str, Span)> = found.iter().map(|d| (d.code, d.primary)).collect();
-        // One question for each different set of edits, asked in the order of the proposals.
-        let mut asked: Vec<(Vec<Edit>, Answer)> = Vec::new();
-        for p in proposals {
-            let edits = if p.kind.takes_away() {
-                &away
-            } else {
-                &p.fix.edits
-            };
-            let known = asked.iter().find(|(e, _)| e == edits).map(|(_, a)| *a);
-            let answer = match guessed.or(known) {
-                Some(a) => a,
-                None if asked.len() == MOST => Answer::Unasked,
-                None => {
-                    let a = self.ask(first, &errors, edits, &p.kind);
-                    asked.push((edits.clone(), a));
-                    a
-                }
-            };
-            if let Some(d) = found.get_mut(p.of) {
-                p.tell(answer, d);
-            }
-        }
+/// What the names, the types and the widths of a function say.
+struct Typed {
+    resolution: Resolution,
+    typing: Typing,
+    found: Vec<Diagnostic>,
+    /// The stage that reported each of `found`.
+    stages: Vec<Stage>,
+    proposals: Vec<Asked>,
+}
+
+/// A function read again with edits applied, for every question about it: the ones this module
+/// asks and the gate's, which read one text once between them, and so at most [`MOST`].
+struct Again<'a> {
+    module: &'a Module<'a>,
+    f: &'a FnSyntax,
+    src: &'a str,
+    seen: Seen<Edition>,
+}
+
+/// The function with edits applied.
+struct Edition {
+    reading: Rc<Reading>,
+    syntax: FnSyntax,
+    resolution: Resolution,
+    typing: Typing,
+}
+
+impl Again<'_> {
+    fn read(&mut self, edits: &[Edit], together: bool) -> Got<Edition> {
+        let (module, f, src) = (self.module, self.f, self.src);
+        self.seen
+            .read(edits, together, || edition(module, f, src, edits))
     }
 
+    /// What the gate reads of the function with `edits` applied. Those of a fix that takes
+    /// something away are all in `away`, with every other such fix's, and were read together:
+    /// taking less away leaves no error that taking more does not.
+    fn with(&mut self, away: &[Edit], edits: &[Edit], together: bool) -> Read {
+        let edits = if edits.iter().all(|e| away.contains(e)) {
+            away
+        } else {
+            edits
+        };
+        match self.read(edits, together).0 {
+            Some(Some(e)) => Read::Is(e.reading.clone()),
+            Some(None) => Read::Unread,
+            None => Read::Over,
+        }
+    }
+}
+
+/// `f`, which `src` holds, with `edits` applied, read as the first check read it; none where it
+/// does not parse, or is no longer one function.
+fn edition(module: &Module, f: &FnSyntax, src: &str, edits: &[Edit]) -> Option<Edition> {
+    let first = edits.iter().map(|e| e.span.start).min();
+    // An attribute stands on a line above the function.
+    let start = match first {
+        Some(at) if at < f.span.start => line_start(src, at),
+        Some(_) | None => f.span.start,
+    };
+    let edited = Edited::of(src, start..f.span.end, edits)?;
+    let mut syntax = if start == f.span.start {
+        mente_syntax::parse_text(&edited.text)?
+    } else {
+        let read = mente_syntax::parse_module(&edited.text).ok()?;
+        let mut functions = mente_syntax::parse_bodies(&edited.text, &read).into_iter();
+        let one = functions.next().filter(|p| p.errors.is_empty())?;
+        if functions.next().is_some() {
+            return None;
+        }
+        one.syntax?
+    };
+    let enums: HashSet<String> = module
+        .structs
+        .enums
+        .iter()
+        .map(|e| e.name.clone())
+        .collect();
+    structs::qualify(&mut syntax.tree, &enums);
+    // A call of the function in its own body reads the header the edits leave.
+    let (signature, was) = (Signature::of(&syntax), Signature::of(f));
+    let calls = !signature.takes_the_calls_of(&was);
+    let mut signatures = Vec::new();
+    let changed = signature != was;
+    if changed {
+        signatures = module.signatures.to_vec();
+        let own = module.names.iter().position(|n| *n == f.name);
+        if let Some(own) = own.and_then(|k| signatures.get_mut(k)) {
+            *own = Some(signature);
+        }
+    }
+    let around = Module {
+        signatures: if changed {
+            &signatures
+        } else {
+            module.signatures
+        },
+        ..*module
+    };
+    // What its own check proposes is not asked: this function asks no question of its own.
+    let typed = around.types(&syntax, &edited.text);
+    let left = typed
+        .found
+        .iter()
+        .zip(&typed.stages)
+        .map(|(d, stage)| Left::of(d, *stage))
+        .collect();
+    Some(Edition {
+        reading: Rc::new(Reading {
+            edited,
+            left,
+            calls,
+        }),
+        syntax,
+        resolution: typed.resolution,
+        typing: typed.typing,
+    })
+}
+
+/// Asks the checker about each of `proposals`, and adds its fix, or why it is not offered, to its
+/// diagnostic in `found`, every one the first check, which gave the types `typing`, reported in
+/// the function. The fixes that take something away are asked once, with every one of them
+/// applied: taking less away never leaves fewer types beside a literal, so the answer holds for
+/// any part of them. Nothing is asked where the check `guessed` a type, for the reason it gives.
+/// Tier 1 runs only where nothing else is reported in the function, and its own errors guess none.
+/// Gives the edits of every fix that takes something away.
+fn answer(
+    again: &mut Again,
+    typing: &Typing,
+    guessed: Option<Answer>,
+    found: &mut [Diagnostic],
+    proposals: Vec<Asked>,
+) -> Vec<Edit> {
+    let mut away: Vec<Edit> = proposals
+        .iter()
+        .filter(|p| p.kind.takes_away())
+        .flat_map(|p| p.fix.edits.iter().cloned())
+        .collect();
+    outermost(&mut away);
+    let errors: Vec<(&'static str, Span)> = found.iter().map(|d| (d.code, d.primary)).collect();
+    // What was said of every fix that takes something away, which one answer holds for.
+    let mut taken: Option<Answer> = None;
+    for p in proposals {
+        let answer = match (guessed, p.kind.takes_away()) {
+            (Some(a), _) => a,
+            (None, true) => {
+                *taken.get_or_insert_with(|| again.ask(typing, &errors, &away, &p.kind))
+            }
+            (None, false) => again.ask(typing, &errors, &p.fix.edits, &p.kind),
+        };
+        if let Some(d) = found.get_mut(p.of) {
+            p.tell(answer, d);
+        }
+    }
+    away
+}
+
+impl Again<'_> {
     /// What the checker says of the function with `edits` applied, those of a fix of `kind`.
     fn ask(
-        &self,
-        (f, typing, src): (&FnSyntax, &Typing, &str),
+        &mut self,
+        typing: &Typing,
         errors: &[(&'static str, Span)],
         edits: &[Edit],
         kind: &Kind,
     ) -> Answer {
-        let Some(edited) = Edited::of(f, src, edits) else {
-            return Answer::Unread;
+        let again = match self.read(edits, false).0 {
+            Some(Some(e)) => e,
+            Some(None) => return Answer::Unread,
+            None => return Answer::Unasked,
         };
-        let Some(mut again) = mente_syntax::parse_text(&edited.text) else {
-            return Answer::Unread;
-        };
-        let enums: HashSet<String> = self.structs.enums.iter().map(|e| e.name.clone()).collect();
-        structs::qualify(&mut again.tree, &enums);
-        // What its own check proposes is not asked: this function asks no question of its own.
-        let (_, retyped, reported, _) = self.types(&again, &edited.text);
-        let known: HashSet<(&str, usize, usize)> = errors
+        let (edited, tree) = (&again.reading.edited, &again.syntax.tree);
+        let known: HashSet<(&str, (usize, usize))> = errors
             .iter()
-            .map(|(code, at)| {
-                let (start, end) = edited.place(*at);
-                (*code, start, end)
-            })
+            .map(|(code, at)| (*code, edited.place(*at)))
             .collect();
-        let brought = reported
-            .iter()
-            .find(|d| !known.contains(&(d.code, d.primary.start, d.primary.end)));
+        let mut left = again.reading.left.iter();
+        let brought = left.find(|l| !known.contains(&(l.code, l.at)));
         // A type that changed is what the author is to know; an error it brings is its trace.
         let unlanded = if kind.takes_away() {
-            ends::never_a_result(&again.tree, again.body)
+            ends::never_a_result(tree, again.syntax.body)
         } else {
             None
         };
-        match edited.kept((&f.tree, typing), (&again.tree, &retyped), kind, unlanded) {
-            Answer::Keeps => brought.map_or(Answer::Keeps, |d| Answer::Brings(d.code)),
+        let (old, new) = ((&self.f.tree, typing), (tree, &again.typing));
+        match edited.kept(old, new, kind, unlanded) {
+            Answer::Keeps => brought.map_or(Answer::Keeps, |l| Answer::Brings(l.code)),
             no @ (Answer::Retypes
             | Answer::Brings(_)
             | Answer::Unread
@@ -435,58 +583,7 @@ fn outermost(edits: &mut Vec<Edit>) {
     });
 }
 
-/// A function with a fix's edits applied, and where each place of it went.
-struct Edited<'a> {
-    text: String,
-    /// Where the function starts in the text the edits were written for.
-    start: usize,
-    edits: &'a [Edit],
-}
-
-impl Edited<'_> {
-    /// `f`, which `src` holds, with `edits` applied; none where one lies outside it.
-    fn of<'a>(f: &FnSyntax, src: &str, edits: &'a [Edit]) -> Option<Edited<'a>> {
-        let start = f.span.start;
-        let within = edits
-            .iter()
-            .map(|e| {
-                Some(Edit {
-                    span: Span {
-                        start: e.span.start.checked_sub(start)?,
-                        end: e.span.end.checked_sub(start)?,
-                        ..e.span
-                    },
-                    replacement: e.replacement.clone(),
-                })
-            })
-            .collect::<Option<Vec<Edit>>>()?;
-        let text = apply_edits(src.get(start..f.span.end)?, &within).ok()?;
-        Some(Edited { text, start, edits })
-    }
-
-    /// Whether an edit replaces `at`, the whole of it.
-    fn gone(&self, at: Span) -> bool {
-        self.edits
-            .iter()
-            .any(|e| e.span.start <= at.start && at.end <= e.span.end)
-    }
-
-    /// Where `at` stands in the edited text. What an edit writes at a place stands before what
-    /// starts there and after what ends there.
-    fn place(&self, at: Span) -> (usize, usize) {
-        let moved = |place: usize, before: &dyn Fn(Span) -> bool| {
-            let mut to = place.saturating_sub(self.start);
-            for e in self.edits.iter().filter(|e| before(e.span)) {
-                to = to + e.replacement.len() - (e.span.end - e.span.start);
-            }
-            to
-        };
-        (
-            moved(at.start, &|e| e.end <= at.start),
-            moved(at.end, &|e| e.end <= at.end && e.start < at.end),
-        )
-    }
-
+impl Edited {
     /// Whether each expression of `old` that stays is in `new`, once and of the same kind, with
     /// all the checker holds of it: its type, the type its literals take and whether any holds
     /// them, the operator's type of the `p op= e` it is the value of, and the type it is
@@ -693,52 +790,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_a_place_moves_by_the_edits_before_it() {
-        // `abcdefghij`, standing at 100, with `cd` cut, `XYZ` written before `g`, `i` as `IJ`.
-        let edits = [
-            edit(102, 104, ""),
-            edit(106, 106, "XYZ"),
-            edit(108, 109, "IJ"),
-        ];
-        let edited = Edited {
-            text: "abefXYZghIJj".into(),
-            start: 100,
-            edits: &edits,
-        };
-        for ((start, end), text) in [
-            ((100, 102), "ab"),
-            ((104, 106), "ef"),
-            ((106, 108), "gh"),
-            ((109, 110), "j"),
-            ((100, 110), "abefXYZghIJj"),
-            ((104, 108), "efXYZgh"),
-        ] {
-            let (from, to) = edited.place(span(start, end));
-            assert_eq!(&edited.text[from..to], text, "{}..{}", start, end);
-        }
-        assert!(edited.gone(span(102, 104)) && edited.gone(span(103, 104)));
-        assert!(!edited.gone(span(101, 104)) && !edited.gone(span(102, 105)));
-    }
-
-    #[test]
-    fn test_an_edit_outside_the_function_is_not_read() {
-        let src = "fn f() -> i64 = 5\n";
-        let f = mente_syntax::parse_text(src).expect("a function");
-        let of = |edits: &[Edit]| Edited::of(&f, src, edits).map(|e| e.text);
-        assert_eq!(of(&[edit(16, 17, "7")]), Some("fn f() -> i64 = 7".into()));
-        assert_eq!(of(&[edit(17, 18, "7")]), None);
-        let f = FnSyntax {
-            span: span(3, 17),
-            ..f
-        };
-        assert_eq!(
-            Edited::of(&f, src, &[edit(16, 17, "7")]).map(|e| e.text),
-            Some("f() -> i64 = 7".into())
-        );
-        assert!(Edited::of(&f, src, &[edit(1, 4, "7")]).is_none());
-    }
-
     /// The one expression that may lose its narrowing is the one named, it may only lose it, and
     /// its type and its literals' type stay.
     #[test]
@@ -748,7 +799,7 @@ mod tests {
         let structs = Structs::default();
         let names = ["f".into()];
         let module = Module::of(&names, &[None], &structs);
-        let typed = || module.types(&f, src).1;
+        let typed = || module.types(&f, src).typing;
         let was = typed();
         let named = |name: &str| {
             let at = |e: &mente_syntax::tree::Expr| src[e.span.start..e.span.end] == *name;
@@ -756,7 +807,7 @@ mod tests {
         };
         let (x, y) = (named("x"), named("y"));
         assert!(was.places[x].is_some() && was.places[y].is_some());
-        let edited = Edited::of(&f, src, &[]).expect("no edit");
+        let edited = Edited::of(src, f.span.start..f.span.end, &[]).expect("no edit");
         let kept = |is: &Typing, unlanded: Option<usize>| {
             let unlanded = unlanded.map(|e| ExprId(e as u32));
             edited.kept((&f.tree, &was), (&f.tree, is), &Kind::Traps, unlanded)

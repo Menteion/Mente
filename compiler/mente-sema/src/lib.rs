@@ -362,16 +362,22 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
     // diagnostics are put in the order of the source where they are combined.
     let parsed_structs = mente_syntax::parse_structs(src, module);
     let parsed_enums = mente_syntax::parse_enums(src, module);
-    let mut errors: Vec<Diagnostic> = parsed_structs
+    let errors: Vec<Diagnostic> = parsed_structs
         .iter()
         .flat_map(|p| p.errors.iter().cloned())
         .chain(parsed_enums.iter().flat_map(|p| p.errors.iter().cloned()))
         .collect();
     let (structs, declared) = structs::declare(module, &parsed_structs, &parsed_enums);
+    let mut errors = gate::unparsed(src, errors);
+    let verified = verify_module_with(module, &structs);
+    let (verified, refused) = match verified {
+        Ok(report) => (Some(report), Vec::new()),
+        Err(refused) => (None, refused),
+    };
+    let (declared, refused) = gate::declarations(src, module, declared, refused);
     errors.extend(declared);
-    let mut errors = gate::unread(errors);
     in_source_order(&mut errors);
-    let verified = verify_module_with(module, &structs).map_err(gate::unread);
+    let verified = verified.ok_or(refused);
     // Tier 1 reads the types the declarations give, so it proves no function of a module with a
     // struct or an enum whose declaration `declare` refused, such as one that contains itself
     // (`E0225`), whose field paths go on without end; each body is checked all the same. An
@@ -435,7 +441,7 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
     let mut reports = Vec::new();
     let mut discharged = Vec::new();
     for (p, routing) in parsed.iter().zip(&routings) {
-        errors.extend(gate::unread(p.errors.clone()));
+        errors.extend(gate::unparsed(src, p.errors.clone()));
         let done = match (&p.syntax, p.errors.is_empty()) {
             (Some(syntax), true) => {
                 let prover = (prove && types_hold).then_some(asked::Prover {

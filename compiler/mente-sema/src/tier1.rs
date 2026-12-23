@@ -2921,7 +2921,7 @@ struct Track {
 /// without a body). `src` is the text its spans point into, for the fixes.
 #[cfg(test)]
 fn check(f: &Function, callees: &[Option<Callee>], src: &str) -> Report {
-    checked(f, callees, src, Ask::default()).0
+    checked(f, callees, src, (Ask::default(), true)).0
 }
 
 /// What a run of Tier 1 writes besides its report, which only the instruments ask for, and
@@ -2959,15 +2959,29 @@ pub fn check_with(
     src: &str,
     ask: Ask,
 ) -> (Report, Extras) {
-    checked(f, callees, src, ask)
+    checked(f, callees, src, (ask, true))
 }
 
-fn checked(f: &Function, callees: &[Option<Callee>], src: &str, ask: Ask) -> (Report, Extras) {
+/// The errors Tier 1 reports of `f`, an edited function, and the steps the one pass took: with no
+/// fix tried, since the gate asks only what is left.
+pub(crate) fn left(f: &Function, callees: &[Option<Callee>], src: &str) -> (Vec<Diagnostic>, u64) {
+    let (report, _) = checked(f, callees, src, (Ask::default(), false));
+    (report.diagnostics, report.steps)
+}
+
+/// The check of `f`, with what `ask` asks for, and with the fixes that take a pass of their own
+/// where `retry` says so.
+fn checked(
+    f: &Function,
+    callees: &[Option<Callee>],
+    src: &str,
+    (ask, retry): (Ask, bool),
+) -> (Report, Extras) {
     // One meter for every pass of this function's check: the first, and each a retry runs. A
     // pass is run only with a meter, so none goes uncounted.
     let mut steps = Steps::of_a_check();
     let (mut report, retries, extras) = run(f, callees, src, ask, &mut steps);
-    for r in &retries {
+    for r in retries.iter().filter(|_| retry) {
         if let Some(fix) = refined_var_fix(f, callees, src, &report.diagnostics, r, &mut steps) {
             report.diagnostics[r.diagnostic].proposals.insert(0, fix);
         }
@@ -4321,7 +4335,7 @@ impl<'a> Fx<'a> {
     }
 
     /// The edits that insert `line`, a `guard`, at `anchor`.
-    fn guard_edits(&self, anchor: Anchor, line: &str) -> Option<Vec<Edit>> {
+    fn guard_edit(&self, anchor: Anchor, line: &str) -> Option<Vec<Edit>> {
         match anchor {
             Anchor::Before(s) => {
                 line_before(self.src, self.tree.stmt(s).span.start, line).map(|e| vec![e])
@@ -4370,7 +4384,7 @@ impl<'a> Fx<'a> {
                 Some(why) => Err(why),
                 None => {
                     let line = guard_line(&stated.cond);
-                    self.guard_edits(anchor, &line)
+                    self.guard_edit(anchor, &line)
                         .map(|edits| (line, edits))
                         .ok_or_else(|| IN_A_CLAUSE.to_string())
                 }
@@ -9073,27 +9087,27 @@ mod tests {
     /// arm keeps the value's parentheses: a comment there may hold an `=` too, and is kept.
     #[test]
     fn test_a_guard_opens_a_body_at_its_equals_sign_and_keeps_its_value_whole() {
-        let guard = "guard a / b < 5 else { todo(\"a / b < 5 is false here\") }";
+        let guard = "guard a + b < 5 else { todo(\"a + b < 5 is false here\") }";
         for (body, after) in [
-            ("= a / b", format!("{{\n  {guard}\n  a / b\n}}")),
-            ("= (a\n  / b)", format!("{{\n  {guard}\n  (a\n  / b)\n}}")),
+            ("= a + b", format!("{{\n  {guard}\n  a + b\n}}")),
+            ("= (a\n  + b)", format!("{{\n  {guard}\n  (a\n  + b)\n}}")),
             (
-                "= // the quotient =\n  a / b",
-                format!("{{\n  {guard}\n  // the quotient =\n  a / b\n}}"),
+                "= // the sum =\n  a + b",
+                format!("{{\n  {guard}\n  // the sum =\n  a + b\n}}"),
             ),
             (
-                "= // one\n\n  // two\n  (a / b)",
-                format!("{{\n  {guard}\n  // one\n  // two\n  (a / b)\n}}"),
+                "= // one\n\n  // two\n  (a + b)",
+                format!("{{\n  {guard}\n  // one\n  // two\n  (a + b)\n}}"),
             ),
             (
-                "= match a {\n  0 => 0\n  _ => (low(a\n    / b))\n}",
+                "= match a {\n  0 => 0\n  _ => (low(a\n    + b))\n}",
                 format!(
-                    "= match a {{\n  0 => 0\n  _ => {{\n    {guard}\n    (low(a\n    / b))\n  }}\n}}"
+                    "= match a {{\n  0 => 0\n  _ => {{\n    {guard}\n    (low(a\n    + b))\n  }}\n}}"
                 ),
             ),
         ] {
             let head =
-                "fn low(x: u8[0..5]) -> u8[0..5] = x\npub fn f(a: u8, b: u8[1..=9]) -> u8[0..5] ";
+                "fn low(x: u8[0..5]) -> u8[0..5] = x\npub fn f(a: u8, b: u8) -> u8[0..5] ";
             assert_eq!(
                 fixed(&format!("{head}{body}")),
                 module(&format!("{head}{after}")),
@@ -9453,16 +9467,34 @@ mod tests {
         // A binding's initializer, an assignment, an element store, a returned value, an
         // expression body, an argument, an element of an array literal, a compound assignment.
         let cases = [
-            ("pub fn f(x: u8) -> u8 {\n  val y: u8[0..10] = x\n  y\n}", "x < 10"),
-            ("pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 0\n  y = x\n  y\n}", "x < 10"),
-            ("pub fn f(x: u8) -> [2]u8 {\n  var xs: [2]u8[0..5] = [0, 0]\n  xs[1] = x\n  xs\n}", "x < 5"),
+            (
+                "pub fn f(x: u8) -> u8 {\n  val y: u8[0..10] = x\n  y\n}",
+                "x < 10",
+            ),
+            (
+                "pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 0\n  y = x\n  y\n}",
+                "x < 10",
+            ),
+            (
+                "pub fn f(x: u8) -> [2]u8 {\n  var xs: [2]u8[0..5] = [0, 0]\n  xs[1] = x\n  xs\n}",
+                "x < 5",
+            ),
             ("pub fn f(x: u8) -> u8[0..10] {\n  return x\n}", "x < 10"),
             ("pub fn f(x: u8) -> u8[0..10] = x", "x < 10"),
-            ("pub fn g(i: u8[2..=9]) -> u8 = i\npub fn f(x: u8) -> u8 = g(x)", "x >= 2 and x <= 9"),
+            (
+                "pub fn g(i: u8[2..=9]) -> u8 = i\npub fn f(x: u8) -> u8 = g(x)",
+                "x >= 2 and x <= 9",
+            ),
             ("pub fn f(x: u8) -> [2]u8[0..5] = [x, 0]", "x < 5"),
             ("pub fn f(x: u8) -> [2]u8[0..5] = [x; 2]", "x < 5"),
-            ("pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 0\n  y += x\n  y\n}", "y + x < 10"),
-            ("pub fn f(x: u8, z: u8[1..3]) -> u8 {\n  var y: u8[0..10] = z\n  y *= x + 1\n  y\n}", "y * (x + 1) < 10"),
+            (
+                "pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 0\n  y += x\n  y\n}",
+                "y + x < 10",
+            ),
+            (
+                "pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 5\n  y -= x - 1\n  y\n}",
+                "y - (x - 1) >= 0",
+            ),
         ];
         for (src, guard) in cases {
             let d = diagnostics(src);
@@ -9599,7 +9631,7 @@ mod tests {
         );
         assert_eq!(
             messages("pub fn f(y: u128, z: u128) -> i128[-170141183460469231731687303715884105727..=0] = -y - z"),
-            ["Tier 1 cannot rule out that `-y - z` is -170141183460469231731687303715884105728, outside `i128[-170141183460469231731687303715884105727..=0]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `-y - z` is -170141183460469231731687303715884105728, outside `i128[-170141183460469231731687303715884105727..=0]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         // A negative literal in a guard is exact too.
         assert_eq!(
@@ -9742,7 +9774,7 @@ mod tests {
         );
         assert_eq!(
             messages("pub fn f(a: u8, b: u8) -> u16[0..100] = a * b"),
-            ["Tier 1 cannot rule out that `a * b` is 100, outside `u16[0..100]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `a * b` is 100, outside `u16[0..100]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: i8) -> i8[-5..5] = x"),
@@ -9778,11 +9810,17 @@ mod tests {
             codes("pub fn f(x: u8, c: bool) -> u8[0..5] {\n  guard (if c { x } else { 4 }) < 5 else { todo(\"v\") }\n  if c { x } else { 4 }\n}"),
             ["E0502"]
         );
-        assert!(
-            diagnostics("pub fn f(x: u8, y: u8) -> u8[0..5] = x & y")[0].fixes[0]
-                .message
-                .contains("guard x & y < 5 else")
-        );
+        // Nor does one that repeats a value Tier 1 has no relation for: the gate withholds it, and
+        // the message says how to write one that works.
+        for value in ["x & y", "x * y", "x / (y + 1)", "[x, y][y % 2]"] {
+            let head = "pub fn f(x: u8, y: u8) -> u8[0..5]";
+            let d = &diagnostics(&format!("{head} = {value}"))[0];
+            assert!(d.fixes.is_empty(), "{:?}", d.fixes);
+            assert!(d.message.ends_with(crate::asked::BIND_IT), "{}", d.message);
+            let bound =
+                format!("{head} {{\n  val v = {value}\n  guard v < 5 else {{ return 0 }}\n  v\n}}");
+            assert_eq!(codes(&bound), NONE, "{}", bound);
+        }
     }
 
     #[test]
@@ -11215,7 +11253,7 @@ mod tests {
         assert_eq!(d.code, "E0502");
         assert_eq!(
             d.message,
-            "Tier 1 cannot rule out that `a[i]` is 100, outside `u8[0..100]`, the type of `t`"
+            "Tier 1 cannot rule out that `a[i]` is 100, outside `u8[0..100]`, the type of `t`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"
         );
         assert_eq!(d.related.len(), 1);
         assert_eq!(d.related[0].span.line, 5);
@@ -11327,12 +11365,11 @@ mod tests {
         let pure = diagnostics(&with(
             "fn same(x: u8) -> u8 = x\npub fn f(y: u8) -> u8[9..=9] {\n  y * 1 + same(y)\n}",
         ));
+        // What it repeats changes nothing, but Tier 1 has two values of the two calls.
         assert!(
-            pure[0].fixes[0]
-                .message
-                .contains("guard y * 1 + same(y) >= 9"),
-            "{:?}",
-            pure[0].fixes
+            pure[0].message.ends_with(crate::asked::BIND_IT),
+            "{}",
+            pure[0].message
         );
         // What the later operand leaves alone keeps its relations.
         for f in [
@@ -11362,11 +11399,11 @@ mod tests {
         }
         assert_eq!(
             messages("pub fn f(x: u16[0..=255], y: u16[255..=400]) -> u16[0..=0] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is 1, outside `u16[0..=0]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is 1, outside `u16[0..=0]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: i16[-255..=0], y: i16[255..=400]) -> i16[0..=0] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is -1, outside `i16[0..=0]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is -1, outside `i16[0..=0]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         // A dividend of no bound may reach any divisor.
         assert_eq!(
@@ -11459,15 +11496,15 @@ mod tests {
         }
         assert_eq!(
             messages("pub fn f(x: u8[0..=9], y: usize) -> usize[0..=8] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is 9, outside `usize[0..=8]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is 9, outside `usize[0..=8]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: u8[0..=9], y: i16[-400..=0]) -> i16[-8..=0] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is -9, outside `i16[-8..=0]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is -9, outside `i16[-8..=0]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: u8[0..=9], y: i8) -> i16[0..=9] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is -1, outside `i16[0..=9]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is -1, outside `i16[0..=9]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
     }
 
@@ -11785,8 +11822,8 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             assert_eq!(
                 messages(f),
                 [format!(
-                    "Tier 1 cannot rule out that `{}` is {}, outside `{}`, the type of the result of `f`",
-                    e, v, t
+                    "Tier 1 cannot rule out that `{}` is {}, outside `{}`, the type of the result of `f`{}",
+                    e, v, t, crate::asked::BIND_IT
                 )],
                 "{}",
                 f
@@ -11819,11 +11856,11 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         }
         assert_eq!(
             messages("pub fn f(x: u8, k: u8) -> u16[0..=254] = ~(x >> k)"),
-            ["Tier 1 cannot rule out that `~(x >> k)` is 255, outside `u16[0..=254]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `~(x >> k)` is 255, outside `u16[0..=254]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: i8, k: u8) -> i16[-127..=127] = ~(x >> k)"),
-            ["Tier 1 cannot rule out that `~(x >> k)` is -128, outside `i16[-127..=127]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `~(x >> k)` is -128, outside `i16[-127..=127]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
     }
 
@@ -13750,7 +13787,7 @@ pub fn k(x: i8) -> u8 = take(x, P(a: x))";
         );
         assert_eq!(
             messages(&with("pub fn f(mut ps: [2]P, q: P) -> u8[0..1] {\n  ps[0].a = 0\n  ps[0].a\n}")),
-            ["Tier 1 cannot rule out that `ps[0].a` is 1, outside `u8[0..1]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `ps[0].a` is 1, outside `u8[0..1]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         // A binding's paths are followed only where, with them, the function stays within the
         // cap: here the result, `x`, `y`, the two field reads, the temporaries, the scratch and
@@ -13880,8 +13917,9 @@ pub fn f(mut p: V, mut q: W) -> u8[0..1] {
         assert_eq!(
             messages(&deep),
             [format!(
-                "Tier 1 cannot rule out that `{}` is 1, outside `u8[0..1]`, the type of the result of `f`",
-                path
+                "Tier 1 cannot rule out that `{}` is 1, outside `u8[0..1]`, the type of the result of `f`{}",
+                path,
+                crate::asked::BIND_IT
             )]
         );
     }

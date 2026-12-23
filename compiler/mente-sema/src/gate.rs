@@ -1,42 +1,532 @@
 //! The gate every fix goes through before a user sees it (`spec/diagnostics.md`, item 4).
+//!
+//! A check proposes edits. The gate applies them, has the stage that refused the program read the
+//! edited item again, and looks at the errors left ([`ruling`]): a fix that leaves the error it is
+//! for is not shown, and one that leaves another says so and is a suggestion. How an item is read
+//! again is each stage's own; what the answer means is decided here, once.
 
+mod edited;
 mod shown;
 
-use mente_syntax::diagnostics::{Diagnostic, Proposal};
-use mente_syntax::{parse_module, ModuleFile};
+use std::ops::Range;
+use std::rc::Rc;
 
+use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Proposal};
+use mente_syntax::producer::{Difference, Producer};
+use mente_syntax::{
+    parse_bodies, parse_enums, parse_module, parse_structs, split_items, ItemDecl, ItemStart,
+    ModuleFile, Span,
+};
+
+use crate::structs;
+use crate::{verify_function_contracts, verify_module_with};
+
+pub(crate) use edited::Edited;
 pub use shown::{
     apply_fix, render_json, render_text, FileDiagnostics, Fix, Parts, Shown, JSON_VERSION,
 };
 pub(crate) use shown::{in_source_order, moved_to};
 
-/// Each diagnostic with what it proposed.
-pub(crate) fn unread(found: Vec<Diagnostic>) -> Vec<Shown> {
-    found
+/// The most fixes the check of one item reads the item again for: a function, whatever its fixes
+/// are for, the declarations of a module together, or the part of a text the parser refused.
+pub(crate) const MOST: usize = 16;
+
+/// The errors the parser stops at inside an expression it goes on to read, so that mending one
+/// shows the next, which was there before: a literal's suffix, a chain of comparisons, an `if`
+/// as an operand, and the spellings of other languages. Any other error a parser's fix leaves
+/// beside what it wrote is taken for its own doing, a new code's too until it is listed here.
+const STOPS_AT: [&str; 16] = [
+    "E0108", "E0113", "E0115", "E0118", "E0119", "E0120", "E0121", "E0122", "E0123", "E0124",
+    "E0125", "E0126", "E0127", "E0128", "E0129", "E0130",
+];
+
+/// The stages of the check, in the order they run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Stage {
+    Parser,
+    Declarations,
+    Names,
+    Types,
+    Wide,
+    Proof,
+}
+
+/// An error of an edited text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Left {
+    pub(crate) code: &'static str,
+    /// Where it stands in the edited text.
+    pub(crate) at: (usize, usize),
+    pub(crate) stage: Stage,
+}
+
+impl Left {
+    pub(crate) fn of(d: &Diagnostic, stage: Stage) -> Left {
+        Left {
+            code: d.code,
+            at: (d.primary.start, d.primary.end),
+            stage,
+        }
+    }
+}
+
+/// An item read again with edits applied.
+pub(crate) struct Reading {
+    pub(crate) edited: Edited,
+    pub(crate) left: Vec<Left>,
+    /// Whether the edits change what a call of the function reads of it.
+    pub(crate) calls: bool,
+}
+
+/// What asking for a reading gives.
+pub(crate) enum Read {
+    Is(Rc<Reading>),
+    /// The edited text does not parse, or is no longer one item.
+    Unread,
+    /// [`MOST`] others were read before it.
+    Over,
+}
+
+/// What the gate says of one proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ruling {
+    Holds,
+    /// It leaves this error, which was not reported before.
+    Leaves(&'static str),
+    /// It leaves the error it is for, or a text that does not parse.
+    Fails,
+    /// Nothing read it.
+    Over,
+}
+
+/// The error a proposal is for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Own {
+    pub(crate) code: &'static str,
+    pub(crate) at: Span,
+    pub(crate) stage: Stage,
+}
+
+/// What the errors of `read`, the item with the edits of `p` applied and maybe others', say of
+/// `p`, a proposal for `own`; `known` holds every error reported before the edits.
+pub(crate) fn ruling(
+    p: &Proposal,
+    own: Own,
+    known: &[(&'static str, Span)],
+    read: &Reading,
+) -> Ruling {
+    let edited = &read.edited;
+    let place = edited.place(own.at);
+    let stays = |l: &Left| l.code == own.code && (l.at == place || edited.wrote(&p.edits, l.at));
+    if read.left.iter().any(stays) {
+        return Ruling::Fails;
+    }
+    let known: Vec<(&str, (usize, usize))> = known
+        .iter()
+        .map(|(code, at)| (*code, edited.place(*at)))
+        .collect();
+    let mut brought = read
+        .left
+        .iter()
+        .filter(|l| !known.contains(&(l.code, l.at)));
+    if own.stage == Stage::Parser {
+        let lines = edited.lines_of(&p.edits, place);
+        let own_doing = |l: &Left| {
+            edited.wrote(&p.edits, l.at) || lines.contains(&l.at.0) && !STOPS_AT.contains(&l.code)
+        };
+        return if brought.any(own_doing) {
+            Ruling::Fails
+        } else {
+            Ruling::Holds
+        };
+    }
+    let same = p.producer.difference() == Difference::Same;
+    brought
+        .find(|l| !(same && l.stage > own.stage))
+        .map_or(Ruling::Holds, |l| Ruling::Leaves(l.code))
+}
+
+/// A diagnostic without its proposals, and the fixes it keeps, with the applicability of each.
+struct Kept {
+    own: Own,
+    of: Diagnostic,
+    fixes: Vec<(Proposal, Applicability)>,
+}
+
+/// Every diagnostic of `found`, each with the stage that reported it, as a user sees it: with
+/// each fix the gate lets through. `read` reads the item again with a set of edits applied, or,
+/// told so, with those of every machine-applicable fix, which it does whatever it read before.
+/// `ruled` says what it can of a proposal, by the places of its diagnostic and of it, without
+/// this reading: Tier 1 answers for its guards itself.
+pub(crate) fn gated(
+    found: Vec<(Stage, Diagnostic)>,
+    mut ruled: impl FnMut(usize, usize) -> Option<Ruling>,
+    read: &mut dyn FnMut(&[Edit], bool) -> Read,
+) -> Vec<Shown> {
+    let known: Vec<(&'static str, Span)> = found.iter().map(|(_, d)| (d.code, d.primary)).collect();
+    let mut shown: Vec<Kept> = Vec::new();
+    for (k, (stage, mut d)) in found.into_iter().enumerate() {
+        let own = Own {
+            code: d.code,
+            at: d.primary,
+            stage,
+        };
+        let mut fixes = Vec::new();
+        let mut over = false;
+        for (n, mut p) in std::mem::take(&mut d.proposals).into_iter().enumerate() {
+            let (ruling, calls) = match ruled(k, n) {
+                Some(r) => (r, false),
+                None => match read(&p.edits, false) {
+                    Read::Is(r) => (ruling(&p, own, &known, &r), r.calls),
+                    Read::Unread => (Ruling::Fails, false),
+                    Read::Over => (Ruling::Over, false),
+                },
+            };
+            let mut applicability = p.producer.applicability();
+            match ruling {
+                Ruling::Holds => {}
+                Ruling::Leaves(code) => {
+                    applicability = Applicability::Suggestion;
+                    p.message.push_str(&format!("; it leaves `{code}` to mend"));
+                }
+                Ruling::Fails => continue,
+                Ruling::Over => {
+                    over = true;
+                    continue;
+                }
+            }
+            if calls {
+                p.message.push_str("; its calls change with it");
+            }
+            fixes.push((p, applicability));
+        }
+        if over {
+            d.message.push_str(&format!(
+                "; its fix is not checked, one of more than {MOST} here, so mend the others first"
+            ));
+        }
+        shown.push(Kept { own, of: d, fixes });
+    }
+    if !hold_together(&shown, &known, read) {
+        for (_, a) in shown.iter_mut().flat_map(|d| &mut d.fixes) {
+            *a = Applicability::Suggestion;
+        }
+    }
+    shown
         .into_iter()
-        .map(|mut d| {
-            let fixes = std::mem::take(&mut d.proposals)
+        .map(|d| {
+            let fixes = d
+                .fixes
                 .into_iter()
-                .map(|p| {
-                    let Proposal {
-                        message,
-                        producer,
-                        edits,
-                    } = p;
-                    Fix {
-                        message,
-                        applicability: producer.applicability(),
-                        producer,
-                        edits,
-                    }
+                .map(|(p, applicability)| Fix {
+                    message: p.message,
+                    applicability,
+                    producer: p.producer,
+                    edits: p.edits,
                 })
                 .collect();
-            Shown::of(d, fixes)
+            Shown::of(d.of, fixes)
         })
         .collect()
 }
 
+/// Whether the machine-applicable fixes of `shown` that can be applied together bring, all at
+/// once, no error that none of them brings alone. A fix that overlaps one before it is left out,
+/// as a tool that applies them must leave it.
+fn hold_together(
+    shown: &[Kept],
+    known: &[(&'static str, Span)],
+    read: &mut dyn FnMut(&[Edit], bool) -> Read,
+) -> bool {
+    let mut together: Vec<Edit> = Vec::new();
+    let mut members: Vec<(Own, &Proposal)> = Vec::new();
+    let mut sets = 0;
+    for Kept { own, fixes, .. } in shown {
+        for (p, a) in fixes {
+            if *a != Applicability::MachineApplicable {
+                continue;
+            }
+            if p.edits.iter().all(|e| together.contains(e)) {
+                members.push((*own, p));
+            } else if fits(&together, &p.edits) {
+                together.extend(p.edits.iter().cloned());
+                members.push((*own, p));
+                sets += 1;
+            }
+        }
+    }
+    if sets < 2 {
+        return true;
+    }
+    match read(&together, true) {
+        Read::Is(r) => members
+            .iter()
+            .all(|(own, p)| ruling(p, *own, known, &r) == Ruling::Holds),
+        Read::Unread | Read::Over => false,
+    }
+}
+
+/// Whether `more` can be applied with `edits`: no two replace a byte twice, or write at one
+/// point, where nothing says which comes first.
+pub(crate) fn fits(edits: &[Edit], more: &[Edit]) -> bool {
+    edits.iter().all(|a| {
+        more.iter().all(|b| {
+            let (a, b) = (a.span, b.span);
+            let apart = a.end <= b.start || b.end <= a.start;
+            apart && (a.start, a.end) != (b.start, b.end)
+        })
+    })
+}
+
+/// Whether anything in `found` proposes a fix.
+fn proposes(found: &[Diagnostic]) -> bool {
+    found.iter().any(|d| !d.proposals.is_empty())
+}
+
 /// The module `src` holds, or the first error its parser finds, as a user sees it.
 pub fn parsed(src: &str) -> Result<ModuleFile, Box<Shown>> {
-    parse_module(src).map_err(|d| Box::new(unread(vec![d]).remove(0)))
+    parse_module(src).map_err(|d| Box::new(refused(src, vec![d], false).remove(0)))
+}
+
+/// The errors `found` that the parser reported in the bodies, structs or enums of `src`, a module
+/// it otherwise reads, as a user sees them.
+pub(crate) fn unparsed(src: &str, found: Vec<Diagnostic>) -> Vec<Shown> {
+    refused(src, found, true)
+}
+
+/// The parser's errors `found` in `src`; `reads` tells whether [`parse_module`] takes it.
+fn refused(src: &str, found: Vec<Diagnostic>, reads: bool) -> Vec<Shown> {
+    by_item(src, found, Stage::Parser, |text| match parse_module(text) {
+        Ok(module) => Some(
+            parse_bodies(text, &module)
+                .into_iter()
+                .flat_map(|p| p.errors)
+                .chain(
+                    parse_structs(text, &module)
+                        .into_iter()
+                        .flat_map(|p| p.errors),
+                )
+                .chain(
+                    parse_enums(text, &module)
+                        .into_iter()
+                        .flat_map(|p| p.errors),
+                )
+                .collect(),
+        ),
+        Err(_) if reads => None,
+        Err(d) => Some(vec![d]),
+    })
+}
+
+/// The errors `found` that [`verify_function_contracts`] reports of the functions of `src`, as a
+/// user sees them.
+pub(crate) fn contracts(src: &str, found: Vec<Diagnostic>) -> Vec<Shown> {
+    by_item(src, found, Stage::Declarations, |text| {
+        let module = parse_module(text).ok()?;
+        let functions = module.items.iter().filter_map(|i| match i {
+            ItemDecl::Fn(f) => Some(f),
+            ItemDecl::Unit(_)
+            | ItemDecl::Struct(_)
+            | ItemDecl::BitStruct(_)
+            | ItemDecl::Enum(_)
+            | ItemDecl::Trait(_)
+            | ItemDecl::Example(_) => None,
+        });
+        Some(
+            functions
+                .filter_map(|f| verify_function_contracts(f).err())
+                .collect(),
+        )
+    })
+}
+
+/// The errors `found`, each of which is of one item, or of some that stand together, as a user
+/// sees them: `again` gives those of the text of those items, or nothing where it cannot be read.
+/// An item is read alone, so that a session, which holds each alone, says the same.
+fn by_item(
+    src: &str,
+    found: Vec<Diagnostic>,
+    stage: Stage,
+    again: impl Fn(&str) -> Option<Vec<Diagnostic>>,
+) -> Vec<Shown> {
+    if !proposes(&found) {
+        return found.into_iter().map(Shown::without_fixes).collect();
+    }
+    let items = split_items(src);
+    let mut parts: Vec<(Range<usize>, Vec<usize>)> = Vec::new();
+    for (k, d) in found.iter().enumerate() {
+        let part = items_of(&items, src.len(), d);
+        match parts.iter_mut().find(|(p, _)| *p == part) {
+            Some((_, of)) => of.push(k),
+            None => parts.push((part, vec![k])),
+        }
+    }
+    let mut found: Vec<Option<Diagnostic>> = found.into_iter().map(Some).collect();
+    let mut shown: Vec<(usize, Shown)> = Vec::new();
+    for (part, of) in parts {
+        let here: Vec<(Stage, Diagnostic)> = of
+            .iter()
+            .filter_map(|k| Some((stage, found[*k].take()?)))
+            .collect();
+        let mut seen: Seen<Reading> = Seen::default();
+        let mut read = |edits: &[Edit], together: bool| {
+            seen.read(edits, together, || {
+                let edited = Edited::of(src, part.clone(), edits)?;
+                let left = again(&edited.text)?;
+                Some(Reading {
+                    left: left.iter().map(|d| Left::of(d, stage)).collect(),
+                    calls: false,
+                    edited,
+                })
+            })
+            .into()
+        };
+        shown.extend(of.into_iter().zip(gated(here, |_, _| None, &mut read)));
+    }
+    shown.sort_by_key(|(k, _)| *k);
+    shown.into_iter().map(|(_, d)| d).collect()
+}
+
+/// The bytes of the items `d` and its fixes stand in, of a text of `len` bytes split at `items`.
+/// What is written at the end of the item `d` stands in belongs to that item, and not to the next.
+fn items_of(items: &[ItemStart], len: usize, d: &Diagnostic) -> Range<usize> {
+    let holding = |at: usize| {
+        let next = items.partition_point(|i| i.offset <= at);
+        let end = items.get(next).map_or(len, |i| i.offset);
+        items[next.saturating_sub(1)].offset..end
+    };
+    let mut part = holding(d.primary.start);
+    for e in d.proposals.iter().flat_map(|p| &p.edits) {
+        for at in [e.span.start, e.span.end] {
+            if !(part.start..=part.end).contains(&at) {
+                let more = holding(at);
+                part = part.start.min(more.start)..part.end.max(more.end);
+            }
+        }
+    }
+    part
+}
+
+/// The errors of the declarations of `module`, which `src` holds, as a user sees them:
+/// `declared`, which [`structs::declare`] reported, and `verified`, which [`verify_module_with`]
+/// did. The declarations are read together, since a struct's layout may be another's.
+pub(crate) fn declarations(
+    src: &str,
+    module: &ModuleFile,
+    declared: Vec<Diagnostic>,
+    verified: Vec<Diagnostic>,
+) -> (Vec<Shown>, Vec<Shown>) {
+    let first = declared.len();
+    let of_a_function = |d: &Diagnostic| {
+        let borrows = |p: &Proposal| p.producer == Producer::BorrowFromOnly;
+        d.proposals.iter().any(borrows)
+    };
+    if !proposes(&declared) && !verified.iter().any(|d| proposes(std::slice::from_ref(d))) {
+        let plain = |found: Vec<Diagnostic>| found.into_iter().map(Shown::without_fixes).collect();
+        return (plain(declared), plain(verified));
+    }
+    // What the parser refuses in the structs and enums, which stays as it is.
+    let unparsed = |text: &str, module: &ModuleFile| -> usize {
+        let structs = parse_structs(text, module)
+            .into_iter()
+            .map(|p| p.errors.len());
+        let enums = parse_enums(text, module)
+            .into_iter()
+            .map(|p| p.errors.len());
+        structs.chain(enums).sum()
+    };
+    let before = unparsed(src, module);
+    let mut seen: Seen<Reading> = Seen::default();
+    let mut read = |edits: &[Edit], together: bool| {
+        seen.read(edits, together, || {
+            let edited = Edited::of(src, 0..src.len(), edits)?;
+            let text = &edited.text;
+            let module = parse_module(text).ok()?;
+            if unparsed(text, &module) > before {
+                return None;
+            }
+            let (structs, mut left) = structs::declare(
+                &module,
+                &parse_structs(text, &module),
+                &parse_enums(text, &module),
+            );
+            left.extend(
+                verify_module_with(&module, &structs)
+                    .err()
+                    .unwrap_or_default(),
+            );
+            Some(Reading {
+                left: left
+                    .iter()
+                    .map(|d| Left::of(d, Stage::Declarations))
+                    .collect(),
+                calls: false,
+                edited,
+            })
+        })
+        .into()
+    };
+    // A function's header is read alone, by the one entry a session has for it.
+    let mut headers: Vec<Option<Shown>> = Vec::new();
+    let mut found: Vec<(Stage, Diagnostic)> = Vec::new();
+    for mut d in declared.into_iter().chain(verified) {
+        let header = of_a_function(&d)
+            .then(|| contracts(src, vec![d.clone()]).pop())
+            .flatten();
+        if header.is_some() {
+            d.proposals.clear();
+        }
+        headers.push(header);
+        found.push((Stage::Declarations, d));
+    }
+    let mut shown: Vec<Shown> = gated(found, |_, _| None, &mut read)
+        .into_iter()
+        .zip(headers)
+        .map(|(d, header)| header.unwrap_or(d))
+        .collect();
+    let verified = shown.split_off(first);
+    (shown, verified)
+}
+
+/// The readings of one item, one for each different set of edits, at most [`MOST`].
+pub(crate) struct Seen<R>(Vec<(Vec<Edit>, Option<Rc<R>>)>);
+
+impl<R> Default for Seen<R> {
+    fn default() -> Self {
+        Seen(Vec::new())
+    }
+}
+
+/// A reading [`Seen`] holds; none past the limit, and none inside where the text cannot be read.
+pub(crate) struct Got<R>(pub(crate) Option<Option<Rc<R>>>);
+
+impl<R> Seen<R> {
+    /// The reading of the item with `edits` applied, which `read` gives where none was read yet;
+    /// that of every fix together is read past the limit too.
+    pub(crate) fn read(
+        &mut self,
+        edits: &[Edit],
+        together: bool,
+        read: impl FnOnce() -> Option<R>,
+    ) -> Got<R> {
+        if let Some((_, r)) = self.0.iter().find(|(e, _)| e == edits) {
+            return Got(Some(r.clone()));
+        }
+        if self.0.len() >= MOST && !together {
+            return Got(None);
+        }
+        let r = read().map(Rc::new);
+        self.0.push((edits.to_vec(), r.clone()));
+        Got(Some(r))
+    }
+}
+
+impl From<Got<Reading>> for Read {
+    fn from(got: Got<Reading>) -> Read {
+        match got.0 {
+            Some(Some(r)) => Read::Is(r),
+            Some(None) => Read::Unread,
+            None => Read::Over,
+        }
+    }
 }

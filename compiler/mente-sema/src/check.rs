@@ -65,6 +65,15 @@ impl Signature {
             result: f.result.map(|t| Ty::of(&f.tree, t)),
         }
     }
+
+    /// Whether a call of a function of this signature is a call of one of `other` too. Arguments
+    /// are passed by position, so a parameter's name is nothing to a call.
+    pub(crate) fn takes_the_calls_of(&self, other: &Signature) -> bool {
+        let params = |s: &Signature| -> Vec<(bool, Ty)> {
+            s.params.iter().map(|p| (p.is_mut, p.ty.clone())).collect()
+        };
+        params(self) == params(other) && self.result == other.result
+    }
 }
 
 /// The type of each expression and each binding of one function, indexed like its tree and
@@ -5115,7 +5124,10 @@ pub fn f(mut p: Pair) {
             "cannot assign to `n`: it is a read-only parameter; make it `mut n`, and pass `mut` at its calls"
         );
         let fix = &param[0].fixes[0];
-        assert_eq!(fix.message, "make `n` a `mut` parameter");
+        assert_eq!(
+            fix.message,
+            "make `n` a `mut` parameter; its calls change with it"
+        );
         assert_eq!(fix.edits[0].replacement, "mut ");
         assert_eq!((fix.edits[0].span.line, fix.edits[0].span.col), (9, 10));
         assert_eq!(fix.edits[0].span.start, fix.edits[0].span.end);
