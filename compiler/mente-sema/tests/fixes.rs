@@ -7,6 +7,7 @@
 
 use mente_sema::check_source;
 use mente_sema::gate::{apply_fix, Shown};
+use mente_syntax::diagnostics::Applicability;
 
 /// The functions the cases call, before each of them.
 const HEAD: &str = "module m
@@ -590,5 +591,37 @@ fn test_a_guard_of_many_errors_is_proven_once() {
             let written = apply_fix(&src, fix).expect("edits that apply");
             assert_eq!(check_source(&written).err(), None, "{written}");
         }
+    }
+}
+
+/// Three fixes of the parser that keep the program its author meant, which an editor may apply
+/// unasked: no recorded diagnostic shows them.
+#[test]
+fn test_a_fix_that_only_respells_is_machine_applicable() {
+    for (code, body, says, fixed) in [
+        (
+            "E0111",
+            "pub enum E {\n  On()\n  Off\n}\n",
+            "remove the empty parentheses",
+            "pub enum E {\n  On\n  Off\n}\n",
+        ),
+        (
+            "E0112",
+            "pub fn f() -> u8 {\n  val x: u8 = 1; x\n}\n",
+            "start the next statement on a new line",
+            "pub fn f() -> u8 {\n  val x: u8 = 1\nx\n}\n",
+        ),
+        (
+            "E0130",
+            "pub enum E {\n  On { n: u8 }\n  Off\n}\n",
+            "write the payload in parentheses",
+            "pub enum E {\n  On ( n: u8 )\n  Off\n}\n",
+        ),
+    ] {
+        repairs(code, body, says, fixed);
+        let (_, d) = refused(code, body);
+        let applicability = d.fixes.first().map(|f| f.applicability);
+        let machine = Some(Applicability::MachineApplicable);
+        assert_eq!(applicability, machine, "{code} of {body}");
     }
 }
