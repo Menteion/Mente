@@ -1869,7 +1869,7 @@ mod tests {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|stop| inputs.iter().map(|_| Err(stop.clone())).collect())
     }
 
     /// The traps a check raises, by `TrapKind::name`.
@@ -2051,7 +2051,16 @@ mod tests {
                         Some((t.kind.name(), t.span))
                     }
                     Ok(_) | Err(Stop::Trap(_)) => None,
-                    Err(_) => continue,
+                    Err(
+                        Stop::OutOfSteps
+                        | Stop::TooLarge(_)
+                        | Stop::NoFunction(_)
+                        | Stop::BadArguments(_),
+                    ) => continue,
+                    Err(stop @ (Stop::Broken(_) | Stop::Panicked(_))) => {
+                        runs.wrong.push(format!("{}: {}", call, stop));
+                        continue;
+                    }
                 };
                 runs.compared += 1;
                 let traps: Vec<(&str, Span)> =

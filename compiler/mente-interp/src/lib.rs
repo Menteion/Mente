@@ -200,11 +200,6 @@ pub struct Trap {
     pub span: Span,
 }
 
-/// What the message of a broken run, [`Stop::Broken`], starts with: the comparison of the
-/// execution paths reads it to blame the reference interpreter rather than the path it is
-/// compared with.
-pub const BROKEN: &str = "broken interpreter state";
-
 /// Why a run stopped without a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -220,6 +215,22 @@ pub enum Stop {
     /// The run reached a state the checks rule out, such as an operand of no integer where one
     /// is read: a bug of the compiler, never of the program.
     Broken(String),
+    /// The interpreter panicked, with what the panic said: a bug of the interpreter, never of
+    /// the program.
+    Panicked(String),
+}
+
+impl Stop {
+    /// The stop of a run whose thread panicked with `payload`.
+    fn panicked(payload: &(dyn std::any::Any + Send)) -> Stop {
+        Stop::Panicked(
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "a panic without a message".to_string()),
+        )
+    }
 }
 
 impl fmt::Display for Stop {
@@ -237,7 +248,8 @@ impl fmt::Display for Stop {
             Stop::TooLarge(n) => write!(f, "an array of {} elements is over the limit", n),
             Stop::NoFunction(name) => write!(f, "no function `{}` with a body to run", name),
             Stop::BadArguments(why) => write!(f, "{}", why),
-            Stop::Broken(why) => write!(f, "{}: {}", BROKEN, why),
+            Stop::Broken(why) => write!(f, "broken interpreter state: {}", why),
+            Stop::Panicked(why) => write!(f, "the interpreter panicked: {}", why),
         }
     }
 }
@@ -399,7 +411,7 @@ impl<'m> Calls<'m> {
 }
 
 /// Runs `f` on one thread of the interpreter's, with [`Calls`] of `module` within `limits`;
-/// `Err` when the thread cannot start or stops unexpectedly.
+/// `Err` when the thread cannot start or panics.
 pub fn with_calls<'m, R: Send>(
     module: &'m CheckedModule,
     limits: Limits,
@@ -409,7 +421,7 @@ pub fn with_calls<'m, R: Send>(
         f(&mut Calls { module, limits })
     })
     .map_err(|e| Stop::BadArguments(format!("the interpreter could not start: {}", e)))?
-    .map_err(|_| Stop::BadArguments("the interpreter stopped unexpectedly".to_string()))
+    .map_err(|e| Stop::panicked(&*e))
 }
 
 fn run<'m>(
@@ -423,11 +435,7 @@ fn run<'m>(
         eval::Machine::new(module, limits, seen).enter(name, args)
     })
     .map_err(|e| Stop::BadArguments(format!("the interpreter could not start: {}", e)))?
-    .unwrap_or_else(|_| {
-        Err(Stop::BadArguments(
-            "the interpreter stopped unexpectedly".to_string(),
-        ))
-    })
+    .unwrap_or_else(|e| Err(Stop::panicked(&*e)))
 }
 
 /// Runs `name` on `args` like [`call_leaving`], and gives beside its outcome the statements and
@@ -447,12 +455,7 @@ pub fn call_counted(
     });
     match ran {
         Ok(Ok(r)) => r,
-        Ok(Err(_)) => (
-            Err(Stop::BadArguments(
-                "the interpreter stopped unexpectedly".to_string(),
-            )),
-            0,
-        ),
+        Ok(Err(e)) => (Err(Stop::panicked(&*e)), 0),
         Err(e) => (
             Err(Stop::BadArguments(format!(
                 "the interpreter could not start: {}",
@@ -498,10 +501,12 @@ pub fn host_per_call(
     });
     match ran {
         Ok(Ok(r)) => r,
-        _ => (
-            Err(Stop::BadArguments(
-                "the interpreter stopped unexpectedly".to_string(),
-            )),
+        Ok(Err(e)) => (Err(Stop::panicked(&*e)), 0),
+        Err(e) => (
+            Err(Stop::BadArguments(format!(
+                "the interpreter could not start: {}",
+                e
+            ))),
             0,
         ),
     }

@@ -623,9 +623,7 @@ impl<'m> Machine<'m> {
         });
         match started {
             Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => Err(stopped(Stop::BadArguments(
-                "the interpreter stopped unexpectedly".to_string(),
-            ))),
+            Ok(Err(e)) => Err(stopped(Stop::panicked(&*e))),
             Err(e) => Err(stopped(Stop::BadArguments(format!(
                 "the interpreter could not start a segment of its stack: {}",
                 e

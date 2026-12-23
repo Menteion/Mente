@@ -24,13 +24,13 @@
 
 use std::collections::HashSet;
 
-use mente_interp::{Event, Int, Limits, Value};
+use mente_interp::{Event, Int, Limits, Stop, Value};
 use mente_sema::octagon::Exact;
 use mente_sema::tier1::states::{Point, Signed, States};
 use mente_sema::CheckedModule;
 use mente_syntax::tree::{ExprId, Tree};
 
-use super::{printed, CallArgs, Printed};
+use super::{printed, CallArgs, Referenced};
 
 /// The most problems one program reports: past them the first ones say enough.
 const MOST: usize = 20;
@@ -306,8 +306,8 @@ pub struct Outcome {
     pub points: u64,
     pub values: u64,
     pub problems: Vec<(usize, String)>,
-    /// Each call's outcome on the reference interpreter, as `mn run` prints it.
-    pub printed: Vec<Printed>,
+    /// Each call's outcome on the reference interpreter, its value as `mn run` prints it.
+    pub printed: Vec<Referenced>,
 }
 
 fn exact(x: Int) -> Exact {
@@ -736,9 +736,6 @@ fn claims_of(src: &str, module: &CheckedModule) -> Vec<Option<Claims>> {
     claims
 }
 
-/// What a run that panicked prints, as one run on a thread of its own does (`mente_interp::call`).
-const UNEXPECTED: &str = "the interpreter stopped unexpectedly";
-
 /// The message a panic carries, when it carries one.
 fn panic_message(e: &(dyn std::any::Any + Send)) -> String {
     e.downcast_ref::<String>()
@@ -761,27 +758,22 @@ fn watch_calls(watch: &mut Watch<'_>, calls: &[CallArgs], limits: Limits) {
             let values = args.iter().map(|(_, v)| v.clone()).collect();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 interp.traced(f, values, &mut |e| watch.event(e))
-            }));
-            all.push(match outcome {
-                Ok(outcome) => printed(&marked, outcome),
-                Err(e) => {
-                    let why = panic_message(&*e);
-                    watch
-                        .out
-                        .problems
-                        .push((k, format!("the traced run panicked: {}", why)));
-                    Err(UNEXPECTED.to_string())
-                }
-            });
+            }))
+            .unwrap_or_else(|e| Err(Stop::Panicked(panic_message(&*e))));
+            if let Err(Stop::Panicked(why)) = &outcome {
+                let why = format!("the traced run panicked: {}", why);
+                watch.out.problems.push((k, why));
+            }
+            all.push(printed(&marked, outcome));
         }
         all
     });
     match ran {
         Ok(all) => watch.out.printed = all,
         Err(stop) => {
-            // No call ran: each prints the stop, which the comparison reports as a difference.
+            // No call ran: each ends in the stop.
             let why = format!("the traced runs did not run: {}", stop);
-            watch.out.printed = calls.iter().map(|_| Err(why.clone())).collect();
+            watch.out.printed = calls.iter().map(|_| Err(stop.clone())).collect();
             watch.out.problems.push((0, why));
         }
     }
@@ -799,7 +791,11 @@ pub fn check(src: &str, module: &CheckedModule, calls: &[CallArgs], limits: Limi
 
 /// Each call's outcome, printed, from the same traced runs as [`check`] makes, watched against no
 /// claims: what tracing alone does to a run, for the test that it does nothing.
-pub fn traced_outcomes(module: &CheckedModule, calls: &[CallArgs], limits: Limits) -> Vec<Printed> {
+pub fn traced_outcomes(
+    module: &CheckedModule,
+    calls: &[CallArgs],
+    limits: Limits,
+) -> Vec<Referenced> {
     let claims: Vec<Option<Claims>> = (0..module.functions.len()).map(|_| None).collect();
     let mut watch = Watch::new("", module, &claims);
     watch_calls(&mut watch, calls, limits);
@@ -1075,7 +1071,11 @@ mod tests {
         watch_calls(&mut watch, &calls, LIMITS);
         let printed = &watch.out.printed;
         assert_eq!(printed[0], Ok(vec!["1".to_string()]));
-        assert_eq!(printed[1], Err(UNEXPECTED.to_string()));
+        assert!(
+            matches!(&printed[1], Err(Stop::Panicked(why)) if why.starts_with("index out of bounds")),
+            "{:?}",
+            printed[1]
+        );
         assert_eq!(printed[2], Ok(vec!["3".to_string()]));
         assert!(
             watch

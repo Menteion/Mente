@@ -447,7 +447,8 @@ fn measure() -> Result<Vec<Measured>, String> {
                     | Stop::TooLarge(_)
                     | Stop::NoFunction(_)
                     | Stop::BadArguments(_)
-                    | Stop::Broken(_),
+                    | Stop::Broken(_)
+                    | Stop::Panicked(_),
                 ) => false,
             };
             if !ran_out {

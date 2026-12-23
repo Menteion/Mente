@@ -1509,12 +1509,10 @@ fn interpret(module: &CheckedModule, functions: &[Function]) -> Option<String> {
             let args = call.iter().map(value).collect();
             match mente_interp::call(module, &f.name, args, limits) {
                 // The interpreter runs on a thread of its own, and reports its panic this way.
-                Err(mente_interp::Stop::BadArguments(why))
-                    if why.contains("stopped unexpectedly") =>
-                {
+                Err(mente_interp::Stop::Panicked(why)) => {
                     return Some(format!(
                         "the reference interpreter panicked: {}",
-                        last_panic()
+                        placed(&why, &last_panic())
                     ));
                 }
                 Err(mente_interp::Stop::Broken(why)) => {
@@ -1648,6 +1646,12 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
             .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "a panic without a message".to_string())
     })
+}
+
+/// What a panic on another thread said, `why`, with its place where `last`, the last panic the
+/// hook recorded, is that one.
+fn placed(why: &str, last: &str) -> String {
+    if last.starts_with(why) { last } else { why }.to_string()
 }
 
 fn last_panic() -> String {
@@ -3683,6 +3687,36 @@ mod tests {
         let lowered = mente_codegen::lower::lower(&module).unwrap();
         assert_eq!(interpret(&module, &functions), None);
         assert_eq!(run_mir(&lowered, &functions), None);
+    }
+
+    /// A panic of the reference interpreter is a failure, whatever its message says: here the
+    /// checked function has lost its bindings by hand, and the interpreter looks its parameter's
+    /// up.
+    #[test]
+    fn test_a_panic_of_the_reference_interpreter_is_reported() {
+        install_hook();
+        let mut module =
+            mente_sema::check_program("module m\npub fn f(a: u8) -> u8 = a\n").unwrap();
+        let functions = scalar_functions(&module);
+        assert_eq!(interpret(&module, &functions), None);
+        for f in module.functions.iter_mut().flatten() {
+            f.resolution.bindings.clear();
+        }
+        let found = interpret(&module, &functions).unwrap_or_default();
+        assert!(
+            found.starts_with("the reference interpreter panicked: index out of bounds")
+                && found.contains("eval.rs:"),
+            "{found:?}"
+        );
+    }
+
+    /// A panic is named with its place where the hook's last panic is that one, and by what it
+    /// said alone where another thread has panicked since.
+    #[test]
+    fn test_a_panic_is_named_with_its_own_place_alone() {
+        let last = "a planted one [at a.rs:1:2]";
+        assert_eq!(placed("a planted one", last), last);
+        assert_eq!(placed("another planted one", last), "another planted one");
     }
 
     fn args(line: &str) -> Vec<String> {

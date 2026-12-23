@@ -1093,6 +1093,74 @@ fn test_calls_and_values_read_and_print_canonically() {
         Stop::TooLarge(5).to_string(),
         "an array of 5 elements is over the limit"
     );
+    assert_eq!(
+        Stop::Panicked("why".to_string()).to_string(),
+        "the interpreter panicked: why"
+    );
+}
+
+/// A panic of the interpreter is a stop of its own, whichever way the run was started and
+/// whichever segment of the host stack it panics on: here a checked function has lost its
+/// bindings by hand, and the interpreter looks its parameter's up.
+#[test]
+fn test_a_panic_is_a_stop_of_its_own_on_every_way_in() {
+    let limits = Limits::default();
+    let one = || vec![Value::Int(Int::from_u128(1))];
+    let mut m = module("pub fn f(a: u8) -> u8 = a");
+    for f in m.functions.iter_mut().flatten() {
+        f.resolution.bindings.clear();
+    }
+    let panicked = |what: &str, got: Option<Stop>| {
+        assert!(
+            matches!(&got, Some(Stop::Panicked(why)) if why.starts_with("index out of bounds")),
+            "{what}: {got:?}"
+        );
+    };
+    panicked("call", call(&m, "f", one(), limits).err());
+    let (counted, steps) = call_counted(&m, "f", one(), limits);
+    panicked("call_counted", counted.err());
+    assert_eq!(steps, 0);
+    let (measured, host) = host_per_call(&m, "f", one(), limits);
+    panicked("host_per_call", measured.err());
+    assert_eq!(host, 0);
+    let shared = with_calls(&m, limits, |calls| {
+        calls.observed("f", one(), &mut |_, _, _| {}).is_ok()
+    });
+    panicked("with_calls", shared.err());
+
+    // The last call of a recursion that fills many segments panics on the last of them.
+    let mut m = module(&format!(
+        "{}\npub fn last(a: u32) -> u32 = a\n",
+        nested_ifs(8).replace("  0\n", "  last(0)\n")
+    ));
+    let deep = || vec![Value::Int(Int::from_u128(calls_that_fit(&m) / 2))];
+    assert_eq!(
+        call(&m, "q", deep(), limits),
+        Ok(Value::Int(Int::ZERO)),
+        "the recursion fits the budget"
+    );
+    let deep = deep();
+    let last = m.index("last").unwrap();
+    if let Some(f) = &mut m.functions[last] {
+        f.resolution.bindings.clear();
+    }
+    panicked("a segment", call(&m, "q", deep, limits).err());
+}
+
+/// What a panic said is kept whether it is a `String` or a `&str`, and one that says nothing
+/// is a panic all the same.
+#[test]
+fn test_a_panic_keeps_what_it_said() {
+    let m = module("pub fn f() -> u8 = 1");
+    let said = |with: &(dyn Fn() + Sync)| with_calls(&m, Limits::default(), |_| with());
+    let panicked = |why: &str| Err(Stop::Panicked(why.to_string()));
+    let n = 7;
+    assert_eq!(said(&|| panic!("planted")), panicked("planted"));
+    assert_eq!(said(&|| panic!("planted {n}")), panicked("planted 7"));
+    assert_eq!(
+        said(&|| std::panic::panic_any(n)),
+        panicked("a panic without a message")
+    );
 }
 
 #[test]

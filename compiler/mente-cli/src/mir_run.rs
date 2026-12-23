@@ -76,6 +76,11 @@ pub const fn deepest_at(frame: u128) -> u32 {
 /// stopped.
 pub type Printed = Result<Vec<String>, String>;
 
+/// What a run of the reference interpreter printed, its stop kept as the interpreter gave it: a
+/// reader tells one stop from another by its variant, and prints it only to compare it.
+#[cfg(test)]
+pub type Referenced = Result<Vec<String>, mente_interp::Stop>;
+
 /// A call by name, with its arguments, each marked `mut` or not.
 pub type CallArgs = (String, Vec<(bool, Value)>);
 
@@ -144,16 +149,17 @@ pub fn run_lowered(lowered: &Lowered, name: &str, args: Vec<(bool, Value)>) -> P
 #[cfg(test)]
 pub fn reference(module: &CheckedModule, name: &str, args: Vec<(bool, Value)>) -> Printed {
     reference_within(module, name, args, mente_interp::Limits::default())
+        .map_err(|stop| stop.to_string())
 }
 
-/// [`reference`] within `limits`.
+/// [`reference`] within `limits`, its stop not yet printed.
 #[cfg(test)]
 pub fn reference_within(
     module: &CheckedModule,
     name: &str,
     args: Vec<(bool, Value)>,
     limits: mente_interp::Limits,
-) -> Printed {
+) -> Referenced {
     let marked: Vec<bool> = args.iter().map(|(m, _)| *m).collect();
     let values = args.into_iter().map(|(_, v)| v).collect();
     printed(
@@ -168,8 +174,8 @@ pub fn reference_within(
 pub fn printed(
     marked: &[bool],
     outcome: Result<(Value, Vec<Value>), mente_interp::Stop>,
-) -> Printed {
-    let (v, finals) = outcome.map_err(|s| s.to_string())?;
+) -> Referenced {
+    let (v, finals) = outcome?;
     let mut printed = vec![v.to_string()];
     for (_, last) in marked.iter().zip(finals).filter(|(m, _)| **m) {
         printed.push(format!("leaves {}", last));

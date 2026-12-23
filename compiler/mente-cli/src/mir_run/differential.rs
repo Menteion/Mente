@@ -33,7 +33,7 @@ use mente_sema::CheckedModule;
 
 use super::generate::{self, CallPlan, Mode};
 use super::{containment, coverage};
-use super::{native_within, reference_within, run_lowered, CallArgs, Printed};
+use super::{native_within, reference_within, run_lowered, CallArgs, Printed, Referenced};
 
 /// The reference interpreter's limits in a comparison, and in the coverage test's runs of the
 /// calls the comparison makes (`coverage::reached_routed_runs`): a generated call does a few
@@ -60,8 +60,9 @@ const NATIVE_TIME: std::time::Duration = std::time::Duration::from_secs(20);
 /// What a difference between the paths means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
-    /// The reference interpreter reached a state the checks rule out (`Stop::Broken`): the
-    /// interpreter or the checks are wrong, not the paths it is compared with.
+    /// The reference interpreter reached a state the checks rule out (`Stop::Broken`) or panicked
+    /// (`Stop::Panicked`): the interpreter or the checks are wrong, not the paths it is compared
+    /// with.
     Reference,
     /// The reference interpreter trapped at a check Tier 1 proved, which the lowering left out.
     WrongProof,
@@ -191,7 +192,7 @@ fn compare_module(
     proved: &CheckedModule,
     kept: &CheckedModule,
     calls: &[CallArgs],
-    expected: Vec<Printed>,
+    expected: Vec<Referenced>,
     scratch: Option<&Path>,
 ) -> Outcome {
     let mut out = Outcome::default();
@@ -234,14 +235,28 @@ fn compare_module(
     };
     // A call that does not end within the reference interpreter's steps, such as a loop that
     // never ends on its arguments, is left out: the paths count steps differently and native
-    // code has no limit.
-    let unfinished = Stop::OutOfSteps.to_string();
+    // code has no limit. A broken or panicked reference run is the interpreter's fault, or the
+    // checks', whatever MIR prints. Every other stop is compared as it prints.
+    let mut calls_run = 0;
     let mut finished: Vec<(&CallArgs, Printed)> = Vec::new();
     for (c, expected) in calls.iter().zip(expected) {
-        if expected.as_ref().err() == Some(&unfinished) {
-            out.unfinished += 1;
-        } else {
-            finished.push((c, expected));
+        match expected {
+            Ok(printed) => finished.push((c, Ok(printed))),
+            Err(Stop::OutOfSteps) => out.unfinished += 1,
+            Err(stop @ (Stop::Broken(_) | Stop::Panicked(_))) => {
+                calls_run += 1;
+                finding(
+                    Kind::Reference,
+                    &show_call(&c.0, &c.1),
+                    format!("the reference run stops: {}", stop),
+                );
+            }
+            Err(
+                stop @ (Stop::Trap(_)
+                | Stop::TooLarge(_)
+                | Stop::NoFunction(_)
+                | Stop::BadArguments(_)),
+            ) => finished.push((c, Err(stop.to_string()))),
         }
     }
     // A call the reference interpreter ends at the stack budget is compared on MIR, and not run
@@ -263,23 +278,10 @@ fn compare_module(
         }
         _ => None,
     };
-    let mut calls_run = 0;
     let mut traps = 0;
     let mut trapped: BTreeMap<String, u64> = BTreeMap::new();
     for (k, ((f, args), expected)) in finished.into_iter().enumerate() {
         let call = show_call(f, args);
-        // A broken reference run is the interpreter's fault, or the checks', whatever MIR prints.
-        if let Err(stop) = &expected {
-            if stop.starts_with(mente_interp::BROKEN) {
-                calls_run += 1;
-                finding(
-                    Kind::Reference,
-                    &call,
-                    format!("the reference interpreter {}", stop),
-                );
-                continue;
-            }
-        }
         let checked = run_lowered(&every, f, args.clone());
         let got = run_lowered(&lowered, f, args.clone());
         calls_run += 1;
@@ -931,7 +933,7 @@ mod tests {
 
     /// Each call's outcome on the reference interpreter, for a test that compares a module it
     /// builds by hand, without the oracle's traced runs.
-    fn references(m: &CheckedModule, calls: &[CallArgs]) -> Vec<Printed> {
+    fn references(m: &CheckedModule, calls: &[CallArgs]) -> Vec<Referenced> {
         calls
             .iter()
             .map(|(f, args)| reference_within(m, f, args.clone(), STEPS))
@@ -1211,7 +1213,8 @@ mod tests {
             }) else {
                 continue;
             };
-            let reference = reference_within(m, name, Vec::new(), STEPS);
+            let reference =
+                reference_within(m, name, Vec::new(), STEPS).map_err(|stop| stop.to_string());
             let mir = match lower::lower(m) {
                 Ok(l) => run_lowered(&l, name, Vec::new()),
                 Err(e) => panic!("seed {}: not lowered: {}", seed, e),
@@ -1420,7 +1423,10 @@ mod tests {
             let untraced = references(m, &calls);
             assert_eq!(traced, untraced, "{}", src);
             calls_seen += calls.len();
-            traps += untraced.iter().filter(|p| trap_at(p).is_some()).count();
+            traps += untraced
+                .iter()
+                .filter(|p| matches!(p, Err(Stop::Trap(_))))
+                .count();
         }
         // The runs compared hold traps as well as values.
         assert!(
@@ -2082,6 +2088,7 @@ mod tests {
                     Err(Stop::Trap(t)) => {
                         matches!(t.kind, TrapKind::Narrowing { into, .. } if into == c.ty)
                     }
+                    Err(stop @ Stop::Panicked(_)) => panic!("{}: {stop}", c.text),
                     Ok(_) | Err(_) => false,
                 }
             });
@@ -2134,6 +2141,32 @@ mod tests {
             "{}",
             found.findings[0].detail
         );
+    }
+
+    /// A reference interpreter that panics is the finding, not the lowering, which has nothing to
+    /// be compared with: here the function the interpreter runs has lost its bindings by hand,
+    /// and the one MIR runs has them.
+    #[test]
+    fn test_a_panicked_reference_run_blames_the_interpreter() {
+        let src = "module m\npub fn f(x: u8) -> u8 = x\n";
+        let module = mente_sema::check_program(src).unwrap();
+        let mut bare = module.clone();
+        for f in bare.functions.iter_mut().flatten() {
+            f.resolution.bindings.clear();
+        }
+        let x = Value::Int(Int::from_u128(3));
+        let calls = vec![("f".to_string(), vec![(false, x)])];
+        let found = compare_module(&module, &module, &calls, references(&bare, &calls), None);
+        let kinds: Vec<Kind> = found.findings.iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [Kind::Reference], "{:?}", found.findings);
+        assert!(
+            found.findings[0]
+                .detail
+                .contains("the interpreter panicked: index out of bounds"),
+            "{}",
+            found.findings[0].detail
+        );
+        assert_eq!(found.calls, 1);
     }
 
     /// A call of native code that runs past its limit is stopped and reported, and the calls
