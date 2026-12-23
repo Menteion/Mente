@@ -38,3 +38,5 @@ jobs:
           package-manager-cache: false
       - name: The mended tests, again and again
         run: node spikes/tier1-latency/again.mjs 30 15
+      - name: The storm with its shell held up
+        run: node spikes/tier1-latency/delay.mjs 5
