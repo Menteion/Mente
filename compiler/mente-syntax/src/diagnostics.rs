@@ -173,9 +173,10 @@ pub fn insertion_point(at: Span) -> Span {
     }
 }
 
-/// The edits that rewrite `whole`, which reads `text`, and leave each part of `kept` where it stands: `written` is what
-/// comes before each part, and after the last. A copy of a part would hide what stands in it: an
-/// error there would seem to be the fix's own, and a fix there could not be applied with this one.
+/// The edits that rewrite `whole`, which reads `text`, and leave each part of `kept` where it
+/// stands: `written` is what comes before each part, and `last` after them all. A copy of a part
+/// would hide what stands in it: an error there would seem to be the fix's own, and a fix there
+/// could not be applied with this one.
 pub fn around<const PARTS: usize>(
     text: &str,
     whole: Span,

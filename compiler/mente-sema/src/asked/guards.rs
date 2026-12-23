@@ -210,9 +210,10 @@ fn ruling(
 }
 
 /// Whether the guards of `a` and of `b` can both be written: neither replaces what the other does,
-/// and where both write at one point each is a line of its own.
+/// and where both write at one point each is a line of its own. A guard that opens a block writes
+/// its end too, and no line of a guard is written where a block opens, so one tells of both.
 fn stand(a: &[Edit], b: &[Edit]) -> bool {
-    let line = a.len() == 1 && b.len() == 1;
+    let line = a.len() == 1;
     a.iter().all(|x| {
         b.iter().all(|y| {
             let (x, y) = (x.span, y.span);

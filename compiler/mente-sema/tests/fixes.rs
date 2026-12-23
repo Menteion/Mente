@@ -542,8 +542,12 @@ fn test_guards_at_one_place_are_proven_together_where_each_is_a_line() {
             "; proven with the other guards offered in this function",
         ),
         (format!("= {value}"), ""),
+        (
+            format!("{{\n  match c {{\n    0 => {value}\n    _ => 1\n  }}\n}}"),
+            "",
+        ),
     ] {
-        let src = format!("{HEAD}{h}pub fn f(a: u8, b: u8) -> u8 {body}\n");
+        let src = format!("{HEAD}{h}pub fn f(a: u8, b: u8, c: u8) -> u8 {body}\n");
         let found = check_source(&src).err().unwrap_or_default();
         let said: Vec<&str> = found
             .iter()
