@@ -61,7 +61,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "66ebcb0d073d15b334bb349f086491d8a6acffcaeac3b2b096d364483be408a2"],
+  [".github/scripts/policy/modules.json", "a2f43e9403568b0ea897251438e8406126e5b6c1d3e6bc407bf9afff7d02d35d"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/gate-env.mjs", "27ea7ec71b6b90fa31af1236c95ee17035dc1c1e817bc0ca6004974722c875e5"],
   [".github/scripts/gate-shell.sh", "36809872cb7ec327b323e346bcecc20e1f937d380faa02628b9d5cf8bae276f1"],

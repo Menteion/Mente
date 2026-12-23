@@ -100,8 +100,16 @@ export const GATE_ONLY = new Map([
   ...NIGHTLY_ALARM_JOBS.map((key) => [key, "it runs .github/scripts/nightly-alarm.mjs alone, with the results of the jobs it needs"]),
   ["mutants.yml#aggregate", "it checks out nothing: one step reads the plan's outputs and the shards' result"],
 ]);
+/// Each label a job may run on, with the platform's name in the names of its checks: the one place
+/// that says which runner a check named for a platform ran on (platformProblems of
+/// actions-and-permissions.test.mjs).
+export const PLATFORMS = new Map([
+  ["ubuntu-24.04", "x86-64 Linux"],
+  ["ubuntu-24.04-arm", "AArch64 Linux"],
+  ["windows-2025", "x86-64 Windows"],
+]);
 /// The labels a job may run on: each a literal, or a matrix value that is one.
-export const RUNNERS = new Set(["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"]);
+export const RUNNERS = new Set(PLATFORMS.keys());
 /// The runners a job names: its literal label, or each value its matrix gives the key `runs-on`
 /// names; null when it names them otherwise (an expression, a list, a group).
 export function runnersOf(job) {

@@ -48,24 +48,30 @@ export function triggers(doc) {
   return on ?? {};
 }
 
+/// The combinations of a job's literal matrix, one for each leg, or null where the job has no matrix
+/// or one that is no literal, such as the plan's.
+export function matrixLegs(id, job) {
+  const matrix = job.strategy?.matrix;
+  if (!matrix || typeof matrix !== "object") return null;
+  const keys = Object.keys(matrix).filter((k) => k !== "include" && k !== "exclude");
+  if (keys.some((k) => !Array.isArray(matrix[k]))) return null;
+  if (matrix.exclude) throw new Error(`${id}: a matrix with exclude is not read here`);
+  if (matrix.include) {
+    if (keys.length > 0) throw new Error(`${id}: a matrix with both keys and include is not read here`);
+    return matrix.include;
+  }
+  return keys.reduce((legs, k) => legs.flatMap((leg) => matrix[k].map((v) => ({ ...leg, [k]: v }))), [{}]);
+}
+
 /// The names GitHub gives a job's checks: its `name:`, or its id, once for each combination of its
 /// matrix, with `${{ matrix.<key> }}` filled in, or, where the name has no matrix expression, the
 /// combination's values appended in parentheses.
 export function checkNames(id, job) {
   const template = String(job.name ?? id);
-  const matrix = job.strategy?.matrix;
-  if (!matrix || typeof matrix !== "object") return [template];
-  const keys = Object.keys(matrix).filter((k) => k !== "include" && k !== "exclude");
-  if (keys.some((k) => !Array.isArray(matrix[k]))) return [template];
-  if (matrix.exclude) throw new Error(`${id}: a matrix with exclude is not read here`);
-  let combos = [{}];
-  for (const k of keys) combos = combos.flatMap((c) => matrix[k].map((v) => ({ ...c, [k]: v })));
-  if (matrix.include) {
-    if (keys.length > 0) throw new Error(`${id}: a matrix with both keys and include is not read here`);
-    combos = matrix.include;
-  }
+  const legs = matrixLegs(id, job);
+  if (!legs) return [template];
   const expression = () => /\$\{\{\s*matrix\.([\w-]+)\s*\}\}/g;
-  return combos.map((c) =>
+  return legs.map((c) =>
     expression().test(template)
       ? template.replace(expression(), (all, key) => (key in c ? String(c[key]) : all))
       : `${template} (${Object.values(c).map(String).join(", ")})`,

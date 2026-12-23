@@ -25,7 +25,7 @@ const GATE_SHELLS = new Map([
 /// OS: the runner reads it from the leg's entry of the matrix, whose every value runsGateShell holds.
 export const MATRIX_SHELL = "${{ matrix.gate-shell }}";
 /// The one `runs-on:` of such a job.
-const MATRIX_RUNNER = "${{ matrix.os }}";
+export const MATRIX_RUNNER = "${{ matrix.os }}";
 /// Whether each leg of `job` runs its steps in the gate shell of its own OS, by the job's
 /// `defaults.run.shell`: GATE_SHELL on Linux runners alone; or MATRIX_SHELL, where the matrix is a
 /// literal `include` alone and each entry names its runner and that OS's shell. A platform
