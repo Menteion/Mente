@@ -107,7 +107,7 @@ fn test_a_value_nobody_reads_still_runs_where_it_does_something() {
 fn test_a_fix_names_the_check_a_dropped_value_loses() {
     let f = |line: &str| {
         format!(
-            "pub fn f(a: u8, c: bool, p: Pair, xs: [2]u8, bs: [2]bool) -> u8 {{\n  {line}\n  a\n}}\n"
+            "pub fn f(a: u8, b: u8, c: bool, p: Pair, xs: [2]u8, bs: [2]bool) -> u8 {{\n  {line}\n  a\n}}\n"
         )
     };
     let none = "";
@@ -132,8 +132,24 @@ fn test_a_fix_names_the_check_a_dropped_value_loses() {
         ("val x: u8 = p.a", u8s),
         ("val x = p.a", none),
         ("val x = a + 1", exact),
-        ("val x = ~a", exact),
-        ("val x = [1, a & 1]", exact),
+        // A bit operation of a type's own values stays in it, where a remainder or a shift may
+        // trap by itself, and so may an operand.
+        ("val x = ~a", none),
+        ("val x = a & 1", none),
+        ("val x = a | b", none),
+        ("val x = a ^ b", none),
+        ("val x = [1, a & 1]", none),
+        ("val x: u8 = ~a", u8s),
+        ("val x: u8 = a & b", u8s),
+        ("val x: u8 = a | b", u8s),
+        ("val x: u8 = a ^ b", u8s),
+        ("val x = ~(a + b)", exact),
+        ("val x = (a + b) & 1", exact),
+        ("val x = 1 | (a + b)", exact),
+        ("val x = 1 ^ (a + b)", exact),
+        ("val x = a % b", exact),
+        ("val x = a >> b", exact),
+        ("val x = -5", exact),
         ("val x: u8 = if c { 1 } else { 2 }", none),
         ("val x: u8 = if c { a } else { 2 }", u8s),
         ("val x: u8 = if c { 1 } else { a }", u8s),
@@ -175,6 +191,27 @@ fn test_a_call_without_a_value_stands_alone() {
             "keep the call alone, which gives no value",
             &f(call),
         );
+    }
+    // An `if` or a `match` whose branches give nothing is no value either, whatever is bound in
+    // them, and one that leaves says nothing of the others.
+    for choice in [
+        "if c { set(mut a) } else { set(mut a) }",
+        "if c { a = 3 } else { a = 4 }",
+        "if c { return 1 } else { set(mut a) }",
+        "if c { set(mut a) } else if a > 3 { a = 1 } else { a = 4 }",
+        "if c { set(mut a) }",
+        "match c {\n    true => set(mut a)\n    false => { a = 4 }\n  }",
+    ] {
+        let f =
+            |line: &str| format!("{set}pub fn f(mut a: u8, c: bool) -> u8 {{\n  {line}\n  a\n}}\n");
+        for named in ["val x", "val x: u8"] {
+            repairs(
+                "E0218",
+                &f(&format!("{named} = {choice}")),
+                "keep the statement alone, which gives no value",
+                &f(choice),
+            );
+        }
     }
 }
 

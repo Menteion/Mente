@@ -212,12 +212,23 @@ const CASES: &[Case] = &[
     ("E0502", "pub fn upto(n: u8, y: i64[0..n]) -> i64 = y\npub fn f(y: i64) -> i64 = upto(~9 % 7 + 5, y)\n", 1, &[("f(1)", "1"), ("f(2)", TRAP)]),
     ("E0504", "pub fn sum(a: i64, b: i64) -> i64\n  requires a + b < 1000\n= a + b\npub fn f(n: u8) -> i64 = sum(~3 + 800, n)\n", 1, &[("f(203)", "999"), ("f(204)", TRAP)]),
     ("E0504", "pub fn over(a: i64, b: u8) -> i64\n  requires a < b\n= a\npub fn f(n: u8) -> i64 = over(~9 % 7 + 5, n)\n", 1, &[("f(6)", "2"), ("f(2)", TRAP)]),
+    // One on literals of several values, or of one that only running says, in the value and in the
+    // bound: no number stands for them, and beside the name they would be other values.
+    ("E0502", "pub fn f(n: u8, c: bool) -> i64 {\n  val y: i64[0..n] = (if c { ~1 } else { ~2 }) % 5 + 4\n  y\n}\n", 0, &[("f(2, false)", "1"), ("f(3, true)", "2")]),
+    ("E0502", "pub fn f(n: u8, k: usize[0..2]) -> i64 {\n  val y: i64[0..n] = [~9 % 7 + 5; 2][k]\n  y\n}\n", 0, &[("f(3, 1)", "2")]),
+    ("E0502", "pub fn f(n: u8, k: usize[0..2]) -> i64 {\n  val y: i64[0..n] = [~9 % 7 + 5, ~9 % 7 + 5][k]\n  y\n}\n", 0, &[("f(3, 1)", "2")]),
+    ("E0502", "pub fn f(n: u8, s: u8[0..8]) -> i64 {\n  val y: i64[0..n] = (~9 % 7 + 5) >> s\n  y\n}\n", 0, &[("f(3, 0)", "2")]),
+    ("E0502", "pub fn unto(n: i64, y: u8[0..n]) -> i64 = y\npub fn f(n: u8, k: u8[0..8]) -> i64 = unto(0 - ((0 - 300) >> k), n)\n", 0, &[("f(5, 2)", "5")]),
+    ("E0502", "pub fn upto(n: u8, y: i64[0..n]) -> i64 = y\npub fn f(n: u8, k: usize[0..2]) -> i64 = upto(n, [~9 % 7 + 5; 2][k])\n", 0, &[("f(3, 1)", "2")]),
+    // The same bound to a `val` first, whose type a `guard` keeps.
+    ("E0502", "pub fn f(n: u8, c: bool) -> i64 {\n  val v = (if c { ~1 } else { ~2 }) % 5 + 4\n  val y: i64[0..n] = v\n  y\n}\n", 1, &[("f(2, false)", "1"), ("f(3, true)", "2"), ("f(1, false)", TRAP)]),
     // A `guard` that a clause or a bound would have repeat an `if` or a `match`: the length of an
     // array is a number, and none of the others is repeated.
     ("E0504", "pub fn bylen(xs: [3]u8, n: usize) -> u8\n  requires n < xs.len\n= xs[0]\npub fn f(n: usize, c: bool) -> u8 {\n  bylen(if c {\n    [1, 2, 3]\n  } else {\n    [3, 2, 1]\n  }, n)\n}\n", 1, &[("f(1, true)", "1"), ("f(3, true)", TRAP)]),
     ("E0504", "pub fn less(x: i64, y: i64) -> i64\n  requires x < y\n= x\npub fn f(n: i64, c: bool) -> i64 {\n  less(n, match c {\n    true => 3\n    false => 4\n  })\n}\n", 0, &[("f(1, true)", "1")]),
     ("E0502", "pub fn upto(n: i64, y: i64[0..n]) -> i64 = y\npub fn f(i: i64[0..9], c: bool) -> i64 {\n  upto(if c {\n    3\n  } else {\n    4\n  }, i)\n}\n", 0, &[("f(1, true)", "1")]),
     ("E0502", "pub fn upto(n: i64, y: i64[0..n]) -> i64 = y\npub fn f(i: i64[0..9], c: bool) -> i64 = upto(if c { 3 } else { 4 }, i)\n", 0, &[("f(1, true)", "1")]),
+    ("E0502", "pub fn f(x: i64, c: bool) -> i64 {\n  val y: i64[0..9] = (if c { x } else { 1 }) + 2\n  y\n}\n", 0, &[("f(1, true)", "3")]),
     // A `guard` on a value read before a later operand changes the binding it came from, and one on a
     // name a clause reads itself, after the change.
     ("E0504", "pub struct P {\n  a: i64\n  b: i64\n}\npub fn setp(mut p: P) -> i64 {\n  p.a = 9\n  1\n}\npub fn two(p: P, x: i64) -> i64\n  requires p.a < 5\n= x\npub fn f(n: i64[0..9]) -> i64 {\n  var p: P = P(a: n, b: 1)\n  two(p, setp(mut p)) + p.a\n}\n", 1, &[("f(1)", "10"), ("f(5)", TRAP)]),
@@ -241,6 +252,9 @@ const CASES: &[Case] = &[
     ("E0113", "pub fn f(a: u8, b: u8, c: u8, d: bool) -> bool = not a <= b <= c < 9 and d\n", 1, &[("f(5, 1, 0, true)", "true"), ("f(5, 1, 0, false)", "false"), ("f(0, 1, 5, true)", "false")]),
     // A call that gives nothing, whose name is dropped and not its statement.
     ("E0218", "pub fn g(mut x: u8) {\n  x = 3\n}\npub fn f() -> u8 {\n  var x: u8 = 1\n  val r = g(mut x)\n  x\n}\n", 1, &[("f()", "3")]),
+    // The same of an `if` and a `match`, whose branches give nothing.
+    ("E0218", "pub fn g(mut x: u8) {\n  x = 3\n}\npub fn f(c: bool) -> u8 {\n  var x: u8 = 1\n  val r = if c { g(mut x) } else { x = 4 }\n  x\n}\n", 1, &[("f(true)", "3"), ("f(false)", "4")]),
+    ("E0218", "pub fn g(mut x: u8) {\n  x = 3\n}\npub fn f(c: bool) -> u8 {\n  var x: u8 = 1\n  val r = match c {\n    true => g(mut x)\n    false => { x = 4 }\n  }\n  x\n}\n", 1, &[("f(true)", "3"), ("f(false)", "4")]),
     // An argument passed by its name to a `mut` parameter, which is a write of it.
     ("E0227", "pub fn add(mut b: i64, k: i64) -> i64 {\n  b = b + k\n  b\n}\npub fn f() -> i64 {\n  var b: i64 = 1\n  val r: i64 = add(b: b, k: 3)\n  r + b\n}\n", 1, &[("f()", "8")]),
 ];

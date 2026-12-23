@@ -15,8 +15,8 @@
 //!
 //! Nothing here can show that a node marked endless ends, as each call is, or that one marked as
 //! trapping never does: the unit tests of `mente_sema::effects` hold those. Neither run shows
-//! where an assignment reads or writes its place, so two orders of the definition stand on the
-//! unit tests of `mente_sema::guard` and the conformance programs alone:
+//! where an assignment reads or writes its place, so two orders of the definition stand on
+//! `test_each_construct_evaluates_its_parts_in_order` of `mente-syntax` alone:
 //!
 //! - a compound assignment reads its place before its value, and not after it;
 //! - a call writes its `mut` places once it has acted, and not before.

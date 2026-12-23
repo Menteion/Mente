@@ -2019,7 +2019,7 @@ impl Parser {
     /// stands, its parentheses included, and `lbp` how tightly a comparison binds. `group` is
     /// where a chain starts that is an operand of what binds tighter than the `and` of the fix,
     /// `not` say, which would take the first comparison alone: its fix puts the whole chain in
-    /// parentheses, and so reads on to its end.
+    /// parentheses, and so reads on to its end, and the advice where there is no fix says so.
     fn chained(&mut self, (middle, written): (ExprId, Span), group: Option<Span>, lbp: u8) {
         let mut d = Diagnostic::error("E0113", self.span(), "");
         if self.repeats(middle) {
@@ -2068,8 +2068,13 @@ impl Parser {
                 edits,
             });
         } else {
-            d.message = String::from(
-                "comparisons do not chain; bind the middle one to a `val` first, and compare the name twice, joined by `and`",
+            let whole = if group.is_some() {
+                ", in parentheses"
+            } else {
+                ""
+            };
+            d.message = format!(
+                "comparisons do not chain; bind the middle one to a `val` first, and compare the name twice, joined by `and`{whole}"
             );
         }
         self.error(d);
@@ -3647,6 +3652,19 @@ _ == b"
                 ),
                 "{}",
                 middle
+            );
+        }
+        // Under what binds tighter than `and`, the advice says to write the parentheses too.
+        for body in ["not a < g(b) < c", "d and a < g(b) < c"] {
+            let (_, errs) = parse(&format!("fn f() = {}", body));
+            assert_eq!(
+                (errs[0].message.as_str(), errs[0].fixes.len()),
+                (
+                    "comparisons do not chain; bind the middle one to a `val` first, and compare the name twice, joined by `and`, in parentheses",
+                    0
+                ),
+                "{}",
+                body
             );
         }
         // Parentheses make a comparison an operand like any other.

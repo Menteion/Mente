@@ -2,7 +2,7 @@
 module conformance
 // A place that is read checks each index before it evaluates the next; one that is written, by an
 // assignment, a compound one or a `mut` argument, evaluates every index first, and checks them
-// after the value (core-calculus.md, item 10). So with a first index past the array, a second
+// only then (core-calculus.md, item 10). So with a first index past the array, a second
 // that returns is reached where the place is written, and not where it is read.
 pub fn assigned(i: usize, c: bool) -> u8 {
   var xs: [2][2]u8 = [[1, 2], [3, 4]]

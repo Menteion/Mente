@@ -4077,7 +4077,8 @@ impl<'a> Fx<'a> {
 
     /// An expression of this function on one line, with how tightly it binds: as written, the
     /// parentheses of its operands included, or, written over several lines, from the tree,
-    /// which says only the head of an `if` or a `match` ([`Self::elided`]).
+    /// which says only the head of an `if` or a `match`: no `guard` repeats one
+    /// ([`Self::misplaced`]).
     fn own_text(&self, e: ExprId) -> (String, u8) {
         match self.one_line(e) {
             Some(text) => (text.to_string(), prec(&self.tree.expr(e).kind)),
@@ -4089,12 +4090,6 @@ impl<'a> Fx<'a> {
     fn one_line(&self, e: ExprId) -> Option<&'a str> {
         let at = self.span(e);
         self.src.get(at.start..at.end).filter(|t| !t.contains('\n'))
-    }
-
-    /// Whether [`Self::own_text`] leaves out a part of `e`.
-    fn elided(&self, e: ExprId) -> bool {
-        let choice = |&x: &ExprId| self.tree.expr(x).kind.is_choice();
-        self.one_line(e).is_none() && self.tree.subtree(e).exprs.iter().any(choice)
     }
 
     fn own_int(&self, name: &str) -> bool {
@@ -4390,6 +4385,12 @@ impl<'a> Fx<'a> {
         }
         let targets = &self.resolution.targets;
         for &e in &stated.repeats {
+            if self.typing.exprs[e.0 as usize] == Ty::Int(Int::LITERAL) {
+                return Some(
+                    "its literals would take the other side's type in a `guard`, so none is offered: bind its value to a `val`, and `guard` that"
+                        .to_string(),
+                );
+            }
             let again = effects::of(self.tree, Body::Expr(e), targets);
             if let Some(&p) = again.writes.first() {
                 return Some(format!(
@@ -4404,15 +4405,10 @@ impl<'a> Fx<'a> {
                         .to_string(),
                 );
             }
-            if self.tree.expr(e).kind.is_choice() {
+            let choice = |&x: &ExprId| self.tree.expr(x).kind.is_choice();
+            if self.tree.subtree(e).exprs.iter().any(choice) {
                 return Some(
                     "a `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one, so none is offered: bind its value to a `val`, and `guard` that"
-                        .to_string(),
-                );
-            }
-            if self.elided(e) {
-                return Some(
-                    "it holds an `if` or a `match` over several lines, which a `guard` of one line cannot repeat, so none is offered: bind its value to a `val`, and `guard` that"
                         .to_string(),
                 );
             }
@@ -9105,11 +9101,27 @@ mod tests {
             assert!(d[0].fixes.is_empty(), "{}: {:?}", f, d[0].fixes);
             assert!(d[0].message.ends_with(&why), "{}: {}", f, d[0].message);
         }
-        // A line cannot repeat a value that holds an `if` over several, which is said.
-        let d = diagnostics(&format!("{decls}pub fn f(c: bool, x: u8[0..99]) -> u8 {{\n  low(x + (if c {{\n    1\n  }} else {{\n    2\n  }}))\n}}"));
-        assert_eq!(d.len(), 1, "{:?}", d);
-        assert!(d[0].fixes.is_empty(), "{:?}", d[0].fixes);
-        assert!(d[0].message.ends_with("; it holds an `if` or a `match` over several lines, which a `guard` of one line cannot repeat, so none is offered: bind its value to a `val`, and `guard` that"), "{}", d[0].message);
+        // A `guard` that would repeat an `if` or a `match`, whole or in a part of the value, and
+        // one that would repeat literals of no one value.
+        let choice = "; a `guard` that repeats an `if` or a `match` tells Tier 1 nothing of this one, so none is offered: bind its value to a `val`, and `guard` that";
+        let literals = "; its literals would take the other side's type in a `guard`, so none is offered: bind its value to a `val`, and `guard` that";
+        for (value, why) in [
+            ("if c { x } else { 9 }", choice),
+            ("x + (if c { 1 } else { 2 })", choice),
+            ("x + (if c {\n    1\n  } else {\n    2\n  })", choice),
+            (
+                "x + (match c {\n    true => 1\n    false => 2\n  })",
+                choice,
+            ),
+            ("if c { 1 } else { 9 }", literals),
+            ("[1, 9][i]", literals),
+            ("9 >> i", literals),
+        ] {
+            let d = diagnostics(&format!("{decls}pub fn f(c: bool, x: u8[0..99], i: usize[0..2]) -> u8 {{\n  low({value})\n}}"));
+            assert_eq!(d.len(), 1, "{}: {:?}", value, d);
+            assert!(d[0].fixes.is_empty(), "{}: {:?}", value, d[0].fixes);
+            assert!(d[0].message.ends_with(why), "{}: {}", value, d[0].message);
+        }
         // A write of another binding, and an operand that comes after the check, change nothing.
         for f in [
             "pub fn f(y: u8) -> u8 {\n  var x: u8 = 0\n  bump(mut x) + low(y)\n}",
