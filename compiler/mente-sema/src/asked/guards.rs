@@ -58,7 +58,10 @@ pub(super) fn prove(
             spent += steps;
             let before = proven.len();
             group = proven;
-            group.retain(|(at, _)| !matches!(ruled.get(at), Some(Ruling::Fails(_))));
+            group.retain(|(at, _)| match ruled.get(at) {
+                Some(Ruling::Fails(_)) => false,
+                Some(Ruling::Holds | Ruling::Leaves(_) | Ruling::Over) | None => true,
+            });
             if group.len() == before {
                 break;
             }
