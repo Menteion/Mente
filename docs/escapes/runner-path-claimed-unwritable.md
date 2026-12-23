@@ -11,7 +11,7 @@ The claim stood in three places: the header of starters.mjs, the register entry
 holds the residual. starters.mjs now states the route, the comment points there, and the register
 entry says the same and links this record: no directory is out of reach of code that runs outside
 the sandbox, so a program planted on PATH is held only where the change's code runs inside the
-sandbox, which B1 to B3 rest it on; the gate shell's `env -i` and pinned PATH stop only a
+sandbox, which B1 to B3 rest it on; the gate shell's empty environment and pinned PATH stop only a
 `$GITHUB_PATH` entry. gate-env.mjs no longer checks the PATH's directories, a check no hosted
 runner can pass. The run test checks on a hosted Linux runner the fact the statement rests on, that
 the runner's user has sudo, beside the statement itself, so that a change on either side fails it;

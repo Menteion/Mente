@@ -18,9 +18,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseYaml } from "./lib/yaml.mjs";
 import { PATHS_FILE } from "./lib/watch.mjs";
+import { GATE_FILES, owns } from "./lib/gate-files.mjs";
 import { chainProblems, environmentProblems, gateEnvFile, readStat } from "./lib/gate-env.mjs";
-import { SHELL_SETS, parseEnvFile } from "./lib/tool-env.mjs";
-import { logicalLines, nodeStarts, requiredJobs, scriptTexts } from "./policy/workflows.mjs";
+import { ALLOWED_FILE, SHELL_SETS, parseAllowed, parseEnvFile } from "./lib/tool-env.mjs";
+import { logicalLines, nodeStarts, repoPaths, requiredJobs, scriptTexts, steps } from "./policy/workflows.mjs";
 import { GATE_SHELL, GATE_SHELL_SCRIPT } from "./policy/gate-shell.mjs";
 import { REFLECTION_ROUTES } from "./policy/starters.mjs";
 import { BUILTINS, CHILD_PROCESS_SYNC, PROCESS_KEPT, PROCESS_POSIX, PROCESS_WRITABLE, REFUSED_STATUS, RUNTIME_BUILTINS, judgedByImporter, START_REFUSED_STATUS, codeLoadingOptions, eventProblems, launcherProblems, namespaceProblems, realPath, STEP_PROC_READS, refusal, runtimeConfig, runtimeEnv, runtimeExecArgv, parseGrant, runtimeRules, startProblems, stepOptions, substitution } from "./lib/policy-runtime.mjs";
@@ -130,7 +131,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 37;
+const FLOOR = 38;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -221,6 +222,25 @@ check("overflow-proof.sh counts each crate's own overflow test, under a cargo th
     assert.equal(proofWith({ "mente-a": [OK], "mente-b": [OK] }, 101).status, 1, "a crate whose tests failed passes");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("no-leaked-secret.sh passes only when each name says false", () => {
+  const good = { GATE_IN_KEY_LEAKED: "false", GATE_IN_HELD_OUT_LEAKED: "false" };
+  const run = (vars) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GATE_IN_|BASH_ENV$|SHELLOPTS$)/i.test(k)));
+    const r = spawnSync(bashPath(), [".github/scripts/no-leaked-secret.sh"], { cwd: ROOT, encoding: "utf8", env: { ...env, ...vars }, timeout: 30000 });
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  assert.deepEqual(run(good), { status: 0, out: "" });
+  for (const name of Object.keys(good)) {
+    for (const value of ["true", "", "False", undefined]) {
+      const vars = { ...good, [name]: value };
+      if (value === undefined) delete vars[name];
+      const r = run(vars);
+      assert.equal(r.status, 1, `${name} of ${JSON.stringify(value)} passes`);
+      assert.ok(r.out.startsWith(`::error::${name} is '${value ?? ""}', not false: `) && r.out.trim().split("\n").length === 1, r.out);
+    }
   }
 });
 
@@ -777,7 +797,8 @@ check("acorn parses a tracked module exactly when V8 does, finds the static impo
 /// its output. The line is a refusal of the argument, a usage line, or an error that names what
 /// the run lacks (an option it requires, a variable of GitHub's, a report on standard input), so
 /// that a start which skipped its main, or failed for another reason, fails the test. The keys
-/// are held equal to the starts the required jobs make, so a new one fails until listed. A start
+/// and those of LINKED_ELSEWHERE are held equal to the starts the required jobs make, so a new one
+/// fails until listed. A start
 /// through a secret step's root half (its line passes MENTE_HOST_NS) runs here outside it, with a
 /// claimed host value of the right form (CLAIMED_HOST_NS): it must be refused at its start, by the
 /// namespace reading, by its path as through a link (prefix: the refusal's line starts so), since
@@ -809,8 +830,14 @@ const LINK_RUNS = new Map([
   ["benchmark/harness/sandbox-check.ts under the runtime, through the root half", { args: ["--no-such-option"], status: 96, says: "the runtime may not start: the step runs outside its root half: ", prefix: true }],
   ["benchmark/harness/stub-broker.ts under --disallow-code-generation-from-strings", { args: ["--no-such-option"], status: 1, says: "the stub broker stops: Error: no socket: pass --socket <path>" }],
   ["perf/run.mjs", { args: ["--no-such-option"], status: 2, says: "error: unknown argument --no-such-option" }],
-  ["site/build.mjs", { args: ["--no-such-option"], status: 1, says: "site/build.mjs: unknown option --no-such-option" }],
 ]);
+/// The starts this test makes none of, since the change's own code would run here, in the job that
+/// judges the change: each with the job and the line that test it the same way, in a job that runs
+/// the change's code anyway.
+const LINKED_ELSEWHERE = new Map([["site/build.mjs", { file: "pages.yml", id: "build", line: "npm run test:site" }]]);
+/// The scripts and modules a start of `file` loads that no pattern of GATE_FILES gives an owner: a
+/// change may touch them without the owner, so the job that judges the change starts none of them.
+const unownedOf = (file) => [...new Set([file, ...repoPaths([file])])].filter((f) => !GATE_FILES.some((p) => owns(p, f))).sort();
 /// How the runtime refuses a start through a link, each exactly, with its status: where the line
 /// grants reads only under the workspace, here the link's path, node's permission model refuses the
 /// real path the step resolves to, on every system; and on Windows, where the working directory
@@ -858,6 +885,9 @@ const requiredLines = () => requiredJobs().flatMap(({ doc, job }) => scriptTexts
 /// test runner. Its status and its output, with the workspace's path, and the repository's real one
 /// that a stack names, written <WS>.
 function linkRun(start, args, ws, temp) {
+  // A plant of this test stands under `temp`; anything else is the repository's.
+  const unowned = path.relative(temp, ws).startsWith("..") || path.isAbsolute(path.relative(temp, ws)) ? unownedOf(start.file) : [];
+  assert.deepEqual(unowned, [], `${start.file}: the run test starts no code a change may touch without its owner; test it where that code runs, and list it in LINKED_ELSEWHERE`);
   const known = (word) => {
     const put = word.replaceAll("$GITHUB_WORKSPACE", ws).replaceAll("$RUNNER_TEMP", temp).replaceAll("$host_ns", CLAIMED_HOST_NS);
     assert.ok(!put.includes("$"), `${start.file}: the link test does not know the variable in ${word}`);
@@ -902,7 +932,12 @@ function linkProblems(key, expect, direct, linked, runtime) {
 
 check("every script a required job starts runs its main through a link to the workspace as by its path, and says something", () => {
   const starts = linkStarts(requiredLines());
-  assert.deepEqual([...starts.keys()].sort(), [...LINK_RUNS.keys()].sort(), "LINK_RUNS lists exactly the starts the required jobs make");
+  assert.deepEqual([...starts.keys()].sort(), [...LINK_RUNS.keys(), ...LINKED_ELSEWHERE.keys()].sort(), "LINK_RUNS and LINKED_ELSEWHERE list exactly the starts the required jobs make, each once");
+  for (const [key, { file, id, line }] of LINKED_ELSEWHERE) {
+    const job = requiredJobs().find((j) => j.file === file && j.id === id);
+    assert.ok(job !== undefined && steps(job.job).some((s) => String(s.run ?? "").trim() === line), `${key}: no required job ${file}#${id} runs ${line}`);
+    assert.notDeepEqual(unownedOf(key), [], `${key} has its owner, so LINK_RUNS takes it`);
+  }
   // A new start, or one under other options, is a key LINK_RUNS does not hold.
   assert.deepEqual([...linkStarts(["x=$(node .github/scripts/new.mjs a)", "node --test-only .github/scripts/watch.mjs", "node --test a.test.mjs"]).keys()], [".github/scripts/new.mjs", ".github/scripts/watch.mjs under --test-only"]);
   // The link lives under target/, inside the workspace's own grants of the runtime's reads, and is
@@ -916,9 +951,13 @@ check("every script a required job starts runs its main through a link to the wo
     const problems = [];
     for (const [key, all] of starts) {
       const expect = LINK_RUNS.get(key);
+      if (expect === undefined) continue;
       for (const start of all) problems.push(...linkProblems(key, expect, linkRun(start, expect.args, ROOT, temp), linkRun(start, expect.args, link, temp), start.runtime));
     }
     assert.deepEqual(problems, []);
+    // Planted: a start of the change's own code, by the repository's path and through the link.
+    const [[build]] = linkStarts(["node site/build.mjs --out x"]).values();
+    for (const ws of [ROOT, link]) assert.throws(() => linkRun(build, ["--no-such-option"], ws, temp), /site\/build\.mjs: the run test starts no code a change may touch without its owner/);
     // Planted: a CLI that runs its main only when the path it was started by is its own, and says
     // so otherwise, through a link, and one that says nothing; each is found, beside the control, the same CLI by its path.
     const plant = path.join(temp, "plant");
@@ -3560,7 +3599,7 @@ check("a secret step's start is refused outside its root half's namespaces, by e
   assert.ok(options.indexOf(`--allow-fs-read=${STEP_PROC_READS[0]}`) < options.indexOf("--allow-fs-read=$GITHUB_WORKSPACE/*"));
 });
 
-// Page B's GATE_SHELL and page C's built environment, by what gate-shell.sh does: the step's script
+// Page B's GATE_SHELL and page C's built environment, by what gate-shell.sh and gate-stage.sh do: the step's script
 // sees exactly the job's pinned lines, the names gate-shell.sh sets, the passed families and bash's
 // own names, over the names planted here as an earlier step's writes to $GITHUB_ENV and
 // $GITHUB_PATH would leave them (a variable of the dynamic loader, which acts before gate-shell.sh's
@@ -3568,9 +3607,25 @@ check("a secret step's start is refused outside its root half's namespaces, by e
 // an exec, so the script runs as the process the runner started (D4-2). Each beside a control
 // that shows the route real. A job's pinned file has two readers, since bash reads it before any
 // node runs: ENV_TEXTS goes through both, gate-shell.sh and parseEnvFile, which judge each text
-// alike: taken by both, as the same names and values, or refused by both, in the same words.
-const NO_LINE = /is no NAME=value with a literal value/;
-const NO_NAME = /is none of the names a job pins \(ENV_NAMES\)/;
+// alike: taken by both, as the same names and values, or refused by both, in the same words. So does
+// ALLOWED_TEXTS, the table of values. A text's last message, where it has one, is parseEnvFile's for
+// a secret job's file, which no table holds.
+const NO_LINE = /is no NAME=value/;
+const NO_NAME = /is none of the names a (gate job pins \(ENV_NAMES, GATE_ENV_NAMES\)|job pins \(ENV_NAMES\))/;
+const NOT_LISTED = /is no value \.github\/tool-env\/allowed\.txt lists for Linux-X64/;
+const ALLOWED = `# the values of ENV_TEXTS
+Linux-X64 PATH=/usr/bin:/bin
+Linux-X64 HOME=/home/runner
+
+Linux-X64 HOME=/a b\\c~
+Linux-X64 CARGO_HOME=/c
+Linux-X64 RUSTUP_HOME=/r
+Linux-X64 CI=true
+Linux-X64 RUSTFLAGS=-D warnings
+Linux-X64 CARGO_TERM_COLOR=always
+Linux-ARM64 HOME=/home/arm
+`;
+const NO_VALUE = /is no value of a platform/;
 const TWICE = /stands twice/;
 const NUL = /it holds a NUL byte/;
 const NOT_ABSOLUTE = /PATH has an entry that is empty or not absolute/;
@@ -3578,6 +3633,18 @@ const NO_PATH = /it pins no PATH/;
 const ENV_TEXTS = [
   ["PATH alone", "PATH=/usr/bin:/bin\n", null],
   ["every name", "PATH=/usr/bin:/bin\nHOME=/home/runner\nCARGO_HOME=/c\nRUSTUP_HOME=/r\nCI=true\n", null],
+  ["the names a gate job alone pins", "PATH=/usr/bin:/bin\nRUSTFLAGS=-D warnings\nCARGO_TERM_COLOR=always\n", null, NO_LINE],
+  ["RUSTFLAGS as one word", "PATH=/usr/bin:/bin\nRUSTFLAGS=-Clinker=/x\n", NOT_LISTED, NO_LINE],
+  ["RUSTFLAGS a secret job's line can hold, refused there by its name alone", "PATH=/usr/bin:/bin\nRUSTFLAGS=-Awarnings\n", NOT_LISTED, NO_NAME],
+  ["cargo's colours alone", "PATH=/usr/bin:/bin\nCARGO_TERM_COLOR=always\n", null, NO_NAME],
+  ["a listed value with a space, a backslash and a tilde", "PATH=/usr/bin:/bin\nHOME=/a b\\c~\n", null, NO_LINE],
+  ["a home beside the checkout", "PATH=/usr/bin:/bin\nHOME=.\n", NOT_LISTED, null],
+  ["a home reached by ..", "PATH=/usr/bin:/bin\nHOME=/home/runner/../x\n", NOT_LISTED, null],
+  ["a home that is the checkout by another name", "PATH=/usr/bin:/bin\nHOME=/proc/self/cwd/tools\n", NOT_LISTED, null],
+  ["a value of another platform", "PATH=/usr/bin:/bin\nHOME=/home/arm\n", NOT_LISTED, null],
+  ["a listed value under another name", "PATH=/usr/bin:/bin\nHOME=/c\n", NOT_LISTED, null],
+  ["the start of a listed value", "PATH=/usr/bin:/bin\nHOME=/home/run\n", NOT_LISTED, null],
+  ["PATH's directories in another order", "PATH=/bin:/usr/bin\n", NOT_LISTED, null],
   ["a last line with no newline", "PATH=/usr/bin:/bin\nCI=true", null],
   ["blank lines between", "\nPATH=/usr/bin:/bin\n\n\nCI=true\n\n", null],
   ["PATH last", "CI=true\nPATH=/usr/bin:/bin\n", null],
@@ -3600,19 +3667,47 @@ const ENV_TEXTS = [
   ["another name twice", "PATH=/usr/bin:/bin\nCI=true\nCI=true\n", TWICE],
   ["a NUL byte in a name", "PA\0TH=/usr/bin:/bin\n", NUL],
   ["a NUL byte at the end", "PATH=/usr/bin:/bin\n\0", NUL],
-  ["a value that expands", "PATH=$HOME/bin:/usr/bin\n", NO_LINE],
-  ["a value of two words", "PATH=/usr/bin /bin\n", NO_LINE],
-  ["a quoted value", 'PATH="/usr/bin"\n', NO_LINE],
-  ["a second = sign", "PATH=/usr/bin:/bin\nCI=a=b\n", NO_LINE],
+  ["a value that expands", "PATH=$HOME/bin:/usr/bin\n", NOT_ABSOLUTE, NO_LINE],
+  ["a value of two words", "PATH=/usr/bin /bin\n", NOT_LISTED, NO_LINE],
+  ["a quoted value", 'PATH="/usr/bin"\n', NOT_ABSOLUTE, NO_LINE],
+  ["a second = sign", "PATH=/usr/bin:/bin\nCI=a=b\n", NOT_LISTED, NO_LINE],
   ["a name in lower case", "path=/usr/bin\n", NO_LINE],
   ["a letter outside ASCII in a name", "PATH=/usr/bin:/bin\nC\u00cd=x\n", NO_LINE],
-  ["a letter outside ASCII in a value", "PATH=/usr/bin:/b\u00edn\n", NO_LINE],
+  ["a letter outside ASCII in a value", "PATH=/usr/bin:/b\u00edn\n", NOT_LISTED, NO_LINE],
   ["a byte order mark", "\ufeffPATH=/usr/bin:/bin\n", NO_LINE],
-  ["a carriage return", "PATH=/usr/bin:/bin\r\n", NO_LINE],
+  ["a carriage return", "PATH=/usr/bin:/bin\r\n", NOT_LISTED, NO_LINE],
   ["a space before the name", " PATH=/usr/bin:/bin\n", NO_LINE],
   ["a comment", "# why\nPATH=/usr/bin:/bin\n", NO_LINE],
   ["a name with no value", "PATH\n", NO_LINE],
   ["a value with no name", "=/usr/bin\n", NO_LINE],
+];
+const ALLOWED_TEXTS = [
+  ["no last newline", ALLOWED.trimEnd(), null],
+  ["an empty table", "", NOT_LISTED],
+  ["a comment with no space", `#why\n${ALLOWED}`, NO_VALUE],
+  ["a value with no platform", `${ALLOWED}CI=true\n`, NO_VALUE],
+  ["a platform with no architecture", `${ALLOWED}Linux CI=true\n`, NO_VALUE],
+  ["a platform with no value", `${ALLOWED}Linux-X64\n`, NO_VALUE],
+  ["a space before a line", ` ${ALLOWED}`, NO_VALUE],
+  ["a carriage return at each end", ALLOWED.replaceAll("\n", "\r\n"), NO_VALUE],
+  ["a NUL byte", `${ALLOWED}\0`, NUL],
+  ["the file's values under a comment", ALLOWED.replaceAll("\nLinux", "\n# Linux"), NOT_LISTED],
+];
+// The text gate-stage.sh reads on fd 3, by its words: how many values, then `NAME length` and the
+// value, each, then one newline.
+const STAGE_TEXTS = [
+  ["two values", "2\nGITHUB_A 5\nx\ny z", "RUNNER_B 0\n\n", null],
+  ["cut between two values", "2\nGITHUB_A 5\nx\ny z", "\n", /no name with a length: ''/],
+  ["cut between two values, the newline too", "2\nGITHUB_A 5\nx\ny z", "", /1 values are missing/],
+  ["cut inside a value", "1\nGITHUB_A 5\nx\ny", "", /GITHUB_A is cut short/],
+  ["cut inside a name", "2\nGITHUB_A 5\nx\ny z", "RUNN", /1 values are missing/],
+  ["a value past its length", "1\nGITHUB_A 4\nx\ny z", "\n", /something stands after the last value/],
+  ["a value more than the count", "1\nGITHUB_A 5\nx\ny z", "RUNNER_B 0\n\n", /something stands after the last value/],
+  ["no newline at the end", "1\nGITHUB_A 5\nx\ny z", "", /something stands after the last value/],
+  ["a count of no value", "0\n", "\n", /the count is no number/],
+  ["a count that is an expression", "1+1\nGITHUB_A 5\nx\ny z", "RUNNER_B 0\n\n", /the count is no number/],
+  ["a name that is no word", "1\nA[0] 1\nx", "\n", /no name with a length/],
+  ["an empty text", "", "", /no count of the values/],
 ];
 check("a step under GATE_SHELL runs its script in the built environment alone, as the process the runner started", () => {
   const linux = process.platform === "linux";
@@ -3623,6 +3718,13 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     fs.mkdirSync(path.join(dir, ".github/tool-env"), { recursive: true });
     const envText = "PATH=/usr/bin:/bin\nHOME=/home/runner\nCI=true\n";
     fs.writeFileSync(path.join(dir, ".github/tool-env/w.j.Linux-X64.env"), envText);
+    const table = path.join(dir, ".github/tool-env/allowed.txt");
+    fs.writeFileSync(table, ALLOWED);
+    // gate-shell.sh starts gate-stage.sh by its path in the checkout, here the directory it runs in.
+    const stage = path.join(dir, ".github/scripts/gate-stage.sh");
+    const stageText = fs.readFileSync(path.join(ROOT, ".github/scripts/gate-stage.sh"), "utf8");
+    fs.mkdirSync(path.dirname(stage));
+    fs.writeFileSync(stage, stageText);
     // The planted names, as an earlier step's writes to $GITHUB_ENV and $GITHUB_PATH would leave them.
     const marker = path.join(dir, "ran").replace(/\\/g, "/");
     const fake = path.join(dir, "fake");
@@ -3635,6 +3737,12 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
       GITHUB_TOKEN: "t",
       // A name GitHub does not set, which passes by its prefix as the others do.
       GITHUB_PLANTED: "x",
+      // A value may hold any character: two lines, a word that looks like the next value's, and an end
+      // in newlines; and it may be empty.
+      GITHUB_LINES: "a b\nGITHUB_X 1\nc=d\n\n",
+      GATE_IN_EMPTY: "",
+      // What a step maps for its own line.
+      GATE_IN_PLANTED: "\u00ed",
       RUNNER_OS: "Linux",
       RUNNER_ARCH: "X64",
       RUNNER_TEMP: dir,
@@ -3672,7 +3780,7 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     const given = (r) => r.env.split("\0").filter((l) => l !== "").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]).filter(([n]) => !bashOwn.has(n)).sort();
     const expected = (pairs) => [
       ...pairs,
-      ...Object.entries(outer).filter(([n]) => /^(GITHUB|RUNNER)_/.test(n)),
+      ...Object.entries(outer).filter(([n]) => /^(GITHUB|RUNNER|GATE_IN)_/.test(n)),
       ["NODE_OPTIONS", "--disallow-code-generation-from-strings"],
     ].sort();
     assert.deepEqual(given(gated), expected([["PATH", "/usr/bin:/bin"], ["HOME", "/home/runner"], ["CI", "true"]]), "the step's environment is not exactly the pinned file and the passed families");
@@ -3684,26 +3792,62 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     const bare = run(["--noprofile", "--norc", "-e", step], runs);
     assert.equal(bare.status, 0, bare.stderr);
     assert.ok(/func-git|fake-git/.test(bare.ran) && bare.env.includes("NODE_OPTIONS=--require=/planted.js"), `the planted names did not reach the step under the runner's own shell, so the plant proves nothing: ${bare.ran}`);
-    // Each text of ENV_TEXTS as the job's file, through gate-shell.sh and through parseEnvFile.
+    // Each text of ENV_TEXTS as the job's file, through gate-shell.sh and through parseEnvFile, and
+    // through parseEnvFile as a secret job's file.
+    const gate = { platform: "Linux-X64", allowed: ALLOWED };
     const envPath = path.join(dir, ".github/tool-env/w.j.Linux-X64.env");
     const refused = (r, what, message) => assert.ok(r.status === 1 && r.env === "" && r.stderr.startsWith("::error::gate-shell.sh: ") && message.test(r.stderr), `${what}: gate-shell.sh ended with ${r.status}, not refused by ${message}: ${r.stderr}`);
-    for (const [what, text, message] of ENV_TEXTS) {
+    for (const [what, text, message, secret = message] of ENV_TEXTS) {
+      if (secret === null) assert.doesNotThrow(() => parseEnvFile(text), `${what}: parseEnvFile, for a secret job`);
+      else assert.throws(() => parseEnvFile(text), { message: secret }, `${what}: parseEnvFile, for a secret job`);
       fs.writeFileSync(envPath, text);
       const r = underGate([step]);
       if (message === null) {
         assert.equal(r.status, 0, `${what}: gate-shell.sh refused it: ${r.stderr}`);
-        assert.deepEqual(given(r), expected(parseEnvFile(text)), `${what}: gate-shell.sh and parseEnvFile read other names or values`);
+        assert.deepEqual(given(r), expected(parseEnvFile(text, gate)), `${what}: gate-shell.sh and parseEnvFile read other names or values`);
       } else {
         refused(r, what, message);
-        assert.throws(() => parseEnvFile(text), { message }, `${what}: parseEnvFile`);
+        assert.throws(() => parseEnvFile(text, gate), { message }, `${what}: parseEnvFile`);
       }
     }
-    // Control: gate-shell.sh without `-p` takes nocasematch and with it a name no file may pin.
-    fs.writeFileSync(envPath, "PATH=/usr/bin:/bin\nhome=/planted\n");
+    // Each text of ALLOWED_TEXTS as the table, through both.
+    fs.writeFileSync(envPath, envText);
+    for (const [what, text, message] of ALLOWED_TEXTS) {
+      fs.writeFileSync(table, text);
+      const r = underGate([step]);
+      const both = () => parseEnvFile(envText, { platform: "Linux-X64", allowed: text });
+      if (message === null) {
+        assert.equal(r.status, 0, `${what}: gate-shell.sh refused the table: ${r.stderr}`);
+        assert.doesNotThrow(both, `${what}: parseEnvFile`);
+      } else {
+        refused(r, what, message);
+        assert.throws(both, { message }, `${what}: parseEnvFile`);
+        if (message !== NOT_LISTED) assert.throws(() => parseAllowed(text), { message }, `${what}: parseAllowed`);
+      }
+    }
+    fs.rmSync(table);
+    refused(underGate([step]), "no table", /no table of values \.github\/tool-env\/allowed\.txt/);
+    fs.writeFileSync(table, ALLOWED);
+    // Each text of STAGE_TEXTS on gate-stage.sh's fd 3: it takes the whole one alone.
+    const posix = (p) => p.replace(/\\/g, "/");
+    const stageInput = path.join(dir, "stage-text");
+    for (const [what, first, rest, message] of STAGE_TEXTS) {
+      fs.writeFileSync(stageInput, first + rest);
+      const r = run(["--noprofile", "--norc", "-c", 'exec -c /usr/bin/bash --noprofile --norc -p "$1" "$2" 3< "$3"', "x", posix(stage), posix(step), posix(stageInput)], runs);
+      if (message === null) {
+        assert.equal(r.status, 0, `${what}: gate-stage.sh refused it: ${r.stderr}`);
+        assert.deepEqual(given(r), [["GITHUB_A", "x\ny z"], ["RUNNER_B", ""]], `${what}: gate-stage.sh read other names or values`);
+      } else {
+        assert.ok(r.status === 1 && r.env === "" && r.stderr.startsWith("::error::gate-stage.sh: ") && message.test(r.stderr), `${what}: gate-stage.sh ended with ${r.status}, not refused by ${message}: ${r.stderr}`);
+      }
+    }
+    // Control: gate-shell.sh without `-p` takes nocasematch and with it a name no file may pin, which
+    // gate-stage.sh, started without that option, then refuses.
+    fs.writeFileSync(envPath, "PATH=/usr/bin:/bin\nhome=/home/runner\n");
     refused(underGate([step]), "a name in another case", NO_LINE);
     const { BASH_ENV: _, ...noEnvFile } = runs;
     const open = run([...words.slice(1, -2).filter((w) => w !== "-p"), shellScript, step], noEnvFile);
-    assert.ok(words.includes("-p") && open.status === 0 && open.env.includes("home=/planted"), `nocasematch did not reach gate-shell.sh without -p, so the plant proves nothing: ${open.stderr}`);
+    assert.ok(words.includes("-p") && open.status === 1 && /^::error::gate-stage\.sh: no name with a length: 'home'/.test(open.stderr), `nocasematch did not reach gate-shell.sh without -p, so the plant proves nothing: ${open.stderr}`);
     fs.writeFileSync(envPath, envText);
     // What gate-shell.sh alone refuses, each in its words, before the step runs.
     for (const [what, planted, args, message] of [
@@ -3721,15 +3865,48 @@ check("a step under GATE_SHELL runs its script in the built environment alone, a
     }
     if (!linux) return;
     // D4-2: the step's shell is the process the runner started, reached by an exec at every hop.
-    assert.equal(gated.shellPid, String(gated.pid), "the step's shell is not the process started as the step's shell: a hop of gate-shell.sh forked");
-    // Control: gate-shell.sh with the exec of env dropped forks there, and the pids differ.
-    const forked = path.join(dir, "gate-shell-forked.sh");
+    assert.equal(gated.shellPid, String(gated.pid), "the step's shell is not the process started as the step's shell: a hop of gate-shell.sh or gate-stage.sh forked");
+    // Control: each of the two with its last exec dropped forks there, and the pids differ.
+    const copy = path.join(dir, "gate-shell-copy.sh");
     const text = fs.readFileSync(shellScript, "utf8");
-    assert.ok(text.includes("\nexec /usr/bin/env -i "), "gate-shell.sh no longer execs env");
-    fs.writeFileSync(forked, text.replace("\nexec /usr/bin/env -i ", "\n/usr/bin/env -i "));
-    const control = underGate([step], forked);
-    assert.equal(control.status, 0, control.stderr);
-    assert.notEqual(control.shellPid, String(control.pid), "a gate-shell.sh that forks kept the pid, so the plant proves nothing");
+    const changed = (was, from, to) => {
+      assert.equal(was.split(from).length, 2, `the text ${JSON.stringify(from)} does not stand once, so the plant proves nothing`);
+      return was.replace(from, () => to);
+    };
+    const forks = (r, what) => {
+      assert.equal(r.status, 0, `${what}: ${r.stderr}`);
+      assert.notEqual(r.shellPid, String(r.pid), `${what} kept the pid, so the plant proves nothing`);
+    };
+    fs.writeFileSync(copy, changed(text, "\nexec -c /usr/bin/bash ", "\n/usr/bin/bash "));
+    forks(underGate([step], copy), "a gate-shell.sh that forks");
+    // The last command of a script bash runs in its own process, so a command follows it.
+    fs.writeFileSync(stage, `${changed(stageText, "\nexec /usr/bin/bash ", "\n/usr/bin/bash ")}true\n`);
+    forks(underGate([step]), "a gate-stage.sh that forks");
+    // What the second stage starts with, by one that says it: nothing in its environment, the values
+    // in no word of its command line, which /proc shows to every user, and a text too long for a pipe
+    // in a file of /tmp, not of the TMPDIR an earlier step left.
+    const seen = path.join(dir, "seen");
+    fs.writeFileSync(stage, `{ /usr/bin/tr '\\0' '\\n' < /proc/$$/cmdline; echo "environment $(/usr/bin/wc -c < /proc/$$/environ)"; /usr/bin/readlink /proc/$$/fd/3; } > "${seen}"\n`);
+    const tmp = path.join(dir, "planted-tmp");
+    fs.mkdirSync(tmp);
+    const long = { ...outer, TMPDIR: tmp, GITHUB_TOKEN: "t".repeat(100_000) };
+    const second = (script) => {
+      fs.rmSync(seen, { force: true });
+      const r = run([...words.slice(1, -2), script, step], long);
+      assert.equal(r.status, 0, r.stderr);
+      return fs.readFileSync(seen, "utf8").trim().split("\n");
+    };
+    const start = ["/usr/bin/bash", "--noprofile", "--norc", "-p", ".github/scripts/gate-stage.sh", step, "environment 0"];
+    const found = second(shellScript);
+    assert.deepEqual(found.slice(0, -1), start, "gate-stage.sh started with other words or with a variable");
+    assert.ok(found.at(-1).startsWith("/tmp/"), `the text of the values is no file of /tmp: ${found.at(-1)}`);
+    // Control: without the line that unsets it, bash puts the file where TMPDIR says.
+    fs.writeFileSync(copy, changed(text, "\nunset TMPDIR\n", "\n"));
+    assert.ok(second(copy).at(-1).startsWith(`${tmp}/`), "TMPDIR did not choose where the text goes, so the plant proves nothing");
+    // The stage as it is takes that text whole.
+    fs.writeFileSync(stage, stageText);
+    const whole = run([...words.slice(1, -2), shellScript, step], long);
+    assert.ok(whole.status === 0 && whole.env.includes(`GITHUB_TOKEN=${long.GITHUB_TOKEN}\0`), `a long value did not pass whole: ${whole.stderr}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -3755,7 +3932,9 @@ check("gate-env.mjs refuses each name, value and process gate-shell.sh would not
   };
   const file = ".github/tool-env/commits.commits.Linux-X64.env";
   assert.equal(gateEnvFile(good), file);
-  assert.deepEqual(environmentProblems(good, file, read(file)), [], "the environment gate-shell.sh builds is refused");
+  const allowed = read(ALLOWED_FILE);
+  assert.deepEqual(environmentProblems(good, file, read(file), allowed), [], "the environment gate-shell.sh builds is refused");
+  assert.throws(() => environmentProblems({ ...good, RUNNER_ARCH: "ARM64" }, file, read(file), allowed), /is no value \.github\/tool-env\/allowed\.txt lists for Linux-ARM64/, "a file's value that the table does not list for the runner");
   const inner = ["/usr/bin/bash", "--noprofile", "--norc", "-euo", "pipefail", "/t/step.sh"];
   assert.deepEqual(chainProblems(inner, "Runner.Worker"), [], "the chain gate-shell.sh leaves is refused");
   const without = (name) => Object.fromEntries(Object.entries(good).filter(([n]) => n !== name));
@@ -3766,6 +3945,7 @@ check("gate-env.mjs refuses each name, value and process gate-shell.sh would not
     ["no NODE_OPTIONS", without("NODE_OPTIONS"), /^NODE_OPTIONS is not the value/],
     ["the loader's variable", { ...good, LD_PRELOAD: "/x.so" }, /^LD_PRELOAD reached the step/],
     ["a name a job may pin and this one does not", { ...good, CARGO_HOME: "/x" }, /^CARGO_HOME reached the step/],
+    ["a name whose start a passed family holds in part", { ...good, GATE_INPUT: "x" }, /^GATE_INPUT reached the step/],
   ];
   const chains = [
     ["a shell with other options", ["/usr/bin/bash", "-e", "/t/step.sh"], "Runner.Worker", /^the shell that started the step is .*, not the inner bash$/],
@@ -3773,7 +3953,7 @@ check("gate-env.mjs refuses each name, value and process gate-shell.sh would not
     ["a hop that forked", inner, "bash", /^the step's shell is a child of bash, not of the runner's worker/],
   ];
   const alone = (what, found, message) => assert.ok(found.length === 1 && message.test(found[0]), `${what}: the judgment says ${JSON.stringify(found)}, not ${message} alone`);
-  for (const [what, env, message] of environments) alone(what, environmentProblems(env, file, read(file)), message);
+  for (const [what, env, message] of environments) alone(what, environmentProblems(env, file, read(file), allowed), message);
   for (const [what, cmdline, worker, message] of chains) alone(what, chainProblems(cmdline, worker), message);
   // A process's name may hold a parenthesis and a space, which stat does not escape.
   assert.deepEqual(readStat("12 (a) S 9 (b) S 34 12 12 0\n"), { comm: "a) S 9 (b", ppid: 34 });

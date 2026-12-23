@@ -9,7 +9,7 @@ import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from ".
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
 import { isReference, nodes, readModule } from "./js.mjs";
 import { ROOT, filesUnder, moduleSource, read, tracked, workspace } from "./repo.mjs";
-import { REPORT_FORMS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isReport, logicalLines, needsOf, nodeStarts, normalize, repoPaths, requiredChecks, requiredJobs, scriptTexts, shellWords, steps } from "./workflows.mjs";
+import { REPORT_FORMS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isReport, logicalLines, needsOf, nodeStarts, normalize, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, shellWords, steps } from "./workflows.mjs";
 import { PRELOAD } from "./secrets.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -254,10 +254,12 @@ check("the crates and paths a job uses are read from its scripts", () => {
   const cli = closure(crates, ["mente-cli"]);
   for (const c of ["mente-syntax", "mente-ast", "mente-sema", "mente-mir", "mente-codegen", "mente-interp", "mente-cli"]) assert.ok(cli.has(`compiler/${c}`), c);
   assert.deepEqual([...closure(crates, ["mente-mir"])], ["compiler/mente-mir"]);
-  const named = repoPaths(['node .github/scripts/mutants-floor.mjs count x.json # perf\nmn smt examples "conformance/*/*.mn" > out.txt']);
+  const named = repoPaths(['node .github/scripts/mutants-floor.mjs count x.json\n  # perf\nmn smt examples "conformance/*/*.mn" > out.txt']);
   assert.ok(named.has(".github/scripts/mutants-floor.mjs") && named.has(".github/scripts/lib/mutants-floor.mjs"), "a script and what it imports");
   assert.ok([...named].some((f) => f.startsWith("examples/")) && [...named].some((f) => /^conformance\/[^/]+\/[^/]+\.mn$/.test(f)));
-  assert.ok(![...named].some((f) => f.startsWith("perf/")), "a comment names nothing");
+  assert.ok(![...named].some((f) => f.startsWith("perf/")), "a line that is a comment whole names nothing");
+  // A ` # ` in quotes starts no comment, and none after code is judged.
+  for (const text of ['A="a # b" ls perf', "x # perf"]) assert.ok([...repoPaths([text])].some((f) => f.startsWith("perf/")), text);
 });
 
 /// What a module could compare to skip its main: the path it was started by. Read on its syntax
@@ -386,11 +388,14 @@ export function startProblems(key, line, isTracked) {
   return problems;
 }
 
+/// The problems of startProblems on every line of a job's scripts, their comments aside.
+export const jobStartProblems = (key, doc, job, textOf) =>
+  scriptTexts(doc, job, textOf).flatMap((text) => logicalLines(String(text)).filter((l) => !/^\s*#/.test(l)).flatMap((l) => startProblems(key, l, (f) => tracked().has(f))));
+
 check("every script a required job names, it starts as node's script, under options the link test takes", () => {
-  const isTracked = (f) => tracked().has(f);
   const problems = [];
   for (const { file, id, doc, job } of requiredJobs()) {
-    for (const text of scriptTexts(doc, job)) for (const line of logicalLines(String(text))) if (!/^\s*#/.test(line)) problems.push(...startProblems(`${file}#${id}`, line, isTracked));
+    problems.push(...jobStartProblems(`${file}#${id}`, doc, job));
   }
   assert.deepEqual(problems, []);
   // The forms with which a script's main could be skipped, refused: as `--import`'s value, by an
@@ -398,7 +403,7 @@ check("every script a required job names, it starts as node's script, under opti
   // read.
   const cli = ".github/scripts/watch.mjs";
   for (const line of [`node --import ./${cli} other.mjs`, `node -e 'import("./${cli}")'`, `node --input-type=module -e x ${cli}`, `node --loader ./x.mjs ${cli} a`, `cat ${cli}`, `node --test-only ${cli}`]) {
-    assert.ok(startProblems("k", line, (f) => f === cli || f === PRELOAD).length > 0, `read as a plain start: ${line}`);
+    refusedWherever((s, textOf) => jobStartProblems("k", {}, { steps: [s] }, textOf), line, /starts node on code of its options|under options no list names|other than as the script node starts/);
   }
   for (const line of [`node ${cli} fuzz.yml`, `x=$(node ${cli} a b)`, `npm run -s x | node ./${cli}`, `node --test ${cli} tools/a.test.mjs`, `pkill -f ${cli} || true`, `/usr/bin/env -i A=1 "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --permission --import ./${PRELOAD} ${cli} --out x || status=$?`]) {
     assert.deepEqual(startProblems("k", line, (f) => f === cli || f === PRELOAD), [], line);

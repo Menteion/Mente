@@ -51,6 +51,7 @@ export const GATE_FILES = [
   "/compiler/*/Cargo.toml",
   "/spikes/*/Cargo.toml",
   "/.gitattributes",
+  "/.gitignore",
   "/tools/quick.mjs",
   "/tools/quick-checks.json",
   "/tools/quick.test.mjs",

@@ -3,7 +3,7 @@ id: git-callers-isolated
 status: deferred
 trigger: when pull request 274, the Commits check's reader and the rule of the gate modules' processes, has merged
 type: chore
-affectedFiles: [.github/scripts/lib/git-isolation.mjs, .github/scripts/commit-on-main.sh, .github/scripts/publish-tag.sh, benchmark/harness/fetch-held-out.sh, .github/scripts/lint-sh.sh, .github/scripts/policy/starters.mjs, .github/scripts/policy/mutation.test.mjs, .github/scripts/policy/pins.mjs, .github/scripts/policy-run.test.mjs, .github/scripts/policy-judge.mjs, .github/scripts/policy/repo.mjs, .github/scripts/lib/policy-launch.mjs, .github/scripts/mutants-floor.mjs, .github/scripts/lib/git-index.mjs, tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs, briefs/git-callers-isolated.md, briefs/archive/git-callers-isolated.md]
+affectedFiles: [.github/scripts/lib/git-isolation.mjs, .github/scripts/commit-on-main.sh, .github/scripts/publish-tag.sh, benchmark/harness/fetch-held-out.sh, .github/scripts/bench-base.sh, .github/scripts/lint-sh.sh, .github/scripts/policy/starters.mjs, .github/scripts/policy/mutation.test.mjs, .github/scripts/policy/pins.mjs, .github/scripts/policy-run.test.mjs, .github/scripts/policy-judge.mjs, .github/scripts/policy/repo.mjs, .github/scripts/lib/policy-launch.mjs, .github/scripts/mutants-floor.mjs, .github/scripts/lib/git-index.mjs, tools/push.mjs, tools/quick.mjs, tools/local-limits.mjs, briefs/git-callers-isolated.md, briefs/archive/git-callers-isolated.md]
 protectedFiles: [spec/**, CLAUDE.md]
 ---
 
@@ -17,17 +17,21 @@ found in an absolute directory of PATH, with their arguments fixed in `GIT_READS
 checked, and every other module imports only the operations `OPERATIONS` gives it. The four modules
 this brief first queued (`action-pins.mjs`, `build-time-code.mjs`, `guard-whole.mjs`,
 `watch.mjs`) moved onto it there. Every shell file under `.github/scripts` and `benchmark` stands
-in `SHELL_FILES` with its kind, and four still start git themselves, with no isolation, each of
-kind "raw": `commit-on-main.sh` and `publish-tag.sh` in `pages-publish.yml`, and
-`benchmark/harness/fetch-held-out.sh`, each in a job on main or before any code of the change; and
-`lint-sh.sh` in the Documentation job of `ci.yml`, beside the code of the change that job runs.
+in `SHELL_FILES` with its kind, and five still start git themselves, with no isolation, each of
+kind "raw": `commit-on-main.sh` and `publish-tag.sh` in `pages-publish.yml`,
+`benchmark/harness/fetch-held-out.sh`, and, since B1, `bench-base.sh` and `lint-sh.sh` in `ci.yml`,
+each in a job on main or before any code of the change.
 
 Each gets an isolated function of its own, held as `heldOutCommitProblems` holds
 `held-out-commit.sh`'s, and its kind becomes `isolated`.
 
+When `bench-base.sh` moves, take out its `*) base="HEAD~1"` arm and the words on a dispatched run
+above it: `ci.yml#bench` runs on a pull request, a merge group and a push alone, so an event it does
+not know should fail (the first review of 285, N3).
+
 ## Left for the gate shell
 
-Two facts the gate shell (B0 of the gate classes) takes, beside `env -i`, the `PATH` of the job's
+Two facts the gate shell (B0 of the gate classes) takes, beside its empty environment, the `PATH` of the job's
 pinned file and `--disallow-code-generation-from-strings`:
 
 - `NoDefaultCurrentDirectoryInExePath=1` on Windows, so that a start by a bare name outside
@@ -43,7 +47,7 @@ code (the verification of 281 and its two final passes):
 
 - Prove on a runner that the sandbox keeps the change's code from writing the runner's
   `$GITHUB_ENV` file, before any text says that the sandbox holds that route. The next step's outer
-  bash loads what the file sets, a variable of the dynamic loader included, before `env -i`.
+  bash loads what the file sets, a variable of the dynamic loader included, before the shell empties it.
 - Make the key sets of `policy/gate-shell.mjs` per job, as `GATE_STEP_ENV` is, so that a key B1
   adds for one job is not allowed on another.
 - Require `HOME`, `CARGO_HOME` and `RUSTUP_HOME` in a pinned file to be absolute, in both readers:
@@ -68,8 +72,9 @@ code (the verification of 281 and its two final passes):
   `process` shares with every stream, for which the secret steps have the preload's allowlist over
   `process`'s members, and `--permission` suits only a node that starts no program.
 
-A tracked `.npmrc` at the repository's root is refused by one check alone,
-`test_the_documentation_job_runs_the_workflow_policy` of `compiler/mente-cli/tests/gates.rs`: it stays.
+A tracked `.npmrc` at the repository's root is refused by the policy's closed list of the root
+(`ROOT_LISTED`) and by `test_the_documentation_job_runs_the_workflow_policy` of
+`compiler/mente-cli/tests/gates.rs`: both stay.
 
 ## Outside the rule of the gate modules
 
