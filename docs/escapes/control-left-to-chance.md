@@ -26,6 +26,9 @@ round that meets no bad place is no failure.
 The runs that measured this, beside busy loops, found a second verdict left to chance in the same
 test: the shell reported the storm it had just killed wherever it learned of that before it ended,
 and the test took the report for a word about `give_back`. The storm is now no job of the shell.
+The first review found a third by reading: the storm started before the shell had set its handler, so
+a shell held up there for as long would have died of the first signal. The handler is now set first.
 
-The class is a test whose verdict needs a race to be lost. That a new control breaks by
-construction is held by review only.
+The class is a test whose verdict needs a race to be lost. Other places known to have it are in the
+brief `briefs/verdicts-left-to-chance.md`. That a new control breaks by construction is held by
+review only.

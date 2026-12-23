@@ -3102,7 +3102,7 @@ ${rest}`,
     return [r.stdout.trim() || `none (${r.status ?? r.signal})`, ...said.slice(0, 2)].join(" | ");
   };
   const list = "$(seq 100)";
-  assert.equal(giveBack.split(list).length, 2, "give_back expands one command substitution");
+  assert.equal(giveBack.split(list).length, 2, "give_back writes its list $(seq 100) once, as this test knows it");
   const placed = (fn: string, signal: string) =>
     run(
       fn.replace(list, () => `$(kill -${signal} "$$")${list}`),
@@ -3117,19 +3117,22 @@ trap give_back EXIT
     assert.match(broken, / \| .*unexpected EOF while looking for matching/, `the control did not break by SIG${signal} under ${BASH_VERSION()}, so this test shows nothing: ${broken}`);
     assert.equal(placed(giveBack, signal), "given back", `SIG${signal}`);
   }
-  // Then the storm, for every other place of the function: a hundred calls in one shell, counted by
-  // its chown, while SIGTERMs come in some 100 to 500 us apart. No control runs here, since where in
-  // the function a signal falls is up to the machine. The storm is no job of the shell, which would
-  // say it was killed wherever it learns of that before it ends.
+  // Then the storm: a hundred calls in one shell, counted by its chown, while SIGTERMs come in some
+  // 100 to 500 us apart. It covers what of the function stands before the signals are ignored, and
+  // no more, since from there on each of them is. Nothing here shows that it can find a fault: where
+  // in the function a signal falls is up to the machine, so no control runs. The shell sets its
+  // handler before the storm starts, or the first signal could end it. The storm is no job of the
+  // shell, which would say it was killed wherever it learns of that before it ends.
   const storm = () =>
     run(
       giveBack,
       `chown() { given_back=$((given_back + 1)); }
 exit() { :; }
+trap stop TERM INT HUP ALRM USR1 USR2
 /usr/bin/perl -e 'use Time::HiRes qw(usleep); while (kill 15, $ARGV[0]) { usleep(100 + int(rand(400))) }' "$$" &
 storm=$!
 disown "$storm"
-until $stopped; do trap stop TERM INT HUP ALRM USR1 USR2; done
+until $stopped; do :; done
 for ((i = 0; i < 100; i++)); do
   trap stop TERM INT HUP ALRM USR1 USR2
   give_back
