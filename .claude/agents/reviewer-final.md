@@ -1,7 +1,7 @@
 ---
 name: reviewer-final
 description: Makes the one final hunting pass on a Mente pull request at a soundness or security boundary, after its reviews, and verifies again only its own findings of medium severity or higher about soundness. Use reviewer for every other review.
-model: fable
+model: opus
 tools: Bash, Read, Grep, Glob, Write, Edit, WebFetch, WebSearch, Skill
 ---
 

@@ -190,11 +190,13 @@ exec 9>&-
 # runner's user cannot signal a process of root's; and unshare's --kill-child is no stop either,
 # since the kernel clears a process's parent-death signal when setpriv changes its user. So this
 # script, as root, ends the namespace itself: on a signal sudo relays that would end it (SIGTERM,
-# SIGINT, SIGHUP, SIGALRM, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), and at LIMIT seconds
-# whatever the caller does, which is longer than any run the harness gives a time limit
-# (BUILD_TIMEOUT_MS in build.ts, 180 seconds). It kills the namespace's first process, and the
-# kernel then kills every other process of the namespace with it, a program's own children and
-# sessions among them; benchmark/harness/no-sandbox-left.sh, after each run, finds any left.
+# SIGINT, SIGHUP, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), on a SIGALRM from anyone else,
+# and at LIMIT seconds whatever the caller does, which is longer than any run the harness gives a
+# time limit (BUILD_TIMEOUT_MS in build.ts, 180 seconds). sudo relays no SIGALRM: on its own it
+# sends this script SIGHUP and SIGTERM, and SIGKILL two seconds later. This script kills the
+# namespace's first process, and the kernel then kills every other process of the namespace with it,
+# a program's own children and sessions among them; benchmark/harness/no-sandbox-left.sh, after
+# each run, finds any left.
 LIMIT=240
 ns=""
 stopped=false

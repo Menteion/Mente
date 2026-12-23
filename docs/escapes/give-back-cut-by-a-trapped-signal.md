@@ -25,7 +25,7 @@ it is gone, and the kernel's default ends the script there, as in `sandbox-root.
 
 The class is held by the policy (`policy/handler-region.mjs`). Its first form looked for the
 spellings of a substitution, and the review of the pull request wrote thirteen scripts it passed.
-Now each line of the repository's shell that holds the word `trap`, a comment aside, is listed, and
+Now each line the policy reads as shell that holds the word `trap`, a comment's too, is listed, and
 what runs under a handler, the functions it calls included, is read by a small grammar that holds no
 substitution, neither written nor in a value that bash reads as text; what the grammar does not read
 is refused. The region has to end the script, or the handler, whatever value it meets. A harness
