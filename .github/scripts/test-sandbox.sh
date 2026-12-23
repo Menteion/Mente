@@ -255,9 +255,13 @@ wrap() {
     status=0
     wait -- "$child" || status=$?
   done
+  # Bash takes the two dashes as the end of the options; the linter takes them as a second number.
+  # shellcheck disable=SC2241
   if [ -n "$signal" ]; then exit -- "$signal"; fi
+  # shellcheck disable=SC2241
   exit -- "$status"
   # Bash 5.3 goes on after an exit whose value is no number (policy/handler-region.mjs).
+  # shellcheck disable=SC2317
   exit 2
 }
 
@@ -557,6 +561,8 @@ setup() {
   else
     state=$(autoload_state "$entry")
     unload=${entry##*:}
+    # The modules to unload, one word each.
+    # shellcheck disable=SC2086
     if [ "$state" = open ] && /usr/bin/sudo -n /usr/sbin/modprobe -r ${unload//,/ } > /dev/null 2>&1 && ! /usr/bin/grep -q "^${entry%%:*} " /proc/modules; then
       echo "module-autoload open ${entry%%:*}" >> "$controls"
     else
@@ -759,6 +765,8 @@ probe() {
 probe_outlive() {
   local copy=${TMPDIR:-/tmp}/$'\xff'-$1
   /usr/bin/cp /usr/bin/sleep "$copy"
+  # The inner bash's own words.
+  # shellcheck disable=SC2016
   /usr/bin/setsid /usr/bin/bash -c 'exec -a "$0" "$1" 600' "$1" "$copy" < /dev/null > /dev/null 2>&1 &
   /usr/bin/sleep 0.2
 }
@@ -883,6 +891,8 @@ check() {
 
   # The wrapper stopped, as nextest stops a test past its time, and killed.
   for signal in TERM KILL; do
+    # The inner bash's own word.
+    # shellcheck disable=SC2016
     "$program" run /usr/bin/bash -c 'exec -a "$0" /usr/bin/sleep 600' "$marker-$signal" &
     wrapper=$!
     if ! within alive "$marker-$signal"; then problem "the canary's command did not start in the sandbox"; fi
@@ -897,6 +907,8 @@ check() {
   done
   # The wrapper stopped before its command has started: the command must not run on without it.
   for delay in 0.005 0.015 0.03; do
+    # The inner bash's own word.
+    # shellcheck disable=SC2016
     "$program" run /usr/bin/bash -c 'exec -a "$0" /usr/bin/sleep 600' "$marker-early" &
     wrapper=$!
     /usr/bin/sleep "$delay"
@@ -978,6 +990,9 @@ check() {
   # from; and it sees three processes, the namespace's first, the watcher and itself, counted by the
   # shell's own reading of /proc (the final review of PR 179). And both refuse a command they could
   # not hand over whole, before they record it.
+  #
+  # The shell that reads the view expands it.
+  # shellcheck disable=SC2016
   view='/usr/bin/cut -d " " -f 4- /proc/self/mountinfo
 /usr/bin/grep -E "^(Uid|Gid|Groups|NoNewPrivs|Seccomp|CapInh|CapPrm|CapEff|CapBnd|CapAmb|SigBlk|SigIgn):" /proc/self/status
 echo -n "descriptors: "

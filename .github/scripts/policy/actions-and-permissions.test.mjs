@@ -11,6 +11,7 @@ import { pins as actionPins, problems as actionPinProblems, taggedCommit } from 
 import { codePointsOf } from "../lib/vendored.mjs";
 import { GATE_FILES, VENDORED, isScriptFile, owns, textProblem } from "./pins.mjs";
 import { ROOT, read, tracked } from "./repo.mjs";
+import { HOOKS, SHEBANG_FILES, directiveProblems, shebangProblems } from "./starters.mjs";
 import { RUNNERS, runnersOf } from "./sandbox.mjs";
 import { BROKER_STEP, HELD_OUT_STEP, SECRET_SHELL, isStep } from "./secrets.mjs";
 import { GATE_SHELL, GATE_SHELL_JOBS } from "./gate-shell.mjs";
@@ -20,7 +21,7 @@ import { REQUIRED_EVENTS, SHELLS, WORKFLOWS, allJobs, checkNames, isPlain, needs
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 14;
+const FLOOR = 17;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -277,6 +278,75 @@ check("the Documentation job lints every workflow with actionlint and shellcheck
   const runs = steps(job).map((s) => String(s.run ?? "")).join("\n");
   assert.equal((runs.match(/sha256sum -c -/g) ?? []).length, 2, "both downloads are checked against their checksums");
   assert.match(runs, /"\$RUNNER_TEMP\/lint\/actionlint" -color -shellcheck "\$RUNNER_TEMP\/lint\/shellcheck"/, "actionlint runs with the pinned shellcheck");
+});
+
+/// Why `lines`, the Documentation job's, do not give the pinned shellcheck every tracked shell file
+/// once it is installed. Its script is pinned, and the run tests run it.
+function shellFilesProblems(lines) {
+  const installed = lines.findIndex((l) => l.includes('"$bin/shellcheck"'));
+  const actionlint = lines.findIndex((l) => l.startsWith('"$RUNNER_TEMP/lint/actionlint" '));
+  const at = lines.indexOf("bash .github/scripts/lint-sh.sh");
+  const found = [];
+  if (installed < 0) found.push("nothing installs shellcheck");
+  if (at < 0) found.push("shellcheck does not read the shell files");
+  else if (at < installed || at < actionlint) found.push("the shell files are read before shellcheck is installed and has read the workflows");
+  return found;
+}
+
+check("the Documentation job gives the pinned shellcheck every tracked shell file, after its install", () => {
+  const lines = steps(workflows().find((w) => w.file === "ci.yml").doc.jobs.docs).map((s) => String(s.run ?? "").trim());
+  const line = "bash .github/scripts/lint-sh.sh";
+  assert.deepEqual(shellFilesProblems(lines), []);
+  // Planted: the line gone, first, softened, or in another script's words.
+  const rest = lines.filter((l) => l !== line);
+  assert.equal(shellFilesProblems(rest).length, 1, "no line");
+  assert.equal(shellFilesProblems([line, ...rest]).length, 1, "before the install");
+  assert.equal(shellFilesProblems([...rest, `${line} || true`]).length, 1, "softened");
+  assert.equal(shellFilesProblems([...rest, `echo ${line}`]).length, 1, "only named");
+  // Between the install and actionlint, and with no install.
+  const actionlint = rest.findIndex((l) => l.startsWith('"$RUNNER_TEMP/lint/actionlint" '));
+  assert.ok(actionlint > 0 && rest.slice(0, actionlint).some((l) => l.includes('"$bin/shellcheck"')), "the install does not stand before actionlint");
+  assert.equal(shellFilesProblems(rest.toSpliced(actionlint, 0, line)).length, 1, "before actionlint");
+  assert.equal(shellFilesProblems([rest[actionlint], line, ...rest.toSpliced(actionlint, 1)]).length, 1, "after actionlint and before the install");
+  assert.deepEqual(shellFilesProblems(lines.filter((l) => !l.includes('"$bin/shellcheck"'))), ["nothing installs shellcheck"]);
+});
+
+check("a tracked file that starts with #! is named *.sh, or listed with its interpreter, and lint-sh.sh reads each listed file of a shell", () => {
+  // The review of 289, F1: the two hooks have no extension, so `*.sh` did not read them.
+  const all = [...tracked()];
+  assert.deepEqual(shebangProblems(all, read), []);
+  assert.deepEqual([...new Set(HOOKS.map((f) => SHEBANG_FILES.get(f)))], ["#!/bin/sh"], "a listed shell file that lint-sh.sh, which reads each as sh, would read as another shell");
+  assert.deepEqual([...read(".github/scripts/lint-sh.sh").matchAll(/--shell=sh -x -- (.*)$/gm)].map((m) => m[1].split(" ")), [HOOKS]);
+  const [hook, tool] = ["tools/git-hooks/pre-push", "tools/quick.mjs"];
+  const planted = (file, text) => shebangProblems(all.includes(file) ? all : [...all, file], (f) => (f === file ? text : read(f)));
+  assert.deepEqual(planted("tools/new.sh", "#!/bin/bash\n"), []);
+  assert.deepEqual(planted("tools/new", "# #!/bin/bash\n"), []);
+  for (const f of ["tools/new", "tools/new.bash", "tools/new.SH", "benchmark/new.py", "docs/new.md", "new.mjs"]) assert.deepEqual(planted(f, "#!x"), [`${f} starts with #! and is neither named *.sh nor listed in SHEBANG_FILES`]);
+  for (const text of ["#!/bin/bash\n", "#!/bin/sh -e\n", "# none\n", ""]) assert.deepEqual(planted(hook, text), [`${hook} does not start with its line of SHEBANG_FILES, #!/bin/sh`]);
+  assert.deepEqual(planted(tool, "#!/bin/sh\n"), [`${tool} does not start with its line of SHEBANG_FILES, #!/usr/bin/env node`]);
+  assert.deepEqual(shebangProblems(all.filter((f) => f !== hook), read), [`SHEBANG_FILES names ${hook}, no file of the tree`]);
+});
+
+check("every shellcheck directive of a shell file has one of the forms in use", () => {
+  const all = [...tracked()];
+  assert.deepEqual(directiveProblems(all, read), []);
+  const [script, hook] = [".github/scripts/tools.sh", "tools/git-hooks/pre-push"];
+  const planted = (file, line) => directiveProblems(all, (f) => (f === file ? `${read(f)}\n${line}\ntrue\n` : read(f))).length;
+  for (const [file, line] of [
+    ...["disable=SC2015", "disable=SC2015,SC2086", "source=benchmark/harness/mounts.sh", "shell=bash"].map((d) => [script, `  # shellcheck ${d}`]),
+    [hook, "# shellcheck shell=sh"],
+    [script, "# Read with shellcheck disable=all."],
+  ]) assert.equal(planted(file, line), 0, `${file}: ${line}`);
+  for (const [file, line] of [
+    ...["disable=all", "disable=SC2000-SC2999", "disable=SC2015,all", "disable=2015", "disable=SC2015 shell=sh", "disable=SC2015 # why", "disable=SC2015 ", "source=/dev/null", "source=benchmark/harness/none.sh", "source=README.md", "source-path=SCRIPTDIR", "enable=all", "external-sources=true", "shell=sh", "shell=ksh", "shell=bash\r", ""].map((d) => [script, `# shellcheck ${d}`]),
+    [hook, "# shellcheck shell=bash"],
+    [script, "#shellcheck disable=SC2015"],
+    [script, "#  shellcheck disable=SC2015"],
+    [script, "#\u00a0shellcheck disable=SC2015"],
+    [script, "#\tshellcheck\tdisable=SC2015"],
+    [script, "true # shellcheck disable=SC2015"],
+    [script, "## shellcheck disable=SC2015"],
+  ]) assert.equal(planted(file, line), 1, `${file}: ${JSON.stringify(line)}`);
 });
 
 /// The jobs whose matrix a dispatch's input gives, each with its reason; every other matrix is a

@@ -130,7 +130,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 36;
+const FLOOR = 37;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -219,6 +219,63 @@ check("overflow-proof.sh counts each crate's own overflow test, under a cargo th
     assert.match(vouched.out, /::error::mente-b does not show its own overflow test passing, once/);
     assert.equal(proofWith({ "mente-a": [OK], "mente-b": [] }).status, 1, "a crate without its test passes");
     assert.equal(proofWith({ "mente-a": [OK], "mente-b": [OK] }, 101).status, 1, "a crate whose tests failed passes");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("lint-sh.sh gives the pinned shellcheck every tracked .sh file and the two hooks, and fails with it, when there is no .sh file, or when a first line names another shell", () => {
+  // A stand-in for shellcheck prints its arguments, and any options the environment gives it, and
+  // fails on a file that is not there or holds BAD.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lint-sh-"));
+  try {
+    const temp = path.join(dir, "temp");
+    const tree = path.join(dir, "tree");
+    fs.mkdirSync(path.join(temp, "lint"), { recursive: true });
+    fs.mkdirSync(path.join(tree, "a b"), { recursive: true });
+    const stub = path.join(temp, "lint", "shellcheck");
+    fs.writeFileSync(stub, '#!/usr/bin/env bash\nif [ -n "${SHELLCHECK_OPTS+x}" ]; then echo "options: $SHELLCHECK_OPTS"; fi\nprintf "arg:%s\\n" "$@"\nwhile [ "$1" != -- ]; do shift; done\nshift\ncat -- "$@" > /dev/null || exit 2\nif grep -q BAD -- "$@"; then exit 1; fi\n');
+    fs.chmodSync(stub, 0o755);
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))), RUNNER_TEMP: temp.replace(/\\/g, "/"), SHELLCHECK_OPTS: "--exclude=SC1000" };
+    const inTree = (args) => execFileSync("git", args, { cwd: tree, env, encoding: "utf8" });
+    const lint = () => {
+      const r = spawnSync(bashPath(), [path.join(ROOT, ".github/scripts/lint-sh.sh").replace(/\\/g, "/")], { cwd: tree, encoding: "utf8", env, timeout: 30000 });
+      return { status: r.status, out: `${r.stdout}${r.stderr}`.trim().split("\n") };
+    };
+    inTree(["init", "-q"]);
+    const hooks = ["tools/gate-entries/hooks/pre-push", "tools/git-hooks/pre-push"];
+    for (const hook of hooks) {
+      fs.mkdirSync(path.join(tree, path.dirname(hook)), { recursive: true });
+      fs.writeFileSync(path.join(tree, hook), "#!/bin/sh\n");
+    }
+    inTree(["add", ...hooks]);
+    fs.writeFileSync(path.join(tree, "untracked.sh"), "BAD\n");
+    fs.writeFileSync(path.join(tree, "other.txt"), "BAD\n");
+    inTree(["add", "other.txt"]);
+    assert.deepEqual(lint(), { status: 1, out: ["Shell files: 0", "::error::no tracked shell file was read"] });
+    fs.writeFileSync(path.join(tree, "a b", "c.sh"), "true\n");
+    fs.writeFileSync(path.join(tree, "d.sh"), "true\n");
+    inTree(["add", "a b/c.sh", "d.sh"]);
+    const asBash = ["Shell files: 2", "arg:--norc", "arg:--shell=bash", "arg:-x", "arg:--", "arg:a b/c.sh", "arg:d.sh"];
+    const read2 = [...asBash, "arg:--norc", "arg:--shell=sh", "arg:-x", "arg:--", ...hooks.map((h) => `arg:${h}`)];
+    assert.deepEqual(lint(), { status: 0, out: read2 });
+    fs.writeFileSync(path.join(tree, "d.sh"), "BAD\n");
+    assert.deepEqual(lint(), { status: 1, out: asBash }, "a finding in one file passes");
+    fs.writeFileSync(path.join(tree, "d.sh"), "true\n");
+    for (const hook of hooks) {
+      fs.writeFileSync(path.join(tree, hook), "BAD\n");
+      assert.deepEqual(lint(), { status: 1, out: read2 }, `a finding in ${hook} passes`);
+      fs.writeFileSync(path.join(tree, hook), "#!/bin/sh\n");
+    }
+    // A first line that names bash, or no shell, is read; any other that names one is refused,
+    // before shellcheck runs.
+    const first = (text) => {
+      fs.writeFileSync(path.join(tree, "d.sh"), text);
+      const r = lint();
+      return r.status === 0 ? r.out.length : r.out.slice(1).join("\n").replace(/^::error::d\.sh: its first line names a shell .*$/, "refused");
+    };
+    for (const text of ["#!/usr/bin/env bash\ntrue\n", "#!/usr/bin/bash\n", "#!/bin/bash", "# shellcheck shell=bash\n", "# Sourced.\n#!/bin/sh\n", "", "\n", "true"]) assert.equal(first(text), read2.length, JSON.stringify(text));
+    for (const text of ["#!/bin/sh\ntrue\n", "#!/bin/sh", "#!/usr/bin/env sh\n", "#! /bin/sh\n", "#!/usr/bin/env -S dash\n", "#!/bin/bash -p\n", "#!/bin/bash\r\n"]) assert.equal(first(text), "refused", JSON.stringify(text));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -178,6 +178,9 @@ step_ledgers=("$STEP_LEDGERS/$step_key".*)
 shopt -u nullglob
 [ "${#step_ledgers[@]}" -le 1 ] || refuse "two ledgers name the namespace it is called in, so its uid could be written into neither"
 if [ "${#step_ledgers[@]}" = 1 ]; then
+  # The three before `refuse` are tests with no command after them that could fail, so it runs only
+  # when one of them does.
+  # shellcheck disable=SC2015
   [[ "${step_ledgers[0]##*/}" =~ ^[0-9]+\.[A-Za-z0-9]+$ ]] && [ -d "${step_ledgers[0]}" ] && ! [ -L "${step_ledgers[0]}" ] || refuse "its step's ledger is not one"
   : > "${step_ledgers[0]}/uid.$run_uid" || refuse "the run's uid could not be written into its step's ledger"
 fi
@@ -194,7 +197,8 @@ exec 9>&-
 # sends this script SIGHUP and SIGTERM, and SIGKILL two seconds later. This script kills the
 # namespace's first process, and the kernel then kills every other process of the namespace with it,
 # a program's own children and sessions among them; benchmark/harness/no-sandbox-left.sh, after
-# each run, finds any left.
+# each run, finds any left. A SIGPIPE, which sudo does relay, ends this script, and what it runs at
+# EXIT kills that process in the same way.
 LIMIT=240
 ns=""
 stopped=false
@@ -214,6 +218,8 @@ stop() {
 # an error among them, ends the namespace and gives the working directory back: an EXIT trap, so
 # that no path out of the script is left to skip it (the outlive test on the runner, PR 258: an
 # error after a stop ended the script before it gave the directory back).
+# Only the line that runs at EXIT calls it.
+# shellcheck disable=SC2329
 give_back() {
   local code=$?
   # From here on a signal has nothing left to stop that this does not end by itself, and a handler
@@ -260,6 +266,8 @@ give_back() {
 hidden_lines="$(printf '%s\n' "${hidden[@]:-}")"
 workdir_rel="${workdir#"$parent"/}"
 # What the namespace's first shell runs, in which nothing is trapped.
+# That shell expands it, not this one.
+# shellcheck disable=SC2016
 INSIDE='
     set -euo pipefail
     # shellcheck source=benchmark/harness/mounts.sh
@@ -353,6 +361,8 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
   /bin/bash -c "$INSIDE" bench "$@" <&0 &
 ns=$!
 if [ "$stopped" = true ]; then stop; fi
+# Its standard input is /dev/null on purpose, though it reads none.
+# shellcheck disable=SC2217
 sleep "$LIMIT" < /dev/null > /dev/null 2>&1 &
 timer=$!
 ended=""
@@ -371,4 +381,6 @@ done
 wait -- "$timer" 2> /dev/null
 timer=""
 if [ "$stopped" = true ]; then exit 137; fi
+# Bash takes the two dashes as the end of the options; the linter takes them as a second number.
+# shellcheck disable=SC2241
 exit -- "$status"
