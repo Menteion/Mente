@@ -26,9 +26,10 @@
 /CLAUDE.md @Dancraft3746
 /spec/philosophy.md @Dancraft3746
 
-# The project's subagents, the reviewers among them: their models, tools and standing rules decide
-# what a review checks (Norman, 2026-12-02).
-/.claude/agents/ @Dancraft3746
+# What a session on the laptop reads: the project's subagents, the reviewers among them, whose models,
+# tools and standing rules decide what a review checks (Norman, 2026-12-02), its settings and its
+# hooks, and any file beside them, since a settings.local.json turns the hooks off (Norman, 2026-12-23).
+/.claude/ @Dancraft3746
 
 # The pinned documentation tools and their configuration.
 /package.json @Dancraft3746
@@ -125,4 +126,3 @@
 /tools/raw-build.mjs @Dancraft3746
 /tools/raw-build-guard.mjs @Dancraft3746
 /tools/store-apps.mjs @Dancraft3746
-/.claude/settings.json @Dancraft3746

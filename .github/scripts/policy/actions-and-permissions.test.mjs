@@ -8,8 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { pins as actionPins, problems as actionPinProblems, taggedCommit } from "../lib/action-pins.mjs";
+import { strangeCharacters, textPoints, treeTextProblems } from "../lib/repository-text.mjs";
 import { codePointsOf } from "../lib/vendored.mjs";
-import { GATE_FILES, VENDORED, isScriptFile, owns, textProblem } from "./pins.mjs";
+import { GATE_FILES, PICTURES, VENDORED, isScriptFile, owns, textProblem } from "./pins.mjs";
 import { HOOKS, ROOT, SHEBANG_FILES, read, tracked } from "./repo.mjs";
 import { directiveProblems, shebangProblems } from "./starters.mjs";
 import { RUNNERS, runnersOf } from "./sandbox.mjs";
@@ -21,7 +22,7 @@ import { REQUIRED_EVENTS, SHELLS, WORKFLOWS, allJobs, checkNames, isPlain, needs
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 16;
+const FLOOR = 17;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -33,6 +34,44 @@ after(() => {
   assert.ok(ran >= FLOOR, `${ran} of the policy's ${FLOOR} checks of actions-and-permissions.test.mjs ran: a skip or a filter left the rest out`);
 });
 // ------------------------------------------------------------------- safety of every workflow
+
+check("every file git tracks is UTF-8 text of printable ASCII, tab, LF and the characters of a closed list", () => {
+  const allowed = textPoints(read(".github/text-points.txt"));
+  const files = [...tracked()];
+  const bytesOf = (f) => fs.readFileSync(path.join(ROOT, f));
+  assert.deepEqual(treeTextProblems(files, bytesOf, allowed, PICTURES), [], "files that hold what .github/text-points.txt does not list, or that are not text and that PICTURES in .github/scripts/policy/pins.mjs does not name");
+  for (const [f, why] of PICTURES) assert.ok(why.length > 5, `${f} has no reason`);
+  // Planted: the six ways through of the check this one stands for, which walked the disk and refused
+  // ranges of characters (the denylist sweep of 2026-12-23): a file that is not UTF-8, UTF-16 with a
+  // mark and without one, a tracked directory of a name the walk passed over, another script, and marks
+  // that show no sign. Then a line ending and a mark no reader shows, and a picture that is text.
+  const han = String.fromCodePoint(0x4e2d, 0x6587);
+  const planted = (file, bytes, pictures = PICTURES) => treeTextProblems([...files, file], (f) => (f === file ? Buffer.from(bytes) : bytesOf(f)), allowed, pictures);
+  for (const [file, bytes, problem] of [
+    ["docs/a.txt", Buffer.concat([Buffer.from(`${han}\n`), Buffer.from([0xff])]), "not UTF-8"],
+    ["docs/b.txt", Buffer.from(`\ufeff${han}\n`, "utf16le"), "not UTF-8"],
+    ["docs/c.txt", Buffer.from("ab", "utf16le"), "line 1: U+0000"],
+    ["docs/target/d.txt", `x\n${han}\n`, "line 2: U+4E2D U+6587"],
+    ["docs/node_modules/e.txt", `${han}\n`, "line 1: U+4E2D U+6587"],
+    ["docs/f.txt", "\u0434\u0430\n", "line 1: U+0434 U+0430"],
+    ["docs/g.txt", "a\u202eb\u200bc\n", "line 1: U+202E U+200B"],
+    ["docs/h.txt", "a\r\n", "line 1: U+000D"],
+    ["docs/i.txt", "\ufeffa\n", "line 1: U+FEFF"],
+  ])
+    assert.deepEqual(planted(file, bytes), [`${file}: ${problem}`], file);
+  assert.deepEqual(planted("docs/j.txt", `caf\u00e9 \u2014 \u2264\t\n`), [], "the list's own characters are refused");
+  assert.deepEqual(planted("docs/k.txt", `${han}\n`.repeat(7)).at(-1), "docs/k.txt: 2 more lines");
+  assert.deepEqual(planted("docs/l.png", `${han}\n`, new Map([...PICTURES, ["docs/l.png", "planted"]])), ["docs/l.png: listed as a picture, and no PNG"]);
+  // The lists hold nothing the tree does not: a character no file holds, and a picture that is gone.
+  assert.deepEqual(treeTextProblems(files, bytesOf, [...allowed, "\u2191"], PICTURES), ["U+2191: listed, and no file holds it"]);
+  assert.deepEqual(treeTextProblems(files, bytesOf, allowed, new Map([...PICTURES, ["docs/gone.png", "planted"]])), ["docs/gone.png: listed as a picture, and not tracked"]);
+  // The list's own form: a line it does not read is refused, and never passed over.
+  assert.deepEqual(textPoints("# c\n\nU+00A7 SECTION SIGN\nU+2014 EM DASH\n"), ["\u00a7", "\u2014"]);
+  for (const bad of ["U+2014", "u+2014 EM DASH", " U+2014 EM DASH", "U+2014 EM DASH\r", "U+0041 LATIN CAPITAL LETTER A", "U+110000 NONE", "U+2014..U+2020 SOME", "U+2014 EM DASH\nU+00A7 SECTION SIGN", "U+2014 EM DASH\nU+2014 EM DASH"]) {
+    assert.throws(() => textPoints(bad), /of the list of characters/, JSON.stringify(bad));
+  }
+  assert.deepEqual(strangeCharacters("a\tb\n"), []);
+});
 
 check("every file under .github/, and every gate script, holds only printable ASCII, tab and LF", () => {
   // The first check, before any rule reads a workflow: GitHub's YAML reader breaks a line at NEL

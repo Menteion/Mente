@@ -1,0 +1,17 @@
+# The characters beyond printable ASCII, tab and newline that a file git tracks may hold
+# (CLAUDE.md, invariant 3), one a line, by code point, with its Unicode name. Any other fails the
+# workflow policy (.github/scripts/lib/repository-text.mjs), and so does one here that no file uses.
+U+00A7 SECTION SIGN
+U+00B1 PLUS-MINUS SIGN
+U+00B2 SUPERSCRIPT TWO
+U+00B5 MICRO SIGN
+U+00B7 MIDDLE DOT
+U+00BE VULGAR FRACTION THREE QUARTERS
+U+00D7 MULTIPLICATION SIGN
+U+00E9 LATIN SMALL LETTER E WITH ACUTE
+U+2013 EN DASH
+U+2014 EM DASH
+U+2026 HORIZONTAL ELLIPSIS
+U+2192 RIGHTWARDS ARROW
+U+2212 MINUS SIGN
+U+2264 LESS-THAN OR EQUAL TO

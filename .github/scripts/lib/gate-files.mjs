@@ -14,7 +14,7 @@ export const GATE_FILES = [
   "/clippy.toml",
   "/CLAUDE.md",
   "/spec/philosophy.md",
-  "/.claude/agents/",
+  "/.claude/",
   "/package.json",
   "/package-lock.json",
   "/.spec-guard.json",
@@ -73,7 +73,6 @@ export const GATE_FILES = [
   "/tools/raw-build.mjs",
   "/tools/raw-build-guard.mjs",
   "/tools/store-apps.mjs",
-  "/.claude/settings.json",
 ];
 
 /// Whether a CODEOWNERS pattern of the forms GATE_FILES uses owns a file: `/dir/` every file under

@@ -312,7 +312,7 @@ These are why the design scored 4 rather than 5. Each problem with a key is an e
 **Before every commit**
 
 - Run the quick checks of the verification section of `CLAUDE.md`: format, lints, the tests the change adds or changes (each seen to fail without it), and the documentation, policy or corpus checks when those change. CI runs the rest, and its required checks are the gate.
-- Keep repository text in English (`test_repository_text_is_english`).
+- Keep repository text in English: a file git tracks holds only printable ASCII, tab, newline and the characters `.github/text-points.txt` lists. The workflow policy reads every tracked file, and `test_repository_text_is_english` holds what the list may name.
 - Do not write counts of files, directives or tests into documents.
 
 **Design decisions** (the rules at the head of `docs/design-review.md`, decided on 2026-11-13)

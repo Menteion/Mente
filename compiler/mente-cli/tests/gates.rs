@@ -705,98 +705,30 @@ fn test_the_lock_holds_only_approved_crates() {
     );
 }
 
-/// The lines under `root` that hold a CJK character, as `path:line`. Build output, dependencies
-/// and nested checkouts are skipped: a directory holding `.git`, such as a worktree under `.wt`
-/// or `.claude/worktrees`, is another branch's files, which this tree does not own.
-fn non_english_lines(root: &Path) -> Vec<String> {
-    // The same ranges as CJK_RANGES in .github/scripts/lib/commits.mjs, which checks commit
-    // messages and pull requests; a test of the workflow policy keeps the two equal.
-    fn is_cjk(c: char) -> bool {
-        matches!(c as u32,
-            0x1100..=0x11FF     // Hangul Jamo
-            | 0x2E80..=0x2FDF   // CJK and Kangxi radicals
-            | 0x2FF0..=0x9FFF   // description characters, punctuation, kana, Bopomofo, Hangul
-                                // compatibility Jamo, Kanbun, strokes, enclosed and
-                                // compatibility forms, and the unified ideographs
-            | 0xA960..=0xA97F   // Hangul Jamo extended A
-            | 0xAC00..=0xD7FF   // Hangul syllables, Hangul Jamo extended B
-            | 0xF900..=0xFAFF   // CJK compatibility ideographs
-            | 0xFE30..=0xFE4F   // CJK compatibility forms
-            | 0xFF00..=0xFFEF   // full-width forms
-            | 0x20000..=0x3FFFF) // the supplementary ideographic planes
-    }
-    fn walk(dir: &Path, found: &mut Vec<String>) {
-        let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if path.is_dir() {
-                let skipped = matches!(name.as_str(), ".git" | "target" | "node_modules");
-                if !skipped && !path.join(".git").exists() {
-                    walk(&path, found);
-                }
-            } else if let Ok(text) = fs::read_to_string(&path) {
-                for (i, line) in text.lines().enumerate() {
-                    if line.chars().any(is_cjk) {
-                        found.push(format!("{}:{}", path.display(), i + 1));
-                    }
-                }
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(root, &mut found);
-    found
-}
-
-/// The check reads every directory of the tree but a nested checkout, whose files belong to
-/// another branch (`guard-audit` in `docs/design-review.md`).
-#[test]
-fn test_the_english_check_skips_nested_checkouts_only() {
-    let root = std::env::temp_dir().join(format!("mente-english-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    // Written at run time, so this file itself stays English.
-    let cjk: String = [char::from_u32(0x4E2D).unwrap()].iter().collect();
-    fs::create_dir_all(root.join("docs")).unwrap();
-    fs::create_dir_all(root.join(".wt/other")).unwrap();
-    fs::write(root.join("docs/a.md"), format!("text {cjk}\n")).unwrap();
-    fs::write(root.join(".wt/other/.git"), "gitdir: elsewhere\n").unwrap();
-    fs::write(root.join(".wt/other/b.md"), format!("text {cjk}\n")).unwrap();
-    let found = non_english_lines(&root);
-    let _ = fs::remove_dir_all(&root);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(
-        found[0].ends_with(":1") && found[0].contains("a.md"),
-        "{found:?}"
-    );
-}
-
-/// The check finds a character of every CJK block, at either end of each range, and passes
-/// Latin text with accents, dashes and emoji.
-#[test]
-fn test_the_english_check_finds_every_cjk_block() {
-    let root = std::env::temp_dir().join(format!("mente-cjk-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    // Written at run time, so this file itself stays English.
-    let blocks = [
-        0x1100, 0x11FF, 0x2E80, 0x2FDF, 0x2FF0, 0x3000, 0x3105, 0x3131, 0x31A0, 0x3200, 0x33FF,
-        0x4E2D, 0x9FFF, 0xA960, 0xAC00, 0xD7FF, 0xF900, 0xFE30, 0xFF01, 0x20000, 0x3FFFF,
-    ];
-    let mut text = String::from("caf\u{e9}, \u{2014} \u{1F916}\n");
-    for code in blocks {
-        text.push(char::from_u32(code).unwrap());
-        text.push('\n');
-    }
-    fs::write(root.join("a.md"), text).unwrap();
-    let found = non_english_lines(&root);
-    let _ = fs::remove_dir_all(&root);
-    let lines: Vec<String> = (2..=blocks.len() + 1).map(|l| format!(":{l}")).collect();
-    assert_eq!(found.len(), blocks.len(), "{found:?}");
-    assert!(
-        found.iter().zip(&lines).all(|(f, l)| f.ends_with(l)),
-        "{found:?}"
-    );
+/// The characters `list`, a text of the form of `.github/text-points.txt`, names that are no sign
+/// English text uses: outside the visible signs and letters of Latin-1, the dashes, quotation marks
+/// and ellipses, the arrows and the mathematical operators. A line that names none is one too.
+fn foreign_points(list: &str) -> Vec<String> {
+    let lines = list
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    lines
+        .filter(|line| {
+            let hex = line.strip_prefix("U+").and_then(|l| l.split(' ').next());
+            let code = hex.and_then(|h| u32::from_str_radix(h, 16).ok());
+            !matches!(
+                code,
+                Some(
+                    0x00A1..=0x00AC     // Latin-1's signs, without the no-break space
+                    | 0x00AE..=0x00FF   // and without the soft hyphen
+                    | 0x2010..=0x2027   // dashes, quotation marks, daggers, bullets, ellipses
+                    | 0x2190..=0x21FF   // arrows
+                    | 0x2200..=0x22FF // mathematical operators
+                )
+            )
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 #[test]
@@ -1459,15 +1391,36 @@ fn test_the_documentation_job_runs_the_workflow_policy() {
     }
 }
 
-/// Every text file in the repository is English: no CJK characters in code, comments, docs or
-/// examples (CLAUDE.md). Build output, dependencies and nested checkouts are skipped.
+/// Every file git tracks is English text (CLAUDE.md): the workflow policy refuses in each any
+/// character but printable ASCII, tab, newline and those `.github/text-points.txt` lists, and this
+/// test holds what that list may name, so that no other script, no mark that shows nothing and no
+/// mark that turns the text's direction is ever put on it.
 #[test]
 fn test_repository_text_is_english() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let found = non_english_lines(&root);
+    let list = fs::read_to_string(root.join(".github/text-points.txt")).unwrap();
     assert!(
-        found.is_empty(),
-        "non-English text at:\n{}",
-        found.join("\n")
+        list.lines().any(|l| l.starts_with("U+")),
+        "the list names no character"
     );
+    assert_eq!(foreign_points(&list), Vec::<String>::new());
+    // Planted: each end of each block, then what stands just outside it, other scripts, and marks
+    // that show nothing or turn the text.
+    for code in [
+        0xA1, 0xAC, 0xAE, 0xFF, 0x2010, 0x2027, 0x2190, 0x21FF, 0x2200, 0x22FF,
+    ] {
+        assert!(
+            foreign_points(&format!("U+{code:04X} X")).is_empty(),
+            "{code:X}"
+        );
+    }
+    for code in [
+        0x00, 0x0D, 0x85, 0xA0, 0xAD, 0x100, 0x0434, 0x0627, 0x1100, 0x200B, 0x200F, 0x2028,
+        0x202E, 0x218F, 0x2300, 0x2E80, 0x3002, 0x3105, 0x4E2D, 0xAC00, 0xFEFF, 0xFF01, 0xFFFD,
+        0x1F916, 0x20000, 0xE0001,
+    ] {
+        let line = format!("U+{code:04X} X");
+        assert_eq!(foreign_points(&line), vec![line.clone()], "{code:X}");
+    }
+    assert_eq!(foreign_points("# c\n\n00B1 X\nU+ X\n").len(), 2);
 }

@@ -94,6 +94,10 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
     ["tools/git-hooks/post-merge", "#!/bin/sh\nx\n"],
     [".github/scripts/fixtures/run.log", "#!/bin/sh\nx\n"],
     ["benchmark/harness/fixtures/x.py", "x\n"],
+    // What turns the session's hooks off, or adds one (the denylist sweep of 2026-12-23).
+    [".claude/settings.local.json", "{}\n"],
+    [".claude/hooks/x.mjs", "x\n"],
+    [".claude/agents/x.md", "#!/bin/sh\nx\n"],
   ]);
   for (const f of planted.keys()) assert.ok(GATE_FILES.some((p) => owns(p, f)), `${f} is no gate file`);
   assert.deepEqual(
@@ -105,6 +109,9 @@ check("the scripts and jobs that run the tests are the ones the policy pins", ()
       "tools/git-hooks/post-merge is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
       ".github/scripts/fixtures/run.log is a script, which no class of GATE_EXEMPT takes",
       "benchmark/harness/fixtures/x.py is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
+      ".claude/settings.local.json is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
+      ".claude/hooks/x.mjs is a gate file in no class: pin it in PINNED_FILES, or name its class in GATE_EXEMPT with why it needs no pin",
+      ".claude/agents/x.md is a script, which no class of GATE_EXEMPT takes",
     ],
   );
   assert.equal(classProblems(["Cargo.toml"], bytesOf, new Map([...PINNED_FILES, ["Cargo.toml", "x"]])).length, 1, "a file both pinned and exempt passed");

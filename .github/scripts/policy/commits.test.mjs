@@ -2,7 +2,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { CJK_RANGES, DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
+import { DECLARED_BY_AUTHOR, badSubject, baseChangedSincePush, bodyMain, cjkLines, commitOf, declarationProblems, declaringAuthor, problems, proseLines, pullRequestOf, readCommits, requestProblems } from "../lib/commits.mjs";
 import { GIT_READS, batchInput } from "../lib/git-isolation.mjs";
 import { read } from "./repo.mjs";
 
@@ -79,7 +79,7 @@ check("each commit is read from its object as stored, for exactly the ids git li
     { sha: a, subject: "One", message: hidden, unreadable: null },
     { sha: b, subject: "Two", message: "Two\n", unreadable: null },
   ]);
-  assert.match(problems(read, null)[0], /CJK text in its message, line 4/);
+  assert.match(problems(read, null)[0], /beyond printable ASCII in its message, line 4: U\+001E U\+4E2D U\+001F$/);
   assert.deepEqual(readCommits([], Buffer.alloc(0)), []);
   // The batch is held to git's list: another id, another type, a size that is not the object's,
   // a missing object or one more than listed is an error.
@@ -135,12 +135,18 @@ check("the base-change rule reads every source and the head's first run", () => 
   assert.throws(() => pullRequestOf("merge_group", { merge_group: { head_ref: "refs/heads/x" } }), /names no pull request/);
 });
 
-check("the Commits check rejects the code points test_repository_text_is_english rejects", () => {
-  const main = read("compiler/mente-cli/tests/gates.rs");
-  const body = /fn is_cjk\(c: char\) -> bool \{([\s\S]*?)\n\s*\}/.exec(main)?.[1];
-  assert.ok(body, "is_cjk not found in compiler/mente-cli/tests/gates.rs");
-  const ranges = [...body.matchAll(/0x([0-9A-Fa-f_]+)\.\.=0x([0-9A-Fa-f_]+)/g)].map((m) => [parseInt(m[1].replace(/_/g, ""), 16), parseInt(m[2].replace(/_/g, ""), 16)]);
-  assert.deepEqual(CJK_RANGES, ranges);
+check("a commit's message and a pull request's title hold printable ASCII alone, and a body no CJK text", () => {
+  const says = (message) => problems([{ sha: "abcdef0123", subject: "Fine", message }], null);
+  const titled = (title, body = "Not a fix: a test of the check.") => problems([], { title, body });
+  assert.deepEqual(says("Fine\n\n\tA body.\n\nCo-Authored-By: A Name <a@x>\n"), []);
+  // Another script, marks that show no sign, a dash and a name's letter: what the ranges let through.
+  for (const [text, points] of [["\u0434\u0430", "U+0434 U+0430"], ["a\u202eb\u200b", "U+202E U+200B"], ["a \u2014 b", "U+2014"], ["Signed-off-by: Ren\u00e9 <r@x>", "U+00E9"], ["a\r", "U+000D"], ["\ufffd", "U+FFFD"]]) {
+    assert.deepEqual(says(`Fine\n\n${text}\n`), [`commit abcdef0 "Fine": beyond printable ASCII in its message, line 3: ${points}`]);
+    assert.deepEqual(titled(`T ${text}`), [`the pull request's title: beyond printable ASCII, line 1: ${points}`]);
+  }
+  // A body may hold what is not CJK text, as honest bodies do.
+  assert.deepEqual(titled("T", "Not a fix: a test.\n\n\u{1f916} \u2192 \u2265 caf\u00e9\n"), []);
+  assert.deepEqual(titled("T", "Not a fix: a test.\n\u4e2d\n"), ["the pull request's body: CJK text, line 2"]);
 });
 
 check("every pull request declares the root cause of what it fixes and whether the fix removes it, or that it is no fix, in one canonical form", () => {
@@ -252,12 +258,12 @@ check("a request that creates or edits a pull request, and a draft, are read as 
   // A request that creates one is read whole: a missing body is an empty one.
   assert.deepEqual(requestProblems({ title: "T", body: declared, head: "h", base: "main" }, { creates: true }), []);
   assert.match(requestProblems({ title: "T" }, { creates: true }).join("\n"), /body: it declares neither/, "a pull request created with no body passes");
-  assert.match(requestProblems({ title: `T ${han}`, body: declared }, { creates: true }).join("\n"), /title: CJK text/);
+  assert.match(requestProblems({ title: `T ${han}`, body: declared }, { creates: true }).join("\n"), /title: beyond printable ASCII, line 1: U\+4E2D/);
   // One that edits is read for what it sends: the title alone is no edit of the body; a body sent as
   // null clears it.
   assert.deepEqual(requestProblems({ title: "T" }, { creates: false }), []);
   assert.deepEqual(requestProblems({ state: "closed" }, { creates: false }), []);
-  assert.match(requestProblems({ title: `T ${han}` }, { creates: false }).join("\n"), /title: CJK text/);
+  assert.match(requestProblems({ title: `T ${han}` }, { creates: false }).join("\n"), /title: beyond printable ASCII, line 1: U\+4E2D/);
   assert.match(requestProblems({ body: "No declaration." }, { creates: false }).join("\n"), /body: it declares neither/);
   assert.match(requestProblems({ body: null }, { creates: false }).join("\n"), /body: it declares neither/, "a body cleared passes");
   for (const bad of [null, [], "text", 7]) assert.deepEqual(requestProblems(bad, { creates: false }), ["the request is no JSON object"], JSON.stringify(bad));

@@ -19,7 +19,7 @@ The escape `plan-downloaded-into-the-checkout`: a job that runs the tests did no
 
 Every one of them moves under `$RUNNER_TEMP`.
 
-None is Markdown, so no test fails on them today, but a test that walks the tree reads them: `test_repository_text_is_english` reads every file.
+None is Markdown, so no test fails on them today, but a test that walks the tree would read them, as `test_repository_text_is_english` did until 2026-12-23, when the workflow policy took over its reading, from the files git tracks.
 
 **This round removes the cause.** Every required job checks, right before each run of its tests and again right after, that the tree is the commit's; the working files move under `$RUNNER_TEMP`.
 
