@@ -1,7 +1,5 @@
-# The M0b Tier-1 latency spike (spikes/tier1-latency/README.md): the Tier-1 protocol of
-# ROADMAP.md, run on the generated module on each CI platform. Benchmarks run here, never on a
-# developer's machine. The result is data for the register; the job fails only when the spike
-# itself breaks, not when the target is missed.
+# Throwaway, never for main: the lines of the seven jobs under the gate shell, each a step of its own
+# under gate-shell.sh itself, with planted writes between two steps, and the cost of a step.
 name: Tier-1 latency spike
 
 on:
@@ -15,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: spike-tier1-${{ github.ref }}
+  group: throwaway-b1b-baseline-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,35 +23,288 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86-64 Linux
+          - name: rust ubuntu-24.04
             os: ubuntu-24.04
-          - name: x86-64 Windows
-            os: windows-2025
-          - name: AArch64 Linux
+            kind: rust
+            plant: ""
+          - name: rust ubuntu-24.04-arm
             os: ubuntu-24.04-arm
+            kind: rust
+            plant: ""
+          - name: rust windows-2025
+            os: windows-2025
+            kind: rust
+            plant: ""
+          - name: execution-paths ubuntu-24.04
+            os: ubuntu-24.04
+            kind: execution-paths
+            plant: ""
+          - name: execution-paths ubuntu-24.04-arm
+            os: ubuntu-24.04-arm
+            kind: execution-paths
+            plant: ""
+          - name: execution-paths windows-2025
+            os: windows-2025
+            kind: execution-paths
+            plant: ""
+          - name: debuggers ubuntu-24.04
+            os: ubuntu-24.04
+            kind: debuggers
+            plant: ""
+          - name: debuggers ubuntu-24.04-arm
+            os: ubuntu-24.04-arm
+            kind: debuggers
+            plant: ""
+          - name: debuggers windows-2025
+            os: windows-2025
+            kind: debuggers
+            plant: ""
+          - name: cost ubuntu-24.04
+            os: ubuntu-24.04
+            kind: cost
+            plant: ""
+          - name: cost ubuntu-24.04-arm
+            os: ubuntu-24.04-arm
+            kind: cost
+            plant: ""
+          - name: cost windows-2025
+            os: windows-2025
+            kind: cost
+            plant: ""
+          - name: bench ubuntu-24.04
+            os: ubuntu-24.04
+            kind: bench
+            plant: ""
+          - name: tier1-latency ubuntu-24.04
+            os: ubuntu-24.04
+            kind: tier1-latency
+            plant: ""
+          - name: docs ubuntu-24.04
+            os: ubuntu-24.04
+            kind: docs
+            plant: ""
+          - name: commits ubuntu-24.04
+            os: ubuntu-24.04
+            kind: commits
+            plant: ""
+          - name: rust ubuntu-24.04 env
+            os: ubuntu-24.04
+            kind: rust
+            plant: "env"
+          - name: rust ubuntu-24.04-arm env
+            os: ubuntu-24.04-arm
+            kind: rust
+            plant: "env"
+          - name: rust windows-2025 env
+            os: windows-2025
+            kind: rust
+            plant: "env"
+          - name: rust ubuntu-24.04 path
+            os: ubuntu-24.04
+            kind: rust
+            plant: "path"
+          - name: rust ubuntu-24.04-arm path
+            os: ubuntu-24.04-arm
+            kind: rust
+            plant: "path"
+          - name: rust windows-2025 path
+            os: windows-2025
+            kind: rust
+            plant: "path"
+          - name: rust ubuntu-24.04 func
+            os: ubuntu-24.04
+            kind: rust
+            plant: "func"
+          - name: rust ubuntu-24.04-arm func
+            os: ubuntu-24.04-arm
+            kind: rust
+            plant: "func"
+          - name: rust windows-2025 func
+            os: windows-2025
+            kind: rust
+            plant: "func"
+          - name: rust ubuntu-24.04 dot
+            os: ubuntu-24.04
+            kind: rust
+            plant: "dot"
+          - name: rust ubuntu-24.04-arm dot
+            os: ubuntu-24.04-arm
+            kind: rust
+            plant: "dot"
+          - name: rust windows-2025 dot
+            os: windows-2025
+            kind: rust
+            plant: "dot"
+          - name: rust ubuntu-24.04 own
+            os: ubuntu-24.04
+            kind: rust
+            plant: "own"
+          - name: rust ubuntu-24.04-arm own
+            os: ubuntu-24.04-arm
+            kind: rust
+            plant: "own"
+          - name: rust windows-2025 own
+            os: windows-2025
+            kind: rust
+            plant: "own"
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
+    env:
+      TRIAL_KIND: ${{ matrix.kind }}
+      TRIAL_OS: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
-      - name: Record the machine
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          else
-            lscpu | grep -E '^(Model name|CPU\(s\)|Architecture)'; uname -sr
-          fi
-          nproc
-      - name: Build
-        run: cargo build --release --locked -p spike-tier1-latency
-      - name: Run the protocol
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: line 00
+        if: ${{ !cancelled() && matrix.kind != 'cost' }}
+        run: . spikes/tier1-latency/b1b/step.sh 00
+      - name: the planted write
+        if: ${{ !cancelled() && matrix.plant != '' }}
         env:
-          PLATFORM: ${{ matrix.name }}
-        run: |
-          cargo run --release --locked -p spike-tier1-latency -- measure | tee result.txt
-          { echo "### $PLATFORM"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          TRIAL_WRITE: ${{ matrix.plant }}
+        run: node spikes/tier1-latency/b1b/write.mjs
+      - name: line 01
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.kind != 'commits' }}
+        run: . spikes/tier1-latency/b1b/step.sh 01
+      - name: line 01 of commits, which maps names
+        if: ${{ !cancelled() && matrix.kind == 'commits' }}
+        env:
+          GITHUB_TOKEN: "false"
+        run: . spikes/tier1-latency/b1b/step.sh 01
+      - name: line 02
+        if: ${{ !cancelled() && matrix.kind != 'cost' }}
+        run: . spikes/tier1-latency/b1b/step.sh 02
+      - name: line 03
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 03
+      - name: line 04
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' && matrix.kind != 'bench' }}
+        run: . spikes/tier1-latency/b1b/step.sh 04
+      - name: line 04 of bench, which maps names
+        if: ${{ !cancelled() && matrix.kind == 'bench' }}
+        env:
+          GATE_IN_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GATE_IN_PUSH_BEFORE: ${{ github.event.before }}
+        run: . spikes/tier1-latency/b1b/step.sh 04
+      - name: line 05
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 05
+      - name: line 06
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 06
+      - name: line 07
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 07
+      - name: line 08
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' && matrix.kind != 'docs' }}
+        run: . spikes/tier1-latency/b1b/step.sh 08
+      - name: line 08 of docs, which maps names
+        if: ${{ !cancelled() && matrix.kind == 'docs' }}
+        env:
+          GATE_IN_KEY_LEAKED: "false"
+          GATE_IN_HELD_OUT_LEAKED: "false"
+        run: . spikes/tier1-latency/b1b/step.sh 08
+      - name: line 09
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 09
+      - name: line 10
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 10
+      - name: line 11
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 11
+      - name: line 12
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 12
+      - name: line 13
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 13
+      - name: line 14
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 14
+      - name: line 15
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 15
+      - name: line 16
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 16
+      - name: line 17
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 17
+      - name: line 18
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 18
+      - name: line 19
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 19
+      - name: line 20
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' && matrix.kind != 'rust' }}
+        run: . spikes/tier1-latency/b1b/step.sh 20
+      - name: line 20 of rust, which maps names
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh 20
+      - name: line 21
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 21
+      - name: line 22
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 22
+      - name: line 23
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 23
+      - name: line 24
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 24
+      - name: line 25
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 25
+      - name: line 26
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 26
+      - name: line 27
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 27
+      - name: line 28
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 28
+      - name: line 29
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 29
+      - name: line 30
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 30
+      - name: line 31
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 31
+      - name: line 32
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 32
+      - name: line 33
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 33
+      - name: line 34
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 34
+      - name: line 35
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 35
+      - name: line 36
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 36
+      - name: line 37
+        if: ${{ !cancelled() && matrix.kind != 'cost' && matrix.plant == '' }}
+        run: . spikes/tier1-latency/b1b/step.sh 37
+      - name: the cost of a step
+        if: ${{ !cancelled() && matrix.kind == 'cost' }}
+        run: bash spikes/tier1-latency/b1b/cost.sh
