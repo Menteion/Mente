@@ -393,7 +393,9 @@ fn items_of(items: &[ItemStart], len: usize, d: &Diagnostic) -> Range<usize> {
     let holding = |at: usize| {
         let next = items.partition_point(|i| i.offset <= at);
         let end = items.get(next).map_or(len, |i| i.offset);
-        items[next.saturating_sub(1)].offset..end
+        // What stands before the first item is a part of its own.
+        let start = next.checked_sub(1).map_or(0, |k| items[k].offset);
+        start..end
     };
     let mut part = holding(d.primary.start);
     for e in d.proposals.iter().flat_map(|p| &p.edits) {
@@ -527,6 +529,244 @@ impl From<Got<Reading>> for Read {
             Some(Some(r)) => Read::Is(r),
             Some(None) => Read::Unread,
             None => Read::Over,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::incremental::Session;
+    use crate::{check_program, check_program_without_proofs, check_source, check_source_listed};
+
+    /// The error `code` at the first `place` of `src`, with a proposal of `producer` that
+    /// writes `new` over the first `old`.
+    fn by_hand(
+        src: &str,
+        (code, place): (&'static str, &str),
+        producer: Producer,
+        (old, new): (&str, &str),
+    ) -> Diagnostic {
+        let span = |text: &str| {
+            let start = src.find(text).expect("the text");
+            let end = start + text.len();
+            Span {
+                start,
+                end,
+                line: 1,
+                col: 1,
+            }
+        };
+        Diagnostic::error(code, span(place), "by hand").proposing(producer, "fix", span(old), new)
+    }
+
+    /// What is left of the one fix of the one diagnostic `shown`.
+    fn left(mut shown: Vec<Shown>) -> Option<(Applicability, String)> {
+        assert_eq!(shown.len(), 1);
+        let fixes = shown.remove(0).fixes.clone();
+        assert!(fixes.len() < 2);
+        fixes
+            .into_iter()
+            .next()
+            .map(|f| (f.applicability, f.message))
+    }
+
+    /// The parser reports one error for some programs that hold more, so an error it leaves is
+    /// the fix's only where the fix wrote, or on a line it wrote on.
+    #[test]
+    fn test_a_fix_of_the_parser_leaves_nothing_where_it_wrote() {
+        let shown = Some((Applicability::MachineApplicable, "fix".into()));
+        for (body, own, edit, expected) in [
+            // The parenthesis stays behind.
+            ("!(a and b)", ("E0124", "!"), ("!(", "not "), &None),
+            ("!(a and b)", ("E0124", "!"), ("!", "not "), &shown),
+            // Its own error stays: the middle is not split.
+            (
+                "x > (y + z) < x",
+                ("E0113", "<"),
+                ("(y + z)", "(y + z and y + z)"),
+                &None,
+            ),
+            // An error it wrote, of another code.
+            ("!(a and b)", ("E0124", "!"), ("!", "a or +"), &None),
+            // An error it wrote that the parser would stop at.
+            (
+                "!(a and b)",
+                ("E0124", "!"),
+                ("!", "x < y < z and not "),
+                &None,
+            ),
+            // What the parser stopped before, and the same on a line the fix did not write on.
+            (
+                "x < if a { y } else { z } < x",
+                ("E0115", "if"),
+                ("if a { y } else { z }", "(if a { y } else { z })"),
+                &shown,
+            ),
+            ("!(a and\n  x < (+))", ("E0124", "!"), ("!", "not "), &shown),
+        ] {
+            let src = format!(
+                "module m\npub fn f(a: bool, b: bool, x: i64, y: i64, z: i64) -> bool = {body}\n"
+            );
+            let d = by_hand(&src, own, Producer::WriteWordOperator, edit);
+            assert_eq!(
+                left(unparsed(&src, vec![d])),
+                *expected,
+                "{edit:?} in {body}"
+            );
+        }
+    }
+
+    /// An item is read alone: an error of another says nothing of it, and an edit that reaches
+    /// into another has both read.
+    #[test]
+    fn test_a_fix_is_read_in_its_own_items() {
+        let src = "module m\npub fn f(a: bool) -> bool = !a\npub fn g(a: u8) -> u8 = a +\npub fn h() -> u8 = 1\n";
+        let shown = Some((Applicability::MachineApplicable, "fix".into()));
+        let word = Producer::WriteWordOperator;
+        let alone = by_hand(src, ("E0124", "!"), word, ("!", "not "));
+        assert_eq!(left(unparsed(src, vec![alone])), shown);
+        let both = by_hand(
+            src,
+            ("E0124", "!"),
+            word,
+            ("!a\npub fn g(a: u8)", "a\npub fn g(a: )"),
+        );
+        assert_eq!(left(unparsed(src, vec![both])), None);
+        let src = "module m\npub fn f(a: bool) -> bool = !a\npub fn g(a: u8) -> u8 = a\n";
+        let both = by_hand(
+            src,
+            ("E0124", "!"),
+            word,
+            ("!a\npub fn g(a: u8)", "a\npub fn g(a: i8)"),
+        );
+        assert_eq!(left(unparsed(src, vec![both])), shown);
+        // The text after the edit is no module.
+        let broken = by_hand(src, ("E0124", "!"), word, ("!a\n", "a\n}\n"));
+        assert_eq!(left(unparsed(src, vec![broken])), None);
+    }
+
+    #[test]
+    fn test_a_fix_of_a_declaration_is_read_with_every_declaration() {
+        let src = "module m\npub struct P {\n  a: Q\n}\npub struct R {\n  a: Lihgt\n}\n";
+        let module = parse_module(src).expect("a module");
+        let fix = |new: &str| {
+            let d = by_hand(
+                src,
+                ("E0116", "Lihgt"),
+                Producer::BindFieldToNothing,
+                ("Lihgt", new),
+            );
+            let other = by_hand(
+                src,
+                ("E0116", "Q"),
+                Producer::BindFieldToNothing,
+                ("Q", "u8"),
+            );
+            let (mut declared, verified) = declarations(src, &module, vec![other, d], Vec::new());
+            assert!(verified.is_empty());
+            left(declared.split_off(1))
+        };
+        assert_eq!(
+            fix("u8"),
+            Some((Applicability::MachineApplicable, "fix".into()))
+        );
+        assert_eq!(fix("Lihg"), None);
+        assert_eq!(fix("u8 u8"), None);
+        assert_eq!(fix("u8\n}\n}"), None);
+        let own = "fix; it leaves `E0225` to mend".into();
+        assert_eq!(fix("R"), Some((Applicability::Suggestion, own)));
+    }
+
+    #[test]
+    fn test_a_fix_of_a_header_is_read_in_its_function() {
+        let src = "module m\npub fn f(a: []u8, own b: []u8) -> []u8 from c\n";
+        let fix = |new: &str| {
+            let own = ("E0311", "from c");
+            let d = by_hand(src, own, Producer::BorrowFromOnly, ("from c", new));
+            left(contracts(src, vec![d]))
+        };
+        assert_eq!(
+            fix("from a"),
+            Some((Applicability::Suggestion, "fix".into()))
+        );
+        assert_eq!(fix("from b"), None);
+        assert_eq!(fix("from"), None);
+    }
+
+    /// A loop's `invariant` holds at every pass, and a `guard` before the loop says nothing of a
+    /// variable the loop changes, so none is offered, and the diagnostic says why.
+    #[test]
+    fn test_no_guard_is_offered_for_an_invariant_of_what_a_loop_changes() {
+        let src = "module m\npub fn g(i: u8) -> bool\n  requires i < 5\n= i < 9\npub fn f(n: u8) -> u8 {\n  var i: u8 = n\n  while i > 0\n    invariant g(i)\n  {\n    i -= 1\n  }\n  i\n}\n";
+        let found = check_program(src).err().unwrap_or_default();
+        let call = found.iter().find(|d| d.code == "E0504").expect("the call");
+        let why = "; a `guard` that states it leaves this error, so none is offered";
+        assert!(call.message.ends_with(why), "{}", call.message);
+        assert!(call.fixes.is_empty());
+    }
+
+    /// Every way to a module's diagnostics gives the ones the gate let through: a proposal the
+    /// checks make today that is wrong, or that leaves an error, for each reading of the gate.
+    #[test]
+    fn test_every_entry_point_asks_the_gate() {
+        type Entry = fn(&str) -> Vec<Shown>;
+        let entries: [(&str, Entry); 6] = [
+            ("check_source", |s| {
+                check_source(s).err().unwrap_or_default()
+            }),
+            ("check_source_listed", |s| {
+                check_source_listed(s).verdict.err().unwrap_or_default()
+            }),
+            ("check_program", |s| {
+                check_program(s).err().unwrap_or_default()
+            }),
+            ("Session::new", |s| Session::new(s).diagnostics().to_vec()),
+            ("Session::update", |s| {
+                let mut session = Session::new("module m\npub fn f(a: u8) -> u8 = a\n");
+                session.update(s);
+                session.diagnostics().to_vec()
+            }),
+            ("check_program_without_proofs", |s| {
+                check_program_without_proofs(s).err().unwrap_or_default()
+            }),
+        ];
+        for (src, code, told, fix) in [
+            (
+                "pub fn f(flags: bool) -> u8 = flasg\n",
+                "E0201",
+                "",
+                Some("write `flags`; it leaves `E0203` to mend"),
+            ),
+            (
+                "pub struct Light {\n  a: Lihgt\n}\n",
+                "E0116",
+                "",
+                Some("write `Light`; it leaves `E0225` to mend"),
+            ),
+            (
+                "pub fn f(a: u8, b: u8) -> u8[0..10] = a & b\n",
+                "E0502",
+                crate::asked::BIND_IT,
+                None,
+            ),
+        ] {
+            let src = format!("module m\n{src}");
+            for (name, entry) in &entries {
+                if code == "E0502" && *name == "check_program_without_proofs" {
+                    continue;
+                }
+                let found = entry(&src);
+                assert_eq!(found.len(), 1, "{name}: {src}");
+                assert_eq!(found[0].code, code, "{name}: {src}");
+                assert!(
+                    found[0].message.ends_with(told),
+                    "{name}: {}",
+                    found[0].message
+                );
+                let message = found[0].fixes.first().map(|f| f.message.as_str());
+                assert_eq!(message, fix, "{name}: {src}");
+            }
         }
     }
 }

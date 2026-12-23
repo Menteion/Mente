@@ -257,6 +257,8 @@ pub struct Report {
     /// The work Tier 1 did on its states for the function, in the octagon's entries visited
     /// ([`Steps`]), the same on every machine.
     pub steps: u64,
+    /// Those of `steps` the first pass took: what each fix that is tried took is beside it.
+    pub first: u64,
 }
 
 /// What a walk writes of its [`Report`] as it goes: the obligations and the trusted clauses. It
@@ -2981,6 +2983,7 @@ fn checked(
     // pass is run only with a meter, so none goes uncounted.
     let mut steps = Steps::of_a_check();
     let (mut report, retries, extras) = run(f, callees, src, ask, &mut steps);
+    report.first = steps.count();
     for r in retries.iter().filter(|_| retry) {
         if let Some(fix) = refined_var_fix(f, callees, src, &report.diagnostics, r, &mut steps) {
             report.diagnostics[r.diagnostic].proposals.insert(0, fix);
@@ -3048,6 +3051,7 @@ fn walk(
         axioms: fx.report.axioms,
         variables: fx.count,
         steps: 0,
+        first: 0,
     };
     let (replays_compared, replays_differing) = fx
         .replays

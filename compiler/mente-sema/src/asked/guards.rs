@@ -13,8 +13,9 @@ use super::{Again, Edition, Prover};
 use crate::gate::{Left, Ruling, Stage};
 use crate::tier1;
 
-/// The steps a function's guards may always take, however few its first pass took.
-const FLOOR: u64 = 20_000;
+/// The steps a function's guards may always take, however few its first pass took: a millisecond
+/// or so.
+const FLOOR: u64 = 500_000;
 
 /// A guard: its diagnostic's place among the function's, and its own among the diagnostic's
 /// proposals.
@@ -46,7 +47,7 @@ pub(super) fn prove(
     let mut ruled: Vec<(Place, Ruling, bool)> = Vec::new();
     let mut spent = 0;
     for group in groups {
-        if spent > (2 * report.steps).max(FLOOR) {
+        if spent > (2 * report.first).max(FLOOR) {
             ruled.extend(group.iter().map(|(at, _)| (*at, Ruling::Over, false)));
             continue;
         }
@@ -112,9 +113,10 @@ fn behind(
     ruled: &mut Vec<(Place, Ruling, bool)>,
 ) -> u64 {
     // The names and the types first: a guard whose condition has none is no part of a proof.
-    let Some(mut edition) = again.read(&union(&group), true).0.flatten() else {
-        ruled.extend(group.iter().map(|(at, _)| (*at, Ruling::Fails, false)));
-        return 0;
+    let mut edition = match again.read(&union(&group), false).0 {
+        Some(Some(e)) => e,
+        Some(None) => return all(&group, Ruling::Fails, ruled),
+        None => return all(&group, Ruling::Over, ruled),
     };
     let mut fine = Vec::new();
     for (at, edits) in group {
@@ -129,14 +131,11 @@ fn behind(
         return 0;
     }
     if !edition.reading.left.is_empty() {
-        let read = again.read(&union(&fine), true).0.flatten();
-        match read.filter(|e| e.reading.left.is_empty()) {
-            Some(e) => edition = e,
-            None => {
-                ruled.extend(fine.iter().map(|(at, _)| (*at, Ruling::Fails, false)));
-                return 0;
-            }
-        }
+        edition = match again.read(&union(&fine), false).0 {
+            Some(Some(e)) if e.reading.left.is_empty() => e,
+            Some(_) => return all(&fine, Ruling::Fails, ruled),
+            None => return all(&fine, Ruling::Over, ruled),
+        };
     }
     let (left, steps) = proof(again, prover, &edition);
     let several = fine.iter().any(|(_, e)| *e != fine[0].1);
@@ -145,6 +144,16 @@ fn behind(
         (*at, ruling, several)
     }));
     steps
+}
+
+/// Writes `ruling` for every guard of `group`, which no proof was run for.
+fn all(
+    group: &[(Place, Vec<Edit>)],
+    ruling: Ruling,
+    ruled: &mut Vec<(Place, Ruling, bool)>,
+) -> u64 {
+    ruled.extend(group.iter().map(|(at, _)| (*at, ruling, false)));
+    0
 }
 
 /// The errors Tier 1 leaves in `edition`, and the steps it took.

@@ -744,6 +744,9 @@ fn exact(kind: &ExprKind) -> bool {
 }
 
 #[cfg(test)]
+mod handmade;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::check_program;

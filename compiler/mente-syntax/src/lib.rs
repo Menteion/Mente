@@ -882,7 +882,9 @@ pub fn parse_bodies(src: &str, module: &ModuleFile) -> Vec<ParsedFn> {
 }
 
 /// The one function `text` is, from `fn` to the end of its body, as [`parse_bodies`] reads it in
-/// its module, with its spans from the start of `text`; none where anything is reported in it.
+/// its module, with its spans from the start of `text`; none where anything is reported in it, or
+/// where its body ends before `text` does: the parser stops there, and a module's own reading
+/// finds the end of a function first.
 pub fn parse_text(text: &str) -> Option<tree::FnSyntax> {
     let (mut tokens, errors) = lex(text);
     // The body parser ends the function's tokens itself.
@@ -891,7 +893,12 @@ pub fn parse_text(text: &str) -> Option<tree::FnSyntax> {
         return None;
     }
     let (syntax, errors) = body::parse_function(text, &tokens);
-    errors.is_empty().then_some(syntax)
+    let whole = match &syntax.body {
+        Some(tree::Body::Block(b)) => syntax.tree.block(*b).span.end == syntax.span.end,
+        Some(tree::Body::Expr(_)) => true,
+        None => false,
+    };
+    (errors.is_empty() && whole).then_some(syntax)
 }
 
 // ============================================================================
@@ -2448,12 +2455,16 @@ mod tests {
     #[test]
     fn test_a_text_with_an_error_is_no_function() {
         assert!(parse_text("fn f(a: u8) -> u8 = a").is_some());
+        assert!(parse_text("fn f(a: u8) -> u8 {\n  a\n}\n// a comment\n").is_some());
         for text in [
             "",
             "// a comment",
             "fn f(a: u8) -> u8 = a #",
             "fn f() -> i64 = 1__0",
             "fn f(a: u8) -> u8 = a +",
+            "fn f(a: u8) -> u8",
+            "fn f() -> u8 {\n  1\n}\nfn g() -> u8 {\n  1\n}",
+            "fn f() -> u8 {\n  1\n} 1",
         ] {
             assert!(parse_text(text).is_none(), "{text}");
         }
