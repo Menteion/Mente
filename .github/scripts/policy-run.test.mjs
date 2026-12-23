@@ -1248,7 +1248,7 @@ check("the Commits check fails on every event while a base change is newer than 
     };
     // A message holding the old form's separators: \x1e and \x1f ended its record early and hid
     // its CJK text in a record of its own making, whose id nothing checked.
-    await refusedAt(planted("Fine subject\n\nBody line.\n\x1e\u4e2d hidden\x1fok\x1fok\n"), /::error::commit [0-9a-f]{7} "Fine subject": CJK text in its message, line 4/, "a message that holds the old form's separators hid its CJK text");
+    await refusedAt(planted("Fine subject\n\nBody line.\n\x1e\u4e2d hidden\x1fok\x1fok\n"), /::error::commit [0-9a-f]{7} "Fine subject": beyond printable ASCII in its message, line 4: U\+001E U\+4E2D U\+001F/, "a message that holds the old form's separators hid its CJK text");
     // A replacement object: git's log shows the clean commit that stands in for the one pushed.
     const unfinished = planted("wip: replaced\n");
     sh("replace", unfinished, planted("Clean subject\n"));

@@ -548,7 +548,7 @@ test("the review's plants on CLAUDE.md's directive of English text pass spec-gua
   const line = fs.readFileSync(path.join(ROOT, "CLAUDE.md"), "utf8").split("\n").find((l) => l.includes('symbol="fn test_repository_text_is_english"'))?.trim();
   assert.ok(line !== undefined, "CLAUDE.md holds the directive of its English text");
   const symbol = 'symbol="fn test_repository_text_is_english"';
-  const reason = 'reason="No CJK character in a file of the working tree"';
+  const reason = /reason="[^"]+"/.exec(line)?.[0];
   assert.ok(line.includes(`${symbol} min="1" ${reason}`), line);
   const plants = {
     "a symbol moved by an escape": line.replace(symbol, 'symbol="fn test_no_such_test_anywhere"').replace(reason, `${reason.slice(0, -1)}${BS}" max=" symbol=fn"`),

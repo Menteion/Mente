@@ -4,9 +4,12 @@
 //
 // - No commit subject in <base>..<head> is an unfinished one: "WIP" or "[WIP]", "Draft:" or
 //   "[Draft]", "fixup" in any form, "squash!", "squash:" or "[squash]", "amend!".
-// - No commit message, and not the pull request's title or body, holds CJK text: the repository's
-//   text is English (CLAUDE.md, invariant 3). CJK_RANGES are `is_cjk`'s in
-//   compiler/mente-cli/tests/gates.rs, and a test keeps the two equal.
+// - The repository's text is English (CLAUDE.md, invariant 3). Each commit message, and the pull
+//   request's title, which GitHub writes into the merge commit's message, holds printable ASCII, tab
+//   and newline alone (repository-text.mjs), a name in a trailer too. The body holds no CJK text, and
+//   may hold any other character: it stays on GitHub, outside the tree and its history, and honest
+//   bodies held more than a closed list would name: the emoji of the line a session signs with and of
+//   a tool's output quoted. Dependabot's bodies quote release notes other people wrote.
 // - Every pull request's body declares, in one canonical form, the root cause of what it fixes and
 //   whether the fix removes it, or that it fixes nothing (root-cause-first in
 //   docs/design-review.md; declarationProblems), on every event, the merge queue's included.
@@ -27,12 +30,13 @@
 // text of the body is printed, so that none can form a workflow command.
 
 import fs from "node:fs";
+import { strangeCharacters } from "./repository-text.mjs";
 
-/// The code points `is_cjk` rejects, as inclusive ranges: Hangul Jamo; the CJK radicals and
-/// Kangxi radicals; everything from the ideographic description characters through the unified
-/// ideographs (punctuation, kana, Bopomofo, Hangul compatibility Jamo, Kanbun, strokes, enclosed
-/// and compatibility forms); Hangul Jamo extensions and syllables; compatibility ideographs and
-/// forms; full-width forms; and the supplementary ideographic planes.
+/// The code points a pull request's body may not hold, as inclusive ranges: Hangul Jamo; the CJK
+/// radicals and Kangxi radicals; everything from the ideographic description characters through the
+/// unified ideographs (punctuation, kana, Bopomofo, Hangul compatibility Jamo, Kanbun, strokes,
+/// enclosed and compatibility forms); Hangul Jamo extensions and syllables; compatibility
+/// ideographs and forms; full-width forms; and the supplementary ideographic planes.
 export const CJK_RANGES = [
   [0x1100, 0x11ff],
   [0x2e80, 0x2fdf],
@@ -230,17 +234,16 @@ export function declarationProblems(body, author) {
   return found;
 }
 
-/// Every problem in a pull request's text, one line each: CJK text in its title or body, and a body
-/// that does not declare what the pull request is; of `fields`, the title, the body or both. The
-/// Commits check, .github/scripts/commits-body.mjs, which a session runs on a draft, and the
-/// session's hook on a request it sends (tools/pr-body-guard.mjs) all read a pull request's text here
-/// alone, so that none can disagree with another on one.
+/// Every problem in a pull request's text, one line each: a title beyond printable ASCII, CJK text
+/// in its body, and a body that does not declare what the pull request is; of `fields`, the title,
+/// the body or both. The Commits check, .github/scripts/commits-body.mjs, which a session runs on a
+/// draft, and the session's hook on a request it sends (tools/pr-body-guard.mjs) all read a pull
+/// request's text here alone, so that none can disagree with another on one.
 export function bodyProblems(pullRequest, fields = ["title", "body"]) {
   const found = [];
-  for (const what of fields) {
-    const lines = cjkLines(pullRequest[what] ?? "");
-    if (lines.length > 0) found.push(`the pull request's ${what}: CJK text, line ${lines.join(", ")}`);
-  }
+  if (fields.includes("title")) for (const s of strangeCharacters(pullRequest.title ?? "")) found.push(`the pull request's title: beyond printable ASCII, ${s}`);
+  const lines = fields.includes("body") ? cjkLines(pullRequest.body ?? "") : [];
+  if (lines.length > 0) found.push(`the pull request's body: CJK text, line ${lines.join(", ")}`);
   if (fields.includes("body")) for (const p of declarationProblems(pullRequest.body, pullRequest.author)) found.push(`the pull request's body: ${p}`);
   return found;
 }
@@ -266,8 +269,7 @@ export function problems(commits, pullRequest, baseChanged = false) {
     if (c.message === null) continue;
     const why = badSubject(c.subject);
     if (why) found.push(`commit ${short} ${JSON.stringify(c.subject)}: its subject ${why}`);
-    const lines = cjkLines(c.message);
-    if (lines.length > 0) found.push(`commit ${short} ${JSON.stringify(c.subject)}: CJK text in its message, line ${lines.join(", ")}`);
+    for (const s of strangeCharacters(c.message)) found.push(`commit ${short} ${JSON.stringify(c.subject)}: beyond printable ASCII in its message, ${s}`);
   }
   if (pullRequest) found.push(...bodyProblems(pullRequest));
   return found;

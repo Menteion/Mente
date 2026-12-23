@@ -19,7 +19,7 @@ The work runs in four stages, in the order [`long-term-order`](docs/design-revie
 - [x] The exact `@layout(size, align)` + `@bytes` prover, with field alignment and `@packed`, and the `bitstruct` + `@bits` prover, with field widths, in `compiler/mente-sema` ([`test_layout_fields_sit_at_aligned_offsets`](compiler/mente-sema/src/lib.rs), [`test_bitstruct_field_type_must_match_its_range`](compiler/mente-sema/src/lib.rs); commit "Check field alignment in @layout, and fix its byte order").
 - [x] Return-view provenance read from the signature: the `from` clause is parsed, hashed and checked against the parameter list, `E0311` ([`test_from_clause_must_name_a_kept_parameter`](compiler/mente-sema/src/lib.rs); commit "Read every interface fact from the signature").
 - [x] A straight-line `MirRegionSoA` (`NodeId(u32)`), its `ValueLattice` record, an in-memory interpreter and an opcode mutation gate in `compiler/mente-mir`, exercised on one hand-written region ([`test_branchless_integrate_cell_mir_and_mutation_prover`](compiler/mente-mir/src/lib.rs); commit "Make the checkers report what they check").
-- [x] Repository text in English ([`test_repository_text_is_english`](compiler/mente-cli/tests/gates.rs); commit "Write every example in English, and keep the repository English").
+- [x] Repository text in English ([`test_repository_text_is_english`](compiler/mente-cli/tests/gates.rs); commit "Write every example in English, and keep the repository English"), and since 2026-12-23 by a closed list of characters, `.github/text-points.txt`, which the workflow policy holds every tracked file to.
 
 ---
 

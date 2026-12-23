@@ -8,8 +8,8 @@
 #   timeout-plant.sh snapshot <dir>                before the step: what the check compares outside <dir>
 #   timeout-plant.sh run <dir> <name>              inside the step, through a root half, <dir> its grant
 #   timeout-plant.sh wait <dir> <name> <seconds>   in the step's shell: until run <name> is ready, and
-#                                                  then until the shell has run LAST_AT seconds, given
-#                                                  the seconds it has run so far
+#                                                  then until the shell has run LAST_AT seconds, or up
+#                                                  to two more, given its SECONDS so far
 #   timeout-plant.sh check <dir> <before>          after the step, of the runs first and last
 #
 # Each run starts a sandboxed program in <dir>/<name> that writes a file, a hard link of it, a link
@@ -65,14 +65,22 @@ case "$mode" in
     name_ok "$name"
     ran="${4:-}"
     [[ "$ran" =~ ^[0-9]+$ ]] || fail "wait takes the seconds the step's shell has run"
-    start=$SECONDS
+    # One sleep, begun before anything else, is the wait, so that no clock is read twice. The
+    # shell's SECONDS counts the wall clock's whole seconds, and may be up to one more than the
+    # shell has run: that one is added (docs/escapes/wait-counted-in-whole-seconds.md).
+    left=$((LAST_AT - ran + 1))
+    if [ "$left" -lt 0 ]; then left=0; fi
+    sleep "$left" > /dev/null 2>&1 &
+    timer=$!
     for _ in $(seq 400); do
       if [ -e "$dir/$name.json" ]; then break; fi
       sleep 0.1
     done
-    [ -e "$dir/$name.json" ] || fail "the run $name did not write its record"
-    left=$((LAST_AT - ran - (SECONDS - start)))
-    if [ "$left" -gt 0 ]; then sleep "$left"; fi
+    if [ ! -e "$dir/$name.json" ]; then
+      kill "$timer" 2> /dev/null || true
+      fail "the run $name did not write its record"
+    fi
+    wait "$timer"
     ;;
   check)
     before="${3:-}"

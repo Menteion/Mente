@@ -61,7 +61,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "9eed26278173b474657aedda21fb5fd64acb1b874dffe8709cfee10c547c7d8f"],
+  [".github/scripts/policy/modules.json", "66ebcb0d073d15b334bb349f086491d8a6acffcaeac3b2b096d364483be408a2"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/gate-env.mjs", "746fa545b616d1a056c41be075b315499053ad33408d257b5e3e563f4fe9932a"],
   [".github/scripts/gate-shell.sh", "f2b1f05365394be2382fc8b4a3143b184e2f95e57ab124480d1933230e2c8f5b"],
@@ -105,9 +105,9 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/program-isolation.mjs", "fbc5b0f654df00f35e4fa6024ca86377885b0db7a94d488926ff93b54da48fce"],
   [".github/scripts/lib/policy-runtime.mjs", "029fccb2e3fb73d8b55c114d7236a644b17d5328dc24ea54ef1c5ee84e9fdb2f"],
   [".github/scripts/lib/policy-launch.mjs", "c32e63b25b75dedd781af5b9bc762ade5ed0ab1053971c2d3f7bf99d56a5f43d"],
-  [".github/scripts/lib/gate-files.mjs", "8cf1a1bd3072d25dde5ba557a9ad1f7c60a7c6246000387542f34dadfc090256"],
+  [".github/scripts/lib/gate-files.mjs", "6cdd77f3528807175769d02b91afa82f43c88b080e2dbd7ed82b292711fc0da2"],
   [".github/scripts/policy-collect.mjs", "55f32dd98b8a4a9dd3ba0739ff7fc13b591676542ae5ba22d44f97f1e4238727"],
-  [".github/scripts/policy-run.test.mjs", "43d8c4c84a7bc29437dfd99c4ed1473c585e36136fac1a38cac2e7374e433ffe"],
+  [".github/scripts/policy-run.test.mjs", "4710bca47b6dc30bba3501259ee4761257f4e9b8091fa0e190d80a2cb22db765"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -127,7 +127,8 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/action-pins.mjs", "f08a9cec14bea0adb5a077a2dc33a52b668868bcd6cc15de2691c57ad8e837dc"],
   [".github/scripts/yaml.test.mjs", "9b8611fccba64bb929958f5baa47452de2fd8a4cd59f739a2ce23f721db5c44d"],
   [".github/scripts/lib/yaml.mjs", "41f3af88165de49806ae89831f16882da82044be4c4ee1566a9d3ef317bf1368"],
-  [".github/scripts/lib/commits.mjs", "abd15ca4c30853c0c7f1f7677b08ed14a198ddc4553009fd29bd2437862a7064"],
+  [".github/scripts/lib/repository-text.mjs", "1a56bb7894f54032da9a44ee1c94da5865db34c99ccb3b7b217ef5b8e8c69bc6"],
+  [".github/scripts/lib/commits.mjs", "242649ee9d2031d17dcc9e1debfdbd59229f1f55ba23dc946405758808f0f65f"],
   [".github/scripts/commits.mjs", "5fec3afabec160c713cc8d8426a97242895fce9711d0f88dedaa30296ca76996"],
   [".github/scripts/lib/gate-env.mjs", "087840895be61886f9bbee61144dbfaea0e44e4e9f5b613bafef36b43c8c4829"],
   [".github/scripts/lib/tool-env.mjs", "d4cb5c1b6050f190098a4da92046b18e94c13f892e3a51199f2a414448998a3c"],
@@ -137,7 +138,7 @@ export const PINNED_FILES = new Map([
   // runs, and its tests, which the Documentation job runs (spec-guard-status-cannot-disable).
   [".github/scripts/guard-whole.mjs", "36e5867de4c7f90ab88eec9686b5fcb6c35e48bd8ff73656ded536d4ce77c88b"],
   [".github/scripts/lib/guard-whole.mjs", "8eec1abeba6acf7b78219ee81bf2db3677c6ea5858da4816fb7bf2fdb97907f1"],
-  [".github/scripts/guard-whole.test.mjs", "dc0c94dd6c845e66105fd9d63e640cf937d7ef6bcd85626a12ab6840a5456913"],
+  [".github/scripts/guard-whole.test.mjs", "4f26dddcd60f3910e6424555094ccbc5f2cf556daf9dd90757a7d4bb6d61846c"],
   // Every file on the API key's path and on the lock's, which run beside the key or as root: a line
   // added anywhere in one, before the key's line or after it, is a change to a gate review sees
   // (the re-check of 4ab15da: `set -x`, or the key written to a file, passed every rule of
@@ -156,8 +157,8 @@ export const PINNED_FILES = new Map([
   // The scripts that run after the secret steps, outside the sandbox, and choose what leaves the
   // job as an artifact: the check that no sandboxed process is left, the copy of the records and the
   // check that the copy holds regular files only (PR 257).
-  ["benchmark/harness/no-sandbox-left.sh", "b06969a8e2744d5b1daf83c04478cfc993d1f1cc2165d87921d211ef3f597d63"],
-  ["benchmark/harness/timeout-plant.sh", "f0c72d972b506ee67a55eb663b41b16f0dbcff9130957c99d80700818bc7a68a"],
+  ["benchmark/harness/no-sandbox-left.sh", "cd7065583377989c5fb3acb1fc9d1b6ceb148c23e93b3b93a68a3f900c82d9f6"],
+  ["benchmark/harness/timeout-plant.sh", "45236fc35891362efac1d6468bb8eafe56f1bdace650bc4da857fd4e9bf848be"],
   ["benchmark/harness/copy-records.sh", "82d0d74724998d2edb60f2eb2e38cbfa1c9a342302d62deaa24a453870ec36af"],
   ["benchmark/harness/regular-files.sh", "0edf0322f3953e99a23429437f9fdbbae08559e2018b44b4d60a547ae3811550"],
   ["benchmark/harness/fetch-held-out.sh", "134b589593c17d649e88f61cea3fbbaa6e237191ba24f3d0d6c5dd665604d559"],
@@ -208,7 +209,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "7ce03677be41cefdfd72ad15b9919f960fc54c7fb3f6e879026743b95e8758e7"],
   ["benchmark/harness/step-fs.test.ts", "d688e72acd82a05cdbeb1e300f2832fec141d46070cd14d5b6dddf2bb0e1ab8b"],
-  ["benchmark/harness/harness.test.ts", "6aac6718b5f728e4746aa5117179b8f189702c2b74e2eddf21f681a3eb666dbf"],
+  ["benchmark/harness/harness.test.ts", "58fd969f5717402ebbcd8d0c3c11a6ba549b169974ad262c66d7952c82862a82"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
@@ -243,7 +244,7 @@ export const PINNED_FILES = new Map([
   ["tools/push-guard.mjs", "115a8dedce4d44ab32f57873d09eed47a81d609eac912905645a1c395eeb0e3d"],
   ["tools/push.mjs", "55f9234761cec30ba21aa257ea851d6d9099a880fc992d8932275379d6f4639d"],
   ["tools/push.test.mjs", "114089ddba61bf0dc7ca75ad8945457b6ce1b74d109c1c7cddb13f44a5b6a8ec"],
-  ["tools/quick-checks.json", "25b2495d4391847b0acf006669f0ba065c216bd7926c2fadeecf95dbb0714241"],
+  ["tools/quick-checks.json", "7c3f8c4ad9bb7fa18b05a188d4b63ec9c00c0c3287ecd16ebb005d12de5b90f7"],
   ["tools/quick.mjs", "b3e77ffb9ec5d2af4083c4ef499e8977f064bd01c8c98baa9c57d5f885549b25"],
   ["tools/quick.test.mjs", "61e4f0865a45ca9fec9713afcec59e9d5d7576d844191e4950dd14626049d6f1"],
   ["tools/raw-build-guard.mjs", "12b22ea35a354cb8562ca47a8037f97e707debc52e3eb49729dcb9da251684a6"],
@@ -289,12 +290,13 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/.github/CODEOWNERS"], why: "gives the gate files to their owner, its patterns held equal to GATE_FILES" },
   { patterns: ["/.github/dependabot.yml"], why: "asks for pull requests that move a pin, which pass the gates like any other" },
   { patterns: ["/.github/gate-commands.txt", "/.github/instrument-paths.txt", "/.github/required-checks.txt"], why: "a list the policy and the Rust gates hold against the workflows" },
+  { patterns: ["/.github/text-points.txt"], why: "the characters beyond ASCII the tree may hold: the policy refuses one no file uses, and the Rust gates one that is no sign English text uses" },
   { patterns: ["/.github/unfrozen.txt"], why: "the objects a secret step can still change, which the run tests hold equal to what they find under each step's configuration" },
   { patterns: ["/.github/scripts/fixtures/"], extensions: [".json", ".diff", ".log"], why: "data the run tests and the policy read, what each expects of it held in that test" },
   { patterns: ["/.github/scripts/policy/README.md"], why: "describes the policy, and nothing reads it" },
   { patterns: ["/.cargo/mutants.toml"], why: "cargo-mutants' options: the Mutants job's listing of every mutant reads the base branch's copy (mutants.yml), and its shards read the pull request's own, which mutation.test.mjs holds to the keys of MUTANTS_KEYS, read in the few forms it takes" },
-  { patterns: ["/.claude/agents/"], extensions: [".md"], why: "the instructions of the agents that review, which no job reads" },
-  { patterns: ["/.claude/settings.json"], why: "the laptop's hooks for a session, which no job reads" },
+  { patterns: ["/.claude/agents/"], extensions: [".md"], why: "the instructions of the agents that review, which no job follows; the records test holds each to its model and its tools" },
+  { patterns: ["/.claude/settings.json"], why: "the laptop's hooks for a session, which no job runs; local-tools.test.mjs holds what they name" },
   { patterns: ["/.config/"], extensions: [".txt", ".toml"], why: "lists and limits the Rust gates and nextest read, each held by its gate's test" },
   { patterns: ["/.gitattributes"], why: "how git checks text out; the gates read the bytes git gives them" },
   { patterns: ["/Cargo.toml", "/Cargo.lock", "/rust-toolchain.toml", "/clippy.toml", "/compiler/*/Cargo.toml", "/spikes/*/Cargo.toml"], extensions: [".toml", ".lock"], why: "what cargo reads to build, held by the build-time check and the Rust gates' rules of crates and of the lock" },
@@ -308,6 +310,12 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/tools/evidence-reporter.jsonl"], why: "the case the evidence reporter's test reads" },
   { patterns: ["/perf/waivers/"], extensions: [".md", ".gitkeep"], why: "the waivers of the kernels' instruction gate, each the code owner's approval of one Kernel-Slower trailer, which perf/lib.mjs reads and its tests hold" },
 ]);
+/// The files that hold no text, each with its reason: a picture, which starts as a PNG does and is held
+/// to its SHA-256, so that a change to it is one the code owner looks at. Any other file is text (lib/repository-text.mjs), so one that is not UTF-8 fails, whatever its name.
+export const PICTURES = new Map([
+  ["site/assets/favicon.png", { sha256: "e23847ad792b68cc040f8a614668e5f8ed946cb66a90fcb279b34fea19245f8c", why: "the site's icon" }],
+  ["site/assets/social-preview.png", { sha256: "998aab9bb3a366a0bf611cbe345ebe9968f005cc391775fb9a2f68be30c861b6", why: "the site's picture in a link's preview" }],
+]);
 /// The entries of the repository's root that GATE_FILES does not own whole, each with its reason: a
 /// file by its name, a directory by its name and a `/`. The root is where npm, git, cargo, rustup and
 /// the documentation tools look for a file by themselves, by a name no gate says, and some prefer one
@@ -320,7 +328,6 @@ export const ROOT_LISTED = new Map([
   ["README.md", "a document, which the documentation tools read as text"],
   ["ROADMAP.md", "the same"],
   ["SECURITY.md", "the same"],
-  [".claude/", "what a session on the laptop reads, which no job starts; the agents and the settings have their owner"],
   ["benchmark/", "the benchmark's tasks, texts and results, which its checker and its harness, both the owner's, read as data"],
   ["briefs/", "documents"],
   ["compiler/", "the change's own code; its manifests and the gates among its tests have their owner"],
