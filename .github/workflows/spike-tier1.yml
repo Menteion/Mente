@@ -3,6 +3,10 @@ name: Tier-1 latency spike
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "spikes/tier1-latency/**"
+      - ".github/workflows/spike-tier1.yml"
 
 permissions:
   contents: read
@@ -29,4 +33,4 @@ jobs:
         with:
           persist-credentials: false
       - name: The controls, placed
-        run: bash spikes/tier1-latency/controls.sh 300
+        run: node spikes/tier1-latency/controls.mjs 300
