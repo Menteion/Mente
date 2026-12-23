@@ -641,6 +641,42 @@ mod tests {
         assert!(s.diagnostics().iter().all(|d| d.code != "E0228"));
     }
 
+    /// Whether a declaration of the module is refused is a fact of every function's fixes, so an
+    /// edit that brings a clash of two names, or takes one away, answers for a function again
+    /// whose own text and whose callees stay as they were.
+    #[test]
+    fn test_a_clash_that_comes_and_goes_answers_for_every_fix_again() {
+        let trap = "fn f(a: u8, c: bool) -> u8 = if c { a / 0 } else { a }\n";
+        let arm = "fn f(l: bool) -> i64 = match l {\n  true => 5\n  false => 7\n  true => 9\n}\n";
+        for (code, f) in [("E0508", trap), ("E0230", arm)] {
+            let fixes = |s: &Session| {
+                let mut own = s.diagnostics().iter().filter(|d| d.code == code);
+                let d = own.next().expect("the error of `f`");
+                let waits = d
+                    .message
+                    .contains("while a declaration of this module is refused");
+                assert_eq!(waits, d.fixes.is_empty(), "{}", d.message);
+                d.fixes.len()
+            };
+            let mut s = Session::new(&format!(
+                "module m\n\n{f}\nfn g(b: u8) -> u8 = b\n\nfn h(b: u8) -> i64 = b\n"
+            ));
+            assert_eq!(fixes(&s), 1, "{code}");
+            edited(&mut s, "fn h(", "fn g(");
+            assert_eq!(fixes(&s), 0, "{code}");
+            // An edit of another body leaves the clash, and the answer.
+            edited(&mut s, "-> i64 = b", "-> i64 = 1");
+            assert_eq!(fixes(&s), 0, "{code}");
+            edited(&mut s, "fn g(b: u8) -> i64", "fn h(b: u8) -> i64");
+            assert_eq!(fixes(&s), 1, "{code}");
+            // A type a signature states that is none, and its mend.
+            edited(&mut s, "fn h(b: u8)", "fn h(b: U8)");
+            assert_eq!(fixes(&s), 0, "{code}");
+            edited(&mut s, "fn h(b: U8)", "fn h(b: u8)");
+            assert_eq!(fixes(&s), 1, "{code}");
+        }
+    }
+
     /// A clause whose kind changes while its text stays proves its callers again, as a whole
     /// check does: an `ensures` made a `decreases` no longer gives the caller its fact, and a
     /// `requires` made an `ensures` no longer asks the call for it. The fuzzer met the first on

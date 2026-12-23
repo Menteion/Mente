@@ -380,7 +380,7 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
     // (`E0225`), whose field paths go on without end; each body is checked all the same. An
     // error of no type, two functions of one name, leaves Tier 1 to run, as `mn check --watch`
     // runs it on a module of functions alone (`incremental.rs`).
-    let types_hold = structs.hold();
+    let types_hold = structs.defs.iter().all(|d| d.ok) && structs.enums.iter().all(|e| e.ok);
     let parsed = parse_qualified(src, module);
     let mut todos: Vec<(Span, String)> = parsed
         .iter()

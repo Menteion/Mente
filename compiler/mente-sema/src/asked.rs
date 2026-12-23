@@ -9,12 +9,12 @@
 //! Anything it cannot match withholds the fix, whose diagnostic then says why, and what to do
 //! instead.
 //!
-//! The question has an answer only where the first check knew every type. An expression it could
-//! not type has [`Ty::Any`], as one that gives no value has, or a type the checker recovered with,
-//! and either would pass for the type it is meant to have. No rule here tells them apart: nothing
-//! is asked while an error stands that is not one of these fixes' own, in the function or in a
-//! declaration that gives a type ([`Module::of`]). A function without one is typed as an accepted
-//! one is, where `Any` is the type of what gives no value alone.
+//! The question has an answer only where the first check replaced nothing by a guess, and the types
+//! do not say where it did. An expression it could not type has [`Ty::Any`], as one that gives no
+//! value has, and one it recovers with has a type like any other: the first of two fields of one
+//! name, the `u8` of a `var` that a call asks to be a `u16`. So the errors are read, and not the
+//! types: nothing is asked unless every error of the function is one of [`GUESSES_NOTHING`] and
+//! no declaration of the module is refused ([`Module::of`]).
 
 use crate::always_traps::NOT_OFFERED;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -35,6 +35,11 @@ use crate::wide;
 
 /// The most fixes one function's check asks about, each a reading and a typing of the function.
 const MOST: usize = 16;
+
+/// The codes of names, types and widths after which the checker still knows every type of the
+/// function: an arm no value reaches, a `match` that is no transition, and a compared literal its
+/// type does not hold. Any other code, a new one too, withholds the fixes until it is listed here.
+const GUESSES_NOTHING: [&str; 3] = ["E0230", "E0232", "E0233"];
 
 /// A fix that may change what an expression it does not edit is worth, with its diagnostic's
 /// place in the list it is handed over with. It is no [`Fix`] and its parts are private, so
@@ -159,7 +164,8 @@ impl Proposal {
             ),
             Answer::Unread => (
                 "gives a function this check cannot compare".into(),
-                self.kind.by_hand("remove the arm by hand and check what that leaves"),
+                self.kind
+                    .by_hand("remove the arm by hand and check what that leaves"),
             ),
             Answer::Unasked => (
                 format!(
@@ -168,10 +174,13 @@ impl Proposal {
                 ),
                 Some("mend the others first"),
             ),
-            Answer::Untyped => (
-                "is not checked while another error stands in this function or in a declaration of the module"
-                    .into(),
+            Answer::Beside => (
+                "is not checked while another error stands in this function".into(),
                 Some("mend that error first"),
+            ),
+            Answer::Refused => (
+                "is not checked while a declaration of this module is refused".into(),
+                Some("mend that declaration first"),
             ),
         };
         let otherwise = instead.unwrap_or(&self.otherwise);
@@ -199,8 +208,10 @@ enum Answer {
     Unread,
     /// More fixes than [`MOST`] stand before it.
     Unasked,
-    /// Another error stands, so that some type may not be known.
-    Untyped,
+    /// Another error stands in the function, after which a type may be a guess.
+    Beside,
+    /// A declaration of the module is refused, so that a type read from it may be a guess.
+    Refused,
 }
 
 /// What the check of a function reads of its module: the names and signatures of its functions,
@@ -210,8 +221,8 @@ pub(crate) struct Module<'a> {
     names: &'a [String],
     signatures: &'a [Option<Signature>],
     structs: &'a Structs,
-    /// Whether every declaration that gives a type to what a function reads checks.
-    declared: bool,
+    /// Whether a declaration of the module is refused, so that a type read from it is a guess.
+    refused: bool,
 }
 
 /// Tier 1, as a function's check runs it once nothing else is reported in the function.
@@ -232,31 +243,29 @@ pub(crate) struct Checked {
 }
 
 impl<'a> Module<'a> {
-    /// The module of these functions, structs and enums. Its declarations give every type they
-    /// state where each struct and enum checks, each type a signature states is one there is, and
-    /// no two declarations share a name, of which a use reads one and may mean the other. A
-    /// function without a signature gives none, and each call of it is an error (`E0224`).
+    /// The module of these functions, structs and enums. One of its declarations is refused where
+    /// [`structs::declare`] reported anything, where two functions share a name, of which a call
+    /// reads one and may mean the other, and where a signature states a type that is none. A
+    /// function without a signature gives no type, and each call of it is an error (`E0224`). The
+    /// whole module's check and the session's (`incremental.rs`) both read this one answer.
     pub(crate) fn of(
         names: &'a [String],
         signatures: &'a [Option<Signature>],
         structs: &'a Structs,
     ) -> Module<'a> {
         let mut once = HashSet::new();
-        let declared = structs.hold()
-            && names
-                .iter()
-                .chain(structs.defs.iter().map(|d| &d.name))
-                .chain(structs.enums.iter().map(|e| &e.name))
-                .all(|name| once.insert(name))
-            && signatures.iter().flatten().all(|s| {
-                let mut stated = s.params.iter().map(|p| &p.ty).chain(&s.result);
-                stated.all(|ty| structs.has(ty))
-            });
+        let states_types = |s: &Signature| {
+            let mut stated = s.params.iter().map(|p| &p.ty).chain(&s.result);
+            stated.all(|ty| structs.has(ty))
+        };
+        let refused = structs.refused
+            || !names.iter().all(|name| once.insert(name))
+            || !signatures.iter().flatten().all(states_types);
         Module {
             names,
             signatures,
             structs,
-            declared,
+            refused,
         }
     }
 
@@ -284,9 +293,12 @@ impl<'a> Module<'a> {
     /// then Tier 1 by `prover` where those report nothing, then each [`Proposal`] of either.
     pub(crate) fn check(&self, f: &FnSyntax, src: &str, prover: Option<Prover>) -> Checked {
         let (resolution, typing, mut found, proposals) = self.types(f, src);
-        let own: BTreeSet<usize> = proposals.iter().map(|p| p.of).collect();
-        let typed = self.declared && own.len() == found.len();
-        self.answer((f, &typing, src), typed, &mut found, proposals);
+        let guessed = if found.iter().any(|d| !GUESSES_NOTHING.contains(&d.code)) {
+            Some(Answer::Beside)
+        } else {
+            self.refused()
+        };
+        self.answer((f, &typing, src), guessed, &mut found, proposals);
         let proven = prover
             .filter(|_| found.is_empty() && tier1::proves(self.names, &f.name))
             .map(|p| {
@@ -300,7 +312,7 @@ impl<'a> Module<'a> {
                 let (mut report, extras) = tier1::check_with(&function, p.callees, src, p.ask);
                 let proposals = std::mem::take(&mut report.proposals);
                 let first = (f, &typing, src);
-                self.answer(first, self.declared, &mut report.diagnostics, proposals);
+                self.answer(first, self.refused(), &mut report.diagnostics, proposals);
                 (report, extras)
             });
         Checked {
@@ -311,16 +323,21 @@ impl<'a> Module<'a> {
         }
     }
 
+    /// Why no fix of the module is asked about, where one of its declarations is refused.
+    fn refused(&self) -> Option<Answer> {
+        self.refused.then_some(Answer::Refused)
+    }
+
     /// Asks the checker about each of `proposals`, and adds its fix, or why it is not offered, to
     /// its diagnostic in `found`, every one the first check reported in the function. The fixes
     /// that take something away are asked once, with every one of them applied: taking less away
     /// never leaves fewer types beside a literal, so the answer holds for any part of them.
-    /// Nothing is asked unless the function is `typed`: no error stands but those of a proposal, or
-    /// Tier 1's, which reads the types and changes none.
+    /// Nothing is asked where the check `guessed` a type, for the reason it gives. Tier 1 runs only
+    /// where nothing else is reported in the function, and its own errors guess none.
     fn answer(
         &self,
         first: (&FnSyntax, &Typing, &str),
-        typed: bool,
+        guessed: Option<Answer>,
         found: &mut [Diagnostic],
         proposals: Vec<Proposal>,
     ) {
@@ -340,8 +357,7 @@ impl<'a> Module<'a> {
                 &p.fix.edits
             };
             let known = asked.iter().find(|(e, _)| e == edits).map(|(_, a)| *a);
-            let answer = match known {
-                _ if !typed => Answer::Untyped,
+            let answer = match guessed.or(known) {
                 Some(a) => a,
                 None if asked.len() == MOST => Answer::Unasked,
                 None => {
@@ -396,7 +412,8 @@ impl<'a> Module<'a> {
             | Answer::Brings(_)
             | Answer::Unread
             | Answer::Unasked
-            | Answer::Untyped) => no,
+            | Answer::Beside
+            | Answer::Refused) => no,
         }
     }
 }
@@ -829,8 +846,12 @@ mod tests {
                 "is not checked, one of more than 16 such fixes in this function, so mend the others first",
             ),
             (
-                Answer::Untyped,
-                "is not checked while another error stands in this function or in a declaration of the module, so mend that error first",
+                Answer::Beside,
+                "is not checked while another error stands in this function, so mend that error first",
+            ),
+            (
+                Answer::Refused,
+                "is not checked while a declaration of this module is refused, so mend that declaration first",
             ),
         ] {
             d.message = "no value reaches this arm".into();
@@ -917,21 +938,22 @@ mod tests {
         );
     }
 
-    const WAITS: &str = "is not checked while another error stands in this function or in a declaration of the module, so mend that error first";
-
     #[test]
     fn test_no_fix_is_offered_beside_an_error_of_another_kind() {
         let dead = "  val r = match l {\n    L.A => b\n    L.B => 5\n    L.B => 7\n  }\n";
         for (rest, fixes) in [
             ("  r + 1", 1),
-            // An unknown name, and an error that hides no type: no list tells them apart.
+            // An error of the list, which leaves every type known.
+            ("  _ = b + 1 < 300\n  r + 1", 1),
+            // An unknown name, and an error that hides no type, whose code the list lacks.
             ("  r + missing", 0),
             ("  val unread = r\n  5", 0),
         ] {
             let d = found("l: L, b: u8", &format!("{}{}", dead, rest));
             let arm = d.iter().find(|d| d.code == "E0230").expect("the arm");
             assert_eq!(arm.fixes.len(), fixes, "{:?}", d);
-            assert_eq!(arm.message.ends_with(WAITS), fixes == 0, "{}", arm.message);
+            let waits = "is not checked while another error stands in this function, so mend that error first";
+            assert_eq!(arm.message.ends_with(waits), fixes == 0, "{}", arm.message);
         }
     }
 
@@ -949,6 +971,19 @@ mod tests {
             ("pub fn g(b: u8) -> u8 = b\npub fn g(b: u8) -> i64 = b\n", false, true),
             ("pub struct g {\n  a: u8\n}\npub fn g(b: u8) -> u8 = b\n", false, true),
             ("pub enum g {\n  X\n}\npub fn g(b: u8) -> u8 = b\n", false, true),
+            ("pub struct P {\n  a: u8\n}\npub struct P {\n  a: i64\n}\n", false, true),
+            ("pub enum E {\n  X\n}\npub enum E {\n  Y\n}\n", false, true),
+            ("pub struct P {\n  a: u8\n  a: i64\n}\n", false, false),
+            ("pub enum E {\n  X\n  X\n}\n", false, false),
+            ("pub enum E {\n  X(a: u8, a: i64)\n}\n", false, false),
+            // A size no value may have.
+            ("pub struct P {\n  a: [4294967295]u16\n}\n", false, false),
+            ("pub enum E {\n  X(a: [4294967295]u16)\n}\n", false, false),
+            // One its own parser reports, and none of the checker's.
+            ("pub struct P {\n  a u8\n}\n", false, false),
+            ("pub enum E {\n  X(a u8)\n}\n", false, false),
+            // A function with no body is no error.
+            ("pub fn g(b: u8) -> u8\n", true, true),
             ("pub fn g(b: u8) -> Missing = todo(\"later\")\n", false, true),
             ("pub fn g(b: u8) -> [2]Missing = todo(\"later\")\n", false, true),
             ("pub fn g(b: Missing) -> u8 = todo(\"later\")\n", false, true),
@@ -966,7 +1001,8 @@ mod tests {
                     panic!("{}: {:?}", src, all);
                 };
                 assert_eq!(d.fixes.len(), usize::from(asked), "{}: {}", src, d.message);
-                assert_eq!(d.message.ends_with(WAITS), !asked, "{}: {}", src, d.message);
+                let waits = "is not checked while a declaration of this module is refused, so mend that declaration first";
+                assert_eq!(d.message.ends_with(waits), !asked, "{}: {}", src, d.message);
             }
         }
     }

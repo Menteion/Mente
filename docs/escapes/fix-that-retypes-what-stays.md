@@ -23,7 +23,10 @@ The question itself then had the same hole once more, found by a review before t
 merged. With the dead arm written `L.B => cuont`, a misspelled name, the checker had no type for it,
 so its removal seemed to retype nothing; once it was gone the program passed `mn check` and gave -6
 again. An expression the checker cannot type looks like one that gives no value, and one it recovers
-with a guess looks like any other. So nothing is asked while an error stands that is not one of these
-fixes' own, in the function or in a declaration that gives a type. The generated programs had been
-refused by their own test when a second error stood in them, and that hid it: a fifth test now
-misspells one name in each.
+with a guess looks like any other: the `u8` of a `var` that a call asks to be a `u16`, or a result
+read from the wrong one of two functions of one name. No type tells the guess from what is known, so
+the errors are read. Nothing is asked unless every error of the function has a code on a short list,
+after which no type is a guess, and no declaration of the module is refused; a new code is not on the
+list. The generated programs had been refused by their own test when a second error stood in them,
+and that hid it: a fifth test now misspells one name in each, and a table holds one program for each
+way the checker comes to guess.
