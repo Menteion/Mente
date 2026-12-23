@@ -102,6 +102,19 @@ pub struct Typing {
     pub(crate) block_ends: Vec<bool>,
 }
 
+/// The type the value of the binding `b` lands in, as it is written, or as its value gives it.
+pub(crate) fn landing(
+    tree: &Tree,
+    resolution: &Resolution,
+    typing: &Typing,
+    b: BindingId,
+) -> String {
+    match resolution.bindings[b.0 as usize].ty {
+        Some(t) => tree.render_type(t),
+        None => typing.bindings[b.0 as usize].spelling(),
+    }
+}
+
 /// Checks the types of `f`, whose names `resolution` binds. `signatures` holds, for each
 /// function of the module in order, its signature when its body was parsed, and `structs` the
 /// module's structs. Besides the types and the errors it gives the fixes of those errors that the
@@ -691,7 +704,7 @@ impl Checker<'_> {
             (true, false) => format!(", so this comparison is always {}", always),
             (false, _) => String::new(),
         };
-        let mut d = Diagnostic::error(
+        let d = Diagnostic::error(
             "E0233",
             self.span(lit),
             format!(
@@ -734,13 +747,14 @@ impl Checker<'_> {
                 _,
             ) => None,
         };
+        let mut moved = None;
         if let (true, Some((new, bound))) = (constant_here, bound) {
             let replacement = if left {
                 format!("{} {} {}", bound, turned(new).symbol(), text(other))
             } else {
                 format!("{} {} {}", text(other), new.symbol(), bound)
             };
-            d.proposals.push(Proposal {
+            moved = Some(Proposal {
                 message: format!(
                     "write `{}`, which says the same over `{}`",
                     replacement, t.name
@@ -760,7 +774,7 @@ impl Checker<'_> {
             .find(|u| v.fits(**u))
             .filter(|_| !kept && !many);
         let mut stated = None;
-        if let (None, Some(written), Some(holder)) = (&d.proposals.first(), written, holder) {
+        if let (None, Some(written), Some(holder)) = (&moved, written, holder) {
             // The suffix joins the digits, inside any parentheses around them.
             let digits = self.span(written);
             let bare = self.src.get(digits.start..digits.end).unwrap_or("");
@@ -779,9 +793,10 @@ impl Checker<'_> {
             });
         }
         // The type stated for one literal is the type of those beside it.
-        match stated {
-            Some(fix) => self.propose(d, |of| Asked::states(of, fix, e)),
-            None => self.errors.push(d),
+        match (moved, stated) {
+            (Some(fix), _) => self.propose(d, |of| Asked::moves_bound(of, fix, t.name)),
+            (None, Some(fix)) => self.propose(d, |of| Asked::states(of, fix, e)),
+            (None, None) => self.errors.push(d),
         }
     }
 }
@@ -3686,7 +3701,7 @@ mod tests {
         let parsed_structs = mente_syntax::parse_structs(&text, &module);
         let parsed_enums = mente_syntax::parse_enums(&text, &module);
         let (structs, _) = crate::structs::declare(&module, &parsed_structs, &parsed_enums);
-        let (resolution, _) = crate::names::resolve(&f, &names, &signatures, &structs);
+        let (resolution, _, _) = crate::names::resolve(&f, &names, &signatures, &structs);
         let (typing, errors, _) = check(&f, &resolution, &signatures, &structs, &text);
         assert_eq!(errors, Vec::new());
         assert_eq!(typing.exprs.len(), f.tree.exprs.len());

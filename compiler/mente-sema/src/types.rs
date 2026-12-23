@@ -347,6 +347,16 @@ impl Ty {
         self.as_int().and_then(Int::operand_type)
     }
 
+    /// The integer type of the integers a value of this type holds, an array's through its
+    /// elements; none where it holds none, a struct's fields aside.
+    pub fn integers(&self) -> Option<IntTy> {
+        match self {
+            Ty::Int(i) => i.operand_type(),
+            Ty::Array(_, elem) => elem.integers(),
+            Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
+        }
+    }
+
     /// The type a type expression names, its refinement aside.
     pub fn of(tree: &Tree, t: TypeId) -> Ty {
         match &tree.ty(t).kind {

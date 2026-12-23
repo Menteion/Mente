@@ -753,6 +753,7 @@ struct Trap {
 /// [`review-round-limit`]: ../../docs/design-review.md#review-round-limit
 mod refusal {
     use mente_syntax::diagnostics::{Diagnostic, Label, Proposal};
+    use mente_syntax::tree::ExprId;
     use mente_syntax::Span;
 
     use super::{Check, Fx, Needs, Octagon, Outside};
@@ -851,15 +852,36 @@ mod refusal {
             }
         }
 
-        /// Hands over, for diagnostic `k`, whose operand is written `operand`, the fix that writes
-        /// `unreachable` in place of the operation, to be asked about (`crate::asked`).
-        fn propose(&mut self, k: usize, fix: Proposal, operand: &str) {
-            self.proposals.push(Asked::traps(k, fix, operand));
+        /// Hands over the fix of diagnostic `k`, to be asked about (`crate::asked`).
+        fn propose(&mut self, k: usize, fix: Remedy) {
+            self.proposals.push(match fix {
+                Remedy::Unreachable { fix, operand } => Asked::traps(k, fix, &operand),
+                Remedy::Suffix {
+                    fix,
+                    value,
+                    whole,
+                    computed,
+                } => Asked::lands(k, fix, (value, whole), computed),
+            });
         }
 
         pub(super) fn into_lists(self) -> (Vec<Diagnostic>, Vec<Asked>) {
             (self.list, self.proposals)
         }
+    }
+
+    /// The fix of an `E0508`, which the checker is asked about before it is offered.
+    pub(super) enum Remedy {
+        /// `unreachable` in place of the operation, whose operand's text is `operand`.
+        Unreachable { fix: Proposal, operand: String },
+        /// The type stated of the literal that `value` complements, which makes it `computed`.
+        /// `whole` is the value that lands, `value` or what holds it.
+        Suffix {
+            fix: Proposal,
+            value: ExprId,
+            whole: ExprId,
+            computed: u128,
+        },
     }
 
     /// How an `E0508` reads but for what Tier 1 proves of the value: where it points, its
@@ -870,9 +892,7 @@ mod refusal {
         /// The value's text, none for a value no text names.
         pub(super) what: Option<String>,
         pub(super) rule: Rule,
-        pub(super) fix: Option<Proposal>,
-        /// The fix that writes `unreachable` in place of the operation, and its operand's text.
-        pub(super) unreachable: Option<(Proposal, String)>,
+        pub(super) fix: Option<Remedy>,
     }
 
     /// What the states where one check traps prove of its value together: where each lies below
@@ -1065,10 +1085,7 @@ mod refusal {
                     self.told.relate(k, span, note);
                 }
                 if let Some(fix) = wording.fix {
-                    self.told.fix(k, fix);
-                }
-                if let Some((fix, operand)) = wording.unreachable {
-                    self.told.propose(k, fix, &operand);
+                    self.told.propose(k, fix);
                 }
             }
         }
@@ -1076,7 +1093,7 @@ mod refusal {
 }
 
 use refusal::{
-    verdict, Code, Seen, Told, Verdict, Wording, E0502, E0503, E0504, E0505, E0506, E0507,
+    verdict, Code, Remedy, Seen, Told, Verdict, Wording, E0502, E0503, E0504, E0505, E0506, E0507,
 };
 
 /// What a run-time check needs of its value: to lie within `a` to `b`, as an index, a shift's
@@ -4918,7 +4935,6 @@ impl<'a> Fx<'a> {
             what,
             rule: Rule::Narrowing(t),
             fix: self.suffix_fix(span, t, refine),
-            unreachable: None,
         }
     }
 
@@ -4965,8 +4981,10 @@ impl<'a> Fx<'a> {
             span: trap.operand,
             what: Some(text.to_string()),
             rule: trap.rule,
-            fix: None,
-            unreachable: reaches.then(|| (fix, text.to_string())),
+            fix: reaches.then(|| Remedy::Unreachable {
+                fix,
+                operand: text.to_string(),
+            }),
         }
     }
 
@@ -5000,7 +5018,12 @@ impl<'a> Fx<'a> {
     /// a refinement whose bounds are names, get none: a suggestion Tier 1 cannot show checks,
     /// such as `~(1_u8 << 1) - 1` into `u8[0..=252]`, which it cannot rule out at -1 and 253,
     /// is not offered (Norman's decision on self-verifying fixes, 2026-11-15).
-    fn suffix_fix(&self, span: Span, t: IntTy, refine: Option<&Refine>) -> Option<Proposal> {
+    ///
+    /// The suffix gives its type to every literal beside this one, so the checker is asked first
+    /// whether another expression changes with it, as `~9 % 7` does in `[~3, ~9 % 7 + 5]`. The
+    /// literals it may reach lie in the value that lands: the least that holds this one and is
+    /// narrowed into a place.
+    fn suffix_fix(&self, span: Span, t: IntTy, refine: Option<&Refine>) -> Option<Remedy> {
         let tree = self.tree;
         let e = (0..tree.exprs.len())
             .map(|i| ExprId(i as u32))
@@ -5045,16 +5068,29 @@ impl<'a> Fx<'a> {
         if !complemented || held != Some(true) {
             return None;
         }
-        Some(Proposal {
-            message: format!(
-                "write the literal as `{}`, `{}`, so that `~` works in it",
-                t.name, replacement
-            ),
-            producer: Producer::StateComplementType,
-            edits: vec![Edit {
-                span: at,
-                replacement,
-            }],
+        let holds = |x: ExprId| {
+            let s = tree.expr(x).span;
+            s.start <= span.start && span.end <= s.end
+        };
+        let whole = (0..tree.exprs.len())
+            .map(|i| ExprId(i as u32))
+            .filter(|&x| self.typing.places[x.0 as usize].is_some() && holds(x))
+            .min_by_key(|&x| tree.expr(x).span.end - tree.expr(x).span.start)?;
+        Some(Remedy::Suffix {
+            fix: Proposal {
+                message: format!(
+                    "write the literal as `{}`, `{}`, so that `~` works in it",
+                    t.name, replacement
+                ),
+                producer: Producer::StateComplementType,
+                edits: vec![Edit {
+                    span: at,
+                    replacement,
+                }],
+            },
+            value: e,
+            whole,
+            computed: v.magnitude,
         })
     }
 
@@ -8890,7 +8926,8 @@ mod tests {
                 continue;
             };
             assert!(p.errors.is_empty(), "{:?}", p.errors);
-            let (resolution, errors) = crate::names::resolve(syntax, &names, &signatures, &structs);
+            let (resolution, errors, _) =
+                crate::names::resolve(syntax, &names, &signatures, &structs);
             assert!(errors.is_empty(), "{:?}", errors);
             let (typing, errors, _) =
                 crate::check::check(syntax, &resolution, &signatures, &structs, &text);
@@ -8946,7 +8983,7 @@ mod tests {
             headers.iter().map(|h| h.as_ref().map(Callee::of)).collect();
         let syntax = parsed.last().and_then(|p| p.syntax.as_ref()).unwrap();
         let structs = crate::structs::Structs::default();
-        let (resolution, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
+        let (resolution, _, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
         let (typing, ..) = crate::check::check(syntax, &resolution, &signatures, &structs, &text);
         let f = Function {
             syntax,
@@ -14449,7 +14486,7 @@ mod timing {
             headers.iter().map(|h| h.as_ref().map(Callee::of)).collect();
         let syntax = parsed[1].syntax.as_ref().unwrap();
         let structs = crate::structs::Structs::default();
-        let (resolution, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
+        let (resolution, _, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
         let (typing, ..) = crate::check::check(syntax, &resolution, &signatures, &structs, text);
         let f = Function {
             syntax,

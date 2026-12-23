@@ -71,6 +71,11 @@ enum Kind {
     Moves { whole: ExprId, values: Vec<ExprId> },
     /// It states the type of a literal of this comparison (`E0233`).
     States(ExprId),
+    /// It writes a comparison against its type's own bound (`E0233`), and nothing else.
+    MovesBound,
+    /// It states the type of the literal that `value`, a `~`, works on (`E0508`). `value` lands in
+    /// the type stated as `whole` does, itself or what holds it.
+    Lands { value: ExprId, whole: ExprId },
 }
 
 impl Kind {
@@ -78,7 +83,7 @@ impl Kind {
     fn takes_away(&self) -> bool {
         match self {
             Kind::RemovesArm | Kind::Traps => true,
-            Kind::Moves { .. } | Kind::States(_) => false,
+            Kind::Moves { .. } | Kind::States(_) | Kind::MovesBound | Kind::Lands { .. } => false,
         }
     }
 
@@ -88,7 +93,11 @@ impl Kind {
     fn by_hand(&self, removal: &'static str) -> Option<&'static str> {
         match self {
             Kind::RemovesArm => Some(removal),
-            Kind::Traps | Kind::Moves { .. } | Kind::States(_) => None,
+            Kind::Traps
+            | Kind::Moves { .. }
+            | Kind::States(_)
+            | Kind::MovesBound
+            | Kind::Lands { .. } => None,
         }
     }
 }
@@ -145,6 +154,32 @@ impl Asked {
         }
     }
 
+    /// The fix of `E0233` that writes a comparison against the bound of its type, `ty`.
+    pub(crate) fn moves_bound(of: usize, fix: Proposal, ty: &str) -> Asked {
+        Asked {
+            of,
+            fix,
+            kind: Kind::MovesBound,
+            otherwise: format!("compare with a value of `{}`", ty),
+        }
+    }
+
+    /// The fix of an `E0508` that states the type of the literal `value` complements, which
+    /// makes it `computed`. `whole` is the value that lands, `value` or what holds it.
+    pub(crate) fn lands(
+        of: usize,
+        fix: Proposal,
+        (value, whole): (ExprId, ExprId),
+        computed: u128,
+    ) -> Asked {
+        Asked {
+            of,
+            fix,
+            kind: Kind::Lands { value, whole },
+            otherwise: format!("write `{}` where that is the value meant", computed),
+        }
+    }
+
     /// The proposal for a diagnostic that `at` maps from one list to another.
     pub(crate) fn moved_to(self, at: impl FnOnce(usize) -> usize) -> Asked {
         Asked {
@@ -195,6 +230,8 @@ impl Asked {
             Kind::Traps => NOT_OFFERED,
             Kind::Moves { .. } => "; that form here ",
             Kind::States(_) => "; a suffix on it ",
+            Kind::MovesBound => "; writing it against the type's own bound ",
+            Kind::Lands { .. } => "; a suffix on its literal ",
         };
         d.message
             .push_str(&format!("{}{}, so {}", what, why, otherwise));
@@ -279,10 +316,17 @@ impl<'a> Module<'a> {
     /// The names, the types and the widths of `f`, which `src` holds: what the first check and
     /// each edited function are read by.
     fn types(&self, f: &FnSyntax, src: &str) -> Typed {
-        let (resolution, mut found) = names::resolve(f, self.names, self.signatures, self.structs);
+        let (resolution, mut found, unread) =
+            names::resolve(f, self.names, self.signatures, self.structs);
         let mut stages = vec![Stage::Names; found.len()];
         let (typing, typed, proposals) =
             check::check(f, &resolution, self.signatures, self.structs, src);
+        // What a value nobody reads was checked for is known once it is typed.
+        for u in unread {
+            let loses = wide::may_miss(f, &resolution, &typing, u.binding)
+                .then(|| check::landing(&f.tree, &resolution, &typing, u.binding));
+            u.propose(loses.as_deref(), &mut found);
+        }
         let before = found.len();
         found.extend(typed);
         stages.resize(found.len(), Stage::Types);
@@ -628,7 +672,9 @@ impl Edited {
             if unlanded.is_some_and(|e| e.0 as usize == k) && is.place.is_none() {
                 was.place = None;
             }
-            let may_differ = free.inside.contains(&i) && was.literals.is_some() && exact(&e.kind);
+            let may_differ = free.inside.contains(&i)
+                && was.literals.is_some()
+                && (exact(&e.kind) || free.stated == Some(i));
             if was != is && !may_differ {
                 return Answer::Retypes;
             }
@@ -671,9 +717,11 @@ struct Free {
     whole: Option<usize>,
     /// The values a transition moves.
     values: BTreeSet<usize>,
-    /// Every expression inside a value it moves, or inside the comparison it states a type in,
-    /// those included.
+    /// Every expression inside a value it moves, inside the comparison it states a type in, or
+    /// inside the value that lands with a type it states, those included.
     inside: BTreeSet<usize>,
+    /// The `~` whose literal's type it states, which is to work in that type.
+    stated: Option<usize>,
 }
 
 impl Free {
@@ -686,11 +734,17 @@ impl Free {
                 .collect()
         };
         match kind {
-            Kind::RemovesArm | Kind::Traps => Free::default(),
+            Kind::RemovesArm | Kind::Traps | Kind::MovesBound => Free::default(),
             Kind::Moves { whole, values } => Free {
                 whole: Some(whole.0 as usize),
                 values: values.iter().map(|v| v.0 as usize).collect(),
                 inside: inside(values),
+                ..Free::default()
+            },
+            Kind::Lands { value, whole } => Free {
+                inside: inside(&[*whole]),
+                stated: Some(value.0 as usize),
+                ..Free::default()
             },
             Kind::States(comparison) => Free {
                 inside: inside(&[*comparison]),
@@ -923,6 +977,11 @@ mod tests {
                 whole: ExprId(0),
                 values: Vec::new(),
             },
+            Kind::MovesBound,
+            Kind::Lands {
+                value: ExprId(0),
+                whole: ExprId(0),
+            },
         ] {
             assert_eq!(kind.by_hand("remove the arm"), None);
         }
@@ -930,6 +989,76 @@ mod tests {
         arm().tell(Answer::Keeps, &mut d);
         assert_eq!(d.message, "no value reaches this arm; remove it");
         assert_eq!(d.proposals, [arm().fix]);
+    }
+
+    /// The one diagnostic of each program and the text of its fix, or how its message ends where
+    /// it has none.
+    fn offered(rows: &[(&str, &str, Result<&str, &str>)]) {
+        for (code, src, wanted) in rows {
+            let d = check_program(&format!("module m\n{}\n", src)).err();
+            let d = d.unwrap_or_else(|| panic!("no error: {}", src));
+            let d = d.iter().find(|d| d.code == *code).expect(src);
+            match wanted {
+                Ok(text) => {
+                    let fix = d
+                        .fixes
+                        .first()
+                        .unwrap_or_else(|| panic!("{}: {:?}", src, d));
+                    let written: Vec<&str> = fix.edits.iter().map(|e| &*e.replacement).collect();
+                    assert_eq!(written, [*text], "{}", src);
+                }
+                Err(end) => {
+                    assert!(d.fixes.is_empty(), "{}: {:?}", src, d.fixes);
+                    assert!(d.message.ends_with(end), "{}: {}", src, d.message);
+                }
+            }
+        }
+    }
+
+    /// The suffix that `E0508` gives a complemented literal reaches the literals beside it, so it
+    /// is offered only where each of them stays the value it was.
+    #[test]
+    fn test_a_suffix_on_a_literal_that_lands_changes_no_value_beside_it() {
+        let retypes = "; a suffix on its literal would change how another expression is typed, so write `252` where that is the value meant";
+        offered(&[
+            ("E0508", "pub fn f() -> [2]u8 = [~3, 1]", Ok("3_u8")),
+            ("E0508", "pub fn f() -> [2]u8 = [~3, 4 * 2 - 1]", Ok("3_u8")),
+            // `~9` works in `i64` beside it, and would work in `u8` with the suffix.
+            (
+                "E0508",
+                "pub fn f() -> [2]u8 = [~3, ~9 % 7 + 5]",
+                Err(retypes),
+            ),
+            (
+                "E0508",
+                "pub fn f() -> [1][2]u8 = [[~3, ~9 % 7 + 5]]",
+                Err(retypes),
+            ),
+            (
+                "E0508",
+                "pub fn f(c: bool) -> [2]u8 {\n  if c {\n    return [1, 2]\n  }\n  [~3, 1]\n}",
+                Ok("3_u8"),
+            ),
+        ]);
+    }
+
+    /// A comparison is written against its type's own bound only where that type is no guess: a
+    /// function whose name is another's gives one.
+    #[test]
+    fn test_a_bound_is_moved_only_where_the_type_is_known() {
+        offered(&[
+            ("E0233", "pub fn f(n: u8) -> bool = n < 300", Ok("n <= 255")),
+            (
+                "E0233",
+                "pub fn g(b: u8) -> i64 = 280\npub fn g(b: u8) -> u8 = b\npub fn f(n: u8) -> bool = g(n) < 300",
+                Err("; writing it against the type's own bound is not checked while a declaration of this module is refused, so mend that declaration first"),
+            ),
+            (
+                "E0233",
+                "pub fn f(n: u8) -> bool {\n  val x: bool = 3\n  x and n < 300\n}",
+                Err("; writing it against the type's own bound is not checked while another error stands in this function, so mend that error first"),
+            ),
+        ]);
     }
 
     #[test]

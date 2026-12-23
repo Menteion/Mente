@@ -13,17 +13,15 @@ use std::collections::{HashMap, HashSet};
 use mente_syntax::diagnostics::{Diagnostic, Edit, Proposal};
 use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
-    ArmBody, BinaryOp, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax,
-    Pattern, PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind, UnaryOp,
+    ArmBody, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax, Pattern,
+    PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind,
 };
 use mente_syntax::Span;
 
 use crate::check::Signature;
 use crate::effects;
 use crate::ends::{self, Typed};
-use crate::literals::Exact;
 use crate::structs::{unknown_type, Structs};
-use crate::types::{IntTy, INT_TYPES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingId(pub u32);
@@ -109,16 +107,60 @@ pub struct NamedBound {
     pub binding: BindingId,
 }
 
+/// An `E0218` whose value is dropped or discarded, for its fix to be written once the value is
+/// typed: what the value was checked for where it landed is then known, and lost.
+pub(crate) struct Unread {
+    /// The binding nobody reads.
+    pub(crate) binding: BindingId,
+    /// Its diagnostic, among those of the names.
+    at: usize,
+    /// The part of the statement the fix writes over: all of it, or what stands before the value.
+    span: Span,
+    /// The binding's name where the fix removes it; none where the value is discarded.
+    removes: Option<String>,
+}
+
+impl Unread {
+    /// Writes the fix into the diagnostics of the names, `found`. `unchecked` is the type whose
+    /// check may fail where the value lands: the fix drops that check, and says so.
+    pub(crate) fn propose(self, unchecked: Option<&str>, found: &mut [Diagnostic]) {
+        let loses = unchecked.map_or_else(String::new, |t| {
+            format!(", and no longer check that it fits `{}`", t)
+        });
+        let (producer, message, replacement) = match (&self.removes, unchecked) {
+            (Some(name), None) => (Producer::RemoveBinding, format!("remove `{}`", name), ""),
+            (Some(name), Some(_)) => (
+                Producer::RemoveCheckedBinding,
+                format!("remove `{}`{}", name, loses),
+                "",
+            ),
+            (None, _) => (
+                Producer::DiscardBinding,
+                format!("discard the value, which still runs{}", loses),
+                "_",
+            ),
+        };
+        found[self.at].proposals.push(Proposal {
+            message,
+            producer,
+            edits: vec![Edit {
+                span: self.span,
+                replacement: replacement.to_string(),
+            }],
+        });
+    }
+}
+
 /// Resolves the names of `f`, whose module declares `functions`, in order, and `structs`.
 /// `signatures` holds each function's signature when its body was parsed: an argument for a
 /// `mut` parameter writes the binding it names, whether the call marks it `mut` or is refused
-/// for not marking it (`E0214`).
-pub fn resolve(
+/// for not marking it (`E0214`). The fixes of the last part are written once `f` is typed.
+pub(crate) fn resolve(
     f: &FnSyntax,
     functions: &[String],
     signatures: &[Option<Signature>],
     structs: &Structs,
-) -> (Resolution, Vec<Diagnostic>) {
+) -> (Resolution, Vec<Diagnostic>, Vec<Unread>) {
     let count = f.tree.exprs.len();
     let mut r = Resolver {
         structs,
@@ -152,11 +194,12 @@ pub fn resolve(
         writes: Vec::new(),
         clause: false,
         errors: Vec::new(),
+        unread: Vec::new(),
     };
     r.function(f);
     r.unused(&f.tree);
     r.rename_duplicates(&f.tree);
-    (r.resolution, r.errors)
+    (r.resolution, r.errors, r.unread)
 }
 
 impl Resolver<'_> {
@@ -194,6 +237,7 @@ struct Resolver<'a> {
     /// (`ghost-contracts-and-totality.md`, item 2, `clauses-leave-nothing`), and not `E0208`.
     clause: bool,
     errors: Vec<Diagnostic>,
+    unread: Vec<Unread>,
 }
 
 impl<'a> Resolver<'a> {
@@ -780,7 +824,15 @@ impl<'a> Resolver<'a> {
             }
             let stmt = tree.stmts[s].span;
             let d = if self.reads[id.0 as usize] == 0 {
-                self.never_read(tree, StmtId(s as u32), b, self.writes[id.0 as usize] > 0)
+                let (d, fix) =
+                    self.never_read(tree, StmtId(s as u32), b, self.writes[id.0 as usize] > 0);
+                self.unread.extend(fix.map(|(span, removes)| Unread {
+                    binding: id,
+                    at: self.errors.len(),
+                    span,
+                    removes,
+                }));
+                d
             } else if b.kind == BindingKind::Var && self.writes[id.0 as usize] == 0 {
                 Diagnostic::error(
                     "E0219",
@@ -833,9 +885,16 @@ impl<'a> Resolver<'a> {
     /// The `E0218` of `b`, which the statement `s` declares, `assigned` where another writes it.
     /// Its fix keeps what working out the value does: only a value that writes nothing, always
     /// ends, cannot trap and cannot leave goes with its name; any other is discarded, which
-    /// still runs it. What the fix cannot keep, the message says: a value that lands nowhere is
-    /// not checked against the type it landed in.
-    fn never_read(&self, tree: &Tree, s: StmtId, b: &Binding, assigned: bool) -> Diagnostic {
+    /// still runs it. What the fix cannot keep, its message says: a value that lands nowhere is not
+    /// checked against the type it landed in, which only its type tells ([`Unread`]). So that fix
+    /// is given beside the diagnostic, by what it writes over and the name it removes.
+    fn never_read(
+        &self,
+        tree: &Tree,
+        s: StmtId,
+        b: &Binding,
+        assigned: bool,
+    ) -> (Diagnostic, Option<(Span, Option<String>)>) {
         let stmt = tree.stmt(s);
         let error = |rest: &str| {
             Diagnostic::error(
@@ -861,10 +920,10 @@ impl<'a> Resolver<'a> {
             | StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Discard(_)
-            | StmtKind::Expr(_) => return error("remove it"),
+            | StmtKind::Expr(_) => return (error("remove it"), None),
         };
         if assigned {
-            return error("remove it and every assignment to it");
+            return (error("remove it and every assignment to it"), None);
         }
         // What gives nothing, a call or a choice of branches that do, has no value to discard,
         // and stands as a statement.
@@ -874,7 +933,7 @@ impl<'a> Resolver<'a> {
             } else {
                 "call"
             };
-            return error(&format!("keep its {what} alone, which gives no value")).proposing(
+            let d = error(&format!("keep its {what} alone, which gives no value")).proposing(
                 Producer::KeepStatement,
                 format!("keep the {what} alone, which gives no value"),
                 Span {
@@ -883,38 +942,18 @@ impl<'a> Resolver<'a> {
                 },
                 "",
             );
+            return (d, None);
         }
-        let unchecked = match ty {
-            _ if !self.may_miss(tree, *ty, *init, false) => String::new(),
-            Some(t) => format!(
-                ", and no longer check that it fits `{}`",
-                tree.render_type(*t)
-            ),
-            None => ", and no longer check that what it computes fits the type it is computed in"
-                .to_string(),
-        };
         if effects::of(tree, Body::Expr(*init), &self.resolution.targets).is_silent() {
-            let producer = if unchecked.is_empty() {
-                Producer::RemoveBinding
-            } else {
-                Producer::RemoveCheckedBinding
-            };
-            return error("remove it").proposing(
-                producer,
-                format!("remove `{}`{}", b.name, unchecked),
-                stmt.span,
-                "",
-            );
+            return (error("remove it"), Some((stmt.span, Some(b.name.clone()))));
         }
-        let named = ty.map_or(name_span.end, |t| tree.ty(t).span.end);
-        error("discard its value with `_ = ...`").proposing(
-            Producer::DiscardBinding,
-            format!("discard the value, which still runs{}", unchecked),
-            Span {
-                end: named,
-                ..stmt.span
-            },
-            "_",
+        let named = Span {
+            end: ty.map_or(name_span.end, |t| tree.ty(t).span.end),
+            ..stmt.span
+        };
+        (
+            error("discard its value with `_ = ...`"),
+            Some((named, None)),
         )
     }
 
@@ -958,109 +997,6 @@ impl<'a> Resolver<'a> {
             | ExprKind::Array(_)
             | ExprKind::Repeat { .. }
             | ExprKind::Error => Some(vec![e]),
-        }
-    }
-
-    /// Whether a check where the value `e` lands, in a binding of the type `ty` or of none
-    /// written, may fail: one of a refinement, of an operation, whose exact value may leave its
-    /// type, or of a value that comes from elsewhere into an integer type or an array. A literal
-    /// may lie outside its type too: the checker refuses it only where it always lands, and not
-    /// in a branch or an arm. What gives no value lands nowhere. `chosen` says that `e` stands in
-    /// a branch or an arm already.
-    fn may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId, chosen: bool) -> bool {
-        let values = self.values(tree, e).unwrap_or_default();
-        let chosen = chosen || tree.expr(e).kind.is_choice();
-        values
-            .iter()
-            .any(|x| self.value_may_miss(tree, ty, *x, chosen))
-    }
-
-    /// [`Self::may_miss`], of one of the [`Self::values`] of an expression.
-    fn value_may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId, chosen: bool) -> bool {
-        let kind = ty.map(|t| &tree.ty(t).kind);
-        let element = match kind {
-            Some(TypeKind::Array { elem, .. }) => Some(*elem),
-            Some(
-                TypeKind::Int { .. }
-                | TypeKind::Bool
-                | TypeKind::Named(_)
-                | TypeKind::Enum(_)
-                | TypeKind::Error,
-            )
-            | None => None,
-        };
-        // Bits of a type stay in it, so with no type written only what they are taken of may
-        // miss one.
-        let bits = |x: ExprId| ty.is_some() || self.may_miss(tree, None, x, chosen);
-        match &tree.expr(e).kind {
-            ExprKind::Int { value, suffix } => {
-                let literal = Exact::new(false, *value);
-                match kind {
-                    Some(TypeKind::Int { name, refinement }) => {
-                        refinement.is_some() || IntTy::named(name).is_some_and(|t| !literal.fits(t))
-                    }
-                    // Another branch may give a literal without a type of its own any type.
-                    None => {
-                        chosen && suffix.is_none() && !INT_TYPES.iter().all(|t| literal.fits(*t))
-                    }
-                    Some(
-                        TypeKind::Array { .. }
-                        | TypeKind::Bool
-                        | TypeKind::Named(_)
-                        | TypeKind::Enum(_)
-                        | TypeKind::Error,
-                    ) => false,
-                }
-            }
-            ExprKind::Unary { op, operand } => match op {
-                UnaryOp::Neg => true,
-                UnaryOp::BitNot => bits(*operand),
-                UnaryOp::Not => false,
-            },
-            ExprKind::Binary { op, lhs, rhs } => match op {
-                BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::BitAnd => bits(*lhs) || bits(*rhs),
-                // A shift by more than the width traps by itself, as a remainder by zero does.
-                BinaryOp::Shl
-                | BinaryOp::Shr
-                | BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Rem => true,
-                BinaryOp::Or
-                | BinaryOp::And
-                | BinaryOp::Eq
-                | BinaryOp::Ne
-                | BinaryOp::Lt
-                | BinaryOp::Le
-                | BinaryOp::Gt
-                | BinaryOp::Ge => false,
-            },
-            ExprKind::Array(items) => items
-                .iter()
-                .any(|x| self.may_miss(tree, element, *x, chosen)),
-            ExprKind::Repeat { value, .. } => self.may_miss(tree, element, *value, chosen),
-            // An element of an array written here takes its type as the array's elements do.
-            ExprKind::Index { base, .. } if ty.is_none() => {
-                self.may_miss(tree, None, *base, chosen)
-            }
-            ExprKind::Name(_)
-            | ExprKind::Index { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Call { .. }
-            | ExprKind::Construct { .. }
-            | ExprKind::Variant { .. } => match kind {
-                Some(TypeKind::Int { .. } | TypeKind::Array { .. }) => true,
-                Some(TypeKind::Bool | TypeKind::Named(_) | TypeKind::Enum(_) | TypeKind::Error)
-                | None => false,
-            },
-            // The values of an `if` or a `match` are its branches'.
-            ExprKind::If { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Bool(_)
-            | ExprKind::Todo(_)
-            | ExprKind::Unreachable(_)
-            | ExprKind::Error => false,
         }
     }
 
@@ -1518,7 +1454,7 @@ mod tests {
         let Some(g) = parsed[1].syntax.as_ref() else {
             panic!("g has a body");
         };
-        let (r, errors) = resolve(g, &names, &[], &Structs::default());
+        let (r, errors, _) = resolve(g, &names, &[], &Structs::default());
         assert_eq!(errors, Vec::new());
         assert_eq!(r.bindings.len(), 1);
         assert_eq!(r.bindings[0].name, "y");

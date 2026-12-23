@@ -69,22 +69,21 @@ fn test_a_value_nobody_reads_still_runs_where_it_does_something() {
             "_ = todo(\"later\")",
         ),
         ("val x: bool = sub(a, b)", runs.to_string(), "_ = sub(a, b)"),
+        ("val x = a / b", runs.to_string(), "_ = a / b"),
         (
-            "val x = a / b",
-            format!(
-                "{runs}, and no longer check that what it computes fits the type it is computed in"
-            ),
-            "_ = a / b",
+            "val x = a - b",
+            format!("{runs}, and no longer check that it fits `u8`"),
+            "_ = a - b",
         ),
         (
-            "var x: u8 = half(a)",
-            format!("{runs}, and no longer check that it fits `u8`"),
+            "var x: u8[0..=127] = half(a)",
+            format!("{runs}, and no longer check that it fits `u8[0..=127]`"),
             "_ = half(a)",
         ),
         (
-            "val x: [2]u8 = [half(a), 1]",
+            "val x: [2]u8 = [half(a) + 1, 1]",
             format!("{runs}, and no longer check that it fits `[2]u8`"),
-            "_ = [half(a), 1]",
+            "_ = [half(a) + 1, 1]",
         ),
         // What does nothing goes with its name.
         ("val x = a", "remove `x`".to_string(), ""),
@@ -100,99 +99,113 @@ fn test_a_value_nobody_reads_still_runs_where_it_does_something() {
     }
 }
 
-/// Which values land with a check that may fail, form by form: a value from elsewhere in an
-/// integer type or in an array of them, what an operation computes, and a literal under a
-/// refinement; the same in each place a branch or an element gives the value from.
+/// Which values land with a check that may fail: those of which some integer, by its static
+/// range, lies outside the type or the refinement it lands in, whatever form gives it. What
+/// always fits loses no check, and a message that says it does is wrong too.
 #[test]
 fn test_a_fix_names_the_check_a_dropped_value_loses() {
     let f = |line: &str| {
         format!(
-            "pub fn f(a: u8, b: u8, c: bool, p: Pair, xs: [2]u8, bs: [2]bool) -> u8 {{\n  {line}\n  a\n}}\n"
+            "pub fn f(a: u8, b: u8, c: bool, i: i8, j: i8, l: i64, p: Pair, w: u16, ws: [2]u16, xs: [2]u8) -> u8 {{\n  {line}\n  a\n}}\n"
         )
     };
-    let none = "";
-    let u8s = ", and no longer check that it fits `u8`";
-    let u16s = ", and no longer check that it fits `u16`";
-    let few = ", and no longer check that it fits `u8[0..=9]`";
-    let pair = ", and no longer check that it fits `[2]u8`";
-    let exact = ", and no longer check that what it computes fits the type it is computed in";
+    let none = None;
+    let u8s = Some("u8");
+    let i8s = Some("i8");
+    let few = Some("u8[0..=9]");
+    let below = Some("u8[0..9]");
+    let from = Some("u8[1..=9]");
+    let named = Some("u8[0..=a]");
+    let fews = Some("[2]u8[0..=9]");
+    let pair = Some("[2]u8");
+    let nested = Some("[1][2]u8");
     for (line, loses) in [
-        ("val x: u8[0..=9] = 3", few),
+        // A type of its own, and one the value's range does not lie in.
         ("val x: u8 = 3", none),
-        ("val x: [2]u8 = [3, 4]", none),
-        ("val x: [2]u8 = [3, a]", pair),
-        ("val x: [2]u8 = [3; 2]", none),
-        ("val x: [2]u8 = [a; 2]", pair),
-        ("val x: [2]u8 = xs", pair),
-        ("val x: [2]bool = [c, true]", none),
-        ("val x: bool = bs[0]", none),
-        ("val x: u8 = xs[0]", u8s),
-        ("val x: bool = c", none),
-        ("val x: bool = not c", none),
+        ("val x: u8 = a", none),
+        ("val x: u16 = a", none),
+        ("val x: u8 = a & b", none),
+        ("val x: u8 = xs[0]", none),
+        ("val x: u8 = p.a", none),
+        ("val x: [2]u8 = xs", none),
+        ("val x: [2]u8 = [3, a]", none),
+        ("val x: [2]u8 = [a; 2]", none),
+        ("val x: u8 = w", u8s),
+        ("val x: u8 = ws[0]", u8s),
+        ("val x: [2]u8 = [3, w]", pair),
+        ("val x: [2]u8 = [w; 2]", pair),
+        ("val x: [1][2]u8 = [[3, w]]", nested),
+        ("val x: [1][2]u8 = [[3, a]]", none),
+        // No integer lands.
         ("val x: bool = c and a > 1", none),
+        ("val x: [2]bool = [c, true]", none),
         ("val x: Pair = p", none),
-        ("val x: u8 = p.a", u8s),
+        ("val x: [1]Pair = [p]", none),
+        // The bounds of a refinement, each of them, and one that is no literal.
+        ("val x: u8[0..=9] = 3", none),
+        ("val x: u8[0..=9] = a", few),
+        ("val x: u8[0..=9] = if c { 1 } else { 9 }", none),
+        ("val x: u8[0..=9] = if c { 1 } else { 10 }", few),
+        ("val x: u8[0..9] = if c { 1 } else { 8 }", none),
+        ("val x: u8[0..9] = if c { 1 } else { 9 }", below),
+        ("val x: u8[1..=9] = if c { 1 } else { 9 }", none),
+        ("val x: u8[1..=9] = if c { 0 } else { 9 }", from),
+        ("val x: u8[0..=a] = 0", named),
+        ("val x: [2]u8[0..=9] = [3, 9]", none),
+        ("val x: [2]u8[0..=9] = [3, a]", fews),
+        // With no type written, what an operation computes lands in the type of its operands.
         ("val x = p.a", none),
-        ("val x = a + 1", exact),
-        // A bit operation of a type's own values stays in it, where a remainder or a shift may
-        // trap by itself, and so may an operand.
-        ("val x = ~a", none),
-        ("val x = a & 1", none),
-        ("val x = a | b", none),
-        ("val x = a ^ b", none),
-        ("val x = [1, a & 1]", none),
-        ("val x: u8 = ~a", u8s),
-        ("val x: u8 = a & b", u8s),
-        ("val x: u8 = a | b", u8s),
-        ("val x: u8 = a ^ b", u8s),
-        ("val x = ~(a + b)", exact),
-        ("val x = (a + b) & 1", exact),
-        ("val x = 1 | (a + b)", exact),
-        ("val x = 1 ^ (a + b)", exact),
-        ("val x = a % b", exact),
-        ("val x = a >> b", exact),
-        ("val x = -5", exact),
-        ("val x: u8 = if c { 1 } else { 2 }", none),
-        ("val x: u8 = if c { a } else { 2 }", u8s),
-        ("val x: u8 = if c { 1 } else { a }", u8s),
-        ("val x: u8 = if c { 1 } else if a > 1 { a } else { 2 }", u8s),
+        ("val x = 300", none),
+        ("val x = -5", none),
+        ("val x = a + 1", u8s),
+        ("val x = [1, a + 1]", pair),
+        ("val x = a % b", none),
+        ("val x = a >> b", none),
+        ("val x = a << b", none),
+        ("val x = i / j", i8s),
+        // A static range is what decides whether the check is there to run: this remainder's holds 128.
+        ("val x = i % j", i8s),
+        // What an operand is checked for is checked still.
+        ("val x = ~(a + b)", none),
+        ("val x = 1 | (a + b)", none),
+        ("val x = a | (if c { return 1 } else { 300 })", none),
+        // A literal outside its type is refused only where it always lands, so one in a branch or an
+        // arm is checked where it does. Beside no type of another branch it lands in `i64`.
+        ("val x: u8 = if c { 1 } else { 255 }", none),
+        ("val x: u8 = if c { 1 } else { 300 }", u8s),
+        ("val x: u8 = if c { 1 } else if a > 1 { w } else { 2 }", u8s),
         ("val x: u8 = if c { return a } else { 2 }", none),
+        ("val x: u16 = if c { a } else { 300 }", none),
+        ("val x = if c { a } else { 300 }", u8s),
+        ("val x = if c { a } else { 200 }", none),
+        ("val x = if c { a } else { 300_u16 }", none),
+        ("val x = if c { half(a) } else { 300 }", u8s),
+        ("val x = if c {\n    half(a)\n  } else {\n    300\n  }", u8s),
+        ("val x = if c { 1 } else { 300 }", none),
+        ("val x = if c { ~3 } else { 300 }", none),
+        ("val x = if c { l } else { 300 }", none),
+        ("val x = if c { l | 300 } else { 1 }", none),
         (
-            "val x: u8 = match c {\n    true => 1\n    false => 2\n  }",
-            none,
+            "val x = match c {\n    true => a\n    false => 300\n  }",
+            u8s,
         ),
         (
-            "val x: u8 = match c {\n    true => 1\n    false => a\n  }",
+            "val x: u8 = match c {\n    true => { w }\n    false => 2\n  }",
             u8s,
         ),
         (
             "val x: u8 = match c {\n    true => { a }\n    false => 2\n  }",
-            u8s,
+            none,
         ),
-        // A literal outside its type is refused only where it always lands, so one in a branch
-        // or an arm is checked where it does.
-        ("val x = if c { a } else { 300 }", exact),
-        ("val x: u8 = if c { 1 } else { 300 }", u8s),
-        ("val x: u8 = if c { 1 } else { 255 }", none),
-        ("val x: u16 = if c { a } else { 300 }", u16s),
-        ("val x: u16 = if c { 1 } else { 300 }", none),
-        ("val x = if c { a } else { 127 }", none),
-        ("val x = if c { a } else { 300_u16 }", none),
-        ("val x: [2]u8 = if c { [1, 2] } else { [1, 300] }", pair),
+        // The elements of an array in a branch, too.
         ("val x: [2]u8 = if c { [1, 2] } else { [3; 2] }", none),
-        ("val x = if c { xs } else { [1, 300] }", exact),
-        ("val x = if c { xs } else { [300; 2] }", exact),
-        ("val x = if c { a } else { ~300 }", exact),
-        ("val x = if c { a } else { a | 300 }", exact),
-        ("val x = a | (if c { return 1 } else { 300 })", exact),
-        ("val x = if c { a } else { [1, 300][0] }", exact),
+        ("val x: [2]u8 = if c { [1, 2] } else { [1, 300] }", pair),
+        ("val x = if c { [a, 2] } else { [1, 300] }", pair),
+        ("val x = if c { xs } else { [300; 2] }", pair),
+        ("val x = if c { a } else { [1, 300][0] }", u8s),
         ("val x = if c { a } else { [1, 100][0] }", none),
-        ("val x = if c { a } else { xs[0] }", none),
-        ("val x = 300", none),
-        (
-            "val x = match c {\n    true => a\n    false => 300\n  }",
-            exact,
-        ),
+        ("val x = if c { [1, 2] } else { [1, 300] }", none),
+        ("val x = if c { [1, 300][0] } else { 3 }", none),
     ] {
         let (_, d) = refused("E0218", &f(line));
         let fix = d.fixes.first().unwrap_or_else(|| panic!("no fix: {d:?}"));
@@ -200,7 +213,10 @@ fn test_a_fix_names_the_check_a_dropped_value_loses() {
             fix.message
                 .strip_prefix("discard the value, which still runs")
         });
-        assert_eq!(rest, Some(loses), "{line}");
+        let says = loses.map_or_else(String::new, |t| {
+            format!(", and no longer check that it fits `{t}`")
+        });
+        assert_eq!(rest, Some(says.as_str()), "{line}");
     }
 }
 
