@@ -2,9 +2,12 @@
 # cargo's bin directory, every entry of every rustup toolchain, rustup's settings, the cargo
 # configuration in CARGO_HOME, the repository's .github and .config, and every file that would choose
 # a toolchain, each by its SHA-256, a link by its target and a directory by its path. A testing job
-# records them once the tools are installed, before any code of the change runs, and checks them at
-# the end of every step that ran such code, where the step's own $GITHUB_PATH and $GITHUB_ENV,
-# through which it would reach the next step, must also be empty. Every command it runs it names by
+# records them once the tools are installed, before any code of the change runs, and checks them after
+# every line that ran such code. The check also fails unless the $GITHUB_PATH and $GITHUB_ENV of its own
+# step, through which that step would reach the next, are empty. In mutants.yml and mutants-full.yml it
+# ends the step that ran the code, and so judges that code's files. In ci.yml#rust, a job under the gate
+# shell, it is a step of its own, whose files are its own alone; there gate-shell.sh judges what a step
+# wrote to them, by what the next step is given. Every command it runs it names by
 # its absolute path: directories before /usr/bin on the path (~/.local/bin, ~/.cargo/bin) are where a
 # stub would go.
 #

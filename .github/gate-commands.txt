@@ -11,24 +11,50 @@
 # workflow, runs no command of its own and passes only when they do, whose shape the policy holds
 # (aggregateProblems in .github/scripts/policy/required-checks.test.mjs). The jobs it needs are
 # required jobs, named here.
+# A job under the gate shell (GATE_SHELL_JOBS in .github/scripts/policy/gate-shell.mjs) has every run
+# step's line here, in order, so a line stands as often as a step runs it. Such a line may start with
+# one of two sources, `. .github/scripts/limits.sh; ` or `. .github/scripts/test-sandbox-env.sh; `,
+# and what follows is the command. A line that runs on one runner of its job's matrix alone is
+# `<workflow file>#<job id>@<runner>: <command>`, once for each runner its step's if: holds on.
 
+ci.yml#rust: node .github/scripts/gate-env.mjs
 ci.yml#rust: node .github/scripts/build-time-code.mjs --before-toolchain
+ci.yml#rust: rustup toolchain install
 ci.yml#rust: node .github/scripts/build-time-code.mjs
-ci.yml#rust: cargo-nextest nextest list --locked --workspace --run-ignored all --message-format json > "$RUNNER_TEMP/tests.json"
-ci.yml#rust: node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"
-ci.yml#rust: cargo-nextest nextest run --locked --workspace --profile ci
-ci.yml#rust: node .github/scripts/test-times.mjs
-ci.yml#rust: cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1
-ci.yml#rust: node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"
+ci.yml#rust@ubuntu-24.04: cargo fmt --all --check
+ci.yml#rust@ubuntu-24.04: cargo clippy --all-targets --workspace --locked -- -D warnings
+ci.yml#rust: bash .github/scripts/install-nextest.sh
 ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh record
 ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh setup
 ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh check
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: cargo test --locked --workspace --no-run
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: . .github/scripts/limits.sh; cargo-nextest nextest list --locked --workspace --run-ignored all --message-format json > "$RUNNER_TEMP/tests.json"
+ci.yml#rust: node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"
+ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: . .github/scripts/limits.sh; cargo-nextest nextest run --locked --workspace --profile ci
+ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: node .github/scripts/test-times.mjs
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: . .github/scripts/limits.sh; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1
+ci.yml#rust: node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: . .github/scripts/limits.sh; cargo test --locked -p mente-cli --test gates
+ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: . .github/scripts/limits.sh; cargo run --locked --bin mn -- spec
+ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: . .github/scripts/limits.sh; cargo run --locked --bin mn -- test --mutate
+ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
+ci.yml#rust: . .github/scripts/limits.sh; cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn
 ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh ran
 ci.yml#rust: /usr/bin/bash .github/scripts/test-sandbox.sh bound
-ci.yml#rust: cargo test --locked -p mente-cli --test gates
-ci.yml#rust: cargo run --locked --bin mn -- spec
-ci.yml#rust: cargo run --locked --bin mn -- test --mutate
-ci.yml#rust: cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn
+ci.yml#rust: /usr/bin/bash .github/scripts/tools.sh verify
 ci.yml#bench: node .github/scripts/gate-env.mjs
 ci.yml#bench: node .github/scripts/build-time-code.mjs --before-toolchain
 ci.yml#bench: rustup toolchain install
@@ -36,16 +62,28 @@ ci.yml#bench: node .github/scripts/build-time-code.mjs
 ci.yml#bench: bash .github/scripts/bench-base.sh
 ci.yml#bench: bash .github/scripts/overflow-proof.sh
 ci.yml#bench: MENTE_BENCH_BASELINE="$RUNNER_TEMP/base-medians.txt" MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol
+ci.yml#execution-paths: node .github/scripts/gate-env.mjs
 ci.yml#execution-paths: node .github/scripts/build-time-code.mjs --before-toolchain
+ci.yml#execution-paths: rustup toolchain install
 ci.yml#execution-paths: node .github/scripts/build-time-code.mjs
 ci.yml#execution-paths: /usr/bin/bash .github/scripts/test-sandbox.sh setup
 ci.yml#execution-paths: /usr/bin/bash .github/scripts/test-sandbox.sh check
+ci.yml#execution-paths: . .github/scripts/test-sandbox-env.sh; bash .github/scripts/overflow-proof.sh
+ci.yml#execution-paths: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+ci.yml#execution-paths: . .github/scripts/test-sandbox-env.sh; timeout 15m cargo test --release --locked -p mente-cli -- --ignored matches_the_reference_interpreter
 ci.yml#execution-paths: /usr/bin/bash .github/scripts/test-sandbox.sh ran
 ci.yml#execution-paths: /usr/bin/bash .github/scripts/test-sandbox.sh bound
-ci.yml#execution-paths: bash .github/scripts/overflow-proof.sh
-ci.yml#execution-paths: timeout 15m cargo test --release --locked -p mente-cli -- --ignored matches_the_reference_interpreter
+ci.yml#debuggers: node .github/scripts/gate-env.mjs
 ci.yml#debuggers: node .github/scripts/build-time-code.mjs --before-toolchain
+ci.yml#debuggers: rustup toolchain install
 ci.yml#debuggers: node .github/scripts/build-time-code.mjs
+ci.yml#debuggers: node --test benchmark/harness/step-fs.test.ts
+ci.yml#debuggers: node --test tools/push.test.mjs
+ci.yml#debuggers@ubuntu-24.04: sudo apt-get update -q
+ci.yml#debuggers@ubuntu-24.04-arm: sudo apt-get update -q
+ci.yml#debuggers@ubuntu-24.04: sudo apt-get install -y -q gdb
+ci.yml#debuggers@ubuntu-24.04-arm: sudo apt-get install -y -q gdb
+ci.yml#debuggers: cargo build --locked --bin mn
 ci.yml#debuggers: bash compiler/mente-cli/tests/debuggers/check.sh target/debug/mn
 ci.yml#tier1-latency: node .github/scripts/gate-env.mjs
 ci.yml#tier1-latency: node .github/scripts/build-time-code.mjs --before-toolchain

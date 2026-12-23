@@ -54,7 +54,7 @@ compares the old `policy.test.mjs` with the modules, statement by statement.
 
 | Module | Concern |
 | :--- | :--- |
-| `actions-and-permissions.test.mjs` | What every workflow may run and with what token: pinned actions, read-only permissions, no expression in a script. The characters a tracked file may hold. |
+| `actions-and-permissions.test.mjs` | What every workflow may run and with what token: pinned actions, read-only permissions, no expression in a script; and that a check named for a platform ran on its runner. The characters a tracked file may hold. |
 | `required-checks.test.mjs` | Every check `main` requires is one job that runs everywhere and cannot pass without checking; the milestones' tags. |
 | `build-and-toolchain.test.mjs` | Overflow checks, the pinned toolchain, and nothing of a change running where cargo builds. |
 | `test-runs.test.mjs` | The tests run through the pinned nextest, under the shared limits, from a list read as nextest writes it. |

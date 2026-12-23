@@ -8,21 +8,21 @@ import os from "node:os";
 import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { pins as actionPins, problems as actionPinProblems, taggedCommit } from "../lib/action-pins.mjs";
-import { strangeCharacters, textPoints, treeTextProblems } from "../lib/repository-text.mjs";
+import { fileTextProblems, strangeCharacters, textPoints, treeTextProblems } from "../lib/repository-text.mjs";
 import { codePointsOf } from "../lib/vendored.mjs";
 import { GATE_FILES, PICTURES, VENDORED, isScriptFile, owns, textProblem } from "./pins.mjs";
 import { HOOKS, ROOT, SHEBANG_FILES, read, tracked } from "./repo.mjs";
 import { directiveProblems, shebangProblems } from "./starters.mjs";
-import { RUNNERS, runnersOf } from "./sandbox.mjs";
+import { PLATFORMS, RUNNERS, runnersOf } from "./sandbox.mjs";
 import { BROKER_STEP, HELD_OUT_STEP, SECRET_SHELL, isStep } from "./secrets.mjs";
-import { GATE_SHELL, GATE_SHELL_JOBS } from "./gate-shell.mjs";
-import { REQUIRED_EVENTS, SHELLS, WORKFLOWS, allJobs, checkNames, isPlain, needsOf, permissionProblems, requiredChecks, requiredJobs, stepKey, steps, triggers, workflows } from "./workflows.mjs";
+import { GATE_SHELL, GATE_SHELL_JOBS, GATE_SHELL_WINDOWS, MATRIX_RUNNER, MATRIX_SHELL, runsGateShell } from "./gate-shell.mjs";
+import { REQUIRED_EVENTS, SHELLS, WORKFLOWS, allJobs, checkNames, isPlain, matrixLegs, needsOf, permissionProblems, requiredChecks, requiredJobs, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
 /// policy passing with less of it checked. test_the_documentation_job_runs_the_workflow_policy keeps
 /// each module's FLOOR equal to the checks it declares.
-const FLOOR = 17;
+const FLOOR = 18;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -41,12 +41,14 @@ check("every file git tracks is UTF-8 text of printable ASCII, tab, LF and the c
   const bytesOf = (f) => fs.readFileSync(path.join(ROOT, f));
   assert.deepEqual(treeTextProblems(files, bytesOf, allowed, PICTURES), [], "files that hold what .github/text-points.txt does not list, or that are not text and that PICTURES in .github/scripts/policy/pins.mjs does not name");
   for (const [f, { why }] of PICTURES) assert.ok(why.length > 5, `${f} has no reason`);
+  // Each planted file is judged alone: the tree was read once, above, and the small tree at the end
+  // shows that the rule of the tree asks the one of a file.
   // Planted: the six ways through of the check this one stands for, which walked the disk and refused
   // ranges of characters (the denylist sweep of 2026-12-23): a file that is not UTF-8, UTF-16 with a
   // mark and without one, a tracked directory of a name the walk passed over, another script, and marks
   // that show no sign. Then a line ending and a mark no reader shows, and a picture that is text.
   const han = String.fromCodePoint(0x4e2d, 0x6587);
-  const planted = (file, bytes, pictures = PICTURES) => treeTextProblems([...files, file], (f) => (f === file ? Buffer.from(bytes) : bytesOf(f)), allowed, pictures);
+  const planted = (file, bytes, pictures = PICTURES) => fileTextProblems(file, Buffer.from(bytes), allowed, pictures);
   for (const [file, bytes, problem] of [
     ["docs/a.txt", Buffer.concat([Buffer.from(`${han}\n`), Buffer.from([0xff])]), "not UTF-8"],
     ["docs/b.txt", Buffer.from(`\ufeff${han}\n`, "utf16le"), "not UTF-8"],
@@ -69,8 +71,14 @@ check("every file git tracks is UTF-8 text of printable ASCII, tab, LF and the c
   assert.equal(found.length, 1);
   assert.match(found[0], /^docs\/m\.png: listed as a picture, and its SHA-256 is [0-9a-f]{64}, not the one listed/);
   // The lists hold nothing the tree does not: a character no file holds, and a picture that is gone.
-  assert.deepEqual(treeTextProblems(files, bytesOf, [...allowed, "\u2191"], PICTURES), ["U+2191: listed, and no file holds it"]);
-  assert.deepEqual(treeTextProblems(files, bytesOf, allowed, new Map([...PICTURES, ["docs/gone.png", { sha256: "", why: "planted" }]])), ["docs/gone.png: listed as a picture, and not tracked"]);
+  const small = (texts, points, pictures = new Map()) => treeTextProblems(Object.keys(texts), (f) => Buffer.from(texts[f]), points, pictures);
+  const both = { "docs/a.txt": "\u00a7\n", "docs/b.txt": "\u2014\n" };
+  assert.deepEqual(small(both, ["\u00a7", "\u2014"]), []);
+  assert.deepEqual(small(both, ["\u00a7", "\u2014", "\u2191"]), ["U+2191: listed, and no file holds it"]);
+  assert.deepEqual(small(both, ["\u00a7"]), ["docs/b.txt: line 1: U+2014"]);
+  assert.deepEqual(small(both, ["\u00a7", "\u2014"], new Map([["docs/gone.png", { sha256: "", why: "planted" }]])), ["docs/gone.png: listed as a picture, and not tracked"]);
+  // A character only a picture's bytes hold is held by no file.
+  assert.deepEqual(small({ "docs/a.png": "\u2191" }, ["\u2191"], new Map([["docs/a.png", { sha256: "", why: "planted" }]])).at(-1), "U+2191: listed, and no file holds it");
   // The list's own form: a line it does not read is refused, and never passed over.
   assert.deepEqual(textPoints("# c\n\nU+00A7 SECTION SIGN\nU+2014 EM DASH\n"), ["\u00a7", "\u2014"]);
   for (const bad of ["U+2014", "u+2014 EM DASH", " U+2014 EM DASH", "U+2014 EM DASH\r", "U+0041 LATIN CAPITAL LETTER A", "U+110000 NONE", "U+2014..U+2020 SOME", "U+2014 EM DASH\nU+00A7 SECTION SIGN", "U+2014 EM DASH\nU+2014 EM DASH"]) {
@@ -492,7 +500,10 @@ export function expressionProblems(file, doc) {
     const runners = runnersOf(job);
     if (!MATRIX_FROM_INPUTS.has(key) && (!runners || !runners.every((r) => RUNNERS.has(r)))) found.push(`${key}: runs-on ${JSON.stringify(job?.["runs-on"])} is no literal of RUNNERS nor a matrix value that is one`);
     mapping(`${key}: env`, job?.env);
-    if (job?.defaults !== undefined && (!isPlain(job.defaults) || expression(job.defaults))) found.push(`${key}: its defaults are or hold an expression`);
+    // A gate job on more than one OS takes its shell from its matrix, whose every value is a literal
+    // shell of GATE_SHELLS (runsGateShell): MATRIX_SHELL exactly, and no other key beside it.
+    const legShell = GATE_SHELL_JOBS.has(key) && runsGateShell(job) && JSON.stringify(job.defaults) === JSON.stringify({ run: { shell: MATRIX_SHELL } });
+    if (job?.defaults !== undefined && !legShell && (!isPlain(job.defaults) || expression(job.defaults))) found.push(`${key}: its defaults are or hold an expression`);
     for (const s of steps(job ?? {})) {
       mapping(`${stepKey(file, id, s)}: env`, s.env);
       mapping(`${stepKey(file, id, s)}: with`, s.with);
@@ -528,6 +539,20 @@ check("no workflow names a job, its runners, its matrix, its defaults or a whole
   ]) {
     assert.ok(expressionProblems("plant.yml", plant).length > 0, `the expression rule lets through ${what}`);
   }
+  // A gate job's shell by its matrix, and the ways past it.
+  const legs = [{ name: "a", os: "ubuntu-24.04", "gate-shell": GATE_SHELL }, { name: "b", os: "windows-2025", "gate-shell": GATE_SHELL_WINDOWS }];
+  const byLeg = (shell = MATRIX_SHELL, include = legs, more = {}) => doc({ rust: job({ name: "Rust (${{ matrix.name }})", "runs-on": "${{ matrix.os }}", strategy: { matrix: { include } }, defaults: { run: { shell, ...more } } }) });
+  assert.deepEqual(expressionProblems("ci.yml", byLeg()), []);
+  for (const [what, file, plant] of [
+    ["the matrix's shell in a job under no gate shell", "fine.yml", byLeg()],
+    ["another key of the matrix", "ci.yml", byLeg("${{ matrix.shell }}")],
+    ["an expression on the matrix's shell", "ci.yml", byLeg("${{ matrix.gate-shell || 'bash' }}")],
+    ["a leg with a bare shell", "ci.yml", byLeg(MATRIX_SHELL, [legs[0], { ...legs[1], "gate-shell": "bash" }])],
+    ["a leg with no shell", "ci.yml", byLeg(MATRIX_SHELL, [legs[0], { name: "b", os: "windows-2025" }])],
+    ["a directory beside the matrix's shell", "ci.yml", byLeg(MATRIX_SHELL, legs, { "working-directory": "x" })],
+  ]) {
+    assert.ok(expressionProblems(file, plant).some((p) => p.endsWith("its defaults are or hold an expression")), `the expression rule lets through ${what}`);
+  }
   // The shards' matrix, which only the plan can count, and the ways past it: a name that could
   // report "Mutants in the diff", a matrix from elsewhere or from a job it does not need, a leg that
   // stops the others, a name with no literal start.
@@ -548,6 +573,77 @@ check("no workflow names a job, its runners, its matrix, its defaults or a whole
   assert.deepEqual(expressionProblems("fine.yml", doc({ rust: job({ name: "Rust (${{ matrix.name }})", "runs-on": "${{ matrix.os }}", strategy: { matrix: { include: [{ name: "x86-64 Linux", os: "ubuntu-24.04" }] } }, env: { MENTE_X: "${{ matrix.name }}" } }) })), []);
 });
 
+/// A word that names a platform, however it is spelled: a check's name holds one only inside its
+/// runner's name of PLATFORMS.
+const PLATFORM_WORD = /(?<![a-z])(?:linux|ubuntu|debian|windows|win|macos|darwin|x86|x64|amd|aarch|arm)(?![a-z])/i;
+/// Why a job's checks could name another platform than the one they ran on: a runner PLATFORMS does
+/// not hold; a check whose name holds a platform's word beside its runner's name; and, in a matrix, a
+/// leg with an `os` or a runner of its own whose `name` is not its runner's, a leg whose `os` is not
+/// the runner it runs on, or two legs on one runner. A check is required by its text alone, so a leg
+/// named for Windows on a Linux runner would pass as the Windows one (the final pass on PR 293).
+export function platformProblems(key, id, job) {
+  const found = [];
+  const ref = /^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/.exec(String(job["runs-on"]))?.[1];
+  const legs = matrixLegs(id, job) ?? [{}];
+  const seen = new Set();
+  for (const [k, name] of checkNames(id, job).entries()) {
+    const runner = ref === undefined ? job["runs-on"] : legs[k][ref];
+    const platform = PLATFORMS.get(runner);
+    if (platform === undefined) {
+      found.push(`${key}: the check "${name}" runs on ${JSON.stringify(runner)}, a runner PLATFORMS does not hold`);
+      continue;
+    }
+    if (PLATFORM_WORD.test(name.replace(platform, ""))) found.push(`${key}: the check "${name}" names another platform than its runner's, ${runner}: ${platform}`);
+    if (ref === undefined && !("os" in legs[k])) continue;
+    if ("os" in legs[k] && legs[k].os !== runner) found.push(`${key}: the leg of "${name}" has the os ${JSON.stringify(legs[k].os)} and runs on ${runner}`);
+    if (legs[k].name !== platform) found.push(`${key}: the leg on ${runner} has the name ${JSON.stringify(legs[k].name)}, not "${platform}"`);
+    if (seen.has(runner)) found.push(`${key}: two legs run on ${runner}`);
+    seen.add(runner);
+  }
+  return found;
+}
+
+check("a check that names a platform runs on that platform's runner, in every workflow", () => {
+  const jobs = allJobs();
+  for (const { file, id, job } of jobs) assert.deepEqual(platformProblems(`${file}#${id}`, id, job), []);
+  // Each required check that names a platform is one of those, on that platform's runner.
+  const byPlatform = [...requiredChecks()].filter((c) => PLATFORM_WORD.test(c));
+  assert.ok(byPlatform.length > 0);
+  for (const c of byPlatform) {
+    const { id, job, names } = jobs.find((j) => j.names.includes(c));
+    const runner = job["runs-on"] === MATRIX_RUNNER ? matrixLegs(id, job)[names.indexOf(c)].os : job["runs-on"];
+    assert.ok(c.endsWith(`(${PLATFORMS.get(runner)})`), `${c} is reported from ${runner}`);
+  }
+  // Planted in the real jobs whose required checks name a platform, one under the gate shell and two not.
+  const real = (file, id) => structuredClone(jobs.find((j) => j.file === file && j.id === id).job);
+  const leg = (job, os) => job.strategy.matrix.include.find((l) => l.os === os);
+  for (const [file, id] of [["ci.yml", "debuggers"], ["generated.yml", "paths"], ["perf.yml", "kernels"]]) {
+    for (const [what, plant, said] of [
+      ["another platform's name", (j) => (leg(j, "ubuntu-24.04").name = "x86-64 Windows"), /names another platform than its runner's, ubuntu-24\.04: x86-64 Linux$/],
+      ["a runner twice", (j) => j.strategy.matrix.include.push({ ...leg(j, "ubuntu-24.04") }), /: two legs run on ubuntu-24\.04$/],
+      ["a runner the map does not hold", (j) => (leg(j, "ubuntu-24.04").os = "ubuntu-26.04"), /runs on "ubuntu-26\.04", a runner PLATFORMS does not hold$/],
+      ["a leg with no name", (j) => delete leg(j, "ubuntu-24.04").name, /the leg on ubuntu-24\.04 has the name undefined, not "x86-64 Linux"$/],
+      ["every leg on one runner", (j) => (j["runs-on"] = "ubuntu-24.04"), /has the os "ubuntu-24\.04-arm" and runs on ubuntu-24\.04$/],
+      ["a name past the matrix's", (j) => (j.name = "Rust (x86-64 Windows, ${{ matrix.name }})"), /"Rust \(x86-64 Windows, AArch64 Linux\)" names another platform/],
+    ]) {
+      const job = real(file, id);
+      plant(job);
+      const problems = platformProblems(`${file}#${id}`, id, job);
+      assert.ok(problems.some((p) => said.test(p)), `the platform rule lets through ${what} in ${file}#${id}: ${problems.join("; ")}`);
+    }
+  }
+  // Two real legs with their names exchanged, each name still reported once.
+  const swapped = real("ci.yml", "debuggers");
+  [leg(swapped, "ubuntu-24.04").name, leg(swapped, "windows-2025").name] = ["x86-64 Windows", "x86-64 Linux"];
+  assert.equal(platformProblems("ci.yml#debuggers", "debuggers", swapped).length, 4);
+  // A job with no matrix, by its name or its id: its own platform's name passes, any other does not.
+  const single = (name, on = "ubuntu-24.04") => platformProblems("plant.yml#x", "x", { name, "runs-on": on });
+  for (const name of ["Rust (x86-64 Linux)", "Nightly alarm", "Warm caches", "Window of time"]) assert.deepEqual(single(name), [], name);
+  for (const name of ["Rust (x86-64 Windows)", "Rust (AArch64 Linux)", "Rust (ARM64)", "Rust on macOS", "Rust win32", "Rust x86_64", "Linux", "x86-64 Linux and x86-64 Windows"]) assert.equal(single(name).length, 1, name);
+  assert.equal(platformProblems("plant.yml#windows", "windows", { "runs-on": "ubuntu-24.04" }).length, 1);
+  for (const on of ["macos-15", "windows-latest", ["ubuntu-24.04"], null, "${{ matrix.os }}"]) assert.equal(single("Rust", on).length, 1, JSON.stringify(on));
+});
+
 check("no two jobs of any workflow report a check of the same name", () => {
   // Whatever triggers it: a scheduled or dispatched job of a required check's name could land a
   // green check of that name on the commit.
@@ -563,7 +659,17 @@ check("no two jobs of any workflow report a check of the same name", () => {
 /// Whether a step's shell is one SHELLS names, or SECRET_SHELL on a secret step exactly.
 const stepShellOk = (s) => SHELLS.has(s.shell) || (s.shell === SECRET_SHELL && (isStep(s, HELD_OUT_STEP) || isStep(s, BROKER_STEP)));
 
+/// Whether a job's default shell is one SHELLS names, or the gate shell of a job under it, exactly:
+/// GATE_SHELL, or MATRIX_SHELL with each leg's own (gate-shell.mjs holds the rest).
+const jobShellOk = (key, job) => SHELLS.has(job.defaults.run.shell) || (GATE_SHELL_JOBS.has(key) && runsGateShell(job));
+
 check("every step runs in a shell named bare", () => {
+  const ci = workflows().find((w) => w.file === "ci.yml").doc.jobs;
+  for (const id of ["docs", "rust"]) {
+    assert.ok(jobShellOk(`ci.yml#${id}`, ci[id]));
+    assert.ok(!jobShellOk("fuzz.yml#fuzz", ci[id]), `the shell of ${id} passes in a job under no gate shell`);
+    for (const shell of ["true {0}", `${GATE_SHELL} x`, "${{ matrix.os }}"]) assert.ok(!jobShellOk(`ci.yml#${id}`, { ...ci[id], defaults: { run: { shell } } }), `${id} passes with the shell ${shell}`);
+  }
   // Planted: a template that could run nothing, and SECRET_SHELL on a step that is no secret step.
   assert.ok(stepShellOk(HELD_OUT_STEP) && stepShellOk(BROKER_STEP) && stepShellOk({ run: "x", shell: "bash" }));
   for (const s of [{ run: "x", shell: "true {0}" }, { run: "x", shell: SECRET_SHELL }, { ...BROKER_STEP, run: "true" }]) assert.ok(!stepShellOk(s), `a step with shell ${s.shell} and run ${s.run} passes`);
@@ -571,9 +677,8 @@ check("every step runs in a shell named bare", () => {
     const shell = doc.defaults?.run?.shell;
     if (shell !== undefined) assert.ok(SHELLS.has(shell), `${file}: defaults.run.shell: ${shell}`);
     for (const [id, job] of Object.entries(doc.jobs ?? {})) {
-      // GATE_SHELL, exactly, as the default of a job under it (gate-shell.mjs holds the rest).
       const jobShell = job.defaults?.run?.shell;
-      if (jobShell !== undefined) assert.ok(SHELLS.has(jobShell) || (jobShell === GATE_SHELL && GATE_SHELL_JOBS.has(`${file}#${id}`)), `${file}, job ${id}: defaults.run.shell: ${jobShell}`);
+      if (jobShell !== undefined) assert.ok(jobShellOk(`${file}#${id}`, job), `${file}, job ${id}: defaults.run.shell: ${jobShell}`);
       for (const s of steps(job)) {
         if ("shell" in s) assert.ok(stepShellOk(s), `${stepKey(file, id, s)}: shell: ${s.shell}`);
       }

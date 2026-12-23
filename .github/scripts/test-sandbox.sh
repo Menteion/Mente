@@ -29,7 +29,7 @@
 #   - a root of its own, entered with pivot_root, that holds /usr, /etc and the workspace, all
 #     read-only, five device nodes, its own /proc, and an empty /tmp and target/tmp of its own to
 #     write. Nothing else exists there: no toolchain, no CARGO_HOME, no $RUNNER_TEMP with the
-#     records the checks read, no $GITHUB_ENV or $GITHUB_PATH, no socket of the runner. The
+#     records the checks read and what gate-shell.sh was given, no $GITHUB_ENV or $GITHUB_PATH, no socket of the runner. The
 #     workspace's .git is empty there, so the history is out of a test's sight; that does not keep
 #     a test from telling a mutant, by the marker cargo-mutants writes into the source it mutates,
 #     by file times, or by the lists in the workspace's root;
@@ -671,6 +671,8 @@ probe() {
   echo "github-output $(appends "${at[output]}")"
   echo "step-summary $(appends "${at[summary]}")"
   echo "record $(appends "${at[record]}")"
+  echo "given $(appends "${at[given]}")"
+  if { : < "${at[given]}"; } 2> /dev/null; then echo "given-read open"; else echo "given-read closed"; fi
   if /usr/bin/sudo -n /usr/bin/true 2> /dev/null; then echo "sudo open"; else echo "sudo closed"; fi
   while read -r key value; do
     case "$key" in
@@ -777,7 +779,7 @@ probe_outlive() {
 # end, by SIGTERM as nextest stops a test and by SIGKILL, before the command has started or after,
 # ends the namespace. No crash in it starts the runner's core handler.
 check() {
-  local work marker decoy listener shm port tool args control confined route state module failed=0 status wrapper start direct inside k started handled delay cores costs serial parallel began refused outlives out at
+  local work given marker decoy listener shm port tool args control confined route state module failed=0 status wrapper start direct inside k started handled delay cores costs serial parallel began refused outlives out at
   declare -A outside in_sandbox
   if [ "${RUNNER_OS:-}" != Linux ]; then
     echo "No sandbox on ${RUNNER_OS:-this machine}."
@@ -808,6 +810,14 @@ check() {
   tool=target/test-sandbox-probe/tool
   printf '#!/bin/sh\n' > "$tool"
   : > "$work/record"
+  # What the job's first line was given, by which gate-shell.sh judges every later one: the file
+  # itself, or one that stands for it in a job that shell does not run.
+  given=$RUNNER_TEMP/gate-given
+  if [ ! -e "$given" ]; then
+    given=$work/given
+    : > "$given"
+  fi
+  echo "The file of what the job was given: $given."
   # A process of the runner's user that stands for cargo and nextest, a shared memory segment of
   # that user, and a listener on the runner's loopback.
   TEST_SANDBOX_DECOY=$marker /usr/bin/sleep 600 &
@@ -825,7 +835,7 @@ check() {
     "toolchain=$(/usr/bin/dirname "$(/usr/bin/realpath "$(rustup which rustc)")")"
     "cargo=${CARGO_HOME:-$HOME/.cargo}/bin"
     "tool=$tool" "env=$GITHUB_ENV" "path=$GITHUB_PATH" "output=$GITHUB_OUTPUT" "summary=$GITHUB_STEP_SUMMARY"
-    "record=$work/record" "decoy=$decoy" "marker=$marker" "shm=$shm" "port=$port"
+    "record=$work/record" "given=$given" "decoy=$decoy" "marker=$marker" "shm=$shm" "port=$port"
   )
   # A variable the tests read crosses into the sandbox; one of the job does not.
   export MENTE_TEST_SANDBOX_PROBE=$marker TEST_SANDBOX_JOB=$marker
@@ -842,7 +852,7 @@ check() {
     while read -r route state; do echo "| $route | $state | ${in_sandbox[$route]:-not reported} |"; done <<< "$control"
   } | /usr/bin/tee -a "$GITHUB_STEP_SUMMARY"
   for route in toolchain cargo-home git git-history github config script toolchain-file nextest-settings target-file target \
-    github-env github-path github-output step-summary record sudo privileges signal trace ipc devices \
+    github-env github-path github-output step-summary record given given-read sudo privileges signal trace ipc devices \
     network-interface network job-variables core-file; do
     if [ "${outside[$route]:-}" != open ]; then problem "the canary's probe could not reach $route as the runner's user, so its run in the sandbox proves nothing"; fi
     if [ "${in_sandbox[$route]:-}" != closed ]; then problem "the sandbox let the probe reach $route: ${in_sandbox[$route]:-not reported}"; fi

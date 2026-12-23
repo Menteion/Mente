@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { doctestProblems, problems as testListProblems, overrideTests } from "../lib/test-list.mjs";
 import * as coverage from "../lib/coverage-drops.mjs";
 import * as times from "../lib/test-times.mjs";
+import { GATE_SHELL_JOBS, gateCommand, legOrderProblems, legScripts, runsGateShell } from "./gate-shell.mjs";
 import { PINNED_JOBS } from "./pins.mjs";
 import { filesUnder, read, tomlSubset, workspace } from "./repo.mjs";
-import { MUTATION_JOBS, TESTING_JOBS } from "./sandbox.mjs";
+import { MUTATION_JOBS, RAN, SANDBOX_SOURCES, TESTING_JOBS, VERIFY, runnersOf } from "./sandbox.mjs";
 import { logicalLines, repoPaths, scriptTexts, stepKey, steps, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -252,8 +253,30 @@ check("the tests run under the limits the policy holds, and every test given mor
 /// own binary under the ci profile, with nothing after either that could filter, retry or forgive a
 /// failure, then the check that the tests ran in the sandbox, and nothing on the step but its name
 /// and this script.
-const NEXTEST_STEP = ". .github/scripts/limits.sh\ncargo-nextest nextest run --locked --workspace --profile ci\n/usr/bin/bash .github/scripts/test-sandbox.sh ran\n/usr/bin/bash .github/scripts/tools.sh verify\n";
+const [LIMITS] = SANDBOX_SOURCES;
+const NEXTEST_LINE = ". .github/scripts/limits.sh; cargo-nextest nextest run --locked --workspace --profile ci";
+/// What stands from the tests on, a step each with nothing between: the tests, their two checks, the
+/// report of their times, and the check of the tools after it.
+const NEXTEST_LINES = [NEXTEST_LINE, RAN, VERIFY, "node .github/scripts/test-times.mjs", VERIFY];
+/// Whether a line, its prefix aside, runs the tests, nextest's or the mutants', and so under the limits.
+const RUNS_TESTS = /^(cargo nextest run\b|cargo-nextest nextest run\b|cargo mutants (?!.*--list))/;
+/// Why the steps of the Rust jobs do not run and report the tests as NEXTEST_LINES says, on every
+/// runner: one step names nextest's run, and it and the four after it are those lines, each with its
+/// name and its script alone but the report, which has its runner in its environment besides.
+function testStepsProblems(all) {
+  const at = all.flatMap((s, k) => (/nextest\s+run/.test(String(s.run ?? "")) ? [k] : []));
+  if (at.length !== 1) return [`${at.length} steps run the tests through nextest, not one`];
+  return NEXTEST_LINES.flatMap((line, k) => {
+    const s = all[at[0] + k] ?? {};
+    const report = line.endsWith("/test-times.mjs");
+    const held = String(s.run ?? "").trim() === line && Object.keys(s).sort().join() === (report ? "env,name,run" : "name,run");
+    const env = !report || JSON.stringify(s.env) === JSON.stringify({ GATE_IN_RUNNER: "${{ matrix.os }}" });
+    return held && env ? [] : [`step ${k + 1} from the tests on is ${JSON.stringify(s)}, not ${line} alone`];
+  });
+}
 
+// Each reads a step's own lines: the sandbox's check holds that no line of a testing job stands
+// anywhere else (outOfSight in sandbox.mjs).
 check("the tests run through the pinned nextest under the shared limits, which no setting can lift", () => {
   for (const key of TESTING_JOBS) {
     assert.ok(PINNED_JOBS.has(key), `${key}, a testing job, is not pinned`);
@@ -266,18 +289,30 @@ check("the tests run through the pinned nextest under the shared limits, which n
     for (const s of all) assert.doesNotMatch(String(s.run ?? ""), /GITHUB_ENV|GITHUB_PATH/, `${stepKey(file, id, s)} sets the environment of the steps after it`);
     // Every line that runs tests, nextest's or the mutants', comes after the step sources the
     // shared limits.
-    for (const s of all.filter((x) => typeof x.run === "string")) {
-      const lines = logicalLines(s.run).map((l) => l.trim());
-      const source = lines.indexOf(". .github/scripts/limits.sh");
-      for (const [k, l] of lines.entries()) {
-        if (/^(cargo nextest run|cargo-nextest nextest run|cargo mutants (?!.*--list))\b/.test(l)) assert.ok(source >= 0 && source < k, `${stepKey(file, id, s)} runs tests outside the shared limits: ${l}`);
-      }
+    // Under GATE_SHELL the limits are the line's own prefix.
+    const gated = GATE_SHELL_JOBS.has(key);
+    const outside = (run) => {
+      const lines = logicalLines(run).map((l) => l.trim());
+      const source = lines.indexOf(LIMITS);
+      return lines.filter((l, k) => (gated ? RUNS_TESTS.test(gateCommand(l).command) && gateCommand(l).prefix !== LIMITS : RUNS_TESTS.test(l) && !(source >= 0 && source < k)));
+    };
+    for (const s of all.filter((x) => typeof x.run === "string")) assert.deepEqual(outside(s.run), [], `${stepKey(file, id, s)} runs tests outside the shared limits`);
+    for (const l of ["cargo-nextest nextest run", "cargo nextest run", "cargo mutants --in-place"]) {
+      assert.deepEqual(outside(`${l}\n`), [l]);
+      assert.equal(outside(`. .github/scripts/test-sandbox-env.sh${gated ? ";" : "\n"} ${l}\n`).length, 1, l);
+      assert.deepEqual(outside(`${LIMITS}${gated ? ";" : "\n"} ${l}\n`), [], l);
     }
     // The tools are recorded right after nextest is installed, before any code of the change
     // runs, and every later step that runs a script checks them at its end, before a final exit.
     const install = all.findIndex((s) => String(s.run ?? "").trim() === "bash .github/scripts/install-nextest.sh");
     const record = all.findIndex((s) => String(s.run ?? "").trim() === "/usr/bin/bash .github/scripts/tools.sh record");
     assert.ok(install >= 0 && record === install + 1, `${key}: the tools are not recorded right after nextest is installed`);
+    // Under GATE_SHELL each check is a step of its own, in the shell of the job, and legOrderProblems
+    // holds that one follows each line, or the group it ends.
+    if (gated) {
+      for (const runner of runnersOf(job)) assert.deepEqual(legOrderProblems(legScripts(job, runner), true), [], `${key} on ${runner}`);
+      continue;
+    }
     for (const s of all.slice(record + 1).filter((x) => typeof x.run === "string")) {
       const lines = s.run.trimEnd().split("\n");
       const last = lines.at(-1) === 'exit "$failed"' ? lines.at(-2) : lines.at(-1);
@@ -291,13 +326,31 @@ check("the tests run through the pinned nextest under the shared limits, which n
       assert.ok(shell === "bash" || (shell === undefined && linux), `${stepKey(file, id, s)} sources limits.sh in ${shell ?? "the runner's default shell"}, not bash`);
     }
   }
-  // The required Rust jobs: the one step of the tests, exactly, in bash on every runner.
+  // The required Rust jobs: the tests and their report, exactly, in the gate shell on every runner.
   const rustJob = workflows().find((w) => w.file === "ci.yml").doc.jobs.rust;
-  assert.equal(rustJob.defaults?.run?.shell, "bash", "the Rust jobs do not run their steps in bash on every runner");
-  const tests = steps(rustJob).filter((s) => /nextest\s+run/.test(String(s.run ?? "")));
-  assert.equal(tests.length, 1, "the Rust jobs do not run the tests through nextest in one step");
-  assert.equal(tests[0].run, NEXTEST_STEP, "the Rust jobs' tests do not run as NEXTEST_STEP in .github/scripts/policy/test-runs.test.mjs reads them: the limits, then nextest under the ci profile; a change to the step changes NEXTEST_STEP too");
-  assert.deepEqual(Object.keys(tests[0]).sort(), ["name", "run"], "the Rust jobs' step of the tests carries more than its name and script");
+  assert.ok(GATE_SHELL_JOBS.has("ci.yml#rust") && runsGateShell(rustJob), "the Rust jobs do not run their steps in the gate shell on every runner");
+  assert.deepEqual(testStepsProblems(steps(rustJob)), [], "the Rust jobs' tests do not run as NEXTEST_LINES in .github/scripts/policy/test-runs.test.mjs reads them");
+  const testsAt = steps(rustJob).findIndex((s) => String(s.run ?? "").trim() === NEXTEST_LINE);
+  for (const [what, change] of [
+    ["a filter", (all) => (all[testsAt].run = `${NEXTEST_LINE} -E x`)],
+    ["another profile", (all) => (all[testsAt].run = NEXTEST_LINE.replace("--profile ci", "--profile mutants"))],
+    ["a condition", (all) => (all[testsAt].if = "matrix.os == 'ubuntu-24.04'")],
+    ["a failure forgiven", (all) => (all[testsAt]["continue-on-error"] = true)],
+    ["a second run", (all) => all.push(all[testsAt])],
+    ["no run", (all) => all.splice(testsAt, 1)],
+    ["no check of the sandbox", (all) => all.splice(testsAt + 1, 1)],
+    ["a report before the check of the tools", (all) => all.splice(testsAt + 2, 1)],
+    ["no report", (all) => all.splice(testsAt + 3, 2)],
+    ["no check of the tools after the report", (all) => all.splice(testsAt + 4, 1)],
+    ["a line between them", (all) => all.splice(testsAt + 1, 0, { name: "x", run: "true" })],
+    ["a report that names another runner", (all) => (all[testsAt + 3].env = { GATE_IN_RUNNER: "ubuntu-24.04" })],
+    ["a report with a variable more", (all) => (all[testsAt + 3].env.GATE_IN_X = "1")],
+    ["a report on one runner", (all) => (all[testsAt + 3].if = "runner.os == 'Linux'")],
+  ]) {
+    const all = structuredClone(steps(rustJob));
+    change(all);
+    assert.ok(testStepsProblems(all).length > 0, `the Rust jobs' tests may have ${what}`);
+  }
   // The mutation runs and their plan: their tests under the mutants profile, inside the same
   // limits.
   for (const key of TESTING_JOBS.filter((k) => !k.startsWith("ci.yml#"))) {
@@ -365,14 +418,10 @@ check("every test's share of its stop is reported on every runner, and only a br
   assert.equal(times.DEFAULT_STOP, stopOfTimeout(NEXTEST_VALUES.get("profile.default/slow-timeout")), "the default stop is not nextest's");
   assert.equal(times.LONGER_STOP, stopOfTimeout(NEXTEST_VALUES.get("profile.default.overrides/slow-timeout")), "the longer stop is not nextest's");
   assert.deepEqual([...times.longerTests(read(".config/nextest.toml"))].sort(), SLOW_TESTS.map(([p, n]) => `${p} ${n}`).sort(), "lib/test-times.mjs gives the longer stop to other tests than SLOW_TESTS");
-  // The Rust jobs report right after their tests, with their runner alone, on every runner of the
-  // matrix, and nothing on the step forgives its failure.
+  // The Rust jobs report right after their tests and those tests' checks, with their runner alone, on
+  // every runner of the matrix, and nothing on the step forgives its failure.
   const rust = workflows().find((w) => w.file === "ci.yml").doc.jobs.rust;
-  const all = steps(rust);
-  const reportStep = all[all.findIndex((s) => s.run === NEXTEST_STEP) + 1];
-  assert.equal(reportStep?.run, "node .github/scripts/test-times.mjs\n/usr/bin/bash .github/scripts/tools.sh verify\n", "the step right after the Rust jobs' tests does not report their times as test-times.mjs does");
-  assert.deepEqual(reportStep.env, { TEST_TIMES_RUNNER: "${{ matrix.os }}" }, "the step that reports the times has another environment than its runner");
-  assert.deepEqual(Object.keys(reportStep).sort(), ["env", "name", "run"], "the step that reports the times carries more than its name, environment and script");
+  assert.deepEqual(testStepsProblems(steps(rust)), []);
   assert.equal(rust["continue-on-error"], undefined, "the Rust jobs forgive a failed step");
 
   // The report as nextest writes it: a failed, errored or skipped test has no time of its own, and
@@ -437,7 +486,7 @@ check("every test's share of its stop is reported on every runner, and only a br
   };
   const run = (runner, xml, args = []) => {
     const f = fake(xml);
-    return { code: times.main(args, { TEST_TIMES_RUNNER: runner }, f.io), out: f.out.join("\n"), err: f.err.join("\n"), summary: f.summary.join("") };
+    return { code: times.main(args, { GATE_IN_RUNNER: runner }, f.io), out: f.out.join("\n"), err: f.err.join("\n"), summary: f.summary.join("") };
   };
   for (const [runner, before, after] of [["windows-2025", 11.501, 36.254], ["ubuntu-24.04-arm", 5.343, 36.966]]) {
     const was = run(runner, junitOf({ [diagnostics]: before, "mente-sema t": 1 }));

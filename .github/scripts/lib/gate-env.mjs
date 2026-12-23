@@ -1,7 +1,7 @@
 // What .github/scripts/gate-env.mjs, the first run step of a job under GATE_SHELL, judges, as
 // functions of what it read, so that a test holds each refusal (.github/scripts/policy-run.test.mjs).
 // This module starts no process and reads no file.
-import { PASSED_FAMILIES, SHELL_SETS, envFile, parseEnvFile } from "./tool-env.mjs";
+import { HOP_SETS, MSYS_GIVES, PASSED_FAMILIES, SHELL_SETS, envFile, nodeForms, parseEnvFile } from "./tool-env.mjs";
 
 /// The names bash itself exports to what it starts.
 const BASH_OWN = new Set(["PWD", "SHLVL", "_"]);
@@ -22,10 +22,17 @@ export function readStat(text) {
   return { comm: text.slice(text.indexOf("(") + 1, close), ppid: Number(text.slice(close + 2).split(" ")[1]) };
 }
 /// Why `env` is not the environment gate-shell.sh builds from the pinned file `file` of the text
-/// `text`, each value one that the table `allowed` lists for the runner: a name it pins or gate-shell.sh sets (SHELL_SETS) at another value or missing, or a name
-/// neither gives, no passed family holds and bash does not export. No message holds a value.
+/// `text`, each value one that the table `allowed` lists for the runner: a name it pins or gate-shell.sh
+/// sets (SHELL_SETS and, on Windows, HOP_SETS) at another value or missing, or a name neither gives, no
+/// passed family holds and bash does not export. A value of the file is compared in the form node
+/// reads it in, where the table gives one, and on Windows what msys adds is held at its values too.
+/// No message holds a value.
 export function environmentProblems(env, file, text, allowed) {
-  const given = new Map([...parseEnvFile(text, { platform: gatePlatform(env), allowed }), ...SHELL_SETS]);
+  const platform = gatePlatform(env);
+  const forms = nodeForms(allowed);
+  const pinned = parseEnvFile(text, { platform, allowed }).map(([name, value]) => [name, forms.get(`${platform} ${name}=${value}`) ?? value]);
+  const windows = env.RUNNER_OS === "Windows" ? [...HOP_SETS, ...MSYS_GIVES] : [];
+  const given = new Map([...pinned, ...(SHELL_SETS.get(env.RUNNER_OS) ?? []), ...windows]);
   const found = [];
   for (const [name, value] of given) {
     if (env[name] !== value) found.push(`${name} is not the value ${file} or gate-shell.sh gives it`);

@@ -1,7 +1,9 @@
 # Every value a gate job's file of this directory may pin, one a line as
 # `<OS>-<architecture> NAME=value` with its reason in the line above it. gate-shell.sh and
 # parseEnvFile of .github/scripts/lib/tool-env.mjs refuse any other; a PATH is one whole value, its
-# order included.
+# order included. On Windows, where msys rewrites a value that starts with a / for a program that is
+# not its own, the line below such a value is what node then reads, as
+# `<OS>-<architecture> node NAME=value`: gate-env.mjs compares with it, and gate-shell.sh passes over it.
 # That each value here is the right one, and its reason true, is held by review only.
 # The files of the jobs with a secret are held by their own rules and take nothing from here.
 
@@ -17,3 +19,30 @@ Linux-X64 HOME=/home/runner
 Linux-X64 CI=true
 # cargo's colours in the log
 Linux-X64 CARGO_TERM_COLOR=always
+# a warning of rustc fails the tests' build
+Linux-X64 RUSTFLAGS=-D warnings
+
+# on the ARM64 runner: the node setup-node installs, then cargo, then the image's own programs
+Linux-ARM64 PATH=/opt/hostedtoolcache/node/24.22.1/arm64/bin:/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# the runner's user's home
+Linux-ARM64 HOME=/home/runner
+# the tools' reading of a run in CI
+Linux-ARM64 CI=true
+# cargo's colours in the log
+Linux-ARM64 CARGO_TERM_COLOR=always
+# a warning of rustc fails the tests' build
+Linux-ARM64 RUSTFLAGS=-D warnings
+
+# on Windows: the node setup-node installs, cargo, Git's gcc runtime and shell tools, then the pwsh
+# the tests start, and Windows' own programs
+Windows-X64 PATH=/c/hostedtoolcache/windows/node/24.22.1/x64:/c/Users/runneradmin/.cargo/bin:/ucrt64/bin:/usr/bin:/c/Program Files/PowerShell/7:/c/Windows/System32:/c/Windows
+Windows-X64 node PATH=C:\hostedtoolcache\windows\node\24.22.1\x64;C:\Users\runneradmin\.cargo\bin;C:\Program Files\Git\ucrt64\bin;C:\Program Files\Git\usr\bin;C:\Program Files\PowerShell\7;C:\Windows\System32;C:\Windows
+# the runner's user's home
+Windows-X64 HOME=/c/Users/runneradmin
+Windows-X64 node HOME=C:\Users\runneradmin
+# the tools' reading of a run in CI
+Windows-X64 CI=true
+# cargo's colours in the log
+Windows-X64 CARGO_TERM_COLOR=always
+# a warning of rustc fails the tests' build
+Windows-X64 RUSTFLAGS=-D warnings

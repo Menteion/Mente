@@ -16,6 +16,7 @@ owner, and one below the root is refused.
 
 The list does not reach a file a program looks up below the root, in a directory with no owner. Known
 there: a `.gitattributes`, a `.gitignore`, cargo's, clippy's and rustfmt's configuration, each refused
-by its name; a `package.json` above the harness, which can only make its tests fail to load; and a
+by its name; a `package.json` above the harness, which can only make `check:benchmark` or the harness's tests
+fail; and a
 `node_modules` beside a gate module, which node searches for a package's bare name, and no gate module
 imports one. That no other program looks up another file there is held by review only.

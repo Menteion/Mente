@@ -21,10 +21,10 @@
 //   release that adds an outcome is read again before it is trusted.
 //
 // Held by review only: rules written in a file that is not Markdown; directive text spelled
-// otherwise, such as a character reference or an escape inside its name, or a look-alike of its
-// `@`; the value of `comments` in .spec-guard.json, which the report shows applied and not what it
-// says; and these files, which a pull request that changes them runs in its own checks, held by
-// code-owner review and the policy's pins.
+// otherwise, such as a character reference or an escape inside its name; the value of `comments` in
+// .spec-guard.json, which the report shows applied and not what it says; and these files, which a
+// pull request that changes them runs in its own checks, held by code-owner review and the policy's
+// pins.
 //
 // The checks are here, as functions of git's list, the files' bytes and the report, so that the
 // tests run them on planted input; ../guard-whole.mjs reads those and runs the checks, decoding

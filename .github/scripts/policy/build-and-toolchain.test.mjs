@@ -441,12 +441,13 @@ check("every required or pinned job but those of GATE_ONLY and SECRET_JOBS check
       change(doc.jobs[id], doc);
       return [...beforeToolchainProblems("ci.yml", id, doc, doc.jobs[id]), ...toolEnvProblems(`ci.yml#${id}`, doc, doc.jobs[id])];
     };
-    const toolchain = (job) => job.steps[toolchainSteps(job.steps, id === "docs")[0][0]];
+    const toolchain = (job) => job.steps[toolchainSteps(job.steps, GATE_SHELL_JOBS.has(`ci.yml#${id}`))[0][0]];
+    const setsNode = (job) => String(job.steps[1].uses).startsWith("actions/setup-node@");
     for (const [name, change] of [
       ["P1, working-directory on the toolchain step", (job) => (toolchain(job)["working-directory"] = "compiler")],
       ["P2, a variable on the toolchain step", (job) => (toolchain(job).env = { MENTE_X: "1" })],
       ["P2, a shell on the toolchain step", (job) => (toolchain(job).shell = "sh")],
-      ["P3, setup-node with an input more", (job) => job.steps.splice(1, id === "docs" ? 1 : 0, { uses: `actions/setup-node@${"0".repeat(40)}`, with: { ...NODE_INPUTS, cache: "npm" } })],
+      ["P3, setup-node with an input more", (job) => job.steps.splice(1, setsNode(job) ? 1 : 0, { uses: `actions/setup-node@${"0".repeat(40)}`, with: { ...NODE_INPUTS, cache: "npm" } })],
       ["P3, the checkout with a path", (job) => (job.steps[0].with = { ...job.steps[0].with, path: "elsewhere" })],
       ["P3, the checkout of another repository", (job) => (job.steps[0].with = { ...job.steps[0].with, repository: "someone/else" })],
       ["P4, a job default of a working directory", (job) => (job.defaults = { run: { shell: "bash", "working-directory": "compiler" } })],
@@ -456,7 +457,7 @@ check("every required or pinned job but those of GATE_ONLY and SECRET_JOBS check
       ["P6, GIT_CONFIG_COUNT on the workflow", (job, doc) => (doc.env = { ...doc.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "./x" })],
       ["a step of the change's before the check", (job) => job.steps.splice(1, 0, { name: "x", run: "bash ./x.sh" })],
       ["a step allowed only in another job, before the check", (job) => job.steps.splice(1, 0, { name: "x", run: 'echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"' })],
-      ["setup-node with its own cache left on", (job) => job.steps.splice(1, id === "docs" ? 1 : 0, { uses: `actions/setup-node@${"0".repeat(40)}`, with: { "node-version": PERMISSION.node } })],
+      ["setup-node with its own cache left on", (job) => job.steps.splice(1, setsNode(job) ? 1 : 0, { uses: `actions/setup-node@${"0".repeat(40)}`, with: { "node-version": PERMISSION.node } })],
       ["npm ci before the check", (job) => job.steps.splice(1, 0, { name: "x", run: "npm ci --ignore-scripts" })],
       ["an action before the check", (job) => job.steps.splice(1, 0, { uses: `someone/action@${"0".repeat(40)}` })],
       ["a second checkout", (job) => job.steps.splice(1, 0, clone(job.steps[0]))],
