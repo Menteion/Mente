@@ -1,7 +1,5 @@
-# The M0b Tier-1 latency spike (spikes/tier1-latency/README.md): the Tier-1 protocol of
-# ROADMAP.md, run on the generated module on each CI platform. Benchmarks run here, never on a
-# developer's machine. The result is data for the register; the job fails only when the spike
-# itself breaks, not when the target is missed.
+# Throwaway, never for main: page B1b's three jobs, each line a step of its own under the two-stage
+# gate shell, which spikes/tier1-latency/b1b/step.sh stands for.
 name: Tier-1 latency spike
 
 on:
@@ -15,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: spike-tier1-${{ github.ref }}
+  group: throwaway-b1b-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,35 +23,417 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86-64 Linux
+          - name: rust ubuntu-24.04
             os: ubuntu-24.04
-          - name: x86-64 Windows
-            os: windows-2025
-          - name: AArch64 Linux
+            kind: rust
+            temp: ""
+          - name: rust ubuntu-24.04-arm
             os: ubuntu-24.04-arm
+            kind: rust
+            temp: ""
+          - name: rust windows-2025
+            os: windows-2025
+            kind: rust
+            temp: ""
+          - name: rust windows-2025 notemp
+            os: windows-2025
+            kind: rust
+            temp: "notemp"
+          - name: paths ubuntu-24.04
+            os: ubuntu-24.04
+            kind: paths
+            temp: ""
+          - name: paths ubuntu-24.04-arm
+            os: ubuntu-24.04-arm
+            kind: paths
+            temp: ""
+          - name: paths windows-2025
+            os: windows-2025
+            kind: paths
+            temp: ""
+          - name: debuggers ubuntu-24.04
+            os: ubuntu-24.04
+            kind: debuggers
+            temp: ""
+          - name: debuggers ubuntu-24.04-arm
+            os: ubuntu-24.04-arm
+            kind: debuggers
+            temp: ""
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
+    env:
+      TRIAL_KIND: ${{ matrix.kind }}
+      TRIAL_TEMP: ${{ matrix.temp }}
+      TRIAL_LEAK: this must not reach a line
+      RUSTC_WRAPPER: /nonexistent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
-      - name: Record the machine
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          else
-            lscpu | grep -E '^(Model name|CPU\(s\)|Architecture)'; uname -sr
-          fi
-          nproc
-      - name: Build
-        run: cargo build --release --locked -p spike-tier1-latency
-      - name: Run the protocol
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: rust-00
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
         env:
-          PLATFORM: ${{ matrix.name }}
-        run: |
-          cargo run --release --locked -p spike-tier1-latency -- measure | tee result.txt
-          { echo "### $PLATFORM"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-00
+      - name: rust-01
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-01
+      - name: rust-02
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-02
+      - name: rust-03
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-03
+      - name: rust-04
+        if: ${{ !cancelled() && matrix.kind == 'rust' && matrix.os == 'ubuntu-24.04' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-04
+      - name: rust-05
+        if: ${{ !cancelled() && matrix.kind == 'rust' && matrix.os == 'ubuntu-24.04' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-05
+      - name: rust-06
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-06
+      - name: rust-07
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-07
+      - name: rust-08
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-08
+      - name: rust-09
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-09
+      - name: rust-10
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-10
+      - name: rust-11
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-11
+      - name: rust-12
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-12
+      - name: rust-13
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-13
+      - name: rust-14
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-14
+      - name: rust-15
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-15
+      - name: rust-16
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-16
+      - name: rust-17
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-17
+      - name: rust-18
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-18
+      - name: rust-19
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-19
+      - name: rust-20
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-20
+      - name: rust-21
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-21
+      - name: rust-22
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-22
+      - name: rust-23
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-23
+      - name: rust-24
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-24
+      - name: rust-25
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-25
+      - name: rust-26
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-26
+      - name: rust-27
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-27
+      - name: rust-28
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-28
+      - name: rust-29
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-29
+      - name: rust-30
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-30
+      - name: rust-31
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-31
+      - name: rust-32
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-32
+      - name: rust-33
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-33
+      - name: rust-34
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-34
+      - name: rust-35
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-35
+      - name: rust-36
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-36
+      - name: rust-37
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-37
+      - name: rust-38
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-38
+      - name: rust-39
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-39
+      - name: rust-40
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-40
+      - name: rust-41
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-41
+      - name: rust-42
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-42
+      - name: rust-43
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-43
+      - name: rust-44
+        if: ${{ !cancelled() && matrix.kind == 'rust' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh rust-44
+      - name: paths-00
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-00
+      - name: paths-01
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-01
+      - name: paths-02
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-02
+      - name: paths-03
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-03
+      - name: paths-04
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-04
+      - name: paths-05
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-05
+      - name: paths-06
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-06
+      - name: paths-07
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-07
+      - name: paths-08
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-08
+      - name: paths-09
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-09
+      - name: paths-10
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-10
+      - name: paths-11
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-11
+      - name: paths-12
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-12
+      - name: paths-13
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-13
+      - name: paths-14
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-14
+      - name: paths-15
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-15
+      - name: paths-16
+        if: ${{ !cancelled() && matrix.kind == 'paths' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh paths-16
+      - name: debuggers-00
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-00
+      - name: debuggers-01
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-01
+      - name: debuggers-02
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-02
+      - name: debuggers-03
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-03
+      - name: debuggers-04
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-04
+      - name: debuggers-05
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-05
+      - name: debuggers-06
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-06
+      - name: debuggers-07
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-07
+      - name: debuggers-08
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-08
+      - name: debuggers-09
+        if: ${{ !cancelled() && matrix.kind == 'debuggers' }}
+        env:
+          GATE_IN_RUNNER: ${{ matrix.os }}
+        run: . spikes/tier1-latency/b1b/step.sh debuggers-09

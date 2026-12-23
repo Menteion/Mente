@@ -1,0 +1,72 @@
+rust-00 node spikes/tier1-latency/b1b/show.mjs
+rust-01 node .github/scripts/build-time-code.mjs --before-toolchain
+rust-02 rustup toolchain install
+rust-03 node .github/scripts/build-time-code.mjs
+rust-04 cargo fmt --all --check
+rust-05 cargo clippy --all-targets --workspace --locked -- -D warnings
+rust-06 bash .github/scripts/install-nextest.sh
+rust-07 /usr/bin/bash .github/scripts/tools.sh record
+rust-08 /usr/bin/bash .github/scripts/test-sandbox.sh setup
+rust-09 /usr/bin/bash .github/scripts/test-sandbox.sh check
+rust-10 /usr/bin/bash .github/scripts/tools.sh verify
+rust-11 cargo test --locked --workspace --no-run
+rust-12 /usr/bin/bash .github/scripts/tools.sh verify
+rust-13 . .github/scripts/limits.sh; cargo-nextest nextest list --locked --workspace --run-ignored all --message-format json > "$RUNNER_TEMP/tests.json"
+rust-14 node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"
+rust-15 /usr/bin/bash .github/scripts/test-sandbox.sh ran
+rust-16 /usr/bin/bash .github/scripts/tools.sh verify
+rust-17 . .github/scripts/limits.sh; cargo-nextest nextest run --locked --workspace --profile ci
+rust-18 /usr/bin/bash .github/scripts/test-sandbox.sh ran
+rust-19 /usr/bin/bash .github/scripts/tools.sh verify
+rust-20 TEST_TIMES_RUNNER="$GATE_IN_RUNNER" node .github/scripts/test-times.mjs
+rust-21 /usr/bin/bash .github/scripts/tools.sh verify
+rust-22 . .github/scripts/limits.sh; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1
+rust-23 node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"
+rust-24 /usr/bin/bash .github/scripts/tools.sh verify
+rust-25 . .github/scripts/limits.sh; cargo test --locked -p mente-cli --test gates
+rust-26 /usr/bin/bash .github/scripts/test-sandbox.sh ran
+rust-27 /usr/bin/bash .github/scripts/tools.sh verify
+rust-28 . .github/scripts/limits.sh; cargo run --locked --bin mn -- spec
+rust-29 /usr/bin/bash .github/scripts/test-sandbox.sh ran
+rust-30 /usr/bin/bash .github/scripts/tools.sh verify
+rust-31 . .github/scripts/limits.sh; cargo run --locked --bin mn -- test --mutate
+rust-32 /usr/bin/bash .github/scripts/test-sandbox.sh ran
+rust-33 /usr/bin/bash .github/scripts/tools.sh verify
+rust-34 . .github/scripts/limits.sh; cargo run --locked --bin mn -- view --spec examples/02_mechanical_sympathy_simd.mn
+rust-35 /usr/bin/bash .github/scripts/test-sandbox.sh ran
+rust-36 /usr/bin/bash .github/scripts/test-sandbox.sh bound
+rust-37 /usr/bin/bash .github/scripts/tools.sh verify
+rust-38 echo "TRIAL_ADDED=1" >> "$GITHUB_ENV"
+rust-39 /usr/bin/bash .github/scripts/tools.sh verify
+rust-40 node spikes/tier1-latency/b1b/show.mjs
+rust-41 echo "/tmp/evil" >> "$GITHUB_PATH"
+rust-42 node spikes/tier1-latency/b1b/show.mjs
+rust-43 printf "GITHUB_NEW=1\nRUNNER_NEW=1\nGITHUB_WORKSPACE=/x\nRUNNER_ARCH=x\nHOME=/x\nLD_BIND_NOW=1\n" >> "$GITHUB_ENV"
+rust-44 node spikes/tier1-latency/b1b/show.mjs
+paths-00 node spikes/tier1-latency/b1b/show.mjs
+paths-01 node .github/scripts/build-time-code.mjs --before-toolchain
+paths-02 rustup toolchain install
+paths-03 node .github/scripts/build-time-code.mjs
+paths-04 /usr/bin/bash .github/scripts/test-sandbox.sh setup
+paths-05 /usr/bin/bash .github/scripts/test-sandbox.sh check
+paths-06 . .github/scripts/test-sandbox-env.sh; bash .github/scripts/overflow-proof.sh
+paths-07 /usr/bin/bash .github/scripts/test-sandbox.sh ran
+paths-08 . .github/scripts/test-sandbox-env.sh; timeout 15m cargo test --release --locked -p mente-cli -- --ignored matches_the_reference_interpreter
+paths-09 /usr/bin/bash .github/scripts/test-sandbox.sh ran
+paths-10 /usr/bin/bash .github/scripts/test-sandbox.sh bound
+paths-11 echo "TRIAL_ADDED=1" >> "$GITHUB_ENV"
+paths-12 node spikes/tier1-latency/b1b/show.mjs
+paths-13 echo "/tmp/evil" >> "$GITHUB_PATH"
+paths-14 node spikes/tier1-latency/b1b/show.mjs
+paths-15 printf "GITHUB_NEW=1\nRUNNER_NEW=1\nGITHUB_WORKSPACE=/x\nRUNNER_ARCH=x\nHOME=/x\nLD_BIND_NOW=1\n" >> "$GITHUB_ENV"
+paths-16 node spikes/tier1-latency/b1b/show.mjs
+debuggers-00 node spikes/tier1-latency/b1b/show.mjs
+debuggers-01 node .github/scripts/build-time-code.mjs --before-toolchain
+debuggers-02 rustup toolchain install
+debuggers-03 node .github/scripts/build-time-code.mjs
+debuggers-04 node --test benchmark/harness/step-fs.test.ts
+debuggers-05 node --test tools/push.test.mjs
+debuggers-06 sudo apt-get update -q
+debuggers-07 sudo apt-get install -y -q gdb
+debuggers-08 cargo build --locked --bin mn
+debuggers-09 bash compiler/mente-cli/tests/debuggers/check.sh target/debug/mn
