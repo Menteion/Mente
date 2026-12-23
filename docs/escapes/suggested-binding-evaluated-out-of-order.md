@@ -40,9 +40,9 @@ that check or the fix is not offered. A person lists the shapes they think of, s
 now generated too.
 
 The guards, strongest first: that structure;
-`test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means`, which follows every
-chain of fixes of generated programs to its end and compares what is left with the outcome its own
-evaluator works out from the text, and which fails without either of the last two mends; the test
+the tests `test_every_chain_of_fixes_of_e0222_keeps_what_a_generated_program_means_part_1_of_4`
+to `part_4_of_4`, which follow every chain of fixes of generated programs to its end and compare
+what is left with the outcome their own evaluator works out from the text, and which fail without either of the last two mends; the test
 of every fix of each shape listed, and the one of every fix the conformance programs produce, which apply each fix, run what it leaves on the
 reference interpreter, and compare it with outcomes worked out by hand, a narrowing trap excepted,
 and which pin the fixes offered, so that a new one is read before it stands; and the conformance

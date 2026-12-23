@@ -16,20 +16,34 @@
 //
 // Outside a region a grammar would have to read all of bash, and nothing there runs under the
 // handler: it can only change what the region's own words mean, or set a trap. So the rule reads
-// there the words of READING and the word trap, and the names defined as functions, on each line but
-// a comment, with what it goes on into. A line that holds one is listed, and the body of a listed
-// EXIT trap, wherever it stands, is read as the region is. Three more of bash's builtins and
+// there the words of READING and the word trap, and the names defined as functions, on every line,
+// whole and with what it goes on into. No line is a comment to it: in open text, a here-document, a
+// quote or "${y:-", bash reads a line that starts with "#", and no list of the characters such a
+// line may hold tells the two apart. With "#" in IFS the line "#trap h TERM" hands its words to the
+// command that the line above it names. A line that holds a word is listed, and the body of a listed
+// EXIT trap, wherever it stands, is read as the region is. A line that sources is one of the forms
+// sandbox.test.mjs ties to a file, which is then read too. Three more of bash's builtins and
 // variables change how it reads a text, and no line of theirs is listed: unset -f and BASH_COMPAT, at
 // 4.3 and 3.2, were run and changed nothing that matters, and hash can only name another program.
 //
 // It claims no more than that. What is left is held by the code owner's pins of the scripts, whole,
-// and by review: outside a region, a word the text does not show (t=tr; "${t}ap", $'\x74rap',
-// tr{a,}p, a dot after an empty variable), and a lone dot after a bracket, a comma or a backtick on a
-// line that starts with "#" inside open text; shell text inside other languages; the canary's EXIT
-// trap in test-sandbox.sh, whose text names its values when it is set; what the caller's environment
-// hands to test-sandbox.sh (functions, SHELLOPTS=xtrace with a PS4, BASH_ENV; sudo clears it for the
-// root halves); and that a substitution is the only thing a handler breaks, which is measured on one
-// bash and not proven.
+// and by review:
+//   - outside a region, a word the text does not show (t=tr; "${t}ap", $'\x74rap', tr{a,}p, a dot
+//     after an empty variable), and one that a character of IFS joins to its neighbour: with "-" in
+//     IFS "${none:-command-trap-h-TERM}" sets a handler, and with "#" in it a line "#. file" below
+//     "${none:-command" sources a file (briefs/shell-the-trap-lists-miss.md);
+//   - where a listed line stands: it is listed by its file and its text, not by its place, so that a
+//     listed comment moved into open text is still listed;
+//   - what a listed line does: that a comment is one to bash, and that a line of TRAP_TEXT sets no
+//     handler of a signal (the same brief);
+//   - a shell file that isShell in sandbox.test.mjs does not know: one whose first line alone names a
+//     shell, under a name with another extension than .sh, .yml and .yaml (the same brief);
+//   - shell text inside other languages;
+//   - the canary's EXIT trap in test-sandbox.sh, whose text names its values when it is set;
+//   - what the caller's environment hands to test-sandbox.sh (functions, SHELLOPTS=xtrace with a PS4,
+//     BASH_ENV; sudo clears it for the root halves);
+//   - that a substitution is the only thing a handler breaks, which is measured on one bash and not
+//     proven.
 
 const NAME = "[a-z][a-z0-9_]*";
 const EXPANSION = /^\$(?:[A-Za-z_]\w*|[1-9$?!]|\{(?:[A-Za-z_]\w*|[1-9])(?:\[[0-9]+\])?(?::-|##\*\) |#\* |%% \*)?\})/;
@@ -288,56 +302,50 @@ function readText(text, { signals, traps, functions, inFunction }) {
 
 /// A shell text with no quote and no backslash, so that none hides a word.
 const bare = (text) => text.replace(/["'\\]/g, "");
-/// The code of each line of a text: all of it, unless it is a comment. A line is a comment when it
-/// starts with "#" and the code above it does not end in a backslash; of one, the code is what stands
-/// from the first quote or closing bracket on. What bash keeps open across a line's end closes with
-/// one of those, so that in open text, where "#" starts no comment, no command stands before it. A
-/// here-document closes on a line of its own. That code keeps its "#" before it.
-function codeOf(text) {
-  const out = [];
-  for (const line of text.split("\n")) {
-    const comment = /^[ \t]*#/.test(line) && !(out.at(-1) ?? "").endsWith("\\");
-    const closes = line.search(/["'`)}\]]/);
-    out.push(!comment ? line : closes < 0 ? "" : `#${line.slice(closes)}`);
-  }
-  return out;
-}
-/// Each match of `pattern` in a text, by the line it starts on: the line is read with what it goes on
-/// into after a backslash. Each line is read so, one that another goes on into too: where bash does
-/// not join the two, after a comment or in single quotes, the second stands as it is.
+/// A line without the blanks and tabs around it. Bash keeps any other space, a carriage return or a
+/// no-break space, as part of a word, so a line that ends in one is another line.
+const trimmed = (line) => line.replace(/^[ \t]+|[ \t]+$/g, "");
+/// Each match of `pattern` in a text, by the line it starts on: every line is read, one that starts
+/// with "#" too, with what it goes on into after a backslash. Each line is read so, one that another
+/// goes on into too: where bash does not join the two, after a comment or in single quotes, the
+/// second stands as it is.
 function* matches(text, pattern) {
-  const code = codeOf(text);
   const physical = text.split("\n");
-  for (let i = 0; i < code.length; i++) {
-    const own = bare(code[i]);
+  for (let i = 0; i < physical.length; i++) {
+    const own = bare(physical[i]);
     let onward = own;
     let line = physical[i];
-    for (let k = i; code[k].endsWith("\\") && k + 1 < code.length; k++) {
-      onward += bare(code[k + 1]);
+    for (let k = i; physical[k].endsWith("\\") && k + 1 < physical.length; k++) {
+      onward += bare(physical[k + 1]);
       line = line.slice(0, -1) + physical[k + 1];
     }
     for (const m of onward.matchAll(pattern)) {
-      if (m.index < own.length) yield { name: m[1], line: (m.index + m[0].length > own.length ? line : physical[i]).trim(), at: i };
+      if (m.index < own.length) yield { name: m[1], line: trimmed(m.index + m[0].length > own.length ? line : physical[i]), at: i };
     }
   }
 }
+/// The words that run the text of another file in the same shell.
+const SOURCING = [
+  /(?<![\w-])source(?![\w-])/g,
+  // A lone dot, wherever a command may start, a case pattern and a brace expansion included. "(.*)",
+  // of a regular expression, would in bash source a directory at most.
+  /(?:^|[\s;&|({!])\.(?![\w./]|\*\))/g,
+  // The same after a closing bracket, a comma or a backtick, but for a dot that ends the line.
+  /(?<=[,)`])\.(?![\w./]|$)/g,
+];
 /// The words that change how bash reads a text, a name's attributes, or run text a file does not
 /// show: of bash 5.2's builtins, by `enable -a`, and of its variables.
 const READING = [
-  /(?<![\w-])(?:eval|source|alias|shopt|enable|function|declare|typeset|readonly|let|coproc|mapfile|readarray|fc|PS4|BASH_ALIASES|POSIXLY_CORRECT)(?![\w-])/g,
+  /(?<![\w-])(?:eval|alias|shopt|enable|function|declare|typeset|readonly|let|coproc|mapfile|readarray|fc|PS4|BASH_ALIASES|POSIXLY_CORRECT)(?![\w-])/g,
   // Only a name after it sets no attribute: anything else may be, or hide, an option. "$/", which
   // step-root.sh's perl makes local, is no expansion in bash.
   /(?<![\w./-])(?:local|export)(?![\w./-])(?!\s+(?:[A-Za-z_]|\$\/))/g,
   // set and a plain word sets only $1 and on. A redirection may stand before an option.
   /(?<![\w-])set(?![\w-])(?!\s+[A-Za-z_])/g,
-  // A lone dot, wherever a command may start, a case pattern and a brace expansion included. "(.*)", of a
-  // regular expression, would in bash source a directory at most.
-  /(?:^|[\s;&|({!])\.(?![\w./]|\*\))/g,
-  // The same after a closing bracket, a comma or a backtick, where in a comment a sentence ends.
-  /(?<=^(?!#).*[,)`])\.(?![\w./]|$)/g,
+  ...SOURCING,
 ];
 const TRAP = [/(?<![\w-])trap(?![\w-])/g];
-/// The lines of a text whose code holds one of `patterns`, trimmed, each once: a word that goes on
+/// The lines of a text that hold one of `patterns`, trimmed, each once: a word that goes on
 /// into the next line gives the two joined.
 function linesWith(text, patterns) {
   const found = patterns.flatMap((p) => [...matches(text, p)].map(({ line, at }) => [at, line]));
@@ -346,9 +354,10 @@ function linesWith(text, patterns) {
 }
 export const trapLines = (text) => linesWith(text, TRAP);
 export const readingLines = (text) => linesWith(text, READING);
+export const sourcingLines = (text) => linesWith(text, SOURCING);
 
 /// The names a text defines as functions, in any spacing, once for each definition.
-const definitions = (text) => [...matches(text, /([^\s;&|(){}<>`$]+|[{}])[ \t]*\([ \t]*\)/g)].map((m) => m.name);
+const definitions = (text) => [...matches(text, /([^\s;&|(){}<>`$]+|[{}])[ \t]*\([ \t]*\)/g)].map(({ name, line }) => ({ name, line }));
 
 /// The functions of a text that stand in the one form the rule reads, each with its body: on one line
 /// that ends in "; }", or up to the first line that starts with "}", which then holds nothing else.
@@ -370,14 +379,24 @@ function readableFunctions(text) {
 export function regionProblems(script, { traps, library = {}, reading = {} }) {
   const problems = [];
   const texts = [script, ...Object.values(library)];
-  const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
-  if (!same(readingLines(script), reading.script ?? [])) problems.push("its lines that change how bash reads a text are not the listed ones");
+  // Each line counts as often as it stands. The refusal names the lines that differ.
+  const beyond = (a, b) => {
+    const left = [...b];
+    return a.filter((l) => !left.includes(l) || !left.splice(left.indexOf(l), 1));
+  };
+  const compare = (whose, found, listed) => {
+    const [more, gone] = [beyond(found, listed), beyond(listed, found)];
+    if (more.length + gone.length === 0) return;
+    problems.push(`${whose} lines that hold a word that can change how bash reads a text are not the listed ones: ${[...more.map((l) => `not listed: ${l}`), ...gone.map((l) => `listed and gone: ${l}`)].join("; ")}`);
+  };
+  compare("its", readingLines(script), reading.script ?? []);
   for (const [f, text] of Object.entries(library)) {
-    if (!same(readingLines(text), reading[f] ?? [])) problems.push(`${f}'s lines that change how bash reads a text are not the listed ones`);
-    if (trapLines(text).length > 0) problems.push(`${f}, which it sources, holds a trap line`);
+    compare(`${f}'s`, readingLines(text), reading[f] ?? []);
+    for (const l of trapLines(text)) problems.push(`${f}, which it sources, holds a line with the word trap: ${l}`);
   }
   const defined = texts.flatMap(definitions);
-  for (const name of new Set(defined)) if (WORDS.has(name)) problems.push(`${name}, a word of the table, is defined as a function`);
+  const linesOf = (name) => defined.filter((d) => d.name === name).map((d) => d.line);
+  for (const name of new Set(defined.map((d) => d.name))) if (WORDS.has(name)) problems.push(`${name}, a word of the table, is defined as a function, or named with "()" in a comment: ${linesOf(name).join("; ")}`);
   const functions = new Map(texts.flatMap((t) => [...readableFunctions(t)]));
   try {
     const all = script.split("\n");
@@ -409,7 +428,7 @@ export function regionProblems(script, { traps, library = {}, reading = {} }) {
     reach(region);
     while (queue.length > 0) {
       const name = queue.pop();
-      if (defined.filter((d) => d === name).length !== 1) refuse(`${name}, which the region reaches, is not defined once`);
+      if (linesOf(name).length !== 1) refuse(`${name}, which the region reaches, is not defined once, a comment that names it with "()" among them: ${linesOf(name).join("; ") || "no line"}`);
       reach(readText(functions.get(name), { ...context, inFunction: true }));
     }
   } catch (e) {

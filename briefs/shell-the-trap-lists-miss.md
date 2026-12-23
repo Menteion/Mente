@@ -11,13 +11,18 @@ protectedFiles: [spec/**, CLAUDE.md]
 
 ## Intent
 
-The policy lists each line of the repository's shell that holds the word `trap`, a comment aside
+The policy lists each line it reads as shell that holds the word `trap`, a comment's too
 (`sandbox.test.mjs`): `TRAP_LINES` those the handler rule reads, `TRAP_TEXT` those that set nothing
-it has to read. The verification of pull request 283 left two gaps that review alone holds:
+it has to read. The verifications of pull request 283 left three gaps that review alone holds:
 
 - nothing checks that a line of `TRAP_TEXT` sets no handler of a signal (its T1);
 - `isShell` reads a first line such as `#!/bin/bash` only where the file's name has no extension, so
-  a new `x.bash` would not be read (its T2). No such file is tracked.
+  a new `x.bash` would not be read (its T2). No such file is tracked;
+- the lists know a word by what stands beside it, and a character of `IFS` can join it to its neighbour
+  (T1 of the last verification): with `-` in `IFS`, `${none:-command-trap-h-TERM}` sets the handler,
+  and with `#` in it, a line `#. file` below `${none:-command` sources a file. No honest edit writes
+  this. A pattern for it would be one more spelling, so none is asked for here: what would close it is
+  reading a value of `IFS` other than the default as a word of the lists.
 
 ## Invariants
 

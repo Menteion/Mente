@@ -141,10 +141,10 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
   ["benchmark/harness/lock-sudo.sh", "26d5623cc7bc250b83765ca1776bdbc143642a3cec212e1a77b58c707a53a87a"],
-  ["benchmark/harness/sandbox-root.sh", "9490b66955e737960b777644131d0f30ce7289dbc0bde2984bada5eb22e12ec2"],
+  ["benchmark/harness/sandbox-root.sh", "3d7366ae42ac0b60689f0f8d3c952546399fe9236cbafa1122d779076ad7c9b8"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
-  ["benchmark/harness/step-root.sh", "f8cc09e0fd94ac84a70dcd59bf65a62b91a54de9eefe47c0659b97c1c5b60a33"],
+  ["benchmark/harness/step-root.sh", "7acf5a9a755092b22f3060726f54c87de635b389e5a2d7d332f43d5bcf7f7732"],
   ["benchmark/harness/mounts.sh", "53b04b0d8423a745692dfbf991b4ad02b267caabbafc9c8cabc4a81ae94df72a"],
   // The check, right after the lock, that the root half refuses each route out of a step: it runs
   // as the runner's user before any line runs through the root half.
@@ -200,7 +200,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "7ce03677be41cefdfd72ad15b9919f960fc54c7fb3f6e879026743b95e8758e7"],
   ["benchmark/harness/step-fs.test.ts", "d688e72acd82a05cdbeb1e300f2832fec141d46070cd14d5b6dddf2bb0e1ab8b"],
-  ["benchmark/harness/harness.test.ts", "440810b93c327cd887de1a1759f171848818ddd20d38c2a7cc87b76afc9ac3fe"],
+  ["benchmark/harness/harness.test.ts", "795fb1939d0d3769e63c4f527d8359deb546f89bc3303c8a5e606b00bad55373"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

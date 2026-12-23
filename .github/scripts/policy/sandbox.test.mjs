@@ -6,14 +6,14 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
-import { readingLines, regionProblems, trapForm, trapLines } from "./handler-region.mjs";
+import { readingLines, regionProblems, sourcingLines, trapForm, trapLines } from "./handler-region.mjs";
 import { read, tracked } from "./repo.mjs";
 import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runnersOf } from "./sandbox.mjs";
 import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
 import { allJobs, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
 
-/// Every line of the repository's shell that holds the word trap, by its file: those that are a trap
-/// command, each in one of the forms trapForm reads.
+/// Every line that holds the word trap, a comment's too, in each file the policy reads as shell
+/// (isShell), by the file: those that are a trap command, each in one of the forms trapForm reads.
 const TRAP_LINES = {
   ".github/scripts/test-sandbox.sh": [
     "trap '' PIPE",
@@ -26,8 +26,9 @@ const TRAP_LINES = {
 };
 /// And those that set nothing the rule has to read: the canary's own EXIT trap, whose text names its
 /// values when it is set; the texts lock-sudo.sh swaps in the copies of step-root.sh it plants; and
-/// comments that hold a quote before the word.
+/// comments, each of them, since no line is a comment to the rule (handler-region.mjs).
 const TRAP_TEXT = {
+  ".github/workflows/smt.yml": ["# interpreter, and a trap there confirms a soundness bug of Tier 1, while any other outcome"],
   ".github/scripts/test-sandbox.sh": [
     "trap \"kill $decoy $listener 2> /dev/null || true; /usr/bin/ipcrm -m $shm 2> /dev/null || true\" EXIT",
   ],
@@ -37,25 +38,41 @@ const TRAP_TEXT = {
     "# P1, A1 of PR 261's final pass: copies whose root half does not act on its signals (trap :, so",
     "p1=\"$(swap \"$text\" \"$TRAP_STOP\" \"$TRAP_DEAF\" \"its stop trap\")\"",
   ],
+  "benchmark/harness/sandbox-root.sh": [
+    "# an error among them, ends the namespace and gives the working directory back: an EXIT trap, so",
+    "# A trap that interrupts wait leaves ended unset, not empty.",
+  ],
   "benchmark/harness/step-root.sh": [
     "# its root half's EXIT trap, so its working directory, under a grant, stayed its run uid's, which",
   ],
 };
-/// The lines that change how bash reads a text (READING in handler-region.mjs), in each script that
-/// sets a handler and in what it sources.
+/// The lines that hold a lone dot where a command may start, and source nothing: pivot_root's two
+/// paths, and sentences that are printed.
+const SOURCES_NOTHING = {
+  ".github/scripts/test-sandbox.sh": [
+    "/usr/sbin/pivot_root . .old",
+    "echo \"Through the one program and through the shell, a command sees the same sandbox: $(printf '%s\\n' \"$through_one\" | /usr/bin/grep -c .) lines of mounts, ids, capabilities, signals, descriptors, standard input, directory, processes, limits and environment.\"",
+    "said=\"The sandbox has added an estimated $(seconds \"$added\") s to the $(seconds \"$total\") s since setup: $((share / 10)).$((share % 10))% of the time without it, and $((tenths / 10)).$((tenths % 10)) minutes, against a bound for the whole job of more than 10% and more than 2 minutes together.\"",
+    "echo \"A process started and ended in the sandbox costs $((serial / 1000)).$(printf '%03d' $((serial % 1000))) ms more than as the runner's user when it is started alone, the median of 20, and $((parallel / 1000)).$(printf '%03d' $((parallel % 1000))) ms when $cores are started at once, the median of seven rounds.\"",
+  ],
+};
+/// The lines that hold a word that can change how bash reads a text (READING in handler-region.mjs),
+/// in each script that sets a handler and in what it sources: here those that are code, and in
+/// READING_COMMENTS those that start with "#". A comment that holds such a word is listed, "set" and
+/// "source" as plain words among them ("set" where no word follows it on the line), and so is one
+/// with a sentence that ends in a bracket, ")." before a blank. The refusal names the line to add.
+/// No list takes a comment that names, with "()" after it, a function the region calls or a word of
+/// its grammar: it is refused with its line, and is written without the brackets.
 const READING_LINES = {
   ".github/scripts/test-sandbox.sh": [
     "set -euo pipefail",
-    "/usr/sbin/pivot_root . .old",
+    ...SOURCES_NOTHING[".github/scripts/test-sandbox.sh"],
     "declare -A at",
     "declare -A outside in_sandbox",
     "node -e 'require(\"net\").createServer((s) => s.end()).listen(0, \"127.0.0.1\", function () { console.log(this.address().port); })' > \"$work/port\" &",
     "if [ \"${in_sandbox[$route]:-}\" != closed ]; then problem \"the sandbox let the probe reach $route: ${in_sandbox[$route]:-not reported}\"; fi",
     "if [ \"${in_sandbox[$route]:-}\" != closed ]; then problem \"the sandbox let the probe reach $route: ${in_sandbox[$route]:-not reported}\"; fi",
     "set -- /proc/[0-9]*",
-    "echo \"Through the one program and through the shell, a command sees the same sandbox: $(printf '%s\\n' \"$through_one\" | /usr/bin/grep -c .) lines of mounts, ids, capabilities, signals, descriptors, standard input, directory, processes, limits and environment.\"",
-    "said=\"The sandbox has added an estimated $(seconds \"$added\") s to the $(seconds \"$total\") s since setup: $((share / 10)).$((share % 10))% of the time without it, and $((tenths / 10)).$((tenths % 10)) minutes, against a bound for the whole job of more than 10% and more than 2 minutes together.\"",
-    "echo \"A process started and ended in the sandbox costs $((serial / 1000)).$(printf '%03d' $((serial % 1000))) ms more than as the runner's user when it is started alone, the median of 20, and $((parallel / 1000)).$(printf '%03d' $((parallel % 1000))) ms when $cores are started at once, the median of seven rounds.\"",
   ],
   "benchmark/harness/sandbox-root.sh": [
     "set -euo pipefail",
@@ -82,17 +99,82 @@ const READING_LINES = {
     "mapfile -t uids <<< \"$(printf '%s\\n' \"${!mine[@]}\" | sort -n)\"",
   ],
 };
-/// What each of those scripts sources in its own shell. The other source lines, of "$MENTE_MOUNTS",
-/// stand in the text the namespace's first shell runs, which traps nothing.
-const SOURCED = {
-  ".github/scripts/test-sandbox.sh": [],
-  "benchmark/harness/sandbox-root.sh": ["benchmark/harness/mounts.sh"],
-  "benchmark/harness/step-root.sh": ["benchmark/harness/mounts.sh"],
+const READING_COMMENTS = {
+  ".github/scripts/test-sandbox.sh": [
+    "# (docs/design-review.md, untrusted-test-isolation). The tools that judge that code, cargo, nextest,",
+    "# cargo-mutants all hand each executable to, as `test-sandbox run <executable> <arguments>`. It is the",
+    "#     a test from telling a mutant, by the marker cargo-mutants writes into the source it mutates,",
+    "#   - an environment of the variables cargo, nextest and the tests set (CARGO_*, NEXTEST*,",
+    "# The processes alive in this namespace beside its first and the watcher, in `left`. A process",
+    "# checked: the source is pinned by the policy, the toolchain by rust-toolchain.toml, which may",
+    "# shell's own reading of /proc (the final review of PR 179). And both refuse a command they could",
+  ],
+  "benchmark/harness/mounts.sh": [
+    "# /usr/local/sbin/mente-step). benchmark/harness/lock-sudo.sh installs a root-owned copy at",
+    "# refuses to source a copy whose digest differs, so sudo's digest of a root half covers this file",
+    "# too (Step 3b, K1). It is sourced, as root, by each root half before it reads a path it is handed,",
+    "# digits and / . _ + - (the first review of PR 258, its finding M1). The lists of paths a root half",
+    "# characters are listed one by one, never as a range, so that no locale widens the set.",
+    "# (Step 3b, row 14; the Fable final pass of PR 258, its finding F1). Two steps, as root, before the",
+  ],
+  "benchmark/harness/sandbox-root.sh": [
+    "# The benchmark sandbox's root half (benchmark/README.md, \"The harness\"). benchmark/harness/",
+    "# untrusted-test-isolation). So it takes nothing from its caller that lets the caller act as",
+    "# ends and gives back this run and no step beside it does (V3). A call under no step, whose",
+    "# shellcheck source=benchmark/harness/mounts.sh",
+    "# No process of the command outlives its run (the first review of PR 257). The caller's time",
+    "# time limit (BUILD_TIMEOUT_MS in build.ts, 180 seconds). sudo relays no SIGALRM: on its own it",
+    "# parser inside it, and this function then ended before the chown, with the run's own status",
+    "# (docs/escapes/give-back-cut-by-a-trapped-signal.md). So they are ignored, by the programs it",
+    "# shellcheck source=benchmark/harness/mounts.sh",
+    "# While stop is set, this shell expands no command or process substitution, here or in a function it",
+  ],
+  "benchmark/harness/step-root.sh": [
+    "# A secret step's root half (Step 3b, K1). benchmark/harness/lock-sudo.sh installs a root-owned copy",
+    "# It takes nothing from its caller that would let the caller act as root, nor more than the caller",
+    "# swap a directory for a link between this check and a bind, can be made there (W2). Every reachable",
+    "# bit honoured (the first review of PR 258, its finding L5). The grants' spelling names neither rw",
+    "# ledger of one root half alone (V2 of the verification of PR 261). The sandbox's root",
+    "#     fails (A2). No job table of bash is read for it;",
+    "# Until the stop below is set, a SIGTERM ends this root half by the kernel's own default. It has",
+    "# shellcheck source=benchmark/harness/mounts.sh",
+    "# Each grant: a path of the one set, a real directory of the caller's, strictly under the runs root,",
+    "# its parent still once it is set, since one that ended before leaves the signal tied to another.",
+    "# shellcheck source=benchmark/harness/mounts.sh",
+    "# (condition 4 of V3). The entry names this ledger alone, made or not, so no end of this half",
+    "# between the two leaves it naming another (V2 of the verification of PR 261). Every root half",
+    "# namespace that has just ended, whose root half has yet to rename it: the lock is let go and",
+    "# its script by relative paths (PR 258'\"'\"'s first run: from / none was found). The change is made",
+    "# While stop is set, this shell expands no command or process substitution, here or in a function it",
+    "# ledger (V2 of the verification of PR 261). Every process of the namespace has ended by now, so",
+    "# kernel (the Fable final pass of PR 260, F2). A sandboxed run the namespace's end killed never ran",
+    "# function to that form, as it holds the held-out removal step).",
+  ],
 };
+const MOUNTS = "benchmark/harness/mounts.sh";
+/// The lines that source a file, whole, by script, and the file each reads. What ties the two names
+/// to mounts.sh is the harness test "each root half carries mounts.sh's SHA-256 and checks it before
+/// it sources the file", which reads these two scripts alone; in any other the same line names a file
+/// nothing holds, and is refused.
+const SOURCE_FORMS = Object.fromEntries(
+  ["benchmark/harness/sandbox-root.sh", "benchmark/harness/step-root.sh"].map((f) => [f, { 'source "$MOUNTS"': MOUNTS, 'source "$MENTE_MOUNTS"': MOUNTS }]),
+);
+/// The files `text`, held as the script `f` is, sources, and its lines that may source one the rule
+/// does not read: each line with the word or a lone dot that is no form of the script's, no line that
+/// sources nothing and no listed comment.
+function sourcesOf(f, text) {
+  const [forms, nothing] = [SOURCE_FORMS[f] ?? {}, [...(SOURCES_NOTHING[f] ?? []), ...(READING_COMMENTS[f] ?? [])]];
+  const lines = sourcingLines(text);
+  return { files: [...new Set(lines.filter((l) => Object.hasOwn(forms, l)).map((l) => forms[l]))], unread: lines.filter((l) => !Object.hasOwn(forms, l) && !nothing.includes(l)) };
+}
+/// Every line that may source a file the rule does not read, in the script `f` and in each file it
+/// sources, with `text` giving a file's text.
+const unreadSources = (f, text = unix) => [f, ...sourcesOf(f, text(f)).files].flatMap((s) => sourcesOf(s, text(s)).unread.map((l) => `${s}: ${l}`));
+const readingOf = (f) => [...(READING_LINES[f] ?? []), ...(READING_COMMENTS[f] ?? [])];
 const unix = (f) => read(f).replace(/\r\n/g, "\n");
 /// What the rule finds in `text`, held as the script `f` is.
-const problemsOf = (f, text = unix(f), library = Object.fromEntries(SOURCED[f].map((s) => [s, unix(s)]))) =>
-  regionProblems(text, { traps: TRAP_LINES[f], library, reading: { script: READING_LINES[f] } });
+const problemsOf = (f, text = unix(f), library = Object.fromEntries(sourcesOf(f, unix(f)).files.map((s) => [s, unix(s)]))) =>
+  regionProblems(text, { traps: TRAP_LINES[f], library, reading: { script: readingOf(f), ...Object.fromEntries(Object.keys(library).map((s) => [s, readingOf(s)])) } });
 /// Whether a file is shell: by its name, or by the shell its first line names.
 const isShell = (f) => /\.(?:sh|ya?ml)$/.test(f) || (!/\.\w+$/.test(f) && /^#!.*\b(?:ba|da|z|k)?sh\b/.test(read(f).split("\n", 1)[0]));
 
@@ -357,10 +439,10 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   assert.deepEqual(byFile(trapLines), listed(TRAP_LINES, TRAP_TEXT), "a line of shell holds the word trap and is not listed");
   for (const [f, lines] of Object.entries(TRAP_LINES)) for (const l of lines) assert.notEqual(trapForm(l), null, `${f}: ${l} is a trap line of no form the rule reads`);
   const handlers = Object.keys(TRAP_LINES).filter((f) => TRAP_LINES[f].some((l) => trapForm(l).kind === "sets"));
-  assert.deepEqual(handlers.sort(), Object.keys(SOURCED).sort(), "a script that sets a handler does not say what it sources");
+  assert.ok(handlers.length > 0, "no script sets a handler, so the rule reads none");
+  for (const lines of Object.values(READING_COMMENTS)) for (const l of lines) assert.ok(l.startsWith("#"), `${l} is listed as a comment and starts with no "#"`);
   for (const f of handlers) {
-    const sources = READING_LINES[f].filter((l) => /^(?:source|\.) /.test(l) && l !== 'source "$MENTE_MOUNTS"');
-    assert.deepEqual(sources, SOURCED[f].map(() => 'source "$MOUNTS"'), `${f} sources a file the rule does not read`);
+    assert.deepEqual(unreadSources(f), [], `${f}, or a file it sources, sources a file the rule does not read`);
     assert.deepEqual(problemsOf(f), [], `${f} runs text the rule refuses while a signal has a handler`);
   }
   assert.match(unix(".github/scripts/test-sandbox.sh"), /\n  wait -- "\$child" \|\| status=\$\?\n(?:  #.*\n)*  while \[ -e "\/proc\/\$child" \]; do\n/);
@@ -410,15 +492,44 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   for (const add of ["\ntrap x TERM\n", "\nstop() {\n  :\n}\n", "\nkill() {\n  :\n}\n", "\nshopt -s extdebug\n"]) {
     assert.notDeepEqual(problemsOf(STEP, unix(STEP), { "benchmark/harness/mounts.sh": mounts + add }), [], `step-root.sh passes with ${add} in the file it sources`);
   }
+  // F2 of the final pass: a line that sources is a form of its script, whole, wherever the word stands
+  // on it, whether READING_LINES holds it or not; the form of one script is none in another; and the
+  // file a script sources may source nothing.
+  const SETUP = ".github/scripts/test-sandbox.sh";
+  for (const [f, line] of [
+    ...['if [ -e "$EXTRA" ]; then source "$EXTRA"; fi', '[ -e "$EXTRA" ] && source "$EXTRA"', 'builtin source "$EXTRA"', 'EXTRA=/x; . "$EXTRA"', 'source "$EXTRA"', 'source "$MOUNTS" x', '# $(source "$EXTRA")', ...["\u00a0", "\r", "\f", "\u2028"].map((c) => `source "$MOUNTS"${c}`)].map((l) => [STEP, l]),
+    [SETUP, 'source "$MOUNTS"'],
+    [SETUP, 'source "$MENTE_MOUNTS"'],
+    [MOUNTS, 'source "$MOUNTS"'],
+    [MOUNTS, '. "$EXTRA"'],
+  ]) assert.deepEqual(sourcesOf(f, `${line}\n${unix(f)}`).unread, [line], `${f} may source a file by ${line}`);
+  assert.deepEqual([STEP, RUN, SETUP, MOUNTS].map((f) => sourcesOf(f, unix(f)).files), [[MOUNTS], [MOUNTS], [], []]);
+  // The question is put to the script and to the file it sources.
+  for (const s of [STEP, MOUNTS]) assert.deepEqual(unreadSources(STEP, (f) => (f === s ? `. /x\n${unix(f)}` : unix(f))), [`${s}: . /x`]);
+  // F4: the refusal names the line that is new and the one that is gone.
+  const [added, removed] = ["# The lock's source of truth is the configuration.", "local -a f=()"];
+  const renamed = problemsOf(STEP, `${added}\n${unix(STEP).replace(removed, "local f=a")}`);
+  assert.ok(renamed.some((p) => p.includes(`not listed: ${added}`) && p.includes(`listed and gone: ${removed}`)), `the refusal names no line: ${renamed}`);
+  assert.ok(problemsOf(STEP, unix(STEP).replace(removed, "local f=a")).some((p) => p.endsWith(`: listed and gone: ${removed}`)), "a listed line may go and stay listed");
+  assert.ok(problemsOf(STEP, `shopt -s nullglob\n${unix(STEP)}`).length > 0, "a listed line may stand once more than it is listed");
+  // A comment that names a function with its brackets is refused with its line.
+  for (const line of ["# A wait() that a signal ends returns 128 and its number.", "# What running() reads is the kernel's word."]) {
+    const named = problemsOf(STEP, `${line}\n${unix(STEP)}`);
+    assert.ok(named.length === 1 && named[0].includes(line), `the refusal does not name ${line}: ${named}`);
+  }
+  // F1: no line is a comment, whatever it is written with.
+  for (let c = 0x20; c < 0x7f; c++) {
+    const [set, read] = ["trap h TERM", "eval x"].map((w) => `#${String.fromCharCode(c)} ${w}`);
+    assert.deepEqual([trapLines(`a\n${set}\nb`), readingLines(`a\n${read}\nb`)], [[set], [read]], `a line that starts with "#" is not read: ${set}`);
+  }
   for (const line of ["\"trap\" 'x=1' TERM", "t=trap; $t 'x=1' TERM", "trap\\\n  'x=1' TERM", "tr\\\nap 'x=1' TERM", "# it's; trap x TERM"]) assert.equal(trapLines(`a\n${line}\nb`).length, 1, line);
-  for (const line of ["# trap a TERM", "traps x", "# ends in tr\\\nap x"]) assert.deepEqual(trapLines(`a\n${line}\nb`).filter((l) => !l.startsWith("#")), [], line);
+  for (const [line, held] of [["#trap a TERM", ["#trap a TERM"]], ["traps x", []], ["# ends in tr\\\nap x", ["# ends in trap x"]]]) assert.deepEqual(trapLines(`a\n${line}\nb`), held, line);
   // In a script that sets no handler the job table is not at risk, and jobs is free.
   assert.deepEqual(trapLines('jobs>"$RUNNER_TEMP/x"'), []);
   assert.deepEqual(readingLines("the set a half takes\nset a b\nset -e\nset \"$x\"\nlocal x=1\nlocal -n x\n. ./a\necho a.b\ntyp\\\neset x"), ["set -e", 'set "$x"', "local -n x", ". ./a", "typeset x"]);
-  // What the rule reads outside a region, by the verification of ac5ec06d. V1: one definition says
-  // which lines are comments, for the listed words and for the functions' names; a line that starts
-  // with "#" where text is still open, or that the line above goes on into, is none. And no option
-  // of local and export hides behind a redirection, a brace or an unquoted value, nor the dot behind
+  // What the rule reads outside a region, by the verification of ac5ec06d. V1: a line that
+  // starts with "#" is read for the listed words and for the functions' names. And no option of local
+  // and export hides behind a redirection, a brace or an unquoted value, nor the dot behind
   // a bracket.
   for (const [text, line] of [
     ["x=a\\\n#b; trap h TERM", "#b; trap h TERM"],
@@ -428,8 +539,8 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   for (const line of ["local 2> /dev/null -i s", "local {-i,s}", "local $o s", "local$IFS-i${IFS}s", "export -n s", 'case a in a). "$D/lib.sh" ;; esac', '{.,"$D/lib.sh"}', '.$IFS"$D/lib.sh"', '{,.} "$D/lib.sh"', '.< /dev/null "$D/lib.sh"', "set 2> /dev/null -k"]) {
     assert.deepEqual(readingLines(line), [line], line);
   }
-  assert.deepEqual(readingLines("# a file's name (b). A list, c. d\nlocal a=1 b\nexport A\n[[ a =~ ^b\\.c$ ]]\necho \"a ${b}.\""), []);
-  for (const define of ["x=a\\\n#b; note () {\n  :\n}\n", ": ${y:-`\n# `}; note () { :; }\n"]) {
+  assert.deepEqual(readingLines("# a file's name (b), a list, c. d\nlocal a=1 b\nexport A\n[[ a =~ ^b\\.c$ ]]\necho \"a ${b}.\""), []);
+  for (const define of ["x=a\\\n#b; note () {\n  :\n}\n", ": ${y:-`\n# `}; note () { :; }\n", 'y="\n# ${ note() { :; }; }"\n']) {
     assert.notDeepEqual(problemsOf(STEP, plant(STEP, "note", `note() {\n  :\n}\n${define}`)), [], `step-root.sh passes with two functions of one name, the second by ${define}`);
   }
   // Each row of the table beside what it refuses, the values of the review's D1 among them. Every
