@@ -569,7 +569,7 @@ export function afterCodeProblems(jobs, noChange = NO_CHANGE_CODE, after = AFTER
 export function gateShellScriptProblems(text, stage) {
   const found = [];
   const pattern = GATE_LINE.source.replace(/[()]/g, "").replace(/\.\*\$$/, "");
-  if (!text.includes(`[[ "$gate_line" =~ ${pattern} ]]`)) found.push(`it does not hold the line pattern ${pattern}`);
+  if (!text.includes(`[[ "$gate_line" =~ ${pattern} ]] || gate_fail "$gate_file: `)) found.push(`it does not hold the line pattern ${pattern}`);
   // The pattern as bash spells it: each space escaped, and its own backslashes left as they are.
   const table = ALLOWED_LINE.source.split(" ").join("\\ ");
   if (!text.includes(`[[ "$gate_line" =~ ${table} ]]`)) found.push(`it does not hold the table's pattern ${table}`);
