@@ -131,7 +131,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 38;
+const FLOOR = 39;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -220,6 +220,42 @@ check("overflow-proof.sh counts each crate's own overflow test, under a cargo th
     assert.match(vouched.out, /::error::mente-b does not show its own overflow test passing, once/);
     assert.equal(proofWith({ "mente-a": [OK], "mente-b": [] }).status, 1, "a crate without its test passes");
     assert.equal(proofWith({ "mente-a": [OK], "mente-b": [OK] }, 101).status, 1, "a crate whose tests failed passes");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("bench-base.sh writes the medians the base's run prints, and fails when it prints none or fails", () => {
+  // Stand-ins for git, which makes the worktree's directory, and for timeout, which prints the run's
+  // lines in cargo's place.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-base-"));
+  try {
+    const tree = path.join(dir, "tree");
+    const bin = path.join(dir, "bin");
+    for (const d of [tree, bin]) fs.mkdirSync(d);
+    const slashed = (p) => p.replace(/\\/g, "/");
+    const medians = path.join(dir, "base-medians.txt");
+    const base = (printed, status = 0) => {
+      fs.rmSync(medians, { force: true });
+      for (const [name, text] of [["git", 'echo "git $*" >&2; mkdir -p ../base'], ["timeout", `printf '%s\\n' ${printed.map((l) => `'${l}'`).join(" ")}\nexit ${status}`]]) {
+        fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n${text}\n`);
+        fs.chmodSync(path.join(bin, name), 0o755);
+      }
+      const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, RUNNER_TEMP: slashed(dir), GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+      const r = spawnSync(bashPath(), [slashed(path.join(ROOT, ".github/scripts/bench-base.sh"))], { cwd: tree, encoding: "utf8", env, timeout: 30000 });
+      return { status: r.status, out: `${r.stdout}${r.stderr}`, wrote: fs.readFileSync(medians, "utf8") };
+    };
+    const lines = ["running 1 test", "01_a.mn: median 41.5 us, p99 50.1 us", "02_b.mn: median 62.0 us, p99 70.0 us", "test result: ok."];
+    const good = base(lines);
+    assert.equal(good.status, 0, good.out);
+    assert.match(good.out, /git worktree add \.\.\/base origin\/main/);
+    assert.equal(good.wrote, "01_a.mn 41.5\n02_b.mn 62.0\n");
+    for (const [what, printed] of [["no median", ["running 1 test", "test result: ok."]], ["medians in another form", ["01_a.mn: 41.5 us in the median"]]]) {
+      const r = base(printed);
+      assert.equal(r.status, 1, `a base with ${what} passes`);
+      assert.match(r.out, /::error::the base branch's run printed no median/, what);
+    }
+    assert.notEqual(base(lines, 101).status, 0, "a base whose run failed passes");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

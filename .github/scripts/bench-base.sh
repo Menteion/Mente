@@ -17,3 +17,5 @@ git worktree add ../base "$base"
 (cd ../base && timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol) \
   | sed -n -E 's/^([^ :]+): median ([0-9.]+) .*/\1 \2/p' > "$RUNNER_TEMP/base-medians.txt"
 cat "$RUNNER_TEMP/base-medians.txt"
+# A base whose run printed no median, in the form read here, leaves nothing to compare the change with.
+[ -s "$RUNNER_TEMP/base-medians.txt" ] || { echo "::error::the base branch's run printed no median"; exit 1; }
