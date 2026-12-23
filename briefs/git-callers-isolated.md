@@ -72,8 +72,9 @@ code (the verification of 281 and its two final passes):
   `process` shares with every stream, for which the secret steps have the preload's allowlist over
   `process`'s members, and `--permission` suits only a node that starts no program.
 
-A tracked `.npmrc` at the repository's root is refused by one check alone,
-`test_the_documentation_job_runs_the_workflow_policy` of `compiler/mente-cli/tests/gates.rs`: it stays.
+A tracked `.npmrc` at the repository's root is refused by the policy's closed list of the root
+(`ROOT_LISTED`) and by `test_the_documentation_job_runs_the_workflow_policy` of
+`compiler/mente-cli/tests/gates.rs`: both stay.
 
 ## Outside the rule of the gate modules
 

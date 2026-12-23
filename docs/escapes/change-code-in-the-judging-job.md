@@ -13,7 +13,10 @@ runs, a job that runs the change's code anyway; `LINKED_ELSEWHERE` names that jo
 the run test fails when no required job runs it, or when a start is in neither list.
 
 The class is code of the change run in a job whose later lines judge the change. For a job under
-the gate shell it is closed by default: a line stands in `NO_CHANGE_CODE`, whose scripts and what
-they import the policy holds to the owner, or every line after it needs an entry of
-`AFTER_CHANGE_CODE` (`.github/scripts/policy/gate-shell.mjs`). What a listed script starts as a
-process of its own is outside that reading, and is held by review only.
+the gate shell no line runs unlisted: it stands in `NO_CHANGE_CODE`, whose scripts and what they
+import the policy holds to the owner, or every line after it needs an entry of `AFTER_CHANGE_CODE`
+(`.github/scripts/policy/gate-shell.mjs`). That a listed line's reason is true is held by review: the
+reason of `npm ci` was not, since a file of the root with no owner chose what it installs
+([`root-file-chose-the-documentation-tools`](root-file-chose-the-documentation-tools.md)). What a
+listed script starts as a process of its own, and a file it looks up by itself below the root, are
+outside the reading too, and are held by review only.

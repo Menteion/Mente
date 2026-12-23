@@ -109,15 +109,16 @@ export const REQUIRED_PINS = new Map([["CI", { value: "true", why: "the harness 
 
 /// Every line of a job under the rule that runs none of the change's code, by job, each with its
 /// reason. The change's code is what a pull request can change without its code owner. The scripts
-/// a line names and what their modules import the policy holds to the code owner; what they start in
-/// turn is held by review only.
+/// a line names and what their modules import the policy holds to the code owner, and a file a program
+/// looks up in the root by itself is the owner's or refused (ROOT_LISTED). What they start in turn, and
+/// what a program looks up below the root, is held by review only.
 export const NO_CHANGE_CODE = [
   { lines: [GATE_ENV_LINE], jobs: [...GATE_SHELL_JOBS.keys()], why: "it is pinned" },
   { lines: ["node .github/scripts/commits.mjs"], jobs: ["commits.yml#commits"], why: "it is pinned, and reads the change as text" },
   {
     lines: ["node .github/scripts/build-time-code.mjs --before-toolchain", "rustup toolchain install", "node .github/scripts/build-time-code.mjs"],
     jobs: ["ci.yml#tier1-latency", "ci.yml#bench", "ci.yml#docs"],
-    why: "the script is pinned, and the owner holds rust-toolchain.toml, which the first run holds to a release alone",
+    why: "the script is pinned, and the owner holds rust-toolchain.toml, which the first run holds to a release alone, with no rust-toolchain beside it",
   },
   { lines: ["bash .github/scripts/bench-base.sh"], jobs: ["ci.yml#bench"], why: "it builds and runs the base branch's code alone, in a worktree beside the checkout" },
   {
@@ -140,11 +141,11 @@ export const NO_CHANGE_CODE = [
     jobs: ["ci.yml#docs"],
     why: "pinned scripts, and tools fetched by their digests, which read the change as text",
   },
-  { lines: ["npm ci --ignore-scripts"], jobs: ["ci.yml#docs"], why: "the owner holds the lock, and no package's script runs" },
+  { lines: ["npm ci --ignore-scripts"], jobs: ["ci.yml#docs"], why: "npm reads package.json and the lock, which the owner holds, ROOT_LISTED refuses each file of the root it would read before or beside them, and no package's script runs" },
   {
     lines: ["npm run verify:docs", "npm run test:guard", "npm run check:benchmark", "npm run test:benchmark", "npm run test:harness"],
     jobs: ["ci.yml#docs"],
-    why: "package.json's scripts start the locked packages and files the owner holds",
+    why: "package.json's scripts start the locked packages and files the owner holds; the owner holds the configuration and the .gitignore those packages look up, and ROOT_LISTED refuses one of another name",
   },
   { lines: ["node --test tools/quick.test.mjs", "node --test tools/push.test.mjs"], jobs: ["ci.yml#docs"], why: "the owner holds the tests and the tools they start" },
 ];

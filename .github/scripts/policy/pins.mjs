@@ -61,7 +61,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "c5b2de671f21eeeb45216e775bad22623f915e49e0a104c069d0bbf69de0f22d"],
+  [".github/scripts/policy/modules.json", "9eed26278173b474657aedda21fb5fd64acb1b874dffe8709cfee10c547c7d8f"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/gate-env.mjs", "746fa545b616d1a056c41be075b315499053ad33408d257b5e3e563f4fe9932a"],
   [".github/scripts/gate-shell.sh", "f2b1f05365394be2382fc8b4a3143b184e2f95e57ab124480d1933230e2c8f5b"],
@@ -105,7 +105,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/program-isolation.mjs", "fbc5b0f654df00f35e4fa6024ca86377885b0db7a94d488926ff93b54da48fce"],
   [".github/scripts/lib/policy-runtime.mjs", "029fccb2e3fb73d8b55c114d7236a644b17d5328dc24ea54ef1c5ee84e9fdb2f"],
   [".github/scripts/lib/policy-launch.mjs", "c32e63b25b75dedd781af5b9bc762ade5ed0ab1053971c2d3f7bf99d56a5f43d"],
-  [".github/scripts/lib/gate-files.mjs", "d6b51379941d373b9f96183e62e6e721f97ba5626784794d341c3235ed0f9a55"],
+  [".github/scripts/lib/gate-files.mjs", "8cf1a1bd3072d25dde5ba557a9ad1f7c60a7c6246000387542f34dadfc090256"],
   [".github/scripts/policy-collect.mjs", "55f32dd98b8a4a9dd3ba0739ff7fc13b591676542ae5ba22d44f97f1e4238727"],
   [".github/scripts/policy-run.test.mjs", "43d8c4c84a7bc29437dfd99c4ed1473c585e36136fac1a38cac2e7374e433ffe"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
@@ -298,7 +298,8 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/.config/"], extensions: [".txt", ".toml"], why: "lists and limits the Rust gates and nextest read, each held by its gate's test" },
   { patterns: ["/.gitattributes"], why: "how git checks text out; the gates read the bytes git gives them" },
   { patterns: ["/Cargo.toml", "/Cargo.lock", "/rust-toolchain.toml", "/clippy.toml", "/compiler/*/Cargo.toml", "/spikes/*/Cargo.toml"], extensions: [".toml", ".lock"], why: "what cargo reads to build, held by the build-time check and the Rust gates' rules of crates and of the lock" },
-  { patterns: ["/package.json", "/package-lock.json"], why: "npm's manifest and lock: npm ci installs exactly the lock" },
+  { patterns: ["/.gitignore"], why: "what git ignores, which spec-graph reads: a path it names is one a document may name while nothing is there" },
+  { patterns: ["/package.json", "/package-lock.json"], why: "npm's manifest and lock: npm ci installs exactly the lock, since ROOT_LISTED refuses the npm-shrinkwrap.json npm would read in its place" },
   { patterns: ["/.spec-guard.json", "/.spec-graph.json", "/.spec-brief.json", "/CLAUDE.md", "/spec/philosophy.md"], why: "documentation, and the configuration of its tools, held by the Documentation job's checks" },
   { patterns: ["/benchmark/harness/fixtures/"], extensions: [".md", ".mn", ".odin", ".rs", ".json"], why: "tasks and programs the harness's tests read and run, what each gives held by those tests" },
   { patterns: ["/compiler/*/src/", "/compiler/mente-cli/tests/"], extensions: [".rs"], why: "Rust source of a gate: cargo builds it, and the required jobs run its tests" },
@@ -306,6 +307,31 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/compiler/mente-cli/tests/golden/work.txt"], why: "the golden the work test compares" },
   { patterns: ["/tools/evidence-reporter.jsonl"], why: "the case the evidence reporter's test reads" },
   { patterns: ["/perf/waivers/"], extensions: [".md", ".gitkeep"], why: "the waivers of the kernels' instruction gate, each the code owner's approval of one Kernel-Slower trailer, which perf/lib.mjs reads and its tests hold" },
+]);
+/// The entries of the repository's root that GATE_FILES does not own whole, each with its reason: a
+/// file by its name, a directory by its name and a `/`. The root is where npm, git, cargo, rustup and
+/// the documentation tools look for a file by themselves, by a name no gate says, and some prefer one
+/// to a file the owner holds: npm reads an npm-shrinkwrap.json before package-lock.json, and with one
+/// the Documentation job installed what a change without the owner chose. So any other entry fails the
+/// policy, whatever its name, and so does one listed here that is gone or that the owner holds whole.
+export const ROOT_LISTED = new Map([
+  ["LICENSE-APACHE", "a licence's text, which no program looks up"],
+  ["LICENSE-MIT", "the same"],
+  ["README.md", "a document, which the documentation tools read as text"],
+  ["ROADMAP.md", "the same"],
+  ["SECURITY.md", "the same"],
+  [".claude/", "what a session on the laptop reads, which no job starts; the agents and the settings have their owner"],
+  ["benchmark/", "the benchmark's tasks, texts and results, which its checker and its harness, both the owner's, read as data"],
+  ["briefs/", "documents"],
+  ["compiler/", "the change's own code; its manifests and the gates among its tests have their owner"],
+  ["conformance/", "programs the compiler's tests read as data"],
+  ["docs/", "documents"],
+  ["examples/", "programs and documents the compiler's tests read as data"],
+  ["perf/", "the kernels' own code, and a test; what decides the performance gate has its owner"],
+  ["site/", "the site's generator, the change's own code, which the site's own job runs"],
+  ["spec/", "documents; philosophy.md has its owner"],
+  ["spikes/", "the change's own code; its manifests have their owner"],
+  ["tools/", "the laptop's tools; each a gate runs has its owner"],
 ]);
 /// A file that runs as a script: a JavaScript or TypeScript module by its name, a shell or
 /// PowerShell script, or a file whose first bytes are `#!`, which a shell runs whatever its name.

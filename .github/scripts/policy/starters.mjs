@@ -93,8 +93,8 @@
 // Test modules (*.test.mjs) start processes in their fixtures, held by their pins, and no other
 // module imports one. Gate modules outside .github/scripts (benchmark/check.mjs,
 // benchmark/harness/*.ts) are held by the rules for a secret job's modules (readSecretModule), not
-// by these; so are perf/run.mjs, which its owner holds, and site/build.mjs, the change's own code,
-// which workflows also run: neither is gate code.
+// by these. Neither set of rules reads perf/run.mjs or site/build.mjs, which workflows also run: the
+// first is held by its owner and its pin, and the second, the change's own code, by nothing here.
 
 import path from "node:path";
 import { PROGRAMS } from "../lib/program-isolation.mjs";
