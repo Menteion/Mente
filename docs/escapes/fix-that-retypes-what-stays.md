@@ -1,0 +1,20 @@
+---
+date: 2026-12-22
+fixed-by: https://github.com/Menteion/Mente/pull/286
+area: checker
+missed-by: The programs of `kept_values`, which held no fix of `E0230`, `E0232`, `E0233` or `E0508` beside a literal that takes its type from the part the fix takes away or moves.
+guard: fn test_every_fix_keeps_what_the_program_means in mente-interp
+---
+
+A literal takes its type from what stands beside it, so a fix that takes a part away, or moves a
+value elsewhere, may type again what it leaves. With a `u8` `b`, `~(match l { L.A => 5   L.B => 6
+L.B => b })` works in `u8`: once `E0230` had removed the last arm, a dead one, it worked in `i64`, and
+250 became -6. The transition of `E0232` gave the literals of its arms the type of the place, `unreachable`
+in the place of `b / 0` took the type of the literals beside it (`E0508`), and the suffix of `E0233`
+gave its type to the literals beside the compared one. Each fixed program passed `mn check`.
+
+Each fix is now asked of the checker itself: the function is typed again with the fix applied, and the
+fix is offered only where every expression that stays keeps its type and its narrowing and no error is
+new; the one narrowing that may go is that of a result no run reaches any more. Four tests
+beside the guard make such programs at random, each with a twin whose fix must be withheld, and hold
+how many fixes they show and withhold.

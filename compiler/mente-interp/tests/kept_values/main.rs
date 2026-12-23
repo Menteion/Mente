@@ -15,6 +15,8 @@ use mente_interp::{call, parse_call, Limits, Stop};
 use mente_sema::check_program;
 use mente_syntax::diagnostics::{apply_fix, Diagnostic};
 
+mod generated;
+
 /// The functions the programs call.
 const HELPERS: &str = "module kept
 pub fn bump(mut b: i64) -> i64 {
@@ -201,8 +203,14 @@ const CASES: &[Case] = &[
     ("E0508", "pub fn f() -> u8 {\n  var xs: [2][2]u8 = [[1, 2], [3, 4]]\n  xs[9][0] = 5\n  xs[0][0]\n}\n", 1, &[("f()", TRAP)]),
     ("E0508", "pub struct P {\n  a: i64\n}\npub fn f() -> i64 {\n  var ps: [2]P = [P(a: 1), P(a: 2)]\n  bump(mut ps[9].a)\n}\n", 1, &[("f()", TRAP)]),
     ("E0508", "pub fn f() -> i64 {\n  var xs: [2][2]i64 = [[1, 2], [3, 4]]\n  bump(mut xs[9][0])\n}\n", 1, &[("f()", TRAP)]),
-    ("E0508", "pub fn f(c: bool) -> u8 {\n  var xs: [2]u8 = [1, 2]\n  val ys: [2]usize = [0, 1]\n  xs[ys[9]] = if c { return 7 } else { 1 }\n  xs[0]\n}\n", 1, &[("f(true)", TRAP), ("f(false)", TRAP)]),
+    ("E0508", "pub fn f(c: bool) -> u8 {\n  var xs: [2]u8 = [1, 2]\n  val ys: [2]usize = [0, 1]\n  xs[ys[9]] = if c { return 7 } else { 1 }\n  xs[ys[0]]\n}\n", 1, &[("f(true)", TRAP), ("f(false)", TRAP)]),
+    // Nothing would read `ys` any more, which is another error.
+    ("E0508", "pub fn f() -> u8 {\n  var xs: [2]u8 = [1, 2]\n  val ys: [2]usize = [0, 1]\n  xs[ys[9]] = 1\n  xs[0]\n}\n", 0, &[("f()", TRAP)]),
     ("E0508", "pub fn f(x: i64) -> i64 {\n  var y: i64 = x\n  y /= 0\n  y\n}\n", 1, &[("f(1)", TRAP)]),
+    // A binding's value is narrowed whether or not it ends: beside a value it keeps its type, and
+    // with every branch gone it has none.
+    ("E0508", "pub fn f(b: u8, d: u8, c: bool) -> u8 {\n  val q: u8 = if c { b / 0 } else { d }\n  q\n}\n", 1, &[("f(1, 2, true)", TRAP), ("f(1, 2, false)", "2")]),
+    ("E0508", "pub fn f(b: u8, d: u8, c: bool) -> u8 {\n  val q: u8 = if c { b / 0 } else { d / 0 }\n  q\n}\n", 0, &[("f(1, 2, true)", TRAP), ("f(1, 2, false)", TRAP)]),
     // A `guard` on a value of literals alone, which beside a name of another type would be another
     // value.
     ("E0502", "pub fn f(n: u8) -> i64 {\n  val y: i64[0..n] = ~9 % 7 + 5\n  y\n}\n", 1, &[("f(6)", "2"), ("f(3)", "2"), ("f(2)", TRAP)]),
@@ -257,6 +265,65 @@ const CASES: &[Case] = &[
     ("E0218", "pub fn g(mut x: u8) {\n  x = 3\n}\npub fn f(c: bool) -> u8 {\n  var x: u8 = 1\n  val r = match c {\n    true => g(mut x)\n    false => { x = 4 }\n  }\n  x\n}\n", 1, &[("f(true)", "3"), ("f(false)", "4")]),
     // An argument passed by its name to a `mut` parameter, which is a write of it.
     ("E0227", "pub fn add(mut b: i64, k: i64) -> i64 {\n  b = b + k\n  b\n}\npub fn f() -> i64 {\n  var b: i64 = 1\n  val r: i64 = add(b: b, k: 3)\n  r + b\n}\n", 1, &[("f()", "8")]),
+    // An arm no value reaches, which alone gave the literals beside it their type.
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => b\n  }\n  ~r\n}\n", 0, &[("f(Light.Green, 1)", "250")]),
+    ("E0230", "pub fn f(x: u8, b: u8) -> i64 {\n  val r = match x {\n    0 => 5\n    _ => 9\n    1 => b\n  }\n  ~r\n}\n", 0, &[("f(0, 1)", "250")]),
+    ("E0230", "pub fn f(x: u8[0..3], b: u8) -> i64 {\n  val r = match x {\n    0 => 5\n    1 => 7\n    2 => 9\n    3 => b\n  }\n  ~r\n}\n", 0, &[("f(0, 1)", "250")]),
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => ~3\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => b\n  }\n  r + 0\n}\n", 0, &[("f(Light.Green, 1)", "252")]),
+    // Two of them, of which each could go alone.
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Green => b\n    Light.Red => b\n  }\n  ~r\n}\n", 0, &[("f(Light.Green, 1)", "250")]),
+    // One beside an arm that gives the same type, and one that gives none.
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => b\n    Light.Red => 9\n    Light.Red => b\n  }\n  ~r\n}\n", 1, &[("f(Light.Green, 1)", "250"), ("f(Light.Amber, 1)", "254")]),
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => 7\n    Light.Red => 9\n    Light.Red => 3\n  }\n  ~r\n}\n", 1, &[("f(Light.Green, 1)", "-6")]),
+    // An assignment moved beside the place it wrote, which then gives its literals a type.
+    ("E0232", "pub fn f(m: u8, n: u8[0..=8]) -> u8 {\n  var x: u8 = m\n  match x {\n    0 => {\n      x = (1 << n) - 1\n    }\n    _ => {}\n  }\n  x\n}\n", 0, &[("f(0, 8)", "255")]),
+    ("E0232", "pub fn f(m: u8, n: u8) -> u8 {\n  var x: u8 = m\n  match x {\n    0 => {\n      x = ~9 % 7 + 5\n    }\n    _ => {}\n  }\n  x\n}\n", 0, &[("f(0, 0)", "2")]),
+    ("E0232", "pub fn f(m: i64, b: u8) -> i64 {\n  var x: i64 = m\n  match x {\n    0 => {\n      x = ~3\n    }\n    _ => {\n      x = b\n    }\n  }\n  x\n}\n", 0, &[("f(0, 1)", "-4"), ("f(5, 1)", "1")]),
+    ("E0232", "pub fn f(m: u8, n: u8) -> u8 {\n  var x: u8 = m\n  match x {\n    0 => {\n      x = 200 + 100 - 50\n    }\n    _ => {}\n  }\n  x\n}\n", 1, &[("f(0, 0)", "250"), ("f(4, 0)", "4")]),
+    // An `unreachable` in the place of what alone gave the other branch its type.
+    ("E0508", "pub fn f(b: u8, c: bool) -> i64 {\n  val r = if c { b / 0 } else { 5 }\n  ~r\n}\n", 0, &[("f(1, false)", "250")]),
+    ("E0508", "pub fn f(b: u8, c: bool) -> i64 {\n  val r = if c { b / 0 + 1 } else { 5 }\n  ~r\n}\n", 0, &[("f(1, false)", "250")]),
+    ("E0508", "pub fn f(b: u8, c: bool) -> i64 {\n  val r = if c {\n    val q = b / 0\n    q\n  } else { 5 }\n  ~r\n}\n", 0, &[("f(1, false)", "250")]),
+    ("E0508", "pub fn f(b: u8, c: bool) -> i64 {\n  val r = if c { b / 0 } else { ~9 % 7 + 5 }\n  r + 0\n}\n", 0, &[("f(1, false)", "7")]),
+    ("E0508", "pub fn f(x: u8, c: bool) -> bool = ~3 > (if c { x / 0 } else { 1 })\n", 0, &[("f(1, false)", "true")]),
+    // One beside a branch that gives the same type, and one outside every branch.
+    ("E0508", "pub fn f(b: u8, c: bool) -> i64 {\n  val r = if c { b / 0 } else { b }\n  ~r\n}\n", 1, &[("f(1, false)", "254"), ("f(1, true)", TRAP)]),
+    ("E0508", "pub fn f(b: u8, c: bool) -> i64 {\n  if c {\n    val q = b / 0\n    _ = ~q\n  }\n  5\n}\n", 0, &[("f(1, false)", "5"), ("f(1, true)", TRAP)]),
+    // A type written on one literal, which the literals beside it take too.
+    ("E0233", "pub fn f(x: u8, c: bool) -> bool = x + 1 < (if c { 300 } else { ~3 })\n", 0, &[("f(253, false)", "false")]),
+    // A middle written twice, whose literals take another type on each side.
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, s: u8[0..8]) -> bool = a < ~3 < b\n", 0, &[("f(0, 0, true, 0)", "false")]),
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, s: u8[0..8]) -> bool = a < 1 << s < b\n", 0, &[]),
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, s: u8[0..8]) -> bool = a < (if c { ~3 } else { 1 }) < b\n", 0, &[("f(0, 0, true, 0)", "false")]),
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, s: u8[0..8]) -> bool = a < [~3, 1][0] < b\n", 0, &[("f(0, 0, true, 0)", "false")]),
+    ("E0113", "pub fn f(a: u8, b: i64) -> bool = a < 3 + 4 < b\n", 1, &[("f(6, 8)", "true"), ("f(7, 8)", "false"), ("f(6, 7)", "false")]),
+    ("E0113", "pub fn f(a: u8, b: u8, c: i64) -> bool = a < ~b < c\n", 0, &[("f(249, 5, 251)", "true"), ("f(250, 5, 251)", "false"), ("f(0, 5, 250)", "false")]),
+    // An arm no value reaches, without which its `match`, a statement, never ends, and so gives the
+    // branch around it no type.
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8, c: bool) -> i64 {\n  val r = if c {\n    match l {\n      Light.Green => { return 1 }\n      Light.Amber => { return 2 }\n      Light.Red => { return 3 }\n      Light.Red => {}\n    }\n    b\n  } else { 5 }\n  ~r\n}\n", 0, &[("f(Light.Green, 1, false)", "250")]),
+    // Two of them in two matches, each of which could go alone.
+    ("E0230", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8, c: bool) -> i64 {\n  val r = if c {\n    match l {\n      Light.Green => 5\n      Light.Amber => 7\n      Light.Red => 9\n      Light.Red => b\n    }\n  } else {\n    match l {\n      Light.Green => 5\n      Light.Amber => 7\n      Light.Red => 9\n      Light.Red => b\n    }\n  }\n  ~r\n}\n", 0, &[("f(Light.Green, 1, false)", "250")]),
+    // A trap in a statement, without which the branch never ends.
+    ("E0508", "pub fn f(b: u8, c: bool, d: bool) -> i64 {\n  val r = if c {\n    var y: u8 = 0\n    if d { return 1 } else { y = b / 0 }\n    b + y\n  } else { 5 }\n  ~r\n}\n", 0, &[("f(1, false, false)", "250")]),
+    // One in a value that is dropped, whose branches share a type all the same.
+    ("E0508", "pub fn f(b: u8, c: bool, n: u8) -> i64 {\n  _ = if c { b / 0 } else { 1 << n }\n  3\n}\n", 0, &[("f(1, false, 8)", TRAP), ("f(1, false, 7)", "3")]),
+    // Two traps, of which each could go alone.
+    ("E0508", "pub enum Light {\n  Green\n  Amber\n  Red\n}\npub fn f(l: Light, b: u8) -> i64 {\n  val r = match l {\n    Light.Green => 5\n    Light.Amber => b / 0\n    Light.Red => b % 0\n  }\n  ~r\n}\n", 0, &[("f(Light.Green, 1)", "250")]),
+    // A type written on one operand, which the literals of the other take.
+    ("E0233", "pub fn f(c: bool) -> bool = (if c { ~3 } else { 9223372036854775807 + 10 }) < 9223372036854775808\n", 0, &[("f(true)", "true"), ("f(false)", "false")]),
+    // Assignments whose literals keep the type they had, or are the same in the new one.
+    ("E0232", "pub enum St {\n  Idle\n  Wait(n: u8)\n}\npub fn f(k: u8) -> u8 {\n  var x: St = St.Wait(n: k)\n  match x {\n    St.Idle => {\n      x = St.Idle\n    }\n    St.Wait(n: _) => {\n      x = St.Wait(n: 1 << 3)\n    }\n  }\n  match x {\n    St.Idle => 0\n    St.Wait(n: w) => w\n  }\n}\n", 2, &[("f(1)", "8")]),
+    ("E0232", "pub fn f(m: u8, n: u8[0..=8]) -> u8 {\n  var x: u8 = m\n  match x {\n    0 => {\n      x = if 1 << n > 4 { 7 } else { 9 }\n    }\n    _ => {}\n  }\n  x\n}\n", 1, &[("f(0, 8)", "7"), ("f(0, 1)", "9"), ("f(3, 1)", "3")]),
+    ("E0232", "pub fn f(m: u8, b: u8) -> u8 {\n  var x: u8 = m\n  match x {\n    0 => {\n      x = (1 << 3) | b\n    }\n    _ => {}\n  }\n  x\n}\n", 1, &[("f(0, 1)", "9"), ("f(3, 1)", "3")]),
+    ("E0232", "pub fn f(m: i64) -> i64 {\n  var x: i64 = m\n  match x {\n    0 => {\n      x = 1 << 3\n    }\n    _ => {}\n  }\n  x\n}\n", 1, &[("f(0)", "8"), ("f(3)", "3")]),
+    // A `match` that becomes a value, whose arms no one type holds.
+    ("E0232", "pub fn f(m: u128, a: u128, b: i128) -> u128 {\n  var x: u128 = m\n  match x {\n    0 => {\n      x = a\n    }\n    _ => {\n      x = b\n    }\n  }\n  x\n}\n", 0, &[("f(0, 3, 4)", "3")]),
+    // One whose name, suffix or other branch gives its literals no type.
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, n: u8, d: i64) -> bool = a < 1 << n < b\n", 0, &[]),
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, n: u8, d: i64) -> bool = a < 1 << 8_u16 < b\n", 0, &[]),
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, n: u8, d: i64) -> bool = a < (if n > 3 { ~3 } else { 1 }) < b\n", 0, &[]),
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, n: u8, d: i64) -> bool = a < [~3, 1][n] < b\n", 0, &[]),
+    ("E0113", "pub fn f(a: u8, b: i64, c: bool, n: u8, d: i64) -> bool = a < (if c {\n  _ = todo(\"later\")\n  d\n} else { ~3 }) < b\n", 0, &[]),
 ];
 
 /// How many fixes in a row a program here may need before it checks.
@@ -326,4 +393,33 @@ fn test_every_fix_keeps_what_the_program_means() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// With both fixes taken no run reaches the last `y`, which is then not narrowed into the `u8` the
+/// function gives. Where the author takes one of them and changes the other divisor by hand, a run
+/// reaches it again, and the narrowing is there: a value outside `u8` traps.
+#[test]
+fn test_a_result_no_run_reached_is_narrowed_once_a_run_reaches_it() {
+    let src = "module kept\npub fn f(x: i64, d: i64, c: bool) -> u8 {\n  var y: i64 = x\n  if c { y /= 0 } else { y %= 0 }\n  y\n}\n";
+    let found = check_program(src).err().unwrap_or_default();
+    let traps: Vec<&Diagnostic> = found.iter().filter(|d| d.code == "E0508").collect();
+    let [first, second] = traps[..] else {
+        panic!("{found:?}");
+    };
+    // The later edit first, so that the earlier one still finds its place.
+    let both = apply_fix(src, &second.fixes[0]).expect("edits that apply");
+    let both = apply_fix(&both, &first.fixes[0]).expect("edits that apply");
+    for text in ["f(7, 1000, true)", "f(7, 1000, false)"] {
+        assert_eq!(outcome(&both, text), TRAP, "{text} in\n{both}");
+    }
+    let one = apply_fix(src, &first.fixes[0]).expect("edits that apply");
+    let one = one.replace("y %= 0", "y %= d");
+    for (text, want) in [
+        ("f(7, 1000, true)", TRAP),
+        ("f(7, 1000, false)", "7"),
+        ("f(300, 1000, false)", TRAP),
+        ("f(-1, 1000, false)", TRAP),
+    ] {
+        assert_eq!(outcome(&one, text), want, "{text} in\n{one}");
+    }
 }

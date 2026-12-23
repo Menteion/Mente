@@ -845,8 +845,8 @@ pub const CATALOGUE: &[CodeEntry] = &[
         "An arm no value reaches",
         "A `match` runs the first arm whose pattern matches, so an arm whose value an earlier arm \
          matches, an arm after `_`, `_` after arms that match every value, and a literal \
-         outside the scrutinee's type or refinement are never run: each is an error, whose fix \
-         removes the arm.",
+         outside the scrutinee's type or refinement are never run: each is an error. The fix \
+         removes the arm, and is offered where every expression that stays keeps its type.",
         "module m\npub fn f(x: u8[0..2]) -> u8 = match x {\n  0 => 1\n  1 => 2\n  2 => 3\n}\n",
         "module m\npub fn f(x: u8[0..2]) -> u8 = match x {\n  0 => 1\n  1 => 2\n}\n",
     ),
@@ -874,7 +874,7 @@ pub const CATALOGUE: &[CodeEntry] = &[
          counting. Another field of the same binding changes freely. A new value for the place \
          is written as a transition, `state = match state { ... }`, each arm giving the new \
          value, which the fix writes for a `match` statement whose arms end by assigning the \
-         place or leave it as it is.",
+         place or leave it as it is, where every expression that stays keeps its type.",
         "module m\npub enum Cell {\n  Empty\n  Held(n: u8)\n}\npub fn f(mut c: Cell) -> u8 = match c {\n  Cell.Held(n: n) => {\n    c = Cell.Empty\n    n\n  }\n  Cell.Empty => 0\n}\n",
         "module m\npub enum Cell {\n  Empty\n  Held(n: u8)\n}\npub fn f(mut c: Cell) -> u8 {\n  val k = match c {\n    Cell.Held(n: n) => n\n    Cell.Empty => 0\n  }\n  c = Cell.Empty\n  k\n}\n",
     ),

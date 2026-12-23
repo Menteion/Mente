@@ -41,8 +41,16 @@ Where the walk stays, `follow` gets one way out that says yes, so that no third 
 The design page is approved and its decisions are in [`every-fix-keeps-the-value`](../docs/design-review.md#every-fix-keeps-the-value) (Norman, 2026-12-22). The work is three pull requests:
 
 1. **The producers.** The order of evaluation and the effects of an expression are each defined once, and every wrong fix known is mended or withheld, with its test and its record. No gate yet.
-2. **The gate.** Every fix is applied and checked again before it is shown, and states which of the page's seven differences it makes. `E0508`'s suffix becomes a suggestion.
-3. **The comparison.** The gate compares the two trees by that difference, and the walk of `hoist.rs` goes.
+2. **The gate.** Every fix is applied and checked again before it is shown, and states which of the page's seven differences it makes. `E0508`'s suffix becomes a suggestion, and is asked of the checker as the suffix of `E0233` is, by `compiler/mente-sema/src/asked.rs`: it states a type its literal's neighbours then take. `E0218`'s message about the check a removed value loses is written once the function is typed, from the narrowing the checker records, and no longer from the declared type alone.
+3. **The comparison.** The gate compares the two trees by that difference, and the walk of `hoist.rs` goes, with `needs_a_literals_type` and what is like it; `asked.rs`, which types the function again for four codes, is where it starts.
+   One case is to be weighed there. `unreachable` in the place of `b / 0` in `b / 0 + 1` types the `1` again, though no run reaches it, and the fix is withheld for it. An exemption for what is never reached has a hole where a function has two operations that always trap. In
+
+   ```text
+   ~(if c { b / 0 } else { _ = d / 0
+     5 })
+   ```
+
+   with a `u8` `b`, both fixes taken leave the `5` never reached, so both would be offered. An author who takes the first alone, and changes `d / 0` to `d / e` by hand, reaches the `5`, now an `i64`, and 250 becomes -6. "Never reached" would also be a new fact to define: `ends` says whether an expression ends once it starts, not whether it starts.
 
 The guard's place follows from the first answer: where the check is reached only under a condition, or after an effect, the guard is offered where it holds, or not at all.
 

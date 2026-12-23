@@ -29,6 +29,7 @@ use mente_syntax::tree::{
 use mente_syntax::{Attr, Span};
 
 use crate::always_traps::Rule;
+use crate::asked::Proposal;
 use crate::bounds;
 use crate::check::Typing;
 use crate::checked::{self, AtOperator, Operands};
@@ -97,6 +98,7 @@ mod callee {
         /// purpose.
         pub fn of(f: &FnSyntax) -> Header {
             let FnSyntax {
+                span: _,
                 name,
                 name_span: _,
                 params,
@@ -244,6 +246,9 @@ pub struct Obligation {
 pub struct Report {
     pub obligations: Vec<Obligation>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The fixes of `diagnostics` the checker is asked about before they are offered
+    /// (`crate::asked`), which leaves none here.
+    pub proposals: Vec<Proposal>,
     pub axioms: Vec<(Span, String)>,
     /// How many variables the function has: Tier 1 relates their values up to
     /// [`RELATIONAL_LIMIT`], and holds each one's bounds alone in a function of more.
@@ -749,6 +754,7 @@ mod refusal {
 
     use super::{Check, Fx, Needs, Octagon, Outside};
     use crate::always_traps::{Refusal, Rule, Said};
+    use crate::asked::Proposal;
 
     /// What one state shows of a run-time check (`verdict`): no path reaches it there; it may
     /// pass; or it traps for every value the state allows, with what Tier 1 proves of the value.
@@ -818,6 +824,7 @@ mod refusal {
     #[derive(Debug, Default)]
     pub(super) struct Told {
         list: Vec<Diagnostic>,
+        proposals: Vec<Proposal>,
     }
 
     impl Told {
@@ -841,8 +848,14 @@ mod refusal {
             }
         }
 
-        pub(super) fn into_list(self) -> Vec<Diagnostic> {
-            self.list
+        /// Hands over, for diagnostic `k`, whose operand is written `operand`, the fix that writes
+        /// `unreachable` in place of the operation, to be asked about (`crate::asked`).
+        fn propose(&mut self, k: usize, fix: Fix, operand: &str) {
+            self.proposals.push(Proposal::traps(k, fix, operand));
+        }
+
+        pub(super) fn into_lists(self) -> (Vec<Diagnostic>, Vec<Proposal>) {
+            (self.list, self.proposals)
         }
     }
 
@@ -855,6 +868,8 @@ mod refusal {
         pub(super) what: Option<String>,
         pub(super) rule: Rule,
         pub(super) fix: Option<Fix>,
+        /// The fix that writes `unreachable` in place of the operation, and its operand's text.
+        pub(super) unreachable: Option<(Fix, String)>,
     }
 
     /// What the states where one check traps prove of its value together: where each lies below
@@ -1048,6 +1063,9 @@ mod refusal {
                 }
                 if let Some(fix) = wording.fix {
                     self.told.fix(k, fix);
+                }
+                if let Some((fix, operand)) = wording.unreachable {
+                    self.told.propose(k, fix, &operand);
                 }
             }
         }
@@ -2900,7 +2918,8 @@ struct Track {
 
 /// Checks one function, whose callees are `callees` in module order (`None` for a function
 /// without a body). `src` is the text its spans point into, for the fixes.
-pub fn check(f: &Function, callees: &[Option<Callee>], src: &str) -> Report {
+#[cfg(test)]
+fn check(f: &Function, callees: &[Option<Callee>], src: &str) -> Report {
     checked(f, callees, src, Ask::default()).0
 }
 
@@ -2953,7 +2972,14 @@ fn checked(f: &Function, callees: &[Option<Callee>], src: &str, ask: Ask) -> (Re
         }
     }
     report.steps = steps.count();
+    // In the order of the source, each proposal with its diagnostic.
+    let mut order: Vec<usize> = (0..report.diagnostics.len()).collect();
+    order.sort_by_key(|&k| report.diagnostics[k].primary.start);
     report.diagnostics.sort_by_key(|d| d.primary.start);
+    report.proposals = std::mem::take(&mut report.proposals)
+        .into_iter()
+        .map(|p| p.moved_to(|k| order.iter().position(|&o| o == k).unwrap_or(k)))
+        .collect();
     (report, extras)
 }
 
@@ -2999,9 +3025,11 @@ fn walk(
     fx.body(&mut st);
     // Every state is seen: each check that may be refused is decided now, once.
     fx.refuse_settled();
+    let (diagnostics, proposals) = fx.told.into_lists();
     let report = Report {
         obligations: fx.report.obligations,
-        diagnostics: fx.told.into_list(),
+        diagnostics,
+        proposals,
         axioms: fx.report.axioms,
         variables: fx.count,
         steps: 0,
@@ -4876,6 +4904,7 @@ impl<'a> Fx<'a> {
             what,
             rule: Rule::Narrowing(t),
             fix: self.suffix_fix(span, t, refine),
+            unreachable: None,
         }
     }
 
@@ -4922,7 +4951,8 @@ impl<'a> Fx<'a> {
             span: trap.operand,
             what: Some(text.to_string()),
             rule: trap.rule,
-            fix: reaches.then_some(fix),
+            fix: None,
+            unreachable: reaches.then(|| (fix, text.to_string())),
         }
     }
 
@@ -8790,13 +8820,21 @@ mod tests {
 
     /// Tier 1's report for each function of the module that has a body.
     fn reports(src: &str) -> Vec<Report> {
-        each_function(src, check)
+        each_function(src, |module, f, callees, text| {
+            let prover = crate::asked::Prover {
+                callees,
+                routing: f.routing,
+                ask: Ask::default(),
+            };
+            let checked = module.check(f.syntax, text, Some(prover));
+            checked.proven.map(|(r, _)| r).unwrap_or_default()
+        })
     }
 
     /// `go` on each function of the module that has a body, with its callees and text.
     fn each_function<T>(
         src: &str,
-        mut go: impl FnMut(&Function, &[Option<Callee>], &str) -> T,
+        mut go: impl FnMut(&crate::asked::Module, &Function, &[Option<Callee>], &str) -> T,
     ) -> Vec<T> {
         let text = module(src);
         let m = match mente_syntax::parse_module(&text) {
@@ -8839,7 +8877,7 @@ mod tests {
             assert!(p.errors.is_empty(), "{:?}", p.errors);
             let (resolution, errors) = crate::names::resolve(syntax, &names, &signatures, &structs);
             assert!(errors.is_empty(), "{:?}", errors);
-            let (typing, errors) =
+            let (typing, errors, _) =
                 crate::check::check(syntax, &resolution, &signatures, &structs, &text);
             assert!(errors.is_empty(), "{:?}", errors);
             let f = Function {
@@ -8849,7 +8887,12 @@ mod tests {
                 routing: *routing,
                 structs: &structs,
             };
-            out.push(go(&f, &callees, &text));
+            let module = crate::asked::Module {
+                names: &names,
+                signatures: &signatures,
+                structs: &structs,
+            };
+            out.push(go(&module, &f, &callees, &text));
         }
         out
     }
@@ -8893,7 +8936,7 @@ mod tests {
         let syntax = parsed.last().and_then(|p| p.syntax.as_ref()).unwrap();
         let structs = crate::structs::Structs::default();
         let (resolution, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
-        let (typing, _) = crate::check::check(syntax, &resolution, &signatures, &structs, &text);
+        let (typing, ..) = crate::check::check(syntax, &resolution, &signatures, &structs, &text);
         let f = Function {
             syntax,
             resolution: &resolution,
@@ -12689,15 +12732,15 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
                 "Tier 1 proves `4` is at least 4 here, outside the indexes of an array of 4 (0 to 3), so this index always traps",
             ),
             (
-                "@prove\npub fn f(a: u8, b: u8[0..=0]) -> u8\n  ensures a % b < 3\n= a",
+                "@prove\npub fn f(a: u8, b: u8[0..=0]) -> u8\n  ensures a % b < a\n= a",
                 "Tier 1 proves `b` is 0 here, which no divisor may be, so this remainder always traps",
             ),
             (
-                "@checked\npub fn f(a: u8) -> u8\n  ensures (a << 9) > 0\n= a",
+                "@checked\npub fn f(a: u8) -> u8\n  ensures (a << 9) > a\n= a",
                 "Tier 1 proves `9` is at least 9 here, outside the shift amounts of `u8` (0 to 7), so this shift always traps",
             ),
             (
-                "@checked\npub fn f(a: u8) -> u8\n  ensures a / 0 <= 255\n{\n  if a > 3 {\n    return 0\n  }\n  a\n}",
+                "@checked\npub fn f(a: u8) -> u8\n  ensures a / 0 <= a\n{\n  if a > 3 {\n    return 0\n  }\n  a\n}",
                 "Tier 1 proves `0` is 0 here, which no divisor may be, so this division always traps",
             ),
         ] {
@@ -12706,6 +12749,32 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             assert_eq!(d[0].code, "E0508", "{}", src);
             assert!(d[0].fixes[0].edits[0].replacement.starts_with("unreachable(\""));
             repairs(src);
+        }
+        // Beside a literal, whose type the operation gives, it is not offered.
+        for (clause, claim, operand) in [
+            (
+                "a % b < 3",
+                "`b` is 0 here, which no divisor may be, so this remainder",
+                "b",
+            ),
+            (
+                "(a << 9) > 0",
+                "`9` is at least 9 here, outside the shift amounts of `u8` (0 to 7), so this shift",
+                "9",
+            ),
+            (
+                "a / 0 <= 255",
+                "`0` is 0 here, which no divisor may be, so this division",
+                "0",
+            ),
+        ] {
+            let src = format!(
+                "@checked\npub fn f(a: u8, b: u8[0..=0]) -> u8\n  ensures {}\n= a % (b + 1)",
+                clause
+            );
+            let withheld = format!("Tier 1 proves {} always traps; `unreachable` in its place would change how another expression is typed, so change `{}`", claim, operand);
+            assert_eq!(messages(&src), [withheld], "{}", src);
+            assert_eq!(diagnostics(&src)[0].fixes.len(), 0, "{}", src);
         }
         assert_eq!(
             fixed("pub fn f(x: u8) -> u8 = x / 0"),
@@ -12860,7 +12929,7 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         // Nor does a state past such a trap let through a check that traps wherever it is reached.
         assert_eq!(
             messages(&routed("takes([result + 200; 2]) and (a / b < 255)", 10, 100)),
-            ["Tier 1 proves `b` is 0 here, which no divisor may be, so this division always traps"]
+            ["Tier 1 proves `b` is 0 here, which no divisor may be, so this division always traps; `unreachable` in its place would change how another expression is typed, so change `b`"]
         );
         // The claim holds at both returns, in either order: above the type at both, and on
         // either side of it, or of an array's indexes.
@@ -12878,7 +12947,7 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         assert_eq!(messages(&two("i16", "300", "-5", "g(result)")), [either]);
         assert_eq!(
             messages(&two("i16", "-5", "300", "xs[result] > 0")),
-            ["Tier 1 proves `result` is at most -5 or at least 300 here, outside the indexes of an array of 4 (0 to 3), so this index always traps"]
+            ["Tier 1 proves `result` is at most -5 or at least 300 here, outside the indexes of an array of 4 (0 to 3), so this index always traps; `unreachable` in its place would change how another expression is typed, so change `result`"]
         );
         // A run evaluates the clauses in order, so a clause past one that traps at a return is not
         // reached there: `1 / p` runs where `p` is not 0 alone.
@@ -13139,7 +13208,7 @@ pub fn hr(a: u16[300..=400]) -> [0][2]u8 = [[a, 1]; 0]"
             for (kind, check, at) in sites {
                 for n in 0..4 {
                     let plant = Some((check, n));
-                    let planted = each_function(src, |f, callees, text| {
+                    let planted = each_function(src, |_, f, callees, text| {
                         let mut steps = Steps::default();
                         walk(f, callees, text, (Ask::default(), plant), &mut steps).0
                     });
@@ -14290,7 +14359,7 @@ pub fn f() -> B = B(b: 300)"
     #[test]
     fn test_tier1_counts_the_passes_of_a_retry() {
         let steps = |src: &str| {
-            each_function(src, |f, callees, text| {
+            each_function(src, |_, f, callees, text| {
                 let mut first = Steps::default();
                 let (report, retries, _) = run(f, callees, text, Ask::default(), &mut first);
                 let mut retried = Steps::default();
@@ -14362,7 +14431,7 @@ mod timing {
         let syntax = parsed[1].syntax.as_ref().unwrap();
         let structs = crate::structs::Structs::default();
         let (resolution, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
-        let (typing, _) = crate::check::check(syntax, &resolution, &signatures, &structs, text);
+        let (typing, ..) = crate::check::check(syntax, &resolution, &signatures, &structs, text);
         let f = Function {
             syntax,
             resolution: &resolution,

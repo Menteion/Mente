@@ -749,6 +749,7 @@ fn positions(tree: &Tree, body: &Option<Body>) -> Vec<Option<&'static str>> {
 /// The constructs `f` holds.
 fn reached(f: &FnSyntax, seen: &mut BTreeSet<String>) {
     let FnSyntax {
+        span: _,
         name: _,
         name_span: _,
         params,

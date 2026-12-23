@@ -48,7 +48,7 @@
 //! a block nothing reaches. The gap errs on the safe side, since it checks more and never less.
 
 use mente_syntax::tree::{
-    ArmBody, BinaryOp, BlockId, Control, Else, ExprId, ExprKind, Payload, StmtKind, Tree,
+    ArmBody, BinaryOp, BlockId, Body, Control, Else, ExprId, ExprKind, Payload, StmtKind, Tree,
 };
 
 use crate::check::Typing;
@@ -297,6 +297,19 @@ pub(crate) fn block_ends(tree: &Tree, b: BlockId) -> bool {
     })
 }
 
+/// The last expression of a function's own `body`, where control never reaches that body's end:
+/// the checker narrows it into no result (`Checker::body`). An expression body is narrowed
+/// whatever ends.
+pub(crate) fn never_a_result(tree: &Tree, body: Option<Body>) -> Option<ExprId> {
+    match body {
+        Some(Body::Block(b)) if !block_ends(tree, b) => match last(tree, b) {
+            Last::Expr(e) => Some(e),
+            Last::Statement => None,
+        },
+        Some(Body::Block(_) | Body::Expr(_)) | None => None,
+    }
+}
+
 /// Whether control can reach the end of `e`: every operand it always evaluates does, in the
 /// order it evaluates them. The right operand of `and` and `or` may not run, so it never stops
 /// its operation from ending.
@@ -443,6 +456,26 @@ fn arm_leaves(tree: &Tree, body: ArmBody) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one expression the checker does not narrow into the result: the last of a block body
+    /// whose end control never reaches.
+    #[test]
+    fn test_a_dead_last_expression_of_a_block_body_is_never_a_result() {
+        for (body, dead) in [
+            ("{\n  return 1\n  x\n}", Some("x")),
+            ("{\n  _ = 1 + todo(\"a\")\n  x + 1\n}", Some("x + 1")),
+            ("{\n  x + todo(\"a\")\n}", Some("x + todo(\"a\")")),
+            ("{\n  if c { return 1 }\n  x\n}", None),
+            ("{\n  x\n}", None),
+            ("{\n  return x\n}", None),
+            ("= x + todo(\"a\")", None),
+        ] {
+            let src = format!("fn f(c: bool, x: u8) -> u8 {}\n", body);
+            let f = mente_syntax::parse_text(&src).expect("a function");
+            let found = never_a_result(&f.tree, f.body).map(|e| f.tree.expr(e).span);
+            assert_eq!(found.map(|s| &src[s.start..s.end]), dead, "{}", src);
+        }
+    }
 
     /// What each branch gives, which expression gives its value (V), and what types it (T), by
     /// item 6: a branch that ends gives its last expression's value and type; one that leaves in

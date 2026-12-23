@@ -18,9 +18,9 @@ use mente_syntax::{
     lex, parse_bodies, parse_module, split_items, ItemDecl, ItemStart, Span, TokenKind,
 };
 
-use crate::check::{self, Signature};
+use crate::check::Signature;
 use crate::structs::{clashes, Structs};
-use crate::{check_source, names, tier1, verify_function_contracts, wide};
+use crate::{asked, check_source, tier1, verify_function_contracts};
 
 /// What parsing one item gives, every span relative to the item.
 #[derive(Clone, Debug, Default)]
@@ -238,20 +238,20 @@ impl Session {
             self.work.checked += 1;
             // A module of functions alone has no structs; one with any is checked whole.
             let structs = Structs::default();
-            let (resolution, mut found) = names::resolve(syntax, &names, &signatures, &structs);
-            let (typing, typed) = check::check(syntax, &resolution, &signatures, &structs, text);
-            found.extend(typed);
-            found.extend(wide::check(syntax, &resolution, &typing, text));
-            if found.is_empty() && tier1::proves(&names, &syntax.name) {
-                let function = tier1::Function {
-                    syntax,
-                    resolution: &resolution,
-                    typing: &typing,
-                    routing: f.routing,
-                    structs: &structs,
-                };
-                found.extend(tier1::check(&function, &callees, text).diagnostics);
-            }
+            let around = asked::Module {
+                names: &names,
+                signatures: &signatures,
+                structs: &structs,
+            };
+            let prover = asked::Prover {
+                callees: &callees,
+                routing: f.routing,
+                ask: tier1::Ask::default(),
+            };
+            let asked::Checked {
+                mut found, proven, ..
+            } = around.check(syntax, text, Some(prover));
+            found.extend(proven.into_iter().flat_map(|(r, _)| r.diagnostics));
             fresh.insert(text, found);
         }
         drop(callees);
