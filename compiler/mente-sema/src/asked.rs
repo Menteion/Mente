@@ -590,8 +590,8 @@ impl Again<'_> {
             None => return Answer::Unasked,
         };
         let (edited, tree) = (&again.reading.edited, &again.syntax.tree);
-        let mut left = again.reading.left.iter();
-        let brought = left.find(|l| !l.is_one_of(errors, edited));
+        let told = edited.told(&again.reading.left, errors);
+        let brought = told.iter().find(|t| !t.known);
         // A type that changed is what the author is to know; an error it brings is its trace.
         let unlanded = if kind.takes_away() {
             ends::never_a_result(tree, again.syntax.body)
@@ -600,7 +600,7 @@ impl Again<'_> {
         };
         let (old, new) = ((&self.f.tree, typing), (tree, &again.typing));
         match edited.kept(old, new, kind, unlanded) {
-            Answer::Keeps => brought.map_or(Answer::Keeps, |l| Answer::Brings(l.code)),
+            Answer::Keeps => brought.map_or(Answer::Keeps, |t| Answer::Brings(t.left.code)),
             no @ (Answer::Retypes
             | Answer::Brings(_)
             | Answer::Unread

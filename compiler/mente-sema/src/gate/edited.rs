@@ -1,10 +1,11 @@
 //! A text with a fix's edits applied, and where each place of it went.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use mente_syntax::diagnostics::{apply_edits, Edit};
 use mente_syntax::Span;
 
+use super::{Left, Told};
 use crate::text::line_start;
 
 /// A part of a source with edits applied. Its places are counted from its own start.
@@ -13,6 +14,21 @@ pub(crate) struct Edited {
     /// Where the part starts in the source the edits were written for.
     start: usize,
     edits: Vec<Edit>,
+}
+
+/// Where a place of the source may stand in the edited text.
+pub(crate) struct Standing {
+    place: (usize, usize),
+    /// Where its start and its end may stand; none for an empty place, which stands at one.
+    ends: Option<(RangeInclusive<usize>, RangeInclusive<usize>)>,
+}
+
+impl Standing {
+    pub(crate) fn holds(&self, left: (usize, usize)) -> bool {
+        let within = self.ends.as_ref();
+        left == self.place
+            || within.is_some_and(|(s, e)| s.contains(&left.0) && e.contains(&left.1))
+    }
 }
 
 impl Edited {
@@ -56,16 +72,18 @@ impl Edited {
         (start, end.max(start))
     }
 
-    /// Whether `left`, a place of the edited text, is where what stood at `at` stands now. What
-    /// is written at an end of it may have become a part of it, or not: the reader says which.
-    pub(crate) fn stands(&self, at: Span, left: (usize, usize)) -> bool {
+    /// Where what stood at `at` may stand now. What is written at an end of it may have become a
+    /// part of it, or not: the reader says which. It reads each edit, so what asks of many places
+    /// asks for this once.
+    pub(crate) fn standing(&self, at: Span) -> Standing {
         let ends = |place: usize| {
             let before = self.moved(place, |e| e.end <= place && e.start < place);
             before..=self.moved(place, |e| e.end <= place)
         };
-        let whole = at.start < at.end;
-        left == self.place(at)
-            || whole && ends(at.start).contains(&left.0) && ends(at.end).contains(&left.1)
+        Standing {
+            place: self.place(at),
+            ends: (at.start < at.end).then(|| (ends(at.start), ends(at.end))),
+        }
     }
 
     /// Where byte `place` of the source stands after the edits `before` picks.
@@ -103,17 +121,37 @@ impl Edited {
         line_start(&self.text, start)..end + rest.find('\n').unwrap_or(rest.len()) + 1
     }
 
-    /// Whether `at`, a place of the edited text, lies in what the edits of `of` wrote.
-    pub(crate) fn wrote(&self, of: &[Edit], at: (usize, usize)) -> bool {
-        self.written()
+    /// The errors `left` of the edited text, with what the edits make of each, where `known`
+    /// holds those reported before them. The edits and `known` are gone through once for all of
+    /// them: a long line of errors has as many fixes, and each asks of every error.
+    pub(crate) fn told<'a>(
+        &'a self,
+        left: &'a [Left],
+        known: &[(&'static str, Span)],
+    ) -> Vec<Told<'a>> {
+        let stood: Vec<_> = known
             .iter()
-            .any(|(e, w)| of.contains(e) && w.start <= at.0 && at.1 <= w.end)
+            .map(|(c, at)| (*c, self.standing(*at)))
+            .collect();
+        let written = self.written();
+        left.iter()
+            .map(|l| Told {
+                left: l,
+                known: stood.iter().any(|(c, s)| *c == l.code && s.holds(l.at)),
+                by: written
+                    .iter()
+                    .filter(|(_, w)| w.start <= l.at.0 && l.at.1 <= w.end)
+                    .map(|(e, _)| *e)
+                    .collect(),
+            })
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gate::Stage;
 
     fn span(start: usize, end: usize) -> Span {
         Span {
@@ -169,7 +207,13 @@ mod tests {
             ((106, 106), (4, 7), false),
         ] {
             let at = span(at.0, at.1);
-            assert_eq!(edited.stands(at, left), stands, "{:?} {:?}", at, left);
+            assert_eq!(
+                edited.standing(at).holds(left),
+                stands,
+                "{:?} {:?}",
+                at,
+                left
+            );
         }
         assert!(edited.gone(span(102, 104)) && edited.gone(span(103, 104)));
         assert!(!edited.gone(span(101, 104)) && !edited.gone(span(102, 105)));
@@ -194,9 +238,17 @@ mod tests {
         let edits = [edit(2, 2, "XY"), edit(4, 5, "Z")];
         let edited = Edited::of("abcdefgh", 0..8, &edits).expect("in the window");
         assert_eq!(edited.text, "abXYcdZfgh");
-        assert!(edited.wrote(&edits, (2, 4)) && edited.wrote(&edits, (3, 4)));
-        assert!(edited.wrote(&edits, (6, 7)) && !edited.wrote(&edits, (3, 5)));
-        assert!(!edited.wrote(&edits[..1], (6, 7)));
+        let wrote = |of: &[Edit], at: (usize, usize)| {
+            let left = [Left {
+                code: "E0201",
+                at,
+                stage: Stage::Names,
+            }];
+            edited.told(&left, &[])[0].is_of(of)
+        };
+        assert!(wrote(&edits, (2, 4)) && wrote(&edits, (3, 4)));
+        assert!(wrote(&edits, (6, 7)) && !wrote(&edits, (3, 5)));
+        assert!(!wrote(&edits[..1], (6, 7)));
         // An empty place stands after what is written at it.
         assert_eq!(edited.place(span(2, 2)), (4, 4));
     }

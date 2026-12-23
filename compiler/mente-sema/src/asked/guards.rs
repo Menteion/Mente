@@ -11,7 +11,7 @@ use mente_syntax::producer::Producer;
 use mente_syntax::Span;
 
 use super::{Again, Edition, Prover};
-use crate::gate::{Left, Ruling, Stage, Why};
+use crate::gate::{Left, Ruling, Stage, Told, Why};
 use crate::tier1;
 
 /// The steps a function's guards may always take, however few its first pass took: a millisecond
@@ -111,12 +111,11 @@ fn behind(
         None => return all(&group, Why::Guard(NOT_PROVEN), ruled),
     };
     let mut fine = Vec::new();
+    let told = edition.reading.edited.told(&edition.reading.left, &[]);
     for (at, edits) in group {
-        let reading = &edition.reading;
-        let mut left = reading.left.iter();
-        match left.find(|l| reading.edited.wrote(&edits, l.at)) {
-            Some(l) => {
-                ruled.insert(at, Ruling::Leaves(l.code));
+        match told.iter().find(|t| t.is_of(&edits)) {
+            Some(t) => {
+                ruled.insert(at, Ruling::Leaves(t.left.code));
             }
             None => fine.push((at, edits)),
         }
@@ -132,13 +131,16 @@ fn behind(
         };
     }
     let (left, steps) = proof(again, prover, &edition);
+    let before = report.diagnostics.iter();
+    let known: Vec<(&'static str, Span)> = before.map(|d| (d.code, d.primary)).collect();
+    let told = edition.reading.edited.told(&left, &known);
     for (at, edits) in &fine {
         let fails = if repeats(again, &report.diagnostics[at.0]) {
             BIND_IT
         } else {
             NOT_ENOUGH
         };
-        let ruling = ruling(*at, edits, &fine, report, &edition, &left);
+        let ruling = ruling(*at, edits, &fine, report, &edition, &told);
         ruled.insert(*at, ruling.unwrap_or(Ruling::Fails(Why::Guard(fails))));
     }
     (fine, steps)
@@ -169,7 +171,7 @@ fn proof(again: &Again, prover: Prover, edition: &Edition) -> (Vec<Left>, u64) {
     (left, steps)
 }
 
-/// What `left`, the errors behind every guard of `group`, says of the one at `at`, of `edits`;
+/// What `told`, the errors behind every guard of `group`, says of the one at `at`, of `edits`;
 /// none where the error it is for stays.
 fn ruling(
     at: Place,
@@ -177,38 +179,32 @@ fn ruling(
     group: &[(Place, Vec<Edit>)],
     report: &tier1::Report,
     edition: &Edition,
-    left: &[Left],
+    told: &[Told],
 ) -> Option<Ruling> {
     let edited = &edition.reading.edited;
     let own = &report.diagnostics[at.0];
     // One place may have the same error more than once, some with a guard here and some without.
-    let stay = left
+    let stood = edited.standing(own.primary);
+    let stay = told
         .iter()
-        .filter(|l| l.code == own.code && edited.stands(own.primary, l.at));
+        .filter(|t| t.left.code == own.code && stood.holds(t.left.at));
     let unguarded = report.diagnostics.iter().enumerate().filter(|(k, d)| {
         let same = d.code == own.code && d.primary == own.primary;
         same && !group.iter().any(|((g, _), _)| g == k)
     });
-    let again = |l: &Left| l.code == own.code && edited.wrote(edits, l.at);
-    if stay.count() > unguarded.count() || left.iter().any(again) {
+    let again = |t: &Told| t.left.code == own.code && t.is_of(edits);
+    if stay.count() > unguarded.count() || told.iter().any(again) {
         return None;
     }
-    let others = |l: &Left| {
+    let others = |t: &Told| {
         let mut guards = group.iter().filter(|(_, e)| e != edits);
-        guards.any(|(_, e)| edited.wrote(e, l.at))
+        guards.any(|(_, e)| t.is_of(e))
     };
-    let known: Vec<(&'static str, Span)> = report
-        .diagnostics
-        .iter()
-        .map(|d| (d.code, d.primary))
-        .collect();
-    let mut brought = left
-        .iter()
-        .filter(|l| !l.is_one_of(&known, edited) && !others(l));
+    let mut brought = told.iter().filter(|t| !t.known && !others(t));
     Some(
         brought
             .next()
-            .map_or(Ruling::Holds, |l| Ruling::Leaves(l.code)),
+            .map_or(Ruling::Holds, |t| Ruling::Leaves(t.left.code)),
     )
 }
 

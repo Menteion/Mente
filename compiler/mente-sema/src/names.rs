@@ -1094,9 +1094,13 @@ impl<'a> Resolver<'a> {
 /// The candidate closest to `name`, within two edits and not more than a third of its length.
 pub(crate) fn closest(name: &str, candidates: &[String]) -> Option<String> {
     let limit = (name.len() / 3).clamp(1, 2);
+    let long = name.chars().count();
     candidates
         .iter()
         .filter(|c| c.as_str() != name)
+        // An edit changes the length by one at most, and to count is cheap where to compare is
+        // not: every unknown name asks of every visible one, each time a function is read.
+        .filter(|c| c.chars().count().abs_diff(long) <= limit)
         .map(|c| (distance(name, c), c))
         .filter(|(d, _)| *d <= limit)
         .min_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)))
@@ -1481,6 +1485,16 @@ mod tests {
             Some("abcdeg".to_string())
         );
         assert_eq!(closest("ab", &list(&["ab"])), None);
+        // As much longer or shorter as the edits allow, and one more.
+        assert_eq!(
+            closest("abcdef", &list(&["abcdefgh"])),
+            Some("abcdefgh".to_string())
+        );
+        assert_eq!(
+            closest("abcdef", &list(&["abcd"])),
+            Some("abcd".to_string())
+        );
+        assert_eq!(closest("abcdef", &list(&["abcdefghi", "abc"])), None);
         assert_eq!(closest("abc", &list(&["abd"])), Some("abd".to_string()));
         assert_eq!(closest("abc", &list(&["axy"])), None);
         assert_eq!(

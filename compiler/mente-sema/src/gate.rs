@@ -59,12 +59,21 @@ impl Left {
             stage,
         }
     }
+}
 
-    /// Whether this is one of the errors `known`, which were reported before the edits.
-    pub(crate) fn is_one_of(&self, known: &[(&'static str, Span)], edited: &Edited) -> bool {
-        known
-            .iter()
-            .any(|(code, at)| *code == self.code && edited.stands(*at, self.at))
+/// An error of an edited text, with what the edits make of it ([`Edited::told`]).
+pub(crate) struct Told<'a> {
+    pub(crate) left: &'a Left,
+    /// Whether it was reported before the edits.
+    pub(crate) known: bool,
+    /// The edits that wrote the place it stands at.
+    by: Vec<&'a Edit>,
+}
+
+impl Told<'_> {
+    /// Whether it stands in what the edits of `edits` wrote.
+    pub(crate) fn is_of(&self, edits: &[Edit]) -> bool {
+        self.by.iter().any(|e| edits.contains(e))
     }
 }
 
@@ -130,36 +139,29 @@ pub(crate) struct Own {
     pub(crate) stage: Stage,
 }
 
-/// What the errors of `read`, the item with the edits of `p` applied and maybe others', say of
-/// `p`, a proposal for `own`; `known` holds every error reported before the edits.
-pub(crate) fn ruling(
-    p: &Proposal,
-    own: Own,
-    known: &[(&'static str, Span)],
-    read: &Reading,
-) -> Ruling {
-    let edited = &read.edited;
-    let stays = |l: &Left| {
-        l.code == own.code && (edited.stands(own.at, l.at) || edited.wrote(&p.edits, l.at))
-    };
-    if read.left.iter().any(stays) {
+/// What `told`, the errors of `edited`, the item with the edits of `p` applied and maybe others',
+/// say of `p`, a proposal for `own`.
+fn ruling(p: &Proposal, own: Own, told: &[Told], edited: &Edited) -> Ruling {
+    let stood = edited.standing(own.at);
+    let stays = |t: &Told| t.left.code == own.code && (stood.holds(t.left.at) || t.is_of(&p.edits));
+    if told.iter().any(stays) {
         return Ruling::Fails(Why::Refused);
     }
-    let mut brought = read.left.iter().filter(|l| !l.is_one_of(known, edited));
+    let mut brought = told.iter().filter(|t| !t.known);
     let left = if own.stage == Stage::Parser {
         // The parser goes on past an error only so far, so mending one shows the next. One in
         // what the fix wrote is its own doing. One beside that may have been there before, so
         // the fix names it. One on another line was there before.
-        if brought.clone().any(|l| edited.wrote(&p.edits, l.at)) {
+        if brought.clone().any(|t| t.is_of(&p.edits)) {
             return Ruling::Fails(Why::Refused);
         }
         let lines = edited.lines_of(&p.edits, edited.place(own.at));
-        brought.find(|l| lines.contains(&l.at.0))
+        brought.find(|t| lines.contains(&t.left.at.0))
     } else {
         let same = p.producer.difference() == Difference::Same;
-        brought.find(|l| !(same && l.stage > own.stage))
+        brought.find(|t| !(same && t.left.stage > own.stage))
     };
-    left.map_or(Ruling::Holds, |l| Ruling::Leaves(l.code))
+    left.map_or(Ruling::Holds, |t| Ruling::Leaves(t.left.code))
 }
 
 /// A diagnostic without its proposals, and the fixes it keeps, with the applicability of each.
@@ -194,7 +196,10 @@ pub(crate) fn gated(
             let (ruling, calls) = match ruled(k, n) {
                 Some(r) => (r, false),
                 None => match read(&p.edits, false) {
-                    Read::Is(r) => (ruling(&p, own, &known, &r), r.calls),
+                    Read::Is(r) => {
+                        let told = r.edited.told(&r.left, &known);
+                        (ruling(&p, own, &told, &r.edited), r.calls)
+                    }
                     Read::Unread => (Ruling::Fails(Why::Unread), false),
                     Read::Over => (Ruling::Over, false),
                 },
@@ -284,9 +289,12 @@ fn hold_together(
         return true;
     }
     match read(&together, true) {
-        Read::Is(r) => members
-            .iter()
-            .all(|(own, p)| ruling(p, *own, known, &r) == Ruling::Holds),
+        Read::Is(r) => {
+            let told = r.edited.told(&r.left, known);
+            members
+                .iter()
+                .all(|(own, p)| ruling(p, *own, &told, &r.edited) == Ruling::Holds)
+        }
         Read::Unread | Read::Over => false,
     }
 }
