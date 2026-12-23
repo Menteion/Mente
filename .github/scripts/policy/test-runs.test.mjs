@@ -254,6 +254,8 @@ check("the tests run under the limits the policy holds, and every test given mor
 /// and this script.
 const NEXTEST_STEP = ". .github/scripts/limits.sh\ncargo-nextest nextest run --locked --workspace --profile ci\n/usr/bin/bash .github/scripts/test-sandbox.sh ran\n/usr/bin/bash .github/scripts/tools.sh verify\n";
 
+// Each reads a step's own lines: the sandbox's check holds that no line of a testing job stands
+// anywhere else (outOfSight in sandbox.mjs).
 check("the tests run through the pinned nextest under the shared limits, which no setting can lift", () => {
   for (const key of TESTING_JOBS) {
     assert.ok(PINNED_JOBS.has(key), `${key}, a testing job, is not pinned`);

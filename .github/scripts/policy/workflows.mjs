@@ -308,6 +308,10 @@ export function stepScripts(run, textOf = read) {
   return out;
 }
 
+/// The logical lines of every script of a step, trimmed: what a rule that searches a step's lines
+/// for a text reads, where the order between two scripts says nothing.
+export const stepLines = (s, textOf = read) => stepScripts(s.run, textOf).flatMap(({ text }) => logicalLines(text).map((l) => l.trim()));
+
 /// Asserts that a rule refuses `line` wherever a step can hold it: in its `run:`, and in each file of
 /// STEP_SHELLS. `problemsOf(step, textOf)` is the rule, which finds nothing in those files as they
 /// are, and in each place with the line one refusal or more, all `refusal`.

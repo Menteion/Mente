@@ -1,7 +1,8 @@
 // How the workflow policy classes jobs for the tests' sandbox (README.md in this directory): the
 // testing jobs, the jobs left outside it with their reasons, and the runners a job may name.
 
-import { NIGHTLY_ALARM_JOBS, PAGES_DEPLOY_JOB, isPlain } from "./workflows.mjs";
+import { read } from "./repo.mjs";
+import { NIGHTLY_ALARM_JOBS, PAGES_DEPLOY_JOB, isPlain, namedShells, stepScripts } from "./workflows.mjs";
 /// The mutation runs: the jobs that run cargo-mutants over the change's mutants, a pull request's
 /// shards and the full run's.
 export const MUTATION_JOBS = ["mutants.yml#shard", "mutants-full.yml#full"];
@@ -12,6 +13,22 @@ export const TESTING_JOBS = ["ci.yml#rust", "mutants.yml#plan", ...MUTATION_JOBS
 /// What names the sandbox as cargo's runner in a step, and starts the count of what ran in it: the
 /// testing jobs' limits, which source the second, or the second alone.
 export const SANDBOX_SOURCES = [". .github/scripts/limits.sh", ". .github/scripts/test-sandbox-env.sh"];
+/// The shell files a step of a sandboxed job may name: each is a gate file pinned whole, with rules or
+/// a run test of its own.
+export const SANDBOX_SHELLS = ["install-nextest.sh", "limits.sh", "overflow-proof.sh", "test-sandbox-env.sh", "test-sandbox.sh", "tools.sh"].map((f) => `.github/scripts/${f}`);
+/// What a step of a sandboxed job runs that the sandbox's rules do not see. Those rules, and the ones
+/// of the tests' runs, read a step's own lines, in their order: where the code of the change starts,
+/// what stands before and after it, what is written for the steps after. A line of theirs in another
+/// file would be out of their sight, and a rule that searches for it would say nothing. So a step names
+/// no shell file but those of SANDBOX_SHELLS, and runs no script of package.json.
+export function outOfSight(s, textOf = read) {
+  const found = [];
+  for (const { text } of stepScripts(s.run, textOf)) {
+    for (const f of namedShells(text)) if (!SANDBOX_SHELLS.includes(f)) found.push(`it names ${f}, whose lines the sandbox's rules do not read`);
+    if (/\bnp[mx]\b/.test(text)) found.push("it runs a script or a program through npm, whose lines the sandbox's rules do not read");
+  }
+  return [...new Set(found)];
+}
 
 /// Every required job that runs on a Linux runner is in exactly one of three lists, each with its
 /// reason: SANDBOXED_JOBS, whose code of the change runs in the sandbox; LEFT_OUTSIDE, which runs code

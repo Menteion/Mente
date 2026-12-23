@@ -8,9 +8,9 @@ import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missin
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
 import { readingLines, regionProblems, sourcingLines, trapForm, trapLines } from "./handler-region.mjs";
 import { isShellFile, read, tracked } from "./repo.mjs";
-import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runnersOf } from "./sandbox.mjs";
+import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SHELLS, SANDBOX_SOURCES, TESTING_JOBS, outOfSight, runnersOf } from "./sandbox.mjs";
 import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
-import { allJobs, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
+import { STEP_SHELLS, allJobs, logicalLines, namedShells, refusedWherever, requiredJobs, stepKey, stepLines, stepScripts, steps, workflows } from "./workflows.mjs";
 
 /// Every line that holds the word trap, a comment's too, in each file the policy reads as shell
 /// (isShell), by the file: those that are a trap command, each in one of the forms trapForm reads.
@@ -280,6 +280,16 @@ const runsCodeUnread = (line) => {
 
 check("on Linux the testing jobs prove the tests' sandbox first, and every step that runs code of the change ran it there", () => {
   assert.deepEqual([...CODE_STEPS.keys()], SANDBOXED_JOBS, "CODE_STEPS holds other jobs than SANDBOXED_JOBS");
+  // Each step's lines stand where the rules below read them. The planted cases: a step file, a shell
+  // file of no list, a sandbox's file of another directory, each however it is started, and npm.
+  const sandboxedSteps = allJobs().filter(({ file, id }) => SANDBOXED_JOBS.includes(`${file}#${id}`)).flatMap(({ file, id, job }) => steps(job).map((s) => ({ key: stepKey(file, id, s), s })));
+  for (const { key, s } of sandboxedSteps) assert.deepEqual(outOfSight(s), [], key);
+  assert.deepEqual([...new Set(sandboxedSteps.flatMap(({ s }) => namedShells(String(s.run ?? ""))))].sort(), SANDBOX_SHELLS, "SANDBOX_SHELLS lists exactly the shell files the steps of the sandboxed jobs name");
+  for (const f of [...STEP_SHELLS, ".github/scripts/gate-shell.sh", "benchmark/harness/sandbox.sh"]) {
+    for (const start of ["bash", "/usr/bin/bash -e", ".", "env A=1 sh"]) assert.ok(outOfSight({ run: `${SANDBOX_SETUP}${start} ${f}` }).some((p) => p.startsWith(`it names ${f}, `)), `${start} ${f}`);
+  }
+  for (const run of ["npm run test:policy", "npm test", "npx --no-install spec-guard", "true; npm ci"]) assert.ok(outOfSight({ run }).length > 0, run);
+  for (const f of SANDBOX_SHELLS) assert.deepEqual(outOfSight({ run: `bash ${f}` }), [], f);
   for (const key of SANDBOXED_JOBS) {
     const [file, id] = key.split("#");
     const w = workflows().find((x) => x.file === file);
@@ -677,7 +687,7 @@ const PLANS = new Set(
     .map((l) => (l.endsWith(SHARD_LOOP.suffix) && l.slice(0, -SHARD_LOOP.suffix.length).endsWith(SHARD_ARG) ? l.slice(0, -SHARD_LOOP.suffix.length - SHARD_ARG.length) : l))
     .map((l) => `${l} --plan`),
 );
-const measures = (s, plans = PLANS) => typeof s.run === "string" && logicalLines(s.run).some((l) => /benchmark\/harness\/bench\.ts/.test(l) && !plans.has(withoutKept(l.trim())));
+const measures = (s, plans = PLANS, textOf = read) => stepLines(s, textOf).some((l) => /benchmark\/harness\/bench\.ts/.test(l) && !plans.has(withoutKept(l)));
 /// The one condition the sandbox check and a measured run may carry: the watch's, which skips both
 /// together, and never one that runs a step after an earlier one failed.
 const WATCHED = "steps.watch.outputs.run != 'false'";
@@ -689,6 +699,7 @@ check("every measured benchmark run proves its sandbox first", () => {
     const run = all.findIndex((s) => measures(s));
     if (run < 0) continue;
     measured++;
+    // The check is looked for in a step's own lines alone: one moved to a file is not found, and fails.
     const check = all.findIndex((s) => /benchmark\/harness\/sandbox-check\.ts/.test(String(s.run ?? "")));
     assert.ok(check >= 0 && check < run, `${file}, job ${id}: the benchmark runs agent code before sandbox-check.ts proves the sandbox`);
     assert.ok(!("continue-on-error" in all[check]), `${file}, job ${id}: the sandbox check carries continue-on-error:, so a run could measure without it`);
@@ -707,6 +718,7 @@ check("every measured benchmark run proves its sandbox first", () => {
   for (const run of [line, `${line}; echo --plan`, `${line} --tasks --plan`, `${line} # --plan`, `${line} --plan || { exit 1; }`, "node benchmark/harness/bench.ts --plan", `${line} --plan-x`]) {
     assert.ok(measures({ run }, plans), `a run read as a plan: ${run}`);
   }
+  refusedWherever((s, textOf) => (measures(s, plans, textOf) ? ["it measures"] : []), line, /^it measures$/);
   // The harness's plan of the benchmark is one, by the secret job's own line.
   const harness = allJobs().find(({ file, id }) => file === "harness.yml" && id === "fixtures");
   assert.ok(
@@ -719,16 +731,20 @@ check("every measured benchmark run proves its sandbox first", () => {
 const SANDBOX = "benchmark/harness/sandbox.sh";
 
 check("every job that confines agent code names the one sandbox", () => {
+  const confines = (s, textOf) => (stepScripts(s.run, textOf).some(({ text }) => /--sandbox "\$SANDBOX"/.test(text)) ? ["it confines"] : []);
+  const writes = (s, textOf) => (stepScripts(s.run, textOf).some(({ text }) => /\bSANDBOX=/.test(text)) ? ["it writes SANDBOX"] : []);
+  refusedWherever(confines, 'node benchmark/harness/bench.ts --sandbox "$SANDBOX"', /^it confines$/);
+  refusedWherever(writes, 'echo "SANDBOX=" >> "$GITHUB_ENV"', /^it writes SANDBOX$/);
   let confining = 0;
   for (const { file, doc, id, job } of allJobs()) {
-    if (!steps(job).some((s) => /--sandbox "\$SANDBOX"/.test(String(s.run ?? "")))) continue;
+    if (!steps(job).some((s) => confines(s).length > 0)) continue;
     confining++;
     const where = `${file}, job ${id}`;
     assert.equal(job.env?.SANDBOX, SANDBOX, `${where}: SANDBOX is not ${SANDBOX}: an empty one runs agent code unconfined`);
     assert.ok(!(doc.env && "SANDBOX" in doc.env), `${file} sets SANDBOX for every job`);
     for (const s of steps(job)) {
       assert.ok(!(s.env && "SANDBOX" in s.env), `${stepKey(file, id, s)} sets its own SANDBOX`);
-      assert.doesNotMatch(String(s.run ?? ""), /\bSANDBOX=/, `${stepKey(file, id, s)} writes SANDBOX for the steps after it`);
+      assert.deepEqual(writes(s), [], `${stepKey(file, id, s)} writes SANDBOX for the steps after it`);
     }
   }
   assert.ok(confining >= 3, "the benchmark, the preliminary runs and the harness confine agent code");
