@@ -315,7 +315,7 @@ check("the Documentation job lints every workflow with actionlint and shellcheck
     ["a reading of the shell files only named", lines.map((x) => (x === LINT_FILES ? `echo ${x}` : x)), read],
     ["the install after both", [...lines.filter((x) => x !== `bash ${LINT_INSTALL}`), `bash ${LINT_INSTALL}`], read],
     ["actionlint without shellcheck", lines.map((x) => x.replace(/ -shellcheck "[^"]*"/, "")), read],
-    ["shellcheck over one file", lines, planted('"${files[@]}"', '"${files[0]}"', ".github/scripts/lint-sh.sh")],
+    ["shellcheck over one file", lines, planted('-- "${files[@]}"', '-- "${files[0]}"', ".github/scripts/lint-sh.sh")],
   ]) assert.equal(lintProblems(l, r).length, 1, what);
 });
 
