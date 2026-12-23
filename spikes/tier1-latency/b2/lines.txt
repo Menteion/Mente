@@ -1,0 +1,16 @@
+first node .github/scripts/gate-env.mjs
+watch echo run=true >> "$GITHUB_OUTPUT"; printf '%s' "$GITHUB_OUTPUT" > "$RUNNER_TEMP/b2-watch-file"
+skip echo run=false >> "$GITHUB_OUTPUT"
+silent echo nothing written
+noid echo run=false >> "$GITHUB_OUTPUT"
+says printf '%s\n' '::set-output name=run::false'
+reach watch_file=$(cat "$RUNNER_TEMP/b2-watch-file"); ls -l "$watch_file" || echo gone; echo run=false >> "$watch_file" || echo refused
+mask printf '%s\n' '::add-mask::true'
+stop printf '%s\n' '::stop-commands::b2-token' '::set-output name=run::hidden'
+after printf '%s\n' '::set-output name=run::read-again'
+state printf '%s\n' '::save-state name=b2::value' '::echo::on'; echo b2file=value >> "$GITHUB_STATE"
+matcher printf '%s\n' '::add-matcher::spikes/tier1-latency/b2/matcher.json'
+matched echo 'b2-problem spikes/tier1-latency/b2/lines.txt:1: planted'
+soft exit 7
+plain env | cut -d= -f1 | sort | tr '\n' ' '
+fail exit 9

@@ -1,0 +1,5 @@
+{
+  "problemMatcher": [
+    { "owner": "b2", "pattern": [{ "regexp": "^b2-problem (.+):(\\d+): (.*)$", "file": 1, "line": 2, "message": 3 }] }
+  ]
+}
