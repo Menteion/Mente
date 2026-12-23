@@ -2934,11 +2934,93 @@ says ended "$ns"
 
 test("a root half's wait ends though a trapped signal made bash drop its child's exit, and one that reads the job table does not", { skip: LINUX_ONLY }, () => {
   // The race of docs/escapes/child-exit-lost-to-a-trapped-signal.md, with no sudo: the wait loop of
-  // each root half on a child, under its own stop(), and a process that is no child of the shell
-  // sends the shell SIGTERM and the child SIGKILL, up to 400 us apart in either order. The shell runs
-  // at idle priority on a CPU it shares with a busy loop, so that it wakes with both there. A round
-  // is lost where the loop came back 200 times for a child with no entry in /proc. The control reads
-  // the job table, as both halves did, and must lose a round: without that this test shows nothing.
+  // each root half on a child, under its own stop(). A round is lost where the loop came back 200
+  // times for a child with no entry in /proc. The control reads the job table, as both halves did.
+  //
+  // First the race's one losing order, placed: the kernel hands bash's wait the child's exit with a
+  // SIGTERM there, so that the handler runs before wait has read what it got. No timing decides it: a
+  // waitpid of this test's own, in front of the C library's, lets the child end once wait blocks,
+  // takes its exit from the kernel, and raises the signal before it returns. The control must lose
+  // each round, and each half none.
+  const counted = (half: string) =>
+    WAIT_LOOP(half).replace("  running || break\n", '  running || break\n  n=$((n + 1))\n  if [ "$n" -ge 200 ]; then over=true; break; fi\n');
+  const VERDICT = `if $over && [ ! -e "/proc/$ns" ]; then echo lost
+elif $over; then echo stuck
+elif $stopped; then echo stopped
+else echo unsignalled
+fi`;
+  const TABLE = `running() {
+  local live
+  live="$(jobs -rp)"
+  [[ $'\\n'"$live"$'\\n' == *$'\\n'"$ns"$'\\n'* ]]
+}
+`;
+  const KERNEL = (half: string) => `${CHILD_LIVES()}${RUNNING(half)}`;
+  const dir = mkdtempSync(join(tmpdir(), "mente-waitpid-"));
+  try {
+    const source = join(dir, "waitpid.c");
+    const library = join(dir, "waitpid.so");
+    const fifo = join(dir, "fifo");
+    writeFileSync(
+      source,
+      `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* The first call that blocks lets the child end, by the byte it reads, and gives back its exit with
+   SIGTERM come in between; every other call is the C library's. */
+pid_t waitpid(pid_t pid, int *status, int options) {
+  static pid_t (*real)(pid_t, int *, int);
+  static int placed;
+  if (!real) real = (pid_t (*)(pid_t, int *, int))dlsym(RTLD_NEXT, "waitpid");
+  if (placed || (options & WNOHANG)) return real(pid, status, options);
+  placed = 1;
+  if (write(9, "x", 1) != 1) _exit(97);
+  pid_t child = real(pid, status, options);
+  if (child > 0) raise(SIGTERM);
+  return child;
+}
+`,
+    );
+    for (const [command, ...args] of [["/usr/bin/cc", "-shared", "-fPIC", "-o", library, source, "-ldl"], ["/usr/bin/mkfifo", fifo]]) {
+      const r = spawnSync(command!, args, { encoding: "utf8", env: { PATH: "/usr/bin:/bin", TMPDIR: dir } });
+      assert.equal(r.status, 0, `${command}: ${r.error ?? r.stderr}`);
+    }
+    const placed = (reader: string, half: string): string => {
+      const r = spawnSync(
+        "/usr/bin/bash",
+        [
+          "--noprofile",
+          "--norc",
+          "-c",
+          `${reader}${STOP(half)}unset LD_PRELOAD
+stopped=false
+ns=""
+exec 9<> "$FIFO"
+trap stop TERM
+/usr/bin/head -c 1 <&9 > /dev/null 2>&1 &
+ns=$!
+n=0
+over=false
+${counted(half)}${VERDICT}`,
+        ],
+        { encoding: "utf8", env: { PATH: "/usr/bin:/bin", LD_PRELOAD: library, FIFO: fifo }, timeout: 20_000, killSignal: "SIGKILL" },
+      );
+      return r.stdout.trim() || `none (${r.status ?? r.signal}): ${r.stderr}`;
+    };
+    for (const half of ROOT_HALVES) {
+      const five = (reader: string) => Array.from({ length: 5 }, () => placed(reader, half));
+      assert.deepEqual(five(TABLE), Array(5).fill("lost"), `${half}: the control kept its child's exit under ${BASH_VERSION()}, so this test shows nothing`);
+      assert.deepEqual(five(KERNEL(half)), Array(5).fill("stopped"), half);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // Then each half as the kernel itself times it: a process that is no child of the shell sends the
+  // shell SIGTERM and the child SIGKILL, up to 400 us apart in either order. The shell runs at idle
+  // priority on a CPU it shares with a busy loop, so that it wakes with both there. No control runs
+  // here, since whether a round falls into the losing order is up to the machine.
   const allowed = /^Cpus_allowed_list:\s*(\S+)$/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1] ?? "";
   const cpus = allowed.split(",").flatMap((part) => {
     const [from, to] = part.split("-").map(Number);
@@ -2954,15 +3036,14 @@ sub spin { my $t = clock_gettime(CLOCK_MONOTONIC) + $_[0] / 1e6; 1 while clock_g
 if ($us >= 0) { kill 15, $shell; spin($us); kill 9, $child }
 else { kill 9, $child; spin(-$us); kill 15, $shell }
 usleep(20000); kill 9, $hog; waitpid $hog, 0;`;
-  const round = (reader: string, half: string, us: number): string => {
-    const loop = WAIT_LOOP(half).replace("  running || break\n", '  running || break\n  n=$((n + 1))\n  if [ "$n" -ge 200 ]; then over=true; break; fi\n');
+  const round = (half: string, us: number): string => {
     const r = spawnSync(
       "/usr/bin/bash",
       [
         "--noprofile",
         "--norc",
         "-c",
-        `${reader}${STOP(half)}stopped=false
+        `${KERNEL(half)}${STOP(half)}stopped=false
 ns=""
 trap stop TERM
 /usr/bin/taskset -c ${cpus[1]} /usr/bin/sleep 60 > /dev/null 2>&1 &
@@ -2971,11 +3052,7 @@ ns=$!
 /usr/bin/taskset -c -p ${cpus[0]} $$ > /dev/null && /usr/bin/chrt -i -p 0 $$ || exit 3
 n=0
 over=false
-${loop}if $over && [ ! -e "/proc/$ns" ]; then echo lost
-elif $over; then echo stuck
-elif $stopped; then echo stopped
-else echo unsignalled
-fi`,
+${counted(half)}${VERDICT}`,
       ],
       { encoding: "utf8", env: { PATH: "/usr/bin:/bin", SIGNALLER: signaller }, timeout: 20_000, killSignal: "SIGKILL" },
     );
@@ -2983,34 +3060,29 @@ fi`,
   };
   const ROUNDS = 20;
   // From 400 us before to 400 us after, evenly, so that no run depends on a random draw.
-  const words = (reader: string, half: string) =>
-    Array.from({ length: ROUNDS }, (_, i) => round(reader, half, Math.round(-400 + (800 * i) / (ROUNDS - 1))));
-  const table = `running() {
-  local live
-  live="$(jobs -rp)"
-  [[ $'\\n'"$live"$'\\n' == *$'\\n'"$ns"$'\\n'* ]]
-}
-`;
-  const control = words(table, "step-root.sh");
-  assert.ok(control.includes("lost"), `no round of the control lost its child's exit under ${BASH_VERSION()}, so this test shows nothing: ${control.join(", ")}`);
   for (const half of ROOT_HALVES) {
-    const seen = words(`${CHILD_LIVES()}${RUNNING(half)}`, half);
+    const seen = Array.from({ length: ROUNDS }, (_, i) => round(half, Math.round(-400 + (800 * i) / (ROUNDS - 1))));
     // A signal that comes once the loop has ended stops nothing, so a round may end unsignalled.
     assert.deepEqual(seen.filter((word) => word !== "stopped" && word !== "unsignalled"), [], `${half}: ${seen.join(", ")}`);
     assert.ok(seen.includes("stopped"), `${half}: no round's signal came before its loop ended`);
   }
 });
 
-test("sandbox-root.sh gives the working directory back under a storm of trapped signals, where the same function with its handler left set breaks", { skip: LINUX_ONLY }, () => {
+test("sandbox-root.sh gives the working directory back though a trapped signal comes as it expands, or a storm of them, where the same function with its handler left set breaks", { skip: LINUX_ONLY }, () => {
   // The bug of docs/escapes/give-back-cut-by-a-trapped-signal.md, with no sudo: give_back() as it
-  // stands, a hundred times in one shell, each time with stop() set as the half sets it, while
-  // SIGTERMs come in some 100 to 500 us apart. The programs it runs, and exit, are functions here, so
-  // that a round is quick and is counted by its chown. The control is the same text with SIGPIPE
-  // alone ignored, as it was, and must break once: without that this test shows nothing.
+  // stands, its programs functions here, under stop() set as the half sets it.
+  //
+  // First a signal placed where bash 5.2 breaks: it runs the handler of a signal it finds pending as
+  // it starts to read a command substitution. So give_back's list, $(seq 100), is written with
+  // another before it, whose shell sends the signal: bash has it before that shell ends, and reads
+  // $(seq 100) next, whatever the machine's speed. give_back runs at EXIT, as in the half. The
+  // control is the same text with SIGPIPE alone ignored, as it was, and must break by each signal, by
+  // bash's own word: it says the handler's text ended too soon. What is lost with it differs with the
+  // place; here it is the handler, and so the signal, and in the bug it was the chown.
   const giveBack = cutOf("sandbox-root.sh", /^give_back\(\) \{\n[\s\S]*?\n\}\n/gm);
   const ignores = "  trap '' TERM INT HUP ALRM USR1 USR2 PIPE\n";
   assert.equal(giveBack.split(ignores).length, 2, "give_back ignores the signals once");
-  const round = (fn: string): string => {
+  const run = (fn: string, rest: string): string => {
     const r = spawnSync(
       "/usr/bin/bash",
       [
@@ -3021,10 +3093,42 @@ test("sandbox-root.sh gives the working directory back under a storm of trapped 
 stopped=false
 run_uid=1 uid=2 workdir=/none given_back=0
 pgrep() { return 1; }
-chown() { given_back=$((given_back + 1)); }
+${rest}`,
+      ],
+      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 20_000, killSignal: "SIGKILL" },
+    );
+    // bash's own word of a signal that came as it was being ignored says nothing of the function.
+    const said = r.stderr.split("\n").filter((l) => l !== "" && !/warning: run_pending_traps: bad value/.test(l));
+    return [r.stdout.trim() || `none (${r.status ?? r.signal})`, ...said.slice(0, 2)].join(" | ");
+  };
+  const list = "$(seq 100)";
+  assert.equal(giveBack.split(list).length, 2, "give_back expands one command substitution");
+  const placed = (fn: string, signal: string) =>
+    run(
+      fn.replace(list, () => `$(kill -${signal} "$$")${list}`),
+      `chown() { echo "given back"; }
+trap stop TERM INT HUP ALRM USR1 USR2
+trap give_back EXIT
+`,
+    );
+  const control = giveBack.replace(ignores, "  trap '' PIPE\n");
+  for (const signal of ["TERM", "INT", "HUP", "ALRM", "USR1", "USR2"]) {
+    const broken = placed(control, signal);
+    assert.match(broken, / \| .*unexpected EOF while looking for matching/, `the control did not break by SIG${signal} under ${BASH_VERSION()}, so this test shows nothing: ${broken}`);
+    assert.equal(placed(giveBack, signal), "given back", `SIG${signal}`);
+  }
+  // Then the storm, for every other place of the function: a hundred calls in one shell, counted by
+  // its chown, while SIGTERMs come in some 100 to 500 us apart. No control runs here, since where in
+  // the function a signal falls is up to the machine. The storm is no job of the shell, which would
+  // say it was killed wherever it learns of that before it ends.
+  const storm = () =>
+    run(
+      giveBack,
+      `chown() { given_back=$((given_back + 1)); }
 exit() { :; }
 /usr/bin/perl -e 'use Time::HiRes qw(usleep); while (kill 15, $ARGV[0]) { usleep(100 + int(rand(400))) }' "$$" &
 storm=$!
+disown "$storm"
 until $stopped; do trap stop TERM INT HUP ALRM USR1 USR2; done
 for ((i = 0; i < 100; i++)); do
   trap stop TERM INT HUP ALRM USR1 USR2
@@ -3033,17 +3137,8 @@ done
 trap '' TERM
 kill -9 "$storm"
 echo "given back $given_back times"`,
-      ],
-      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 20_000, killSignal: "SIGKILL" },
     );
-    // bash's own word of a signal that came as it was being ignored says nothing of the function.
-    const said = r.stderr.split("\n").filter((l) => l !== "" && !/warning: run_pending_traps: bad value/.test(l));
-    return [r.stdout.trim() || `none (${r.status ?? r.signal})`, ...said.slice(0, 2)].join(" | ");
-  };
-  const words = (fn: string) => Array.from({ length: 20 }, () => round(fn));
-  const control = words(giveBack.replace(ignores, "  trap '' PIPE\n"));
-  assert.ok(control.some((w) => /unexpected EOF/.test(w)), `no round of the control broke under ${BASH_VERSION()}, so this test shows nothing: ${control.join("; ")}`);
-  assert.deepEqual(words(giveBack).filter((w) => w !== "given back 100 times"), []);
+  assert.deepEqual(Array.from({ length: 20 }, storm).filter((w) => w !== "given back 100 times"), []);
 });
 
 test("no script the policy's handler rule passes expands a substitution under a handler, by bash's own word", { skip: LINUX_ONLY }, () => {
