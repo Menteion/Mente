@@ -28,3 +28,5 @@ for file in "${files[@]}"; do
 done
 if [ "$other" != 0 ]; then exit 1; fi
 "$RUNNER_TEMP/lint/shellcheck" --norc --shell=bash -x -- "${files[@]}"
+"$RUNNER_TEMP/lint/shellcheck" --norc --shell=sh -x -- tools/gate-entries/hooks/pre-push tools/git-hooks/pre-push
+echo "The two hooks: no finding"
