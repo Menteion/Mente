@@ -13,7 +13,7 @@ Root cause: each gate stated the bad forms it knew, so a form no one had thought
 
 Removed at the root: each now states what may stand, and refuses the rest. A file git tracks is UTF-8
 and holds printable ASCII, tab, newline and the characters `.github/text-points.txt` lists; a file
-that is no text stands in `PICTURES` in `.github/scripts/policy/pins.mjs` and is a PNG. A list holds
+that is no text stands in `PICTURES` in `.github/scripts/policy/pins.mjs` with its SHA-256. A list holds
 nothing the tree does not use, and `test_repository_text_is_english` refuses a character on the list
 that is no sign English text uses. A commit's message and a pull request's title, which main's history
 keeps, hold printable ASCII alone. `/.claude/` has the code owner whole, and a file there in no class

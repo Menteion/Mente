@@ -127,7 +127,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/action-pins.mjs", "f08a9cec14bea0adb5a077a2dc33a52b668868bcd6cc15de2691c57ad8e837dc"],
   [".github/scripts/yaml.test.mjs", "9b8611fccba64bb929958f5baa47452de2fd8a4cd59f739a2ce23f721db5c44d"],
   [".github/scripts/lib/yaml.mjs", "41f3af88165de49806ae89831f16882da82044be4c4ee1566a9d3ef317bf1368"],
-  [".github/scripts/lib/repository-text.mjs", "f26b3ef390dd0f3febdd12b2c57215785f99b094ec07958493755c33f1af5ed0"],
+  [".github/scripts/lib/repository-text.mjs", "1a56bb7894f54032da9a44ee1c94da5865db34c99ccb3b7b217ef5b8e8c69bc6"],
   [".github/scripts/lib/commits.mjs", "242649ee9d2031d17dcc9e1debfdbd59229f1f55ba23dc946405758808f0f65f"],
   [".github/scripts/commits.mjs", "5fec3afabec160c713cc8d8426a97242895fce9711d0f88dedaa30296ca76996"],
   [".github/scripts/lib/gate-env.mjs", "087840895be61886f9bbee61144dbfaea0e44e4e9f5b613bafef36b43c8c4829"],
@@ -209,7 +209,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "7ce03677be41cefdfd72ad15b9919f960fc54c7fb3f6e879026743b95e8758e7"],
   ["benchmark/harness/step-fs.test.ts", "d688e72acd82a05cdbeb1e300f2832fec141d46070cd14d5b6dddf2bb0e1ab8b"],
-  ["benchmark/harness/harness.test.ts", "5909fa3524625697a5566b48952628471a038d19db7289306281d1f6f8d4da1b"],
+  ["benchmark/harness/harness.test.ts", "58fd969f5717402ebbcd8d0c3c11a6ba549b169974ad262c66d7952c82862a82"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],
@@ -244,7 +244,7 @@ export const PINNED_FILES = new Map([
   ["tools/push-guard.mjs", "115a8dedce4d44ab32f57873d09eed47a81d609eac912905645a1c395eeb0e3d"],
   ["tools/push.mjs", "55f9234761cec30ba21aa257ea851d6d9099a880fc992d8932275379d6f4639d"],
   ["tools/push.test.mjs", "114089ddba61bf0dc7ca75ad8945457b6ce1b74d109c1c7cddb13f44a5b6a8ec"],
-  ["tools/quick-checks.json", "25b2495d4391847b0acf006669f0ba065c216bd7926c2fadeecf95dbb0714241"],
+  ["tools/quick-checks.json", "7c3f8c4ad9bb7fa18b05a188d4b63ec9c00c0c3287ecd16ebb005d12de5b90f7"],
   ["tools/quick.mjs", "b3e77ffb9ec5d2af4083c4ef499e8977f064bd01c8c98baa9c57d5f885549b25"],
   ["tools/quick.test.mjs", "61e4f0865a45ca9fec9713afcec59e9d5d7576d844191e4950dd14626049d6f1"],
   ["tools/raw-build-guard.mjs", "12b22ea35a354cb8562ca47a8037f97e707debc52e3eb49729dcb9da251684a6"],
@@ -310,11 +310,11 @@ export const GATE_EXEMPT = Object.freeze([
   { patterns: ["/tools/evidence-reporter.jsonl"], why: "the case the evidence reporter's test reads" },
   { patterns: ["/perf/waivers/"], extensions: [".md", ".gitkeep"], why: "the waivers of the kernels' instruction gate, each the code owner's approval of one Kernel-Slower trailer, which perf/lib.mjs reads and its tests hold" },
 ]);
-/// The files that hold no text, each with its reason: a picture, held to the first bytes of a PNG. Any
-/// other file is text (lib/repository-text.mjs), so one that is not UTF-8 fails, whatever its name.
+/// The files that hold no text, each with its reason: a picture, which starts as a PNG does and is held
+/// to its SHA-256, so that a change to it is one the code owner looks at. Any other file is text (lib/repository-text.mjs), so one that is not UTF-8 fails, whatever its name.
 export const PICTURES = new Map([
-  ["site/assets/favicon.png", "the site's icon"],
-  ["site/assets/social-preview.png", "the site's picture in a link's preview"],
+  ["site/assets/favicon.png", { sha256: "e23847ad792b68cc040f8a614668e5f8ed946cb66a90fcb279b34fea19245f8c", why: "the site's icon" }],
+  ["site/assets/social-preview.png", { sha256: "998aab9bb3a366a0bf611cbe345ebe9968f005cc391775fb9a2f68be30c861b6", why: "the site's picture in a link's preview" }],
 ]);
 /// The entries of the repository's root that GATE_FILES does not own whole, each with its reason: a
 /// file by its name, a directory by its name and a `/`. The root is where npm, git, cargo, rustup and

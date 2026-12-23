@@ -2625,7 +2625,8 @@ test("a wait of the harness's scripts is never shorter than its caller asked for
     mkdirSync(bin);
     writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexec /bin/sleep 0.05\n", { mode: 0o755 });
     for (const phase of [500, 700]) {
-      while (Date.now() % 1000 < phase || Date.now() % 1000 >= phase + 50);
+      // One reading of the clock a turn: of two, the second may stand past the second's end.
+      for (let at = -1; at < phase || at >= phase + 50; ) at = Date.now() % 1000;
       const started = performance.now();
       const r = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", script("no-sandbox-left.sh"), root, "2"], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } });
       const took = performance.now() - started;

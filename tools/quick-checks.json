@@ -16,7 +16,7 @@
   "checks": [
     { "name": "format", "when": "rust inputs", "run": ["cargo", "fmt", "--all", "--check"] },
     { "name": "lints", "when": "rust inputs", "run": ["cargo", "clippy", "--all-targets", "--workspace", "--", "-D", "warnings"] },
-    { "name": "gates", "when": "every file", "run": ["cargo", "test", "-p", "mente-cli", "--test", "gates"], "why": "The repository's gates: English text, the dependency policy, the lock's crates." },
+    { "name": "gates", "when": "every file", "run": ["cargo", "test", "-p", "mente-cli", "--test", "gates"], "why": "The repository's gates: what the list of characters may name, the dependency policy, the lock's crates." },
     {
       "name": "lint list, golden files and conformance",
       "when": "programs",
