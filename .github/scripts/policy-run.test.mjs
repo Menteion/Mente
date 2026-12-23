@@ -224,8 +224,9 @@ check("overflow-proof.sh counts each crate's own overflow test, under a cargo th
   }
 });
 
-check("lint-sh.sh gives the pinned shellcheck every tracked shell file, and fails with it, when there is none, or when a first line names another shell", () => {
-  // A stand-in for shellcheck prints its arguments and fails on a file that holds BAD.
+check("lint-sh.sh gives the pinned shellcheck every tracked .sh file and the two hooks, and fails with it, when there is no .sh file, or when a first line names another shell", () => {
+  // A stand-in for shellcheck prints its arguments, and any options the environment gives it, and
+  // fails on a file that is not there or holds BAD.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lint-sh-"));
   try {
     const temp = path.join(dir, "temp");
@@ -233,15 +234,21 @@ check("lint-sh.sh gives the pinned shellcheck every tracked shell file, and fail
     fs.mkdirSync(path.join(temp, "lint"), { recursive: true });
     fs.mkdirSync(path.join(tree, "a b"), { recursive: true });
     const stub = path.join(temp, "lint", "shellcheck");
-    fs.writeFileSync(stub, '#!/usr/bin/env bash\nprintf "arg:%s\\n" "$@"\nwhile [ "$1" != -- ]; do shift; done\nshift\nif grep -q BAD -- "$@"; then exit 1; fi\n');
+    fs.writeFileSync(stub, '#!/usr/bin/env bash\nif [ -n "${SHELLCHECK_OPTS+x}" ]; then echo "options: $SHELLCHECK_OPTS"; fi\nprintf "arg:%s\\n" "$@"\nwhile [ "$1" != -- ]; do shift; done\nshift\ncat -- "$@" > /dev/null || exit 2\nif grep -q BAD -- "$@"; then exit 1; fi\n');
     fs.chmodSync(stub, 0o755);
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))), RUNNER_TEMP: temp.replace(/\\/g, "/") };
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))), RUNNER_TEMP: temp.replace(/\\/g, "/"), SHELLCHECK_OPTS: "--exclude=SC1000" };
     const inTree = (args) => execFileSync("git", args, { cwd: tree, env, encoding: "utf8" });
     const lint = () => {
       const r = spawnSync(bashPath(), [path.join(ROOT, ".github/scripts/lint-sh.sh").replace(/\\/g, "/")], { cwd: tree, encoding: "utf8", env, timeout: 30000 });
       return { status: r.status, out: `${r.stdout}${r.stderr}`.trim().split("\n") };
     };
     inTree(["init", "-q"]);
+    const hooks = ["tools/gate-entries/hooks/pre-push", "tools/git-hooks/pre-push"];
+    for (const hook of hooks) {
+      fs.mkdirSync(path.join(tree, path.dirname(hook)), { recursive: true });
+      fs.writeFileSync(path.join(tree, hook), "#!/bin/sh\n");
+    }
+    inTree(["add", ...hooks]);
     fs.writeFileSync(path.join(tree, "untracked.sh"), "BAD\n");
     fs.writeFileSync(path.join(tree, "other.txt"), "BAD\n");
     inTree(["add", "other.txt"]);
@@ -249,10 +256,17 @@ check("lint-sh.sh gives the pinned shellcheck every tracked shell file, and fail
     fs.writeFileSync(path.join(tree, "a b", "c.sh"), "true\n");
     fs.writeFileSync(path.join(tree, "d.sh"), "true\n");
     inTree(["add", "a b/c.sh", "d.sh"]);
-    const read2 = ["Shell files: 2", "arg:--norc", "arg:--shell=bash", "arg:-x", "arg:--", "arg:a b/c.sh", "arg:d.sh"];
+    const asBash = ["Shell files: 2", "arg:--norc", "arg:--shell=bash", "arg:-x", "arg:--", "arg:a b/c.sh", "arg:d.sh"];
+    const read2 = [...asBash, "arg:--norc", "arg:--shell=sh", "arg:-x", "arg:--", ...hooks.map((h) => `arg:${h}`)];
     assert.deepEqual(lint(), { status: 0, out: read2 });
     fs.writeFileSync(path.join(tree, "d.sh"), "BAD\n");
-    assert.deepEqual(lint(), { status: 1, out: read2 }, "a finding in one file passes");
+    assert.deepEqual(lint(), { status: 1, out: asBash }, "a finding in one file passes");
+    fs.writeFileSync(path.join(tree, "d.sh"), "true\n");
+    for (const hook of hooks) {
+      fs.writeFileSync(path.join(tree, hook), "BAD\n");
+      assert.deepEqual(lint(), { status: 1, out: read2 }, `a finding in ${hook} passes`);
+      fs.writeFileSync(path.join(tree, hook), "#!/bin/sh\n");
+    }
     // A first line that names bash, or no shell, is read; any other that names one is refused,
     // before shellcheck runs.
     const first = (text) => {
@@ -261,7 +275,7 @@ check("lint-sh.sh gives the pinned shellcheck every tracked shell file, and fail
       return r.status === 0 ? r.out.length : r.out.slice(1).join("\n").replace(/^::error::d\.sh: its first line names a shell .*$/, "refused");
     };
     for (const text of ["#!/usr/bin/env bash\ntrue\n", "#!/usr/bin/bash\n", "#!/bin/bash", "# shellcheck shell=bash\n", "# Sourced.\n#!/bin/sh\n", "", "\n", "true"]) assert.equal(first(text), read2.length, JSON.stringify(text));
-    for (const text of ["#!/bin/sh\ntrue\n", "#!/bin/sh", "#!/usr/bin/env sh\n", "#! /bin/sh\n", "#!/usr/bin/env -S dash\n", "#!/bin/bash -p\n", "#!/bin/bash\r\n", "# shellcheck shell=sh\n", "# shellcheck disable=SC2016 shell=ksh\n"]) assert.equal(first(text), "refused", JSON.stringify(text));
+    for (const text of ["#!/bin/sh\ntrue\n", "#!/bin/sh", "#!/usr/bin/env sh\n", "#! /bin/sh\n", "#!/usr/bin/env -S dash\n", "#!/bin/bash -p\n", "#!/bin/bash\r\n"]) assert.equal(first(text), "refused", JSON.stringify(text));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

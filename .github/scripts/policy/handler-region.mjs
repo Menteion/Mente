@@ -36,8 +36,7 @@
 //     listed comment moved into open text is still listed;
 //   - what a listed line does: that a comment is one to bash, and that a line of TRAP_TEXT sets no
 //     handler of a signal (the same brief);
-//   - a shell file that isShell in sandbox.test.mjs does not know: one whose first line alone names a
-//     shell, under a name with another extension than .sh, .yml and .yaml (the same brief);
+//   - a shell file named otherwise than *.sh that starts with no `#!` (SHEBANG_FILES, starters.mjs);
 //   - shell text inside other languages;
 //   - the canary's EXIT trap in test-sandbox.sh, whose text names its values when it is set;
 //   - what the caller's environment hands to test-sandbox.sh (functions, SHELLOPTS=xtrace with a PS4,

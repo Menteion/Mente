@@ -178,7 +178,8 @@ step_ledgers=("$STEP_LEDGERS/$step_key".*)
 shopt -u nullglob
 [ "${#step_ledgers[@]}" -le 1 ] || refuse "two ledgers name the namespace it is called in, so its uid could be written into neither"
 if [ "${#step_ledgers[@]}" = 1 ]; then
-  # `refuse` ends the script, so it runs only when one of the three fails.
+  # The three before `refuse` are tests with no command after them that could fail, so it runs only
+  # when one of them does.
   # shellcheck disable=SC2015
   [[ "${step_ledgers[0]##*/}" =~ ^[0-9]+\.[A-Za-z0-9]+$ ]] && [ -d "${step_ledgers[0]}" ] && ! [ -L "${step_ledgers[0]}" ] || refuse "its step's ledger is not one"
   : > "${step_ledgers[0]}/uid.$run_uid" || refuse "the run's uid could not be written into its step's ledger"
@@ -193,11 +194,11 @@ exec 9>&-
 # SIGINT, SIGHUP, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), on a SIGALRM from anyone else,
 # and at LIMIT seconds whatever the caller does, which is longer than any run the harness gives a
 # time limit (BUILD_TIMEOUT_MS in build.ts, 180 seconds). sudo relays no SIGALRM: on its own it
-# sends this script SIGHUP and SIGTERM, and SIGKILL two seconds later. A SIGPIPE, which sudo does
-# relay, ends this script, and what it runs at EXIT does the same. This script kills the
+# sends this script SIGHUP and SIGTERM, and SIGKILL two seconds later. This script kills the
 # namespace's first process, and the kernel then kills every other process of the namespace with it,
 # a program's own children and sessions among them; benchmark/harness/no-sandbox-left.sh, after
-# each run, finds any left.
+# each run, finds any left. A SIGPIPE, which sudo does relay, ends this script, and what it runs at
+# EXIT kills that process in the same way.
 LIMIT=240
 ns=""
 stopped=false
@@ -360,7 +361,7 @@ unshare --net --pid --mount --uts --ipc --fork --mount-proc --kill-child -- \
   /bin/bash -c "$INSIDE" bench "$@" <&0 &
 ns=$!
 if [ "$stopped" = true ]; then stop; fi
-# Its standard input is closed on purpose, though it reads none.
+# Its standard input is /dev/null on purpose, though it reads none.
 # shellcheck disable=SC2217
 sleep "$LIMIT" < /dev/null > /dev/null 2>&1 &
 timer=$!

@@ -61,7 +61,7 @@ export function jobDigest(doc, job) {
 export const PINNED_FILES = new Map([
   // The policy's list of its own files: a module dropped from it, or the total of checks lowered,
   // changes this digest too.
-  [".github/scripts/policy/modules.json", "330ae801c85bd7c914cdc0f9c36d0b622e635dbdc2dd963fbbcfa6ec2f25c5ba"],
+  [".github/scripts/policy/modules.json", "4c158463be03dee9f7b689a6517c5af071a62046f1835248ee13deace5f6f187"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/gate-env.mjs", "238835a2aec0e42d3e4218921754d8680c2a9a5189f024ebaba125723bda1329"],
   [".github/scripts/gate-shell.sh", "43ae5ab827201f8ccc3a74876673b8eb7afa611173c68ca8f7d0e6c50ca63d92"],
@@ -76,7 +76,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/nightly-alarm.mjs", "8143c8769943856b8563f370f118c7824d47416d0b7a9e3171b4f67931e0f900"],
   [".github/scripts/lib/nightly-alarm.mjs", "6ec77c6bcf004da4da9896d70839f1b843e7c0ba44f324c18231dc697741a5df"],
   [".github/scripts/install-mdbook.sh", "1bbc5b95423f7c849ab9e2e036108fc198120177beee4bf6d8d239bb7832eef6"],
-  [".github/scripts/lint-sh.sh", "bd159559c3fb1b669387d39ec42f00901d05ca4a5a0c49c7aee65dac73d626cb"],
+  [".github/scripts/lint-sh.sh", "8927e9e9137b7a466200b0880aa498ed5a331cf48b7d7a5ad2fbcf9d09804129"],
   [".github/scripts/test-list.mjs", "6aa8a0c532adf0a5ccef1e65b9a4a0f05090929db3be40d667d9ebefc828df09"],
   [".github/scripts/lib/coverage-drops.mjs", "21357fa9b7506a5f0d6db9c2554c60c46a90e729b0bb361e3ddb37aba0c08e38"],
   [".github/scripts/lib/test-list.mjs", "9aab6d21844be4b964bcfa9e19257c4b2c61ce3cf40f03a0319b1a759bc05b6b"],
@@ -103,7 +103,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-launch.mjs", "c32e63b25b75dedd781af5b9bc762ade5ed0ab1053971c2d3f7bf99d56a5f43d"],
   [".github/scripts/lib/gate-files.mjs", "d6b51379941d373b9f96183e62e6e721f97ba5626784794d341c3235ed0f9a55"],
   [".github/scripts/policy-collect.mjs", "55f32dd98b8a4a9dd3ba0739ff7fc13b591676542ae5ba22d44f97f1e4238727"],
-  [".github/scripts/policy-run.test.mjs", "3b8edffdc9ce6ce559ad32cc498b1a29ebcafa470cca5b15febeb185645cb059"],
+  [".github/scripts/policy-run.test.mjs", "229132f3fafdbfb396f1b9988529bfc30d1a951706b683fbfc11194ccad3ef86"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -141,7 +141,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
   ["benchmark/harness/lock-sudo.sh", "26d5623cc7bc250b83765ca1776bdbc143642a3cec212e1a77b58c707a53a87a"],
-  ["benchmark/harness/sandbox-root.sh", "3d7366ae42ac0b60689f0f8d3c952546399fe9236cbafa1122d779076ad7c9b8"],
+  ["benchmark/harness/sandbox-root.sh", "0e113fe65411134b4f00d0d65a74d2cf2016085585db16aad52d7107c2a8a72d"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
   ["benchmark/harness/step-root.sh", "7acf5a9a755092b22f3060726f54c87de635b389e5a2d7d332f43d5bcf7f7732"],
@@ -200,7 +200,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "7ce03677be41cefdfd72ad15b9919f960fc54c7fb3f6e879026743b95e8758e7"],
   ["benchmark/harness/step-fs.test.ts", "d688e72acd82a05cdbeb1e300f2832fec141d46070cd14d5b6dddf2bb0e1ab8b"],
-  ["benchmark/harness/harness.test.ts", "795fb1939d0d3769e63c4f527d8359deb546f89bc3303c8a5e606b00bad55373"],
+  ["benchmark/harness/harness.test.ts", "6aac6718b5f728e4746aa5117179b8f189702c2b74e2eddf21f681a3eb666dbf"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

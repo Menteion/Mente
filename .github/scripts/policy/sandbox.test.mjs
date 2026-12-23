@@ -8,6 +8,7 @@ import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missin
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
 import { readingLines, regionProblems, sourcingLines, trapForm, trapLines } from "./handler-region.mjs";
 import { read, tracked } from "./repo.mjs";
+import { isShellFile } from "./starters.mjs";
 import { GATE_ONLY, LEFT_OUTSIDE, RUNNERS, SANDBOX_SOURCES, TESTING_JOBS, runnersOf } from "./sandbox.mjs";
 import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
 import { allJobs, logicalLines, requiredJobs, stepKey, steps, workflows } from "./workflows.mjs";
@@ -175,8 +176,11 @@ const unix = (f) => read(f).replace(/\r\n/g, "\n");
 /// What the rule finds in `text`, held as the script `f` is.
 const problemsOf = (f, text = unix(f), library = Object.fromEntries(sourcesOf(f, unix(f)).files.map((s) => [s, unix(s)]))) =>
   regionProblems(text, { traps: TRAP_LINES[f], library, reading: { script: readingOf(f), ...Object.fromEntries(Object.keys(library).map((s) => [s, readingOf(s)])) } });
-/// Whether a file is shell: by its name, or by the shell its first line names.
-const isShell = (f) => /\.(?:sh|ya?ml)$/.test(f) || (!/\.\w+$/.test(f) && /^#!.*\b(?:ba|da|z|k)?sh\b/.test(read(f).split("\n", 1)[0]));
+/// Whether a file holds shell: a shell file (isShellFile), or a YAML file, whose scripts are.
+const isShell = (f) => isShellFile(f) || /\.ya?ml$/.test(f);
+/// All the rule says of the script `f`, with `text` giving a file's text: the lines that may source a
+/// file it does not read, and what it finds under a handler.
+const judged = (f, text = unix) => ({ unread: unreadSources(f, text), refused: problemsOf(f, text(f)) });
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -441,10 +445,7 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   const handlers = Object.keys(TRAP_LINES).filter((f) => TRAP_LINES[f].some((l) => trapForm(l).kind === "sets"));
   assert.ok(handlers.length > 0, "no script sets a handler, so the rule reads none");
   for (const lines of Object.values(READING_COMMENTS)) for (const l of lines) assert.ok(l.startsWith("#"), `${l} is listed as a comment and starts with no "#"`);
-  for (const f of handlers) {
-    assert.deepEqual(unreadSources(f), [], `${f}, or a file it sources, sources a file the rule does not read`);
-    assert.deepEqual(problemsOf(f), [], `${f} runs text the rule refuses while a signal has a handler`);
-  }
+  for (const f of handlers) assert.deepEqual(judged(f), { unread: [], refused: [] }, `${f}, or a file it sources, sources a file the rule does not read, or it runs text the rule refuses while a signal has a handler`);
   assert.match(unix(".github/scripts/test-sandbox.sh"), /\n  wait -- "\$child" \|\| status=\$\?\n(?:  #.*\n)*  while \[ -e "\/proc\/\$child" \]; do\n/);
   for (const f of ["benchmark/harness/step-root.sh", "benchmark/harness/sandbox-root.sh"]) {
     assert.match(read(f), /\nrunning\(\) \{ mente_child_lives "\$ns"; \}\n/, `${f} reads whether its namespace's process lives otherwise than from the kernel`);
@@ -494,7 +495,9 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   }
   // F2 of the final pass: a line that sources is a form of its script, whole, wherever the word stands
   // on it, whether READING_LINES holds it or not; the form of one script is none in another; and the
-  // file a script sources may source nothing.
+  // file a script sources may source nothing. The row of the carriage return holds this function
+  // alone: `unix` takes the one that ends a line of a real script away, and the text rule refuses the
+  // byte (textProblem, in actions-and-permissions.test.mjs).
   const SETUP = ".github/scripts/test-sandbox.sh";
   for (const [f, line] of [
     ...['if [ -e "$EXTRA" ]; then source "$EXTRA"; fi', '[ -e "$EXTRA" ] && source "$EXTRA"', 'builtin source "$EXTRA"', 'EXTRA=/x; . "$EXTRA"', 'source "$EXTRA"', 'source "$MOUNTS" x', '# $(source "$EXTRA")', ...["\u00a0", "\r", "\f", "\u2028"].map((c) => `source "$MOUNTS"${c}`)].map((l) => [STEP, l]),
@@ -504,8 +507,11 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     [MOUNTS, '. "$EXTRA"'],
   ]) assert.deepEqual(sourcesOf(f, `${line}\n${unix(f)}`).unread, [line], `${f} may source a file by ${line}`);
   assert.deepEqual([STEP, RUN, SETUP, MOUNTS].map((f) => sourcesOf(f, unix(f)).files), [[MOUNTS], [MOUNTS], [], []]);
-  // The question is put to the script and to the file it sources.
-  for (const s of [STEP, MOUNTS]) assert.deepEqual(unreadSources(STEP, (f) => (f === s ? `. /x\n${unix(f)}` : unix(f))), [`${s}: . /x`]);
+  // The question is put to the script and to the file it sources, by the judgment each real script
+  // gets, whose other half finds what runs under the handler (the review of 289, F5).
+  for (const s of [STEP, MOUNTS]) assert.deepEqual(judged(STEP, (f) => (f === s ? `. /x\n${unix(f)}` : unix(f))).unread, [`${s}: . /x`]);
+  const cut = judged(STEP, (f) => (f === STEP ? plant(STEP, 'now="$(date)"', "") : unix(f)));
+  assert.ok(cut.unread.length === 0 && cut.refused.length > 0, "the judgment of a script leaves out what runs under its handler");
   // F4: the refusal names the line that is new and the one that is gone.
   const [added, removed] = ["# The lock's source of truth is the configuration.", "local -a f=()"];
   const renamed = problemsOf(STEP, `${added}\n${unix(STEP).replace(removed, "local f=a")}`);
