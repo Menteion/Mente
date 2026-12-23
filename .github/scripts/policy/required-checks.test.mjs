@@ -3,7 +3,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { FACTS, read, tracked } from "./repo.mjs";
+import { FACTS, HOOKS, read, tracked } from "./repo.mjs";
 import {
   AFTER_CHANGE_CODE,
   GATE_ACTIONS,
@@ -465,6 +465,15 @@ check("every ignored test a required job runs has a time limit of its own", () =
   assert.notEqual(unlimited, read(base), "bench-base.sh runs its tests under no limit");
   assert.match(String(refused({ run: `bash ${base}` }, (f) => (f === base ? unlimited : read(f)))), /^\.github\/scripts\/bench-base\.sh runs ignored tests without their limit/);
   const line = `timeout ${IGNORED_TEST_LIMIT} cargo test -- --ignored x`;
+  // Piped, in each step file: taken where the file sets pipefail, refused with that taken out.
+  for (const f of STEP_SHELLS) {
+    const piped = `${read(f)}\n${line} | tee y\n`;
+    const without = piped.replace(/^set -euo pipefail$/m, "set -eu");
+    assert.notEqual(without, piped, `${f} sets no pipefail`);
+    const says = (text) => refused({ run: `bash ${f}` }, (g) => (g === f ? text : read(g)));
+    assert.deepEqual(says(piped), [], f);
+    assert.ok(says(without).includes(`${f} pipes ignored tests under timeout without pipefail: ${line} | tee y`), `${f} without pipefail: ${JSON.stringify(says(without))}`);
+  }
   assert.match(String(ignoredTestProblems(line, false, true)), /^runs timeout in another shell than bash/);
   assert.match(String(ignoredTestProblems(`${line} | tee y`, true, false)), /^pipes ignored tests/);
   assert.deepEqual(ignoredTestProblems(`${line} | tee y`, true, true), [null]);
@@ -754,7 +763,7 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
     return named.filter((w) => /\.([cm]?[jt]s|sh)$/.test(w) && !GATE_FILES.some((p) => owns(p, w))).sort();
   };
   for (const { lines } of NO_CHANGE_CODE) for (const line of lines) assert.deepEqual(unowned(line), [], `NO_CHANGE_CODE names ${line}, which names a file with no owner`);
-  assert.deepEqual(unowned("node site/build.mjs --out x"), ["site/build.mjs", "site/check.mjs", "site/markdown.mjs"]);
+  for (const line of ["node site/build.mjs --out x", 'A="a # b" node site/build.mjs']) assert.deepEqual(unowned(line), ["site/build.mjs", "site/check.mjs", "site/markdown.mjs"], line);
   // Every shell file a gate job's line names, or a file of STEP_SHELLS in turn, is read as a step's
   // script, or stands apart with why, whatever starts it.
   const named = (run, textOf) => stepScripts(run, textOf).flatMap(({ text }) => namedShells(text));
@@ -767,7 +776,17 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   }
   refusedWherever(unlisted, "cd .github/scripts && bash ./test-sandbox.sh", /^\.github\/scripts\/test-sandbox\.sh$/);
   refusedWherever(unlisted, 'bash "$GITHUB_WORKSPACE/.github/scripts/test-sandbox.sh"', /^\.github\/scripts\/test-sandbox\.sh$/);
-  assert.deepEqual(namedShells("# bash .github/scripts/test-sandbox.sh\nx # sh test-sandbox.sh\n"), []);
+  for (const start of ['A="a # b" bash', 'env "A=a # b" bash', 'echo "a # b"; bash', "x # sh"]) {
+    refusedWherever(unlisted, `${start} .github/scripts/test-sandbox.sh`, /^\.github\/scripts\/test-sandbox\.sh$/);
+  }
+  assert.deepEqual(namedShells("# bash .github/scripts/test-sandbox.sh\n  # sh test-sandbox.sh\n"), []);
+  // git's hooks are named in lint-sh.sh's line for shellcheck alone, so no step starts one.
+  const LINT_SH = ".github/scripts/lint-sh.sh";
+  const HOOKS_READ = `\n"$RUNNER_TEMP/lint/shellcheck" --norc --shell=sh -x -- ${HOOKS.join(" ")}\n`;
+  const hooks = (s, textOf) =>
+    stepScripts(s.run, textOf).flatMap(({ file, text }) => namedShells(file === LINT_SH ? text.replace(HOOKS_READ, "\n") : text)).filter((f) => HOOKS.includes(f));
+  for (const { key, lines } of gateJobs) for (const l of lines) assert.deepEqual(hooks({ run: l }), [], `${key}: ${l} names a hook of git's`);
+  for (const f of HOOKS) refusedWherever(hooks, `sh ${f}`, /^tools\/(gate-entries\/hooks|git-hooks)\/pre-push$/);
   const TIER1 = "ci.yml#tier1-latency";
   const BENCH = "ci.yml#bench";
   const planted = (key, change) => gateJobs.map((j) => (j.key === key ? { ...j, lines: change([...j.lines]) } : j));

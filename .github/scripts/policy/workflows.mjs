@@ -264,19 +264,20 @@ export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/in
 /// turn, each with why the rules of a step's script do not read it. A file in neither list fails.
 export const SHELLS_APART = new Map([
   [".github/scripts/overflow-proof.sh", "a gate file pinned whole, with rules and a run test of its own: every job that builds in release starts it"],
-  ...HOOKS.map((f) => [f, "lint-sh.sh hands it to shellcheck as text, and no job starts it"]),
+  ...HOOKS.map((f) => [f, "lint-sh.sh hands it to shellcheck as text, and a line that names it otherwise is refused"]),
 ]);
 
-/// The tracked shell files a script names, its comments aside, whatever starts them (`sh`, `bash -e`,
-/// `env`, `timeout`) or nothing does: by the file's path, or by its name alone, which stands for
-/// every file of that name. A name the script puts together as it runs is held by review only.
+/// The tracked shell files a script names, whatever starts them (`sh`, `bash -e`, `env`, `timeout`) or
+/// nothing does: by the file's path, or by its name alone, which stands for every file of that name.
+/// Only a line that is a comment whole is left out: a name in a comment after code counts as named,
+/// since a ` # ` in quotes starts none (the verification of 285, V1). A name the script puts together
+/// as it runs is held by review only.
 export function namedShells(script) {
   const shells = [...tracked()].filter(isShellFile);
   const out = new Set();
   const code = String(script)
     .split("\n")
     .filter((l) => !/^\s*#/.test(l))
-    .map((l) => l.replace(/\s#\s.*$/, ""))
     .join("\n");
   for (const [found] of code.matchAll(/[\w./-]+/g)) {
     const word = found.replace(/\.+$/, "");
@@ -333,7 +334,8 @@ export function scriptTexts(doc, job, textOf = read) {
 }
 
 /// The tracked files the texts name: a file, every file under a directory, every file a glob
-/// matches, and, for a script, every file it imports, recursively. Shell comments are left out.
+/// matches, and, for a script, every file it imports, recursively. Only a
+/// line that is a comment whole is left out, as in namedShells.
 export function repoPaths(texts) {
   const files = tracked();
   const out = new Set();
@@ -356,7 +358,6 @@ export function repoPaths(texts) {
     const code = text
       .split("\n")
       .filter((l) => !/^\s*#/.test(l))
-      .map((l) => l.replace(/\s#\s.*$/, ""))
       .join("\n");
     for (let token of code.split(/[\s;|&()<>"'`=,{}]+/)) {
       token = token.replace(/^\.\//, "").replace(/\/+$/, "");

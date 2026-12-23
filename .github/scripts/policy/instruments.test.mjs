@@ -254,10 +254,12 @@ check("the crates and paths a job uses are read from its scripts", () => {
   const cli = closure(crates, ["mente-cli"]);
   for (const c of ["mente-syntax", "mente-ast", "mente-sema", "mente-mir", "mente-codegen", "mente-interp", "mente-cli"]) assert.ok(cli.has(`compiler/${c}`), c);
   assert.deepEqual([...closure(crates, ["mente-mir"])], ["compiler/mente-mir"]);
-  const named = repoPaths(['node .github/scripts/mutants-floor.mjs count x.json # perf\nmn smt examples "conformance/*/*.mn" > out.txt']);
+  const named = repoPaths(['node .github/scripts/mutants-floor.mjs count x.json\n  # perf\nmn smt examples "conformance/*/*.mn" > out.txt']);
   assert.ok(named.has(".github/scripts/mutants-floor.mjs") && named.has(".github/scripts/lib/mutants-floor.mjs"), "a script and what it imports");
   assert.ok([...named].some((f) => f.startsWith("examples/")) && [...named].some((f) => /^conformance\/[^/]+\/[^/]+\.mn$/.test(f)));
-  assert.ok(![...named].some((f) => f.startsWith("perf/")), "a comment names nothing");
+  assert.ok(![...named].some((f) => f.startsWith("perf/")), "a line that is a comment whole names nothing");
+  // A ` # ` in quotes starts no comment, and none after code is judged.
+  for (const text of ['A="a # b" ls perf', "x # perf"]) assert.ok([...repoPaths([text])].some((f) => f.startsWith("perf/")), text);
 });
 
 /// What a module could compare to skip its main: the path it was started by. Read on its syntax
