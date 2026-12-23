@@ -75,7 +75,7 @@ These are design rules, not descriptions of the compiler: apart from the items l
 
 - A scalar can be refined as `T[a..b]` or `T[a..=b]`, and the refined type is a subtype of `T`.
   - A value enters a refinement only when its interval is known to lie inside: an in-range literal, arithmetic on refined operands, or narrowing by `guard` or `if`.
-  - Anything else is a compile error that carries a counterexample and a `guard` prescription.
+  - Anything else is a compile error that carries a counterexample and a `guard` prescription, or the reason no `guard` can state it.
 - A bound may name only a binding that cannot change: a read-only parameter, a `val`, or a compile-time parameter. It may never name a `var` or a `mut` parameter.
 - Integer and fixed-point overflow, narrowing and division by zero trap in every build unless Tier 1 proves them away. Wrapping and saturation are only ever explicit: `wrap<T>`, `sat<T>`, `+%`, `+|`. When and where a trap occurs follows [`overflow-check-cost`](design-review.md#overflow-check-cost): intermediate results are exact and checked where a value is narrowed, and checks may be merged within regions that have no externally visible effect.
 - Tier 1 uses intervals plus octagons (`+-x +-y <= c`) and nothing else, so it is polynomial and never times out.
@@ -312,7 +312,7 @@ These are why the design scored 4 rather than 5. Each problem with a key is an e
 **Before every commit**
 
 - Run the quick checks of the verification section of `CLAUDE.md`: format, lints, the tests the change adds or changes (each seen to fail without it), and the documentation, policy or corpus checks when those change. CI runs the rest, and its required checks are the gate.
-- Keep repository text in English (`test_repository_text_is_english`).
+- Keep repository text in English: a file git tracks holds only printable ASCII, tab, newline and the characters `.github/text-points.txt` lists. The workflow policy reads every tracked file, and `test_repository_text_is_english` holds what the list may name.
 - Do not write counts of files, directives or tests into documents.
 
 **Design decisions** (the rules at the head of `docs/design-review.md`, decided on 2026-11-13)

@@ -521,7 +521,7 @@ check("the session's hook refuses to send a pull request's text that fails the C
     // An edit of the title alone is no edit of the body; a request that creates one is read whole.
     [`${client} PATCH repos/Menteion/Mente/pulls/214 --data-file C:/s/title.json`, null],
     [`${client} POST repos/Menteion/Mente/pulls --data-file C:/s/title.json`, /declares neither/],
-    [`${client} PATCH repos/Menteion/Mente/pulls/214 --data-file C:/s/cjk.json`, /title: CJK text/],
+    [`${client} PATCH repos/Menteion/Mente/pulls/214 --data-file C:/s/cjk.json`, /title: beyond printable ASCII, line 1: U\+4E2D/],
     [`${client} PATCH repos/Menteion/Mente/pulls/214 --data-file C:/s/bom.json`, null],
     // A file it cannot name, read or parse refuses.
     [`S=C:/s; ${client} PATCH repos/Menteion/Mente/pulls/214 --data-file $S/bare.json`, /through the shell/],
@@ -563,7 +563,7 @@ check("the session's hook refuses to send a pull request's text that fails the C
     [`${client} POST graphql --data-file C:/s/gql-block.json`, /body: it declares neither/],
     [`${client} POST graphql --data-file C:/s/gql-named.json`, /body: it declares neither/],
     [`${client} POST graphql --data-file C:/s/gql-create.json`, /body: it declares neither/],
-    [`${client} POST graphql --data-file C:/s/gql-cjk.json`, /title: CJK text/],
+    [`${client} POST graphql --data-file C:/s/gql-cjk.json`, /title: beyond printable ASCII, line 1: U\+4E2D/],
     [`${client} POST graphql --data-file C:/s/gql-unread.json`, /names a pull request's body in a form this rule cannot read/],
     [`${client} POST graphql --data-file C:/s/gql-good.json`, null],
     [`${client} POST graphql --data-file C:/s/gql-title.json`, null],

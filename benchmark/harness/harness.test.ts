@@ -2606,6 +2606,45 @@ test("no-sandbox-left.sh passes a table with no process in a nested PID namespac
   }
 });
 
+test("a wait of the harness's scripts is never shorter than its caller asked for, begun late in a second too", { skip: LINUX_ONLY }, () => {
+  // no-sandbox-left.sh counted its wait on bash's SECONDS, the wall clock's whole seconds, so that
+  // one begun late in a second ended up to a second early: the merge queue met it by chance on
+  // 2026-12-23 (docs/escapes/wait-counted-in-whole-seconds.md). Here no luck is needed: the wait begins
+  // half a second or more into a second, and its pauses are short, by a `sleep` of the test's own,
+  // so that it is seen to end when the count steps. A wait of 2 then ended after 1.5 or 1.3.
+  const dir = mkdtempSync(join(tmpdir(), "mente-wait-"));
+  try {
+    const script = (name: string) => join(REPOSITORY, "benchmark", "harness", name);
+    const root = join(dir, "proc");
+    for (const [pid, nspid] of [["1", "1"], ["133", "133\t1"]] as [string, string][]) {
+      mkdirSync(join(root, pid), { recursive: true });
+      writeFileSync(join(root, pid, "status"), `Name:\tx\nNSpid:\t${nspid}\n`);
+      writeFileSync(join(root, pid, "cmdline"), "/tmp/agent\0");
+    }
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexec /bin/sleep 0.05\n", { mode: 0o755 });
+    for (const phase of [500, 700]) {
+      // One reading of the clock a turn: of two, the second may stand past the second's end.
+      for (let at = -1; at < phase || at >= phase + 50; ) at = Date.now() % 1000;
+      const started = performance.now();
+      const r = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", script("no-sandbox-left.sh"), root, "2"], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } });
+      const took = performance.now() - started;
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.ok(took >= 2000, `a wait of 2 seconds, begun ${phase} ms into one, took ${took} ms`);
+    }
+    // A shell whose SECONDS is 48 may have run for little more than 47: until it has run 50 takes 3.
+    writeFileSync(join(dir, "first.json"), "{}\n");
+    const started = performance.now();
+    const r = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", "-p", script("timeout-plant.sh"), "wait", dir, "first", "48"], { encoding: "utf8" });
+    const took = performance.now() - started;
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(took >= 3000, `the wait until the shell has run 50 seconds, at a count of 48, took ${took} ms`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("each root half carries mounts.sh's SHA-256 and checks it before it sources the file", () => {
   // Step 3b, K1: sudo's digest of a root half covers only that file, so each carries the digest of
   // the mount code it sources and refuses another copy. A change to mounts.sh that leaves a root

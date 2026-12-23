@@ -19,7 +19,7 @@ The escape `plan-downloaded-into-the-checkout`: a job that runs the tests did no
 
 Every one of them moves under `$RUNNER_TEMP`.
 
-None is Markdown, so no test fails on them today, but a test that walks the tree reads them: `test_repository_text_is_english` reads every file.
+None is Markdown, so no test fails on them today, but a test that walks the tree would read them, as `test_repository_text_is_english` did until 2026-12-23, when the workflow policy took over its reading, from the files git tracks.
 
 **This round removes the cause.** Every required job checks, right before each run of its tests and again right after, that the tree is the commit's; the working files move under `$RUNNER_TEMP`.
 
@@ -29,7 +29,7 @@ None is Markdown, so no test fails on them today, but a test that walks the tree
 
 `.github/scripts/clean-tree.sh` fails, naming each path escaped so that no file's name can form a workflow command, when `git -c core.fsmonitor= status --porcelain=v1 -z --untracked-files=all --ignored=matching` shows anything outside what the tree's walks leave out. `--ignored=matching` names an ignored directory once, as `prelim-out/` or `mutants.out/`, where the traditional mode would print every file under `target/` and `node_modules/` (the review of 62f8265):
 - an untracked file, a tracked file changed, and an ignored file the walks read. `.gitignore` hides `mutants.out/`, `prelim-out/`, `bench-out/`, `fixtures-out/` and `build/`, where the harness writes `*.reply.md`, so the check reads ignored files too (the review of 996aea6);
-- what it leaves out comes from the one definition the walks read (`records.rs:276` and `gates.rs:695` each spell `.git`, `target` and `node_modules` today): one list, read by both walks and by the script, or, if the shell cannot share it, a test that holds the copies equal.
+- what it leaves out comes from the one definition the walks read (`markdown_files` in `compiler/mente-cli/src/records.rs` spells `.git`, `target` and `node_modules` today; the English check walks the disk no more, and reads what git tracks): one list, read by the walk and by the script, or, if the shell cannot share it, a test that holds the copies equal.
 
 **Before and after each test run:** a test step runs it first, and again right after each test command, since `baseline.log` is written while the tests run. The steps that source `test-sandbox-env.sh` get both through it; the required jobs outside the sandbox (docs, pages, generated programs, execution paths, Z3, fuzz, the MIR gate, perf, the harness) run it as steps around their gate commands.
 
