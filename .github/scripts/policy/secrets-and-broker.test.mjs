@@ -13,7 +13,7 @@ import { ALONE_STEP, BROKER_STEP, COPY_RECORDS, COPY_RECORDS_STEP, ENTRY_EPILOGU
 import { PERMISSION, beforeToolchainProblems } from "./toolchain.mjs";
 import { GIT_ISOLATION, gitEnv } from "../lib/git-isolation.mjs";
 import { GATE_SHELL_JOBS, jobEnvFiles } from "./gate-shell.mjs";
-import { ALLOWED_FILE, ENV_DIR as JOB_ENV_DIR, PASSED_FILE, parseEnvFile as parseJobEnv, parsePassed } from "../lib/tool-env.mjs";
+import { ALLOWED_FILE, ENV_DIR as JOB_ENV_DIR, PASSED_FILE, STEP_ENV_FILE, parseEnvFile as parseJobEnv, parsePassed } from "../lib/tool-env.mjs";
 import { PAGES_DEPLOY_JOB, allJobs, isPlain, logicalLines, needsOf, repoPaths, requiredJobs, scriptTexts, stepKey, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
@@ -1999,7 +1999,7 @@ check("each node step of a job that holds a secret runs, by its exact line, unde
   assert.deepEqual([...SECRET_NODE_LINES.keys()].sort(), [...SECRET_JOBS.keys()].sort(), "SECRET_NODE_LINES does not name every job of SECRET_JOBS");
   // Each pinned file stands for a secret job or a job under GATE_SHELL on one of its platforms, and
   // each of those has its files.
-  const envFiles = [...tracked()].filter((f) => f.startsWith(`${JOB_ENV_DIR}/`) && f !== PASSED_FILE && f !== ALLOWED_FILE).sort();
+  const envFiles = [...tracked()].filter((f) => f.startsWith(`${JOB_ENV_DIR}/`) && ![PASSED_FILE, ALLOWED_FILE, STEP_ENV_FILE].includes(f)).sort();
   const gateFiles = [...GATE_SHELL_JOBS.keys()].flatMap((key) => jobEnvFiles(key, allJobs().find(({ file, id }) => `${file}#${id}` === key)?.job) ?? []);
   assert.deepEqual(envFiles, [...new Set([...SECRET_JOBS.keys()].map(jobEnvFile).concat(gateFiles))].sort(), `the files of ${JOB_ENV_DIR} are not one per secret job and per platform of a job under GATE_SHELL`);
   // The harness runs, beside the sandbox check and the corpus checker, a plan of each line that

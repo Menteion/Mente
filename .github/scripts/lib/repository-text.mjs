@@ -38,32 +38,39 @@ export function strangeCharacters(text, allowed = []) {
   });
 }
 
-/// The problems of the files git tracks, `files`, each read by `bytesOf`: a file of `pictures` that is
-/// no PNG, or whose bytes are not those of its SHA-256, so that no byte of it goes unread; any other whose bytes are not exactly UTF-8, or that holds a character not in `allowed`; a
-/// picture that is not there; and a character of `allowed` that no file holds.
-export function treeTextProblems(files, bytesOf, allowed, pictures) {
-  const problems = [];
-  const unused = new Set(allowed);
-  for (const f of files) {
-    const bytes = bytesOf(f);
-    if (pictures.has(f)) {
-      const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
-      if (!bytes.subarray(0, PNG.length).equals(PNG)) problems.push(`${f}: listed as a picture, and no PNG`);
-      else if (sha256 !== pictures.get(f).sha256) problems.push(`${f}: listed as a picture, and its SHA-256 is ${sha256}, not the one listed: look at the picture, then list it`);
-      continue;
-    }
-    let text;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    } catch {
-      problems.push(`${f}: not UTF-8`);
-      continue;
-    }
-    for (const c of unused) if (text.includes(c)) unused.delete(c);
-    const strange = strangeCharacters(text, allowed);
-    problems.push(...strange.slice(0, 5).map((s) => `${f}: ${s}`));
-    if (strange.length > 5) problems.push(`${f}: ${strange.length - 5} more lines`);
+/// The problems of one file git tracks, `f`, whose bytes are `bytes`: a file of `pictures` that is no
+/// PNG, or whose bytes are not those of its SHA-256, so that no byte of it goes unread; any other
+/// whose bytes are not exactly UTF-8, or that holds a character not in `allowed`. `onText` is given
+/// the text of a file that is no picture.
+export function fileTextProblems(f, bytes, allowed, pictures, onText = () => {}) {
+  if (pictures.has(f)) {
+    const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+    if (!bytes.subarray(0, PNG.length).equals(PNG)) return [`${f}: listed as a picture, and no PNG`];
+    if (sha256 !== pictures.get(f).sha256) return [`${f}: listed as a picture, and its SHA-256 is ${sha256}, not the one listed: look at the picture, then list it`];
+    return [];
   }
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return [`${f}: not UTF-8`];
+  }
+  onText(text);
+  const strange = strangeCharacters(text, allowed);
+  const problems = strange.slice(0, 5).map((s) => `${f}: ${s}`);
+  if (strange.length > 5) problems.push(`${f}: ${strange.length - 5} more lines`);
+  return problems;
+}
+
+/// The problems of the files git tracks, `files`, each read by `bytesOf`: those of each file
+/// (fileTextProblems), a picture that is not there, and a character of `allowed` that no file holds.
+export function treeTextProblems(files, bytesOf, allowed, pictures) {
+  const unused = new Set(allowed);
+  const problems = files.flatMap((f) =>
+    fileTextProblems(f, bytesOf(f), allowed, pictures, (text) => {
+      for (const c of unused) if (text.includes(c)) unused.delete(c);
+    }),
+  );
   const there = new Set(files);
   problems.push(...[...pictures.keys()].filter((f) => !there.has(f)).map((f) => `${f}: listed as a picture, and not tracked`));
   problems.push(...[...unused].map((c) => `${codePointName(c)}: listed, and no file holds it`));

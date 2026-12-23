@@ -11,7 +11,7 @@ protectedFiles: [spec/**, CLAUDE.md]
 
 ## Intent
 
-Every file git tracks holds printable ASCII and the characters `.github/text-points.txt` lists. The harness writes a model's reply into `*.reply.md` as the model gave it, and commits it as a record. A reply may hold a character the list does not name. Some cannot be put on the list at all: a superscript six, a check mark and a Greek delta are outside what `test_repository_text_is_english` lets it name. Such a record fails the workflow policy, and enters only altered or with two gates changed. No record in the tree holds such a character today (the review of pull request 290, F2).
+Every file git tracks holds printable ASCII and the characters `.github/text-points.txt` lists. The harness writes a model's reply into `*.reply.md` as the model gave it, and a person commits it as a record. A reply may hold a character the list does not name. Some cannot be put on the list at all: a superscript six, a check mark and a Greek delta are outside what `test_repository_text_is_english` lets it name. Such a record fails the workflow policy, and enters only altered or with two gates changed. No record in the tree holds such a character today (the review of pull request 290, F2).
 
 When this round is done, the way such a reply enters is decided and built, and a reply that holds such a character is planted in its test. Two ways to weigh:
 - **Escapes:** the harness writes each character the list does not name as an escape, in a form that gives the reply back exactly. The gates stay as they are.

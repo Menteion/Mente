@@ -7,7 +7,7 @@ import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
 import { JS_MODULE, jsImports, readModule } from "./js.mjs";
-import { HOOKS, ROOT, filesUnder, isShellFile, moduleSource, read, tracked } from "./repo.mjs";
+import { HOOKS, ROOT, isShellFile, moduleSource, read, tracked } from "./repo.mjs";
 export const WORKFLOWS = ".github/workflows";
 export const REQUIRED_FILE = ".github/required-checks.txt";
 export const WATCH = "steps.watch.outputs.run != 'false'";
@@ -48,24 +48,30 @@ export function triggers(doc) {
   return on ?? {};
 }
 
+/// The combinations of a job's literal matrix, one for each leg, or null where the job has no matrix
+/// or one that is no literal, such as the plan's.
+export function matrixLegs(id, job) {
+  const matrix = job.strategy?.matrix;
+  if (!matrix || typeof matrix !== "object") return null;
+  const keys = Object.keys(matrix).filter((k) => k !== "include" && k !== "exclude");
+  if (keys.some((k) => !Array.isArray(matrix[k]))) return null;
+  if (matrix.exclude) throw new Error(`${id}: a matrix with exclude is not read here`);
+  if (matrix.include) {
+    if (keys.length > 0) throw new Error(`${id}: a matrix with both keys and include is not read here`);
+    return matrix.include;
+  }
+  return keys.reduce((legs, k) => legs.flatMap((leg) => matrix[k].map((v) => ({ ...leg, [k]: v }))), [{}]);
+}
+
 /// The names GitHub gives a job's checks: its `name:`, or its id, once for each combination of its
 /// matrix, with `${{ matrix.<key> }}` filled in, or, where the name has no matrix expression, the
 /// combination's values appended in parentheses.
 export function checkNames(id, job) {
   const template = String(job.name ?? id);
-  const matrix = job.strategy?.matrix;
-  if (!matrix || typeof matrix !== "object") return [template];
-  const keys = Object.keys(matrix).filter((k) => k !== "include" && k !== "exclude");
-  if (keys.some((k) => !Array.isArray(matrix[k]))) return [template];
-  if (matrix.exclude) throw new Error(`${id}: a matrix with exclude is not read here`);
-  let combos = [{}];
-  for (const k of keys) combos = combos.flatMap((c) => matrix[k].map((v) => ({ ...c, [k]: v })));
-  if (matrix.include) {
-    if (keys.length > 0) throw new Error(`${id}: a matrix with both keys and include is not read here`);
-    combos = matrix.include;
-  }
+  const legs = matrixLegs(id, job);
+  if (!legs) return [template];
   const expression = () => /\$\{\{\s*matrix\.([\w-]+)\s*\}\}/g;
-  return combos.map((c) =>
+  return legs.map((c) =>
     expression().test(template)
       ? template.replace(expression(), (all, key) => (key in c ? String(c[key]) : all))
       : `${template} (${Object.values(c).map(String).join(", ")})`,
@@ -264,14 +270,25 @@ export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/in
 /// turn, each with why the rules of a step's script do not read it. A file in neither list fails.
 export const SHELLS_APART = new Map([
   [".github/scripts/overflow-proof.sh", "a gate file pinned whole, with rules and a run test of its own: every job that builds in release starts it"],
+  [".github/scripts/limits.sh", "a declared line's prefix, pinned: it sets limits and starts nothing"],
+  [".github/scripts/test-sandbox-env.sh", "a declared line's prefix, pinned: it names the sandbox as cargo's runner and starts nothing"],
+  [".github/scripts/test-sandbox.sh", "the sandbox's own script, pinned, with rules and a canary of its own"],
+  [".github/scripts/tools.sh", "pinned: it records the tools' digests and compares them"],
+  [".github/scripts/install-nextest.sh", "pinned: it installs nextest by its digest"],
+  ["compiler/mente-cli/tests/debuggers/check.sh", "the change's own code, the last line of its job, which nothing follows"],
   ...HOOKS.map((f) => [f, "lint-sh.sh hands it to shellcheck as text, and a line that names it otherwise is refused"]),
 ]);
+
+/// A path as a case-insensitive checkout reads it. No two tracked paths are equal but for their ASCII
+/// case (indexProblems in repo.mjs), so a folded path is one file's at the most.
+const foldCase = (p) => p.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /// The tracked shell files a script names, whatever starts them (`sh`, `bash -e`, `env`, `timeout`) or
 /// nothing does: by the file's path, or by its name alone, which stands for every file of that name.
 /// Only a line that is a comment whole is left out: a name in a comment after code counts as named,
-/// since a ` # ` in quotes starts none (the verification of 285, V1). A name the script puts together
-/// as it runs is held by review only.
+/// since a ` # ` in quotes starts none (the verification of 285, V1). A name in other capitals counts
+/// as the file's, as it opens the file on Windows (the verification of 285, "for later" 3). A name the
+/// script puts together as it runs is held by review only.
 export function namedShells(script) {
   const shells = [...tracked()].filter(isShellFile);
   const out = new Set();
@@ -280,13 +297,19 @@ export function namedShells(script) {
     .filter((l) => !/^\s*#/.test(l))
     .join("\n");
   for (const [found] of code.matchAll(/[\w./-]+/g)) {
-    const word = found.replace(/\.+$/, "");
-    const same = shells.filter((f) => path.posix.basename(f) === path.posix.basename(word));
-    const exact = same.filter((f) => word === f || word.endsWith(`/${f}`));
+    const word = foldCase(found.replace(/\.+$/, ""));
+    const same = shells.filter((f) => foldCase(path.posix.basename(f)) === path.posix.basename(word));
+    const exact = same.filter((f) => word === foldCase(f) || word.endsWith(`/${foldCase(f)}`));
     for (const f of exact.length > 0 ? exact : same) out.add(f);
   }
   return [...out];
 }
+
+/// A shell script's text without what may be a comment: each line up to a `#` at a word's start, in
+/// quotes or not. A rule that asks whether a file is still named reads this, so that no comment keeps
+/// a stale entry of a list alive (the verification of 285, L4): a name behind a quoted ` # ` counts as
+/// gone, which fails.
+export const outsideComments = (text) => String(text).replace(/(^|[\s;&|()])#.*$/gm, "$1");
 
 /// The scripts of a step, as `{ file, text }`: its `run:`, whose file is null, and each text that
 /// script reaches, in turn: the files of STEP_SHELLS it names, and the package.json scripts its
@@ -307,6 +330,10 @@ export function stepScripts(run, textOf = read) {
   add(null, run);
   return out;
 }
+
+/// The logical lines of every script of a step, trimmed: what a rule that searches a step's lines
+/// for a text reads, where the order between two scripts says nothing.
+export const stepLines = (s, textOf = read) => stepScripts(s.run, textOf).flatMap(({ text }) => logicalLines(text).map((l) => l.trim()));
 
 /// Asserts that a rule refuses `line` wherever a step can hold it: in its `run:`, and in each file of
 /// STEP_SHELLS. `problemsOf(step, textOf)` is the rule, which finds nothing in those files as they
@@ -334,10 +361,12 @@ export function scriptTexts(doc, job, textOf = read) {
 }
 
 /// The tracked files the texts name: a file, every file under a directory, every file a glob
-/// matches, and, for a script, every file it imports, recursively. Only a
-/// line that is a comment whole is left out, as in namedShells.
+/// matches, and, for a script, every file it imports, recursively. A word in other capitals names
+/// the file too, as in namedShells. Only a line that is a comment whole is left out, as there.
 export function repoPaths(texts) {
   const files = tracked();
+  const folded = new Map([...files].map((f) => [foldCase(f), f]));
+  const under = (dir) => [...folded].filter(([k]) => k.startsWith(`${foldCase(dir)}/`)).map(([, f]) => f);
   const out = new Set();
   // A file a script names is read for imports when it is a module by its name; a file a module
   // imports is read whatever its name, so that the closure misses no module of another kind (the
@@ -365,10 +394,10 @@ export function repoPaths(texts) {
       if (token.includes("*")) {
         // A glob names paths only with a directory in it: a bare `*)` is a shell case's default.
         if (!/[\w.-]\//.test(token)) continue;
-        const re = globToRegExp(token);
-        for (const f of [...files].filter((g) => re.test(g))) addScript(f);
-      } else if (files.has(token)) addScript(token);
-      else for (const f of filesUnder(token)) addScript(f);
+        const re = globToRegExp(foldCase(token));
+        for (const [k, f] of folded) if (re.test(k)) addScript(f);
+      } else if (folded.has(foldCase(token))) addScript(folded.get(foldCase(token)));
+      else for (const f of under(token)) addScript(f);
     }
   }
   return out;
