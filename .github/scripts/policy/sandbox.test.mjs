@@ -61,6 +61,8 @@ const SOURCES_NOTHING = {
 /// READING_COMMENTS those that start with "#". A comment that holds such a word is listed, "set" and
 /// "source" as plain words among them ("set" where no word follows it on the line), and so is one
 /// with a sentence that ends in a bracket, ")." before a blank. The refusal names the line to add.
+/// No list takes a comment that names, with "()" after it, a function the region calls or a word of
+/// its grammar: it is refused with its line, and is written without the brackets.
 const READING_LINES = {
   ".github/scripts/test-sandbox.sh": [
     "set -euo pipefail",
@@ -165,6 +167,9 @@ function sourcesOf(f, text) {
   const lines = sourcingLines(text);
   return { files: [...new Set(lines.filter((l) => Object.hasOwn(forms, l)).map((l) => forms[l]))], unread: lines.filter((l) => !Object.hasOwn(forms, l) && !nothing.includes(l)) };
 }
+/// Every line that may source a file the rule does not read, in the script `f` and in each file it
+/// sources, with `text` giving a file's text.
+const unreadSources = (f, text = unix) => [f, ...sourcesOf(f, text(f)).files].flatMap((s) => sourcesOf(s, text(s)).unread.map((l) => `${s}: ${l}`));
 const readingOf = (f) => [...(READING_LINES[f] ?? []), ...(READING_COMMENTS[f] ?? [])];
 const unix = (f) => read(f).replace(/\r\n/g, "\n");
 /// What the rule finds in `text`, held as the script `f` is.
@@ -437,8 +442,7 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   assert.ok(handlers.length > 0, "no script sets a handler, so the rule reads none");
   for (const lines of Object.values(READING_COMMENTS)) for (const l of lines) assert.ok(l.startsWith("#"), `${l} is listed as a comment and starts with no "#"`);
   for (const f of handlers) {
-    const { files, unread } = sourcesOf(f, unix(f));
-    for (const [s, lines] of [[f, unread], ...files.map((s) => [s, sourcesOf(s, unix(s)).unread])]) assert.deepEqual(lines, [], `${s} sources a file the rule does not read`);
+    assert.deepEqual(unreadSources(f), [], `${f}, or a file it sources, sources a file the rule does not read`);
     assert.deepEqual(problemsOf(f), [], `${f} runs text the rule refuses while a signal has a handler`);
   }
   assert.match(unix(".github/scripts/test-sandbox.sh"), /\n  wait -- "\$child" \|\| status=\$\?\n(?:  #.*\n)*  while \[ -e "\/proc\/\$child" \]; do\n/);
@@ -493,18 +497,26 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
   // file a script sources may source nothing.
   const SETUP = ".github/scripts/test-sandbox.sh";
   for (const [f, line] of [
-    ...['if [ -e "$EXTRA" ]; then source "$EXTRA"; fi', '[ -e "$EXTRA" ] && source "$EXTRA"', 'builtin source "$EXTRA"', 'EXTRA=/x; . "$EXTRA"', 'source "$EXTRA"', 'source "$MOUNTS" x', '# $(source "$EXTRA")'].map((l) => [STEP, l]),
+    ...['if [ -e "$EXTRA" ]; then source "$EXTRA"; fi', '[ -e "$EXTRA" ] && source "$EXTRA"', 'builtin source "$EXTRA"', 'EXTRA=/x; . "$EXTRA"', 'source "$EXTRA"', 'source "$MOUNTS" x', '# $(source "$EXTRA")', ...["\u00a0", "\r", "\f", "\u2028"].map((c) => `source "$MOUNTS"${c}`)].map((l) => [STEP, l]),
     [SETUP, 'source "$MOUNTS"'],
     [SETUP, 'source "$MENTE_MOUNTS"'],
     [MOUNTS, 'source "$MOUNTS"'],
     [MOUNTS, '. "$EXTRA"'],
   ]) assert.deepEqual(sourcesOf(f, `${line}\n${unix(f)}`).unread, [line], `${f} may source a file by ${line}`);
   assert.deepEqual([STEP, RUN, SETUP, MOUNTS].map((f) => sourcesOf(f, unix(f)).files), [[MOUNTS], [MOUNTS], [], []]);
+  // The question is put to the script and to the file it sources.
+  for (const s of [STEP, MOUNTS]) assert.deepEqual(unreadSources(STEP, (f) => (f === s ? `. /x\n${unix(f)}` : unix(f))), [`${s}: . /x`]);
   // F4: the refusal names the line that is new and the one that is gone.
   const [added, removed] = ["# The lock's source of truth is the configuration.", "local -a f=()"];
   const renamed = problemsOf(STEP, `${added}\n${unix(STEP).replace(removed, "local f=a")}`);
   assert.ok(renamed.some((p) => p.includes(`not listed: ${added}`) && p.includes(`listed and gone: ${removed}`)), `the refusal names no line: ${renamed}`);
+  assert.ok(problemsOf(STEP, unix(STEP).replace(removed, "local f=a")).some((p) => p.endsWith(`: listed and gone: ${removed}`)), "a listed line may go and stay listed");
   assert.ok(problemsOf(STEP, `shopt -s nullglob\n${unix(STEP)}`).length > 0, "a listed line may stand once more than it is listed");
+  // A comment that names a function with its brackets is refused with its line.
+  for (const line of ["# A wait() that a signal ends returns 128 and its number.", "# What running() reads is the kernel's word."]) {
+    const named = problemsOf(STEP, `${line}\n${unix(STEP)}`);
+    assert.ok(named.length === 1 && named[0].includes(line), `the refusal does not name ${line}: ${named}`);
+  }
   // F1: no line is a comment, whatever it is written with.
   for (let c = 0x20; c < 0x7f; c++) {
     const [set, read] = ["trap h TERM", "eval x"].map((w) => `#${String.fromCharCode(c)} ${w}`);

@@ -2614,6 +2614,8 @@ test("each root half carries mounts.sh's SHA-256 and checks it before it sources
   for (const half of ["sandbox-root.sh", "step-root.sh"]) {
     const text = readFileSync(join(REPOSITORY, "benchmark", "harness", half), "utf8");
     assert.deepEqual([...text.matchAll(/^MOUNTS_SHA256=([0-9a-f]{64})$/gm)].map((m) => m[1]), [mounts], `${half} carries another digest of mounts.sh`);
+    // Each of the two names is given one value, once: the installed copy, and that path handed on.
+    assert.deepEqual([...text.matchAll(/\w*MOUNTS\+?=\S*/g)].map((m) => m[0]), ["MOUNTS=/usr/local/lib/mente/mounts.sh", 'MENTE_MOUNTS=$MOUNTS"'], `${half} gives a name it sources by another path than the installed mounts.sh`);
     const check = text.indexOf('[ "$(sha256sum < "$MOUNTS" | cut -d\' \' -f1)" = "$MOUNTS_SHA256" ]');
     // On the host, for the path rule, and inside the namespace: each source after the check.
     const sources = [...text.matchAll(/^[ \t]*source "\$(?:MOUNTS|MENTE_MOUNTS)"$/gm)].map((m) => m.index);

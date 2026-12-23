@@ -193,7 +193,8 @@ exec 9>&-
 # SIGINT, SIGHUP, SIGUSR1 or SIGUSR2; bash itself ignores SIGQUIT), on a SIGALRM from anyone else,
 # and at LIMIT seconds whatever the caller does, which is longer than any run the harness gives a
 # time limit (BUILD_TIMEOUT_MS in build.ts, 180 seconds). sudo relays no SIGALRM: on its own it
-# sends this script SIGHUP and SIGTERM, and SIGKILL two seconds later. This script kills the
+# sends this script SIGHUP and SIGTERM, and SIGKILL two seconds later. A SIGPIPE, which sudo does
+# relay, ends this script, and what it runs at EXIT does the same. This script kills the
 # namespace's first process, and the kernel then kills every other process of the namespace with it,
 # a program's own children and sessions among them; benchmark/harness/no-sandbox-left.sh, after
 # each run, finds any left.
@@ -216,7 +217,7 @@ stop() {
 # an error among them, ends the namespace and gives the working directory back: an EXIT trap, so
 # that no path out of the script is left to skip it (the outlive test on the runner, PR 258: an
 # error after a stop ended the script before it gave the directory back).
-# Only the trap calls it.
+# Only the line that runs at EXIT calls it.
 # shellcheck disable=SC2329
 give_back() {
   local code=$?
