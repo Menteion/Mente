@@ -31,15 +31,6 @@ pub(crate) use shown::{in_source_order, moved_to};
 /// are for, the declarations of a module together, or the part of a text the parser refused.
 pub(crate) const MOST: usize = 16;
 
-/// The errors the parser stops at inside an expression it goes on to read, so that mending one
-/// shows the next, which was there before: a literal's suffix, a chain of comparisons, an `if`
-/// as an operand, and the spellings of other languages. Any other error a parser's fix leaves
-/// beside what it wrote is taken for its own doing, a new code's too until it is listed here.
-const STOPS_AT: [&str; 16] = [
-    "E0108", "E0113", "E0115", "E0118", "E0119", "E0120", "E0121", "E0122", "E0123", "E0124",
-    "E0125", "E0126", "E0127", "E0128", "E0129", "E0130",
-];
-
 /// The stages of the check, in the order they run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Stage {
@@ -68,6 +59,13 @@ impl Left {
             stage,
         }
     }
+
+    /// Whether this is one of the errors `known`, which were reported before the edits.
+    pub(crate) fn is_one_of(&self, known: &[(&'static str, Span)], edited: &Edited) -> bool {
+        known
+            .iter()
+            .any(|(code, at)| *code == self.code && edited.stands(*at, self.at))
+    }
 }
 
 /// An item read again with edits applied.
@@ -93,10 +91,35 @@ pub(crate) enum Ruling {
     Holds,
     /// It leaves this error, which was not reported before.
     Leaves(&'static str),
-    /// It leaves the error it is for, or a text that does not parse.
-    Fails,
+    /// It is not shown, and its diagnostic says why.
+    Fails(Why),
     /// Nothing read it.
     Over,
+}
+
+/// Why a fix is not shown. A message that still advises the step says it, so that nobody looks
+/// for a fix that is not there, and a right fix lost by a mistake of the gate is seen to be lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// It leaves the error it is for, or writes another.
+    Refused,
+    /// It leaves a text that does not read as the item it edits.
+    Unread,
+    /// What Tier 1 says of a guard, as the message says it.
+    Guard(&'static str),
+}
+
+impl Why {
+    /// What the message says of a fix not shown, `beside` one that is.
+    fn text(self, beside: bool) -> String {
+        let fix = if beside { "another fix" } else { "its fix" };
+        let why = match self {
+            Why::Refused => "the program would still be refused there",
+            Why::Unread => "it leaves a text this check cannot read",
+            Why::Guard(said) => return said.into(),
+        };
+        format!("; {fix} is not shown, since {why}")
+    }
 }
 
 /// The error a proposal is for.
@@ -116,34 +139,27 @@ pub(crate) fn ruling(
     read: &Reading,
 ) -> Ruling {
     let edited = &read.edited;
-    let place = edited.place(own.at);
-    let stays = |l: &Left| l.code == own.code && (l.at == place || edited.wrote(&p.edits, l.at));
+    let stays = |l: &Left| {
+        l.code == own.code && (edited.stands(own.at, l.at) || edited.wrote(&p.edits, l.at))
+    };
     if read.left.iter().any(stays) {
-        return Ruling::Fails;
+        return Ruling::Fails(Why::Refused);
     }
-    let known: Vec<(&str, (usize, usize))> = known
-        .iter()
-        .map(|(code, at)| (*code, edited.place(*at)))
-        .collect();
-    let mut brought = read
-        .left
-        .iter()
-        .filter(|l| !known.contains(&(l.code, l.at)));
-    if own.stage == Stage::Parser {
-        let lines = edited.lines_of(&p.edits, place);
-        let own_doing = |l: &Left| {
-            edited.wrote(&p.edits, l.at) || lines.contains(&l.at.0) && !STOPS_AT.contains(&l.code)
-        };
-        return if brought.any(own_doing) {
-            Ruling::Fails
-        } else {
-            Ruling::Holds
-        };
-    }
-    let same = p.producer.difference() == Difference::Same;
-    brought
-        .find(|l| !(same && l.stage > own.stage))
-        .map_or(Ruling::Holds, |l| Ruling::Leaves(l.code))
+    let mut brought = read.left.iter().filter(|l| !l.is_one_of(known, edited));
+    let left = if own.stage == Stage::Parser {
+        // The parser goes on past an error only so far, so mending one shows the next. One in
+        // what the fix wrote is its own doing. One beside that may have been there before, so
+        // the fix names it. One on another line was there before.
+        if brought.clone().any(|l| edited.wrote(&p.edits, l.at)) {
+            return Ruling::Fails(Why::Refused);
+        }
+        let lines = edited.lines_of(&p.edits, edited.place(own.at));
+        brought.find(|l| lines.contains(&l.at.0))
+    } else {
+        let same = p.producer.difference() == Difference::Same;
+        brought.find(|l| !(same && l.stage > own.stage))
+    };
+    left.map_or(Ruling::Holds, |l| Ruling::Leaves(l.code))
 }
 
 /// A diagnostic without its proposals, and the fixes it keeps, with the applicability of each.
@@ -173,12 +189,13 @@ pub(crate) fn gated(
         };
         let mut fixes = Vec::new();
         let mut over = false;
+        let mut whys: Vec<Why> = Vec::new();
         for (n, mut p) in std::mem::take(&mut d.proposals).into_iter().enumerate() {
             let (ruling, calls) = match ruled(k, n) {
                 Some(r) => (r, false),
                 None => match read(&p.edits, false) {
                     Read::Is(r) => (ruling(&p, own, &known, &r), r.calls),
-                    Read::Unread => (Ruling::Fails, false),
+                    Read::Unread => (Ruling::Fails(Why::Unread), false),
                     Read::Over => (Ruling::Over, false),
                 },
             };
@@ -189,7 +206,12 @@ pub(crate) fn gated(
                     applicability = Applicability::Suggestion;
                     p.message.push_str(&format!("; it leaves `{code}` to mend"));
                 }
-                Ruling::Fails => continue,
+                Ruling::Fails(why) => {
+                    if !whys.contains(&why) {
+                        whys.push(why);
+                    }
+                    continue;
+                }
                 Ruling::Over => {
                     over = true;
                     continue;
@@ -199,6 +221,9 @@ pub(crate) fn gated(
                 p.message.push_str("; its calls change with it");
             }
             fixes.push((p, applicability));
+        }
+        for why in whys {
+            d.message.push_str(&why.text(!fixes.is_empty()));
         }
         if over {
             d.message.push_str(&format!(
@@ -572,13 +597,28 @@ mod tests {
     }
 
     /// The parser reports one error for some programs that hold more, so an error it leaves is
-    /// the fix's only where the fix wrote, or on a line it wrote on.
+    /// the fix's own only where the fix wrote. One beside that is named.
     #[test]
     fn test_a_fix_of_the_parser_leaves_nothing_where_it_wrote() {
         let shown = Some((Applicability::MachineApplicable, "fix".into()));
+        let leaves = |code: &str| {
+            let message = format!("fix; it leaves `{code}` to mend");
+            Some((Applicability::Suggestion, message))
+        };
         for (body, own, edit, expected) in [
-            // The parenthesis stays behind.
-            ("!(a and b)", ("E0124", "!"), ("!(", "not "), &None),
+            // The parenthesis stays behind, which a mistake that was there before may do too.
+            (
+                "!(a and b)",
+                ("E0124", "!"),
+                ("!(", "not "),
+                &leaves("E0111"),
+            ),
+            (
+                "!(a and b))",
+                ("E0124", "!"),
+                ("!", "not "),
+                &leaves("E0111"),
+            ),
             ("!(a and b)", ("E0124", "!"), ("!", "not "), &shown),
             // Its own error stays: the middle is not split.
             (
@@ -596,12 +636,19 @@ mod tests {
                 ("!", "x < y < z and not "),
                 &None,
             ),
-            // What the parser stopped before, and the same on a line the fix did not write on.
+            // What the parser stopped before, whatever it is, and the same on a line the fix did
+            // not write on.
             (
                 "x < if a { y } else { z } < x",
                 ("E0115", "if"),
                 ("if a { y } else { z }", "(if a { y } else { z })"),
-                &shown,
+                &leaves("E0113"),
+            ),
+            (
+                "!(a and (+))",
+                ("E0124", "!"),
+                ("!", "not "),
+                &leaves("E0110"),
             ),
             ("!(a and\n  x < (+))", ("E0124", "!"), ("!", "not "), &shown),
         ] {

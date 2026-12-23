@@ -122,19 +122,31 @@ impl Diagnostic {
 
     /// Proposes a fix of one edit.
     pub fn proposing(
-        mut self,
+        self,
         producer: Producer,
         message: impl Into<String>,
         span: Span,
         replacement: impl Into<String>,
     ) -> Self {
+        let edit = Edit {
+            span,
+            replacement: replacement.into(),
+        };
+        self.proposing_all(producer, message, vec![edit])
+    }
+
+    /// Proposes a fix of `edits`. One that keeps a part of the program is written by
+    /// [`around`], and never holds a copy of it.
+    pub fn proposing_all(
+        mut self,
+        producer: Producer,
+        message: impl Into<String>,
+        edits: Vec<Edit>,
+    ) -> Self {
         self.proposals.push(Proposal {
             message: message.into(),
             producer,
-            edits: vec![Edit {
-                span,
-                replacement: replacement.into(),
-            }],
+            edits,
         });
         self
     }
@@ -159,6 +171,40 @@ pub fn insertion_point(at: Span) -> Span {
         end: at.start,
         ..at
     }
+}
+
+/// The edits that rewrite `whole`, which reads `text`, and leave each part of `kept` where it stands: `written` is what
+/// comes before each part, and after the last. A copy of a part would hide what stands in it: an
+/// error there would seem to be the fix's own, and a fix there could not be applied with this one.
+pub fn around<const PARTS: usize>(
+    text: &str,
+    whole: Span,
+    kept: [Span; PARTS],
+    written: [&str; PARTS],
+    last: &str,
+) -> Vec<Edit> {
+    let edit = |start: usize, end: usize, new: &str| {
+        let (line, col) = line_col(text, start - whole.start);
+        let col = col as u32 + if line == 1 { whole.col - 1 } else { 0 };
+        Edit {
+            span: Span {
+                start,
+                end,
+                line: whole.line + line as u32 - 1,
+                col,
+            },
+            replacement: new.into(),
+        }
+    };
+    let mut from = whole.start;
+    let mut edits = Vec::new();
+    for (part, before) in kept.into_iter().zip(written) {
+        edits.push(edit(from, part.start, before));
+        from = part.end;
+    }
+    edits.push(edit(from, whole.end, last));
+    edits.retain(|e| e.span.start < e.span.end || !e.replacement.is_empty());
+    edits
 }
 
 /// The 1-based line and column of a byte offset. The column counts characters, not bytes.

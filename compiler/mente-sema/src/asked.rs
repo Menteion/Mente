@@ -472,13 +472,14 @@ impl Again<'_> {
 /// does not parse, or is no longer one function.
 fn edition(module: &Module, f: &FnSyntax, src: &str, edits: &[Edit]) -> Option<Edition> {
     let first = edits.iter().map(|e| e.span.start).min();
-    // An attribute stands on a line above the function.
-    let start = match first {
-        Some(at) if at < f.span.start => line_start(src, at),
-        Some(_) | None => f.span.start,
+    // An attribute stands on a line above the function, which may start where that line does.
+    let above = match first {
+        Some(at) if at <= f.span.start => Some(line_start(src, at)),
+        Some(_) | None => None,
     };
-    let edited = Edited::of(src, start..f.span.end, edits)?;
-    let mut syntax = if start == f.span.start {
+    let window = above.unwrap_or(f.span.start)..f.span.end;
+    let edited = Edited::of(src, window, edits)?;
+    let mut syntax = if above.is_none() {
         mente_syntax::parse_text(&edited.text)?
     } else {
         let read = mente_syntax::parse_module(&edited.text).ok()?;
@@ -589,12 +590,8 @@ impl Again<'_> {
             None => return Answer::Unasked,
         };
         let (edited, tree) = (&again.reading.edited, &again.syntax.tree);
-        let known: HashSet<(&str, (usize, usize))> = errors
-            .iter()
-            .map(|(code, at)| (*code, edited.place(*at)))
-            .collect();
         let mut left = again.reading.left.iter();
-        let brought = left.find(|l| !known.contains(&(l.code, l.at)));
+        let brought = left.find(|l| !l.is_one_of(errors, edited));
         // A type that changed is what the author is to know; an error it brings is its trace.
         let unlanded = if kind.takes_away() {
             ends::never_a_result(tree, again.syntax.body)
@@ -1004,8 +1001,9 @@ mod tests {
                         .fixes
                         .first()
                         .unwrap_or_else(|| panic!("{}: {:?}", src, d));
-                    let written: Vec<&str> = fix.edits.iter().map(|e| &*e.replacement).collect();
-                    assert_eq!(written, [*text], "{}", src);
+                    let next = crate::gate::apply_fix(&format!("module m\n{}\n", src), fix);
+                    let next = next.expect("edits that apply");
+                    assert!(!src.contains(text) && next.contains(text), "{}", next);
                 }
                 Err(end) => {
                     assert!(d.fixes.is_empty(), "{}: {:?}", src, d.fixes);

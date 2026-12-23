@@ -56,6 +56,18 @@ impl Edited {
         (start, end.max(start))
     }
 
+    /// Whether `left`, a place of the edited text, is where what stood at `at` stands now. What
+    /// is written at an end of it may have become a part of it, or not: the reader says which.
+    pub(crate) fn stands(&self, at: Span, left: (usize, usize)) -> bool {
+        let ends = |place: usize| {
+            let before = self.moved(place, |e| e.end <= place && e.start < place);
+            before..=self.moved(place, |e| e.end <= place)
+        };
+        let whole = at.start < at.end;
+        left == self.place(at)
+            || whole && ends(at.start).contains(&left.0) && ends(at.end).contains(&left.1)
+    }
+
     /// Where byte `place` of the source stands after the edits `before` picks.
     fn moved(&self, place: usize, before: impl Fn(Span) -> bool) -> usize {
         let mut to = place.saturating_sub(self.start);
@@ -142,6 +154,22 @@ mod tests {
         ] {
             let (from, to) = edited.place(span(start, end));
             assert_eq!(&edited.text[from..to], text, "{}..{}", start, end);
+        }
+        // `gh`, with `XYZ` before it or as a part of it, and `ef`, which ends there.
+        for (at, left, stands) in [
+            ((106, 108), (7, 9), true),
+            ((106, 108), (4, 9), true),
+            ((106, 108), (3, 9), false),
+            ((106, 108), (7, 8), false),
+            ((104, 106), (2, 4), true),
+            ((104, 106), (2, 7), true),
+            ((104, 106), (2, 8), false),
+            // An empty place is no part of what is written at it.
+            ((106, 106), (7, 7), true),
+            ((106, 106), (4, 7), false),
+        ] {
+            let at = span(at.0, at.1);
+            assert_eq!(edited.stands(at, left), stands, "{:?} {:?}", at, left);
         }
         assert!(edited.gone(span(102, 104)) && edited.gone(span(103, 104)));
         assert!(!edited.gone(span(101, 104)) && !edited.gone(span(102, 105)));

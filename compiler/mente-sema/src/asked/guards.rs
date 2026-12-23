@@ -8,9 +8,10 @@ use std::collections::HashMap;
 
 use mente_syntax::diagnostics::{Diagnostic, Edit};
 use mente_syntax::producer::Producer;
+use mente_syntax::Span;
 
 use super::{Again, Edition, Prover};
-use crate::gate::{Left, Ruling, Stage};
+use crate::gate::{Left, Ruling, Stage, Why};
 use crate::tier1;
 
 /// The steps a function's guards may always take, however few its first pass took: a millisecond
@@ -22,8 +23,7 @@ const FLOOR: u64 = 500_000;
 type Place = (usize, usize);
 
 /// What Tier 1 says of each guard `told` proposes, the diagnostics of `report`, the first pass,
-/// with every other fix. A guard that is not shown has the reason in its diagnostic's message,
-/// since an obligation that fails comes with a guard or with the reason there is none.
+/// with every other fix.
 pub(super) fn prove(
     again: &mut Again,
     prover: Prover,
@@ -44,43 +44,33 @@ pub(super) fn prove(
             }
         }
     }
-    let mut ruled: Vec<(Place, Ruling, bool)> = Vec::new();
+    let mut ruled: HashMap<Place, Ruling> = HashMap::new();
     let mut spent = 0;
-    for group in groups {
-        if spent > (2 * report.first).max(FLOOR) {
-            ruled.extend(group.iter().map(|(at, _)| (*at, Ruling::Over, false)));
-            continue;
+    for mut group in groups {
+        // A guard not shown is no part of the function the others leave, so those are proven
+        // again without it, until every one of them is shown.
+        loop {
+            if spent > (2 * report.first).max(FLOOR) {
+                all(&group, Why::Guard(NOT_PROVEN), &mut ruled);
+                break;
+            }
+            let (proven, steps) = behind(again, prover, report, group, &mut ruled);
+            spent += steps;
+            let before = proven.len();
+            group = proven;
+            group.retain(|(at, _)| !matches!(ruled.get(at), Some(Ruling::Fails(_))));
+            if group.len() == before {
+                break;
+            }
         }
-        spent += behind(again, prover, report, group, &mut ruled);
+        for (at, edits) in &group {
+            let holds = ruled.get(at) == Some(&Ruling::Holds);
+            if holds && group.iter().any(|(_, other)| other != edits) {
+                told[at.0].proposals[at.1].message.push_str(TOGETHER);
+            }
+        }
     }
-    let mut rulings = HashMap::new();
-    for (at, ruling, together) in ruled {
-        let d = &mut told[at.0];
-        let ruling = match ruling {
-            Ruling::Holds => {
-                if together {
-                    d.proposals[at.1].message.push_str(TOGETHER);
-                }
-                ruling
-            }
-            Ruling::Leaves(_) => ruling,
-            // The reason is told here, so the gate is only to leave the fix out.
-            Ruling::Fails => {
-                d.message.push_str(if repeats(again, d) {
-                    BIND_IT
-                } else {
-                    NOT_ENOUGH
-                });
-                Ruling::Fails
-            }
-            Ruling::Over => {
-                d.message.push_str(NOT_PROVEN);
-                Ruling::Fails
-            }
-        };
-        rulings.insert(at, ruling);
-    }
-    rulings
+    ruled
 }
 
 /// What a diagnostic says where its guard leaves it standing.
@@ -97,63 +87,68 @@ fn repeats(again: &Again, d: &Diagnostic) -> bool {
 }
 
 /// What a diagnostic says where nothing proved its guard.
-const NOT_PROVEN: &str =
-    "; the `guard` for it is not checked, one of too many in this function, so mend the others first";
+const NOT_PROVEN: &str = "; the `guard` for it is not checked, one of too many in this function, so mend the others first";
 
 /// What a guard proven beside others says.
 const TOGETHER: &str = "; proven with the other guards offered in this function";
 
-/// Writes into `ruled` what Tier 1 says of each guard of `group`, all written at once, and whether
-/// another stands beside it, and gives the steps it took.
+/// Writes into `ruled` what Tier 1 says of each guard of `group`, all written at once, and gives
+/// those that were in the proof, and the steps it took.
 fn behind(
     again: &mut Again,
     prover: Prover,
     report: &tier1::Report,
     group: Vec<(Place, Vec<Edit>)>,
-    ruled: &mut Vec<(Place, Ruling, bool)>,
-) -> u64 {
+    ruled: &mut HashMap<Place, Ruling>,
+) -> (Vec<(Place, Vec<Edit>)>, u64) {
     // The names and the types first: a guard whose condition has none is no part of a proof.
     let mut edition = match again.read(&union(&group), false).0 {
         Some(Some(e)) => e,
-        Some(None) => return all(&group, Ruling::Fails, ruled),
-        None => return all(&group, Ruling::Over, ruled),
+        Some(None) => return all(&group, Why::Unread, ruled),
+        None => return all(&group, Why::Guard(NOT_PROVEN), ruled),
     };
     let mut fine = Vec::new();
     for (at, edits) in group {
         let reading = &edition.reading;
         let mut left = reading.left.iter();
         match left.find(|l| reading.edited.wrote(&edits, l.at)) {
-            Some(l) => ruled.push((at, Ruling::Leaves(l.code), false)),
+            Some(l) => {
+                ruled.insert(at, Ruling::Leaves(l.code));
+            }
             None => fine.push((at, edits)),
         }
     }
     if fine.is_empty() {
-        return 0;
+        return (fine, 0);
     }
     if !edition.reading.left.is_empty() {
         edition = match again.read(&union(&fine), false).0 {
             Some(Some(e)) if e.reading.left.is_empty() => e,
-            Some(_) => return all(&fine, Ruling::Fails, ruled),
-            None => return all(&fine, Ruling::Over, ruled),
+            Some(_) => return all(&fine, Why::Refused, ruled),
+            None => return all(&fine, Why::Guard(NOT_PROVEN), ruled),
         };
     }
     let (left, steps) = proof(again, prover, &edition);
-    let several = fine.iter().any(|(_, e)| *e != fine[0].1);
-    ruled.extend(fine.iter().map(|(at, edits)| {
+    for (at, edits) in &fine {
+        let fails = if repeats(again, &report.diagnostics[at.0]) {
+            BIND_IT
+        } else {
+            NOT_ENOUGH
+        };
         let ruling = ruling(*at, edits, &fine, report, &edition, &left);
-        (*at, ruling, several)
-    }));
-    steps
+        ruled.insert(*at, ruling.unwrap_or(Ruling::Fails(Why::Guard(fails))));
+    }
+    (fine, steps)
 }
 
-/// Writes `ruling` for every guard of `group`, which no proof was run for.
+/// Writes that no guard of `group`, which no proof was run for, is shown, and `why`.
 fn all(
     group: &[(Place, Vec<Edit>)],
-    ruling: Ruling,
-    ruled: &mut Vec<(Place, Ruling, bool)>,
-) -> u64 {
-    ruled.extend(group.iter().map(|(at, _)| (*at, ruling, false)));
-    0
+    why: Why,
+    ruled: &mut HashMap<Place, Ruling>,
+) -> (Vec<(Place, Vec<Edit>)>, u64) {
+    ruled.extend(group.iter().map(|(at, _)| (*at, Ruling::Fails(why))));
+    (Vec::new(), 0)
 }
 
 /// The errors Tier 1 leaves in `edition`, and the steps it took.
@@ -171,7 +166,8 @@ fn proof(again: &Again, prover: Prover, edition: &Edition) -> (Vec<Left>, u64) {
     (left, steps)
 }
 
-/// What `left`, the errors behind every guard of `group`, says of the one at `at`, of `edits`.
+/// What `left`, the errors behind every guard of `group`, says of the one at `at`, of `edits`;
+/// none where the error it is for stays.
 fn ruling(
     at: Place,
     edits: &[Edit],
@@ -179,46 +175,52 @@ fn ruling(
     report: &tier1::Report,
     edition: &Edition,
     left: &[Left],
-) -> Ruling {
+) -> Option<Ruling> {
     let edited = &edition.reading.edited;
     let own = &report.diagnostics[at.0];
-    let place = edited.place(own.primary);
     // One place may have the same error more than once, some with a guard here and some without.
-    let stay = left.iter().filter(|l| l.code == own.code && l.at == place);
+    let stay = left
+        .iter()
+        .filter(|l| l.code == own.code && edited.stands(own.primary, l.at));
     let unguarded = report.diagnostics.iter().enumerate().filter(|(k, d)| {
         let same = d.code == own.code && d.primary == own.primary;
         same && !group.iter().any(|((g, _), _)| g == k)
     });
     let again = |l: &Left| l.code == own.code && edited.wrote(edits, l.at);
     if stay.count() > unguarded.count() || left.iter().any(again) {
-        return Ruling::Fails;
+        return None;
     }
     let others = |l: &Left| {
         let mut guards = group.iter().filter(|(_, e)| e != edits);
         guards.any(|(_, e)| edited.wrote(e, l.at))
     };
-    let known = |l: &Left| {
-        let mut before = report.diagnostics.iter();
-        before.any(|d| d.code == l.code && edited.place(d.primary) == l.at)
-    };
-    left.iter()
-        .find(|l| !known(l) && !others(l))
-        .map_or(Ruling::Holds, |l| Ruling::Leaves(l.code))
+    let known: Vec<(&'static str, Span)> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, d.primary))
+        .collect();
+    let mut brought = left
+        .iter()
+        .filter(|l| !l.is_one_of(&known, edited) && !others(l));
+    Some(
+        brought
+            .next()
+            .map_or(Ruling::Holds, |l| Ruling::Leaves(l.code)),
+    )
 }
 
-/// Whether the guards of `a` and of `b` can both be written: they are the same, or neither
-/// replaces what the other does, and where both write at one point each is a line of its own.
+/// Whether the guards of `a` and of `b` can both be written: neither replaces what the other does,
+/// and where both write at one point each is a line of its own.
 fn stand(a: &[Edit], b: &[Edit]) -> bool {
     let line = a.len() == 1 && b.len() == 1;
-    a == b
-        || a.iter().all(|x| {
-            b.iter().all(|y| {
-                let (x, y) = (x.span, y.span);
-                let apart = x.end <= y.start || y.end <= x.start;
-                let touch = (x.start, x.end) == (y.start, y.end);
-                apart && (line || !touch)
-            })
+    a.iter().all(|x| {
+        b.iter().all(|y| {
+            let (x, y) = (x.span, y.span);
+            let apart = x.end <= y.start || y.end <= x.start;
+            let touch = (x.start, x.end) == (y.start, y.end);
+            apart && (line || !touch)
         })
+    })
 }
 
 /// The edits of every guard of `group`, each written once.

@@ -10,7 +10,7 @@
 //! mistake yields one diagnostic. A construct of a later milestone is reported as such
 //! (`E0109`), naming the milestone that brings it.
 
-use crate::diagnostics::{Diagnostic, Edit, Proposal};
+use crate::diagnostics::{around, Diagnostic, Edit, Proposal};
 use crate::producer::Producer;
 use crate::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, Block, BlockId, Body, Bound, Contract, ContractKind,
@@ -1491,7 +1491,6 @@ impl Parser {
             _ => "if",
         };
         let article = if word == "if" { "an" } else { "a" };
-        let wrapped = format!("({})", self.text_of(span));
         let d = Diagnostic::error(
             "E0115",
             span,
@@ -1500,11 +1499,10 @@ impl Parser {
                 article, word
             ),
         )
-        .proposing(
+        .proposing_all(
             Producer::ParenthesizeOperand,
             format!("put the `{}` expression in parentheses", word),
-            span,
-            wrapped,
+            around(self.text_of(span), span, [span], ["("], ")"),
         );
         self.error(d);
     }
@@ -1617,17 +1615,15 @@ impl Parser {
                     return None;
                 }
                 let whole = self.span_from(from);
-                let text = format!("{{ {} }}", self.text_of(whole));
                 let d = Diagnostic::error(
                     "E0111",
                     whole,
                     "an arm is an expression or a block, and an assignment is a statement, so it stands in a block",
                 )
-                .proposing(
+                .proposing_all(
                     Producer::PutArmInBlock,
                     "put the assignment in a block",
-                    whole,
-                    text,
+                    around(self.text_of(whole), whole, [whole], ["{ "], " }"),
                 );
                 self.error(d);
                 // The assignment is read whole, so the arm's line ends here and the next
@@ -1958,22 +1954,21 @@ impl Parser {
             return;
         }
         let whole = self.span_from(start);
-        let rewritten = format!(
-            "if {} {{ {} }} else {{ {} }}",
-            self.text_of(condition),
-            self.text_of(then_written),
-            self.text_of(else_written)
-        );
         let d = Diagnostic::error(
             "E0125",
             question,
             "Mente has no `? :`; write `if c { a } else { b }`",
         )
-        .proposing(
+        .proposing_all(
             Producer::WriteIfExpression,
             "write it as an `if` expression",
-            whole,
-            rewritten,
+            around(
+                self.text_of(whole),
+                whole,
+                [condition, then_written, else_written],
+                ["if ", " { ", " } else { "],
+                " }",
+            ),
         );
         self.note(d);
         let then = self.single(then_value);
@@ -2380,19 +2375,18 @@ impl Parser {
                 let operand = self.operand(UNARY_OPERAND_BP);
                 if !self.recovering {
                     let written = self.span_from(from);
-                    let text = format!("not {}", self.text_of(written));
                     // `!a == b` is `(!a) == b`, but `not a == b` is `not (a == b)`.
                     let tight = !self.ends_here() && infix(self.peek()).is_some();
-                    let replacement = if tight { format!("({})", text) } else { text };
+                    let (not, close) = if tight { ("(not ", ")") } else { ("not ", "") };
+                    let whole = Span {
+                        end: written.end,
+                        ..bang
+                    };
                     let d = Diagnostic::error("E0124", bang, "Mente writes `not`, not `!`")
-                        .proposing(
+                        .proposing_all(
                             Producer::WriteWordOperator,
                             "write `not`",
-                            Span {
-                                end: written.end,
-                                ..bang
-                            },
-                            replacement,
+                            around(self.text_of(whole), whole, [written], [not], close),
                         );
                     self.note(d);
                 }

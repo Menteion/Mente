@@ -441,3 +441,118 @@ fn test_a_fix_takes_an_expression_with_its_parentheses() {
         "pub fn f(mut s: Pair) -> u8 {\n  s.a = match s.a {\n    0 => { (1 + 1) / (2) }\n    _ => { s.a }\n  }\n  1\n}\n",
     );
 }
+
+/// A fix writes around the text it keeps, so a mistake in that text is not the fix's, and one the
+/// parser reads only once the first is mended is named by the fix that shows it. Each case is a
+/// function's body, the code, what the message of its first diagnostic's fix says, and the body the
+/// fix leaves.
+#[test]
+fn test_a_mistake_beside_another_keeps_its_fix() {
+    for (code, body, says, fixed) in [
+        (
+            "E0125",
+            "val z: u8 = a ? 1 : b ? 2 : 3\n  z",
+            "write it as an `if` expression",
+            "val z: u8 = if a { 1 } else { b ? 2 : 3 }\n  z",
+        ),
+        (
+            "E0125",
+            "val z: u8 = a || b ? 1 : 2\n  z",
+            "write it as an `if` expression",
+            "val z: u8 = if a || b { 1 } else { 2 }\n  z",
+        ),
+        ("E0124", "_ = !(!a and b)\n  x", "write `not`", "_ = not (!a and b)\n  x"),
+        ("E0124", "_ = !!a\n  x", "write `not`", "_ = not !a\n  x"),
+        (
+            "E0115",
+            "x + if a { 1 + if b { 1 } else { 2 } } else { 3 }",
+            "put the `if` expression in parentheses",
+            "x + (if a { 1 + if b { 1 } else { 2 } } else { 3 })",
+        ),
+        (
+            "E0111",
+            "var m: bool = a\n  match a {\n    true => m = b ? a : b\n    false => {}\n  }\n  if m { x } else { 1 }",
+            "put the assignment in a block",
+            "var m: bool = a\n  match a {\n    true => { m = b ? a : b }\n    false => {}\n  }\n  if m { x } else { 1 }",
+        ),
+        (
+            "E0108",
+            "val z: u8 = 5u8;\n  z",
+            "it leaves `E0112` to mend",
+            "val z: u8 = 5_u8;\n  z",
+        ),
+        (
+            "E0115",
+            "val z: u8 = 1 + if a { 1 } else { 2 };\n  z",
+            "it leaves `E0112` to mend",
+            "val z: u8 = 1 + (if a { 1 } else { 2 });\n  z",
+        ),
+        (
+            "E0113",
+            "var m: bool = a\n  match a {\n    true => m = 0 < x < 9\n    false => {}\n  }\n  if m { x } else { 1 }",
+            "it leaves `E0111` to mend",
+            "var m: bool = a\n  match a {\n    true => m = 0 < x and x < 9\n    false => {}\n  }\n  if m { x } else { 1 }",
+        ),
+        (
+            "E0217",
+            "match a {\n    true => sub(half(x), cuont)\n    false => {}\n  }\n  x",
+            "discard it on purpose",
+            "match a {\n    true => { _ = sub(half(x), cuont) }\n    false => {}\n  }\n  x",
+        ),
+    ] {
+        let module = |body: &str| {
+            format!("{HEAD}pub fn f(a: bool, b: bool, x: u8) -> u8 {{\n  {body}\n}}\n")
+        };
+        let src = module(body);
+        let found = check_source(&src).err().unwrap_or_default();
+        let d = found.iter().find(|d| d.code == code);
+        let d = d.unwrap_or_else(|| panic!("no {code} of {body}: {found:?}"));
+        let fix = d.fixes.first().unwrap_or_else(|| panic!("no fix: {d:?}"));
+        assert_eq!(apply_fix(&src, fix), Ok(module(fixed)));
+        assert!(fix.message.contains(says), "{}: {body}", fix.message);
+    }
+}
+
+/// An edit at a function's own start stands above it, as an attribute does.
+#[test]
+fn test_a_private_function_gets_the_fixes_above_it() {
+    let (_, public) = refused(
+        "E0503",
+        "pub fn f(a: u8) -> u8\n  requires a & 3 < 5\n= a\n",
+    );
+    let (src, private) = refused("E0503", "fn f(a: u8) -> u8\n  requires a & 3 < 5\n= a\n");
+    let said = |d: &Shown| -> Vec<String> { d.fixes.iter().map(|f| f.message.clone()).collect() };
+    assert_eq!(said(&private), said(&public));
+    assert_eq!(private.fixes.len(), 2);
+    for fix in &private.fixes {
+        let written = apply_fix(&src, fix).expect("edits that apply");
+        assert_eq!(check_source(&written).err(), None, "{written}");
+    }
+}
+
+/// Two guards at one statement are lines beside each other, so they are proven at once. Those of
+/// one body that is an expression each write its block, so each is proven alone.
+#[test]
+fn test_guards_at_one_place_are_proven_together_where_each_is_a_line() {
+    let h = "pub fn h(n: u8) -> u8\n  requires n < 5\n= 1\n";
+    let value = "h(a) / 2 + h(b) / 2";
+    for (body, together) in [
+        (
+            format!("{{\n  val r = {value}\n  r\n}}"),
+            "; proven with the other guards offered in this function",
+        ),
+        (format!("= {value}"), ""),
+    ] {
+        let src = format!("{HEAD}{h}pub fn f(a: u8, b: u8) -> u8 {body}\n");
+        let found = check_source(&src).err().unwrap_or_default();
+        let said: Vec<&str> = found
+            .iter()
+            .flat_map(|d| &d.fixes)
+            .map(|f| f.message.as_str())
+            .collect();
+        let insert = |x: &str| {
+            format!("insert `guard {x} < 5 else {{ todo(\"{x} < 5 is false here\") }}`{together}")
+        };
+        assert_eq!(said, [insert("a"), insert("b")], "{body}");
+    }
+}

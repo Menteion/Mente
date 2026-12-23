@@ -44,9 +44,11 @@ use crate::types::{Int, IntTy, Ty, I64, INT_TYPES, USIZE};
 use mente_syntax::checks::{CheckId, Performer, Point, Role};
 
 pub mod smt;
+mod stated;
 pub mod states;
 
 use smt::{Goal, Path};
+use stated::{Offer, Read, Sources, Stated};
 
 /// How a function routes its clauses outside the Tier-1 fragment: `@checked` makes them
 /// run-time checks, `@prove` trusted axioms until `mn prove` runs.
@@ -1946,24 +1948,9 @@ struct Guarded {
     when: Moment,
 }
 
-/// What a failed obligation offers: a `guard` that states it, or the reason there is none,
-/// which its message then gives (Guardrail #1).
-enum Offer {
-    Guard(Stated),
-    Not(String),
-}
-
-/// A condition that states a failed check in this function's terms.
-struct Stated {
-    cond: String,
-    /// The expressions of this function `cond` repeats whole, whose values the check takes from
-    /// where each is evaluated.
-    repeats: Vec<ExprId>,
-    /// The bindings of this function `cond` names beside them, which the check reads itself.
-    reads: Vec<usize>,
-    /// When the check runs, among the steps after the `guard`.
-    when: Moment,
-}
+/// Why no `guard` states a check of a value Tier 1 does not follow.
+const IT_READS: &str =
+    "it reads a value Tier 1 does not follow, so no `guard` it can use states it";
 
 /// What a clause reads of a value of this function, as a `guard` there writes it.
 struct Reading {
@@ -1972,14 +1959,6 @@ struct Reading {
     followed: bool,
     /// The expression `text` repeats: none where it is a number.
     repeats: Option<ExprId>,
-}
-
-/// What a `guard` repeats and what it reads itself, gathered as its clause is written
-/// ([`Stated`]).
-#[derive(Default)]
-struct Sources {
-    repeats: Vec<ExprId>,
-    reads: Vec<usize>,
 }
 
 /// `v`, the value of literals alone, as a `guard` writes it beside operands of any types: as it
@@ -2584,34 +2563,6 @@ fn chain_of(tree: &Tree, e: ExprId) -> Option<(String, Vec<String>)> {
         | ExprKind::Repeat { .. }
         | ExprKind::If { .. }
         | ExprKind::Error => None,
-    }
-}
-
-/// Whether Tier 1 follows every value `e`, a clause in the Tier-1 fragment, reads: `read`
-/// tells it for a name, or a chain of fields of one, and a literal reads nothing.
-fn fragment_followed(tree: &Tree, e: ExprId, read: &dyn Fn(ExprId) -> Option<bool>) -> bool {
-    if let Some(followed) = read(e) {
-        return followed;
-    }
-    match &tree.expr(e).kind {
-        ExprKind::Unary { operand, .. } => fragment_followed(tree, *operand, read),
-        ExprKind::Binary { lhs, rhs, .. } => {
-            fragment_followed(tree, *lhs, read) && fragment_followed(tree, *rhs, read)
-        }
-        ExprKind::Int { .. } | ExprKind::Bool(_) => true,
-        ExprKind::Name(_)
-        | ExprKind::Todo(_)
-        | ExprKind::Unreachable(_)
-        | ExprKind::Index { .. }
-        | ExprKind::Field { .. }
-        | ExprKind::Call { .. }
-        | ExprKind::Construct { .. }
-        | ExprKind::Variant { .. }
-        | ExprKind::Match { .. }
-        | ExprKind::Array(_)
-        | ExprKind::Repeat { .. }
-        | ExprKind::If { .. }
-        | ExprKind::Error => false,
     }
 }
 
@@ -3848,14 +3799,14 @@ impl<'a> Fx<'a> {
     /// Whether Tier 1 follows every value `e`, a clause of `callee` in the Tier-1 fragment,
     /// reads at a call with `args`, so that a `guard` written in the caller's terms narrows
     /// what the clause reads.
-    fn clause_followed(&self, callee: Callee<'_>, args: &[Arg], e: ExprId) -> bool {
+    fn clause_followed(&self, callee: Callee<'_>, args: &[Arg], e: ExprId) -> Read {
         let tree = callee.tree();
         let read = |e: ExprId| {
             let (root, names) = chain_of(tree, e)?;
             let k = callee.params().iter().position(|p| p.name == *root)?;
             Some(self.reading(args.get(k)?.value, &names).followed)
         };
-        fragment_followed(tree, e, &read)
+        Read::of(tree, e, &read)
     }
 
     /// What [`Self::arg_text`] reads.
@@ -4326,24 +4277,13 @@ impl<'a> Fx<'a> {
 
     /// A `guard` stating clause `cond`, checked at `when`, where Tier 1 follows every value it
     /// reads, so that the guard narrows what the clause reads; otherwise none, and why.
-    fn clause_guard(
-        cond: String,
-        followed: bool,
-        at: &str,
-        (when, from): (Moment, Sources),
-    ) -> Offer {
-        if followed {
-            return Offer::Guard(Stated {
-                cond,
-                repeats: from.repeats,
-                reads: from.reads,
-                when,
-            });
-        }
-        Offer::Not(format!(
-            "{} the clause is `{}`, which reads a value Tier 1 does not follow, so no `guard` it can use states it",
-            at, cond
-        ))
+    fn clause_guard(cond: String, read: Read, at: &str, from: (Moment, Sources)) -> Offer {
+        Offer::stated(read, cond, from, |cond| {
+            format!(
+                "{} the clause is `{}`, which reads a value Tier 1 does not follow, so no `guard` it can use states it",
+                at, cond
+            )
+        })
     }
 
     /// `Tier 1 cannot rule out ...`: `with` follows a valuation, `without` stands for one.
@@ -4404,7 +4344,7 @@ impl<'a> Fx<'a> {
             Offer::Guard(stated) => match self.misplaced(&stated, anchor) {
                 Some(why) => Err(why),
                 None => {
-                    let line = guard_line(&stated.cond);
+                    let line = guard_line(stated.cond());
                     self.guard_edit(anchor, &line)
                         .map(|edits| (line, edits))
                         .ok_or_else(|| IN_A_CLAUSE.to_string())
@@ -4443,7 +4383,7 @@ impl<'a> Fx<'a> {
             return Some(IN_A_CLAUSE.to_string());
         }
         let targets = &self.resolution.targets;
-        for &e in &stated.repeats {
+        for &e in &stated.from().repeats {
             if self.typing.exprs[e.0 as usize] == Ty::Int(Int::LITERAL) {
                 return Some(
                     "its literals would take the other side's type in a `guard`, so none is offered: bind its value to a `val`, and `guard` that"
@@ -4487,7 +4427,7 @@ impl<'a> Fx<'a> {
                 Apart::Clause => IN_A_CLAUSE.to_string(),
             })
         };
-        let between = match way(stated.when) {
+        let between = match way(stated.when()) {
             Ok(between) => between,
             Err(why) => return Some(why),
         };
@@ -4504,8 +4444,8 @@ impl<'a> Fx<'a> {
                     .is_some_and(|b| read.contains(&(b.0 as usize)))
             })
         };
-        let mut early = changed(&stated.reads, &between.writes);
-        for &e in &stated.repeats {
+        let mut early = changed(&stated.from().reads, &between.writes);
+        for &e in &stated.from().repeats {
             let before = match way(Moment::Has(e)) {
                 Ok(before) => before,
                 Err(why) => return Some(why),
@@ -4527,7 +4467,7 @@ impl<'a> Fx<'a> {
             Anchor::Before(s) if self.head_of == Some(s) => {
                 let mut changed = Vec::new();
                 self.changed_stmt(s, &mut changed);
-                self.names_of(&stated.cond).iter().any(|b| changed.contains(b)).then(|| {
+                self.names_of(stated.cond()).iter().any(|b| changed.contains(b)).then(|| {
                     "this loop changes what it reads, so a `guard` before the loop would not hold at a later round, and none is offered"
                         .to_string()
                 })
@@ -5324,12 +5264,9 @@ impl<'a> Fx<'a> {
                     bound(r.hi_lit, &r.hi_text, r.hi_of)
                 ));
             }
-            Offer::Guard(Stated {
-                cond: parts.join(" and "),
-                repeats,
-                reads,
-                when: w.when,
-            })
+            let from = (w.when, Sources { repeats, reads });
+            let read = Read::told_by_the_proof();
+            Offer::stated(read, parts.join(" and "), from, |_| IT_READS.into())
         });
         let offer = offer.unwrap_or_else(Offer::Not);
         let anchor = self.anchor();
@@ -5545,7 +5482,7 @@ impl<'a> Fx<'a> {
                 })
             };
             let here = print(self.tree, c.expr, &mut subst).0;
-            let followed = fragment_followed(self.tree, c.expr, &|id| {
+            let followed = Read::of(self.tree, c.expr, &|id| {
                 read(id)
                     .map(|r| r.followed)
                     .or_else(|| chain_of(self.tree, id).map(|_| self.followed(id)))
@@ -8170,18 +8107,12 @@ impl<'a> Fx<'a> {
                 text.0
             ),
         );
-        let offer = if !self.followed(e) {
-            Offer::Not(
-                "it reads a value Tier 1 does not follow, so no `guard` it can use states it"
-                    .to_string(),
-            )
-        } else if ends_right && quiet && !leaves {
-            Offer::Guard(Stated {
-                cond: format!("{} >= 0", paren(text, OPERAND)),
-                repeats: Vec::new(),
-                reads: Vec::new(),
-                when: Moment::Now,
-            })
+        let followed = self.followed(e);
+        let offer = if !followed || ends_right && quiet && !leaves {
+            let read = Read::of(self.tree, e, &|_| Some(followed));
+            let from = (Moment::Now, Sources::default());
+            let cond = format!("{} >= 0", paren(text, OPERAND));
+            Offer::stated(read, cond, from, |_| IT_READS.into())
         } else {
             Offer::Not(
                 "a measure is read only where the loop runs a round, and the loop may end where this one is negative or traps, so a `guard` would stop a run that is right, and none is offered"
@@ -8442,19 +8373,14 @@ impl<'a> Fx<'a> {
                 let mut from = Sources::default();
                 let mut subst = |id: ExprId, _: &str| self.arg_text(callee, args, id, &mut from);
                 let at_call = print(callee.tree(), clause.expr, &mut subst);
-                let offer = if self.clause_followed(callee, args, clause.expr) {
-                    Offer::Guard(Stated {
-                        cond: format!("{} >= 0", paren(at_call, OPERAND)),
-                        repeats: from.repeats,
-                        reads: Vec::new(),
-                        when: Moment::Acts(Node::Expr(e)),
-                    })
-                } else {
-                    Offer::Not(format!(
-                        "at this call it is `{}`, which reads a value Tier 1 does not follow, so no `guard` it can use states it",
-                        at_call.0
-                    ))
-                };
+                let read = self.clause_followed(callee, args, clause.expr);
+                let why = format!(
+                    "at this call it is `{}`, which reads a value Tier 1 does not follow, so no `guard` it can use states it",
+                    at_call.0
+                );
+                let from = (Moment::Acts(Node::Expr(e)), from);
+                let cond = format!("{} >= 0", paren(at_call, OPERAND));
+                let offer = Offer::stated(read, cond, from, |_| why);
                 let anchor = self.anchor();
                 self.emit(st, E0507, span, message, offer, anchor);
             }
@@ -8811,12 +8737,10 @@ impl<'a> Fx<'a> {
                 )
             };
             let message = Fx::cannot_rule_out(&valuation, &with, &without);
-            let offer = Offer::Guard(Stated {
-                cond: text,
-                repeats: Vec::new(),
-                reads: Vec::new(),
-                when: Moment::Now,
-            });
+            let (Cand::Expr(e) | Cand::Weak(e)) = c;
+            let read = Read::of(tree, e, &|id| chain_of(tree, id).map(|_| self.followed(id)));
+            let from = (Moment::Now, Sources::default());
+            let offer = Offer::stated(read, text, from, |_| IT_READS.into());
             self.emit(&state, E0506, span, message, offer, anchor);
         }
         let head = self.head(st, &changed, &cands, &alive, &axioms);
@@ -10048,6 +9972,30 @@ mod tests {
         );
         let every = "pub fn f() {\n  var i: u8 = 0\n  var j: u8 = 0\n  while i < 9 invariant j == 0 {\n    i += 1\n    j = 1\n  }\n}";
         assert!(messages(every)[0].contains("after a round"));
+    }
+
+    /// A field nested past the depth Tier 1 follows is a value it knows nothing of, so a `guard`
+    /// on it would leave the invariant as it is, and the message says so.
+    #[test]
+    fn test_an_invariant_on_a_value_not_followed_offers_no_guard() {
+        let mut structs = "struct S0 {\n  a: u8\n  b: u8\n}\n".to_string();
+        for k in 1..9 {
+            structs += &format!("struct S{} {{\n  a: S{}\n  b: S{}\n}}\n", k, k - 1, k - 1);
+        }
+        for (path, offered) in [("s.a.a.a.a.a.a.a.a.a", false), ("t.a", true)] {
+            let src = format!(
+                "{}pub fn f(s: S8, t: S0, n: u8) -> u8 {{\n  var i: u8 = 0\n  while i < n invariant {} <= 5 {{\n    i += 1\n  }}\n  i\n}}\n",
+                structs, path
+            );
+            let found = diagnostics(&src);
+            let [only] = found.as_slice() else {
+                panic!("{:?}", found);
+            };
+            assert_eq!(only.code, "E0506");
+            assert_eq!(!only.fixes.is_empty(), offered, "{}", only.message);
+            let why = "it reads a value Tier 1 does not follow, so no `guard` it can use states it";
+            assert_eq!(only.message.contains(why), !offered, "{}", only.message);
+        }
     }
 
     #[test]

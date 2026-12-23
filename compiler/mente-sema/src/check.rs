@@ -14,7 +14,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use mente_syntax::diagnostics::{insertion_point, Diagnostic, Edit, Proposal};
+use mente_syntax::diagnostics::{around, insertion_point, Diagnostic, Edit, Proposal};
 use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, ContractKind, Else, ExprId,
@@ -749,21 +749,24 @@ impl Checker<'_> {
         };
         let mut moved = None;
         if let (true, Some((new, bound))) = (constant_here, bound) {
-            let replacement = if left {
-                format!("{} {} {}", bound, turned(new).symbol(), text(other))
+            let (before, after) = if left {
+                (
+                    format!("{} {} ", bound, turned(new).symbol()),
+                    String::new(),
+                )
             } else {
-                format!("{} {} {}", text(other), new.symbol(), bound)
+                (String::new(), format!(" {} {}", new.symbol(), bound))
             };
             moved = Some(Proposal {
                 message: format!(
-                    "write `{}`, which says the same over `{}`",
-                    replacement, t.name
+                    "write `{}{}{}`, which says the same over `{}`",
+                    before,
+                    text(other),
+                    after,
+                    t.name
                 ),
                 producer: Producer::MoveBound,
-                edits: vec![Edit {
-                    span: self.span(e),
-                    replacement,
-                }],
+                edits: self.around(self.span(e), [self.whole(other)], [&before], &after),
             });
         }
         // An ordering beside an operand that may leave its type has no spelling in range, nor
@@ -926,6 +929,18 @@ impl Checker<'_> {
     /// before.
     fn whole(&self, e: ExprId) -> Span {
         self.tree.expr(e).written
+    }
+
+    /// [`around`], for a `whole` of this function.
+    fn around<const PARTS: usize>(
+        &self,
+        whole: Span,
+        kept: [Span; PARTS],
+        written: [&str; PARTS],
+        last: &str,
+    ) -> Vec<Edit> {
+        let text = self.src.get(whole.start..whole.end).unwrap_or("");
+        around(text, whole, kept, written, last)
     }
 
     fn as_result(&self) -> String {
@@ -1106,22 +1121,14 @@ impl Checker<'_> {
         );
         let message = "discard it on purpose";
         let span = self.whole(e);
-        let d = match (in_arm, self.src.get(span.start..span.end)) {
-            (true, Some(text)) => d.proposing(
-                Producer::DiscardValue,
-                message,
-                span,
-                format!("{{ _ = {} }}", text),
-            ),
-            (true, None) => d,
-            (false, _) => d.proposing(
-                Producer::DiscardValue,
-                message,
-                insertion_point(span),
-                "_ = ",
-            ),
+        let (open, close) = if in_arm {
+            ("{ _ = ", " }")
+        } else {
+            ("_ = ", "")
         };
-        self.errors.push(d);
+        let edits = self.around(span, [span], [open], close);
+        self.errors
+            .push(d.proposing_all(Producer::DiscardValue, message, edits));
     }
 
     fn unary(&mut self, op: UnaryOp, operand: ExprId) -> Ty {
@@ -3044,18 +3051,18 @@ impl<'a> Checker<'a> {
             ArmBody::Block(b) => self.tree.block(b).span,
         };
         let body = self.src.get(body_span.start..body_span.end);
-        if let (Some(body), false) = (body, left.is_empty()) {
+        if let (Some(body), Some((first, more))) = (body, left.split_first()) {
             let indent = " ".repeat(arm.span.col.saturating_sub(1) as usize);
-            let text = left
+            // The body stands where it is, in the arm of the first value; the arms of the others
+            // each need one, which is a copy.
+            let more: String = more
                 .iter()
-                .map(|p| format!("{} => {}", p, body))
-                .collect::<Vec<_>>()
-                .join(&format!("\n{}", indent));
-            d = d.proposing(
+                .map(|p| format!("\n{}{} => {}", indent, p, body))
+                .collect();
+            d = d.proposing_all(
                 Producer::SplitWildcard,
                 "write an arm for each value left",
-                arm.span,
-                text,
+                self.around(arm.span, [body_span], [&format!("{} => ", first)], &more),
             );
         }
         d

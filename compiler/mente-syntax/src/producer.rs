@@ -167,8 +167,7 @@ pub enum Producer {
     MarkClauses,
     /// `E0508`: `unreachable` in place of an operation that always traps.
     WriteUnreachable,
-    /// `E0508`: the type of a literal under `~`. This variant stays the last, which
-    /// [`Producer::ALL`] is held to.
+    /// `E0508`: the type of a literal under `~`.
     StateComplementType,
 }
 
@@ -404,12 +403,21 @@ impl Producer {
 mod tests {
     use super::*;
 
-    /// The list holds each producer once, in order, and so every one up to the last.
+    /// The list holds each producer once, in order: those of the declaration as it is written,
+    /// so that one added at its end cannot be missed.
     #[test]
     fn test_the_list_of_producers_is_whole() {
-        let listed: Vec<usize> = Producer::ALL.iter().map(|p| *p as usize).collect();
-        let every: Vec<usize> = (0..=Producer::StateComplementType as usize).collect();
-        assert_eq!(listed, every);
+        let declared: Vec<&str> = include_str!("producer.rs")
+            .lines()
+            .skip_while(|line| *line != "pub enum Producer {")
+            .skip(1)
+            .take_while(|line| *line != "}")
+            .map(str::trim)
+            .filter(|line| !line.starts_with("///"))
+            .map(|line| line.trim_end_matches(','))
+            .collect();
+        let listed: Vec<String> = Producer::ALL.iter().map(|p| format!("{p:?}")).collect();
+        assert_eq!(listed, declared);
     }
 
     /// A fix that changes what the program means needs its author, whatever its producer says

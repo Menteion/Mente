@@ -275,7 +275,8 @@ fn test_a_fix_past_the_limit_is_not_shown() {
         );
     }
     // Its own error stays, so it is not shown, and it was read: nothing is said of a limit.
-    assert_eq!(shown[MOST + 1], (String::new(), Vec::new()));
+    let why = "; its fix is not shown, since the program would still be refused there";
+    assert_eq!(shown[MOST + 1], (String::from(why), Vec::new()));
 }
 
 /// Machine-applicable fixes are applied at once by a tool, so they are read at once too.
@@ -344,9 +345,21 @@ fn test_guards_are_proven_together() {
     let good = (String::new(), fix(together));
     let withheld = |why: &str| (String::from(why), Vec::new());
     let small = "; a `guard` that states it leaves this error, so none is offered";
+    let unread = "; its fix is not shown, since it leaves a text this check cannot read";
     for (first, second, expected) in [
         ("a < 5", "b < 5", [good.clone(), good.clone()]),
-        ("a < 6", "b < 5", [withheld(small), good.clone()]),
+        // One that is not offered is not in the other's proof either.
+        (
+            "a < 6",
+            "b < 5",
+            [withheld(small), (String::new(), fix("by hand"))],
+        ),
+        // One that only a withheld one proves is withheld with it.
+        (
+            "a < 6 and b < 5",
+            "b < 9",
+            [withheld(small), withheld(small)],
+        ),
         // One whose condition has no type is left out, and the other is proven alone.
         (
             "a",
@@ -366,7 +379,7 @@ fn test_guards_are_proven_together() {
             ],
         ),
         // The text with both does not parse, so nothing is said of either.
-        ("a <", "b < 5", [withheld(small), withheld(small)]),
+        ("a <", "b < 5", [withheld(unread), withheld(unread)]),
     ] {
         let shown = shown(src, &[guard(x, first), guard(y, second)]);
         assert_eq!(shown, expected, "{first}, {second}");
