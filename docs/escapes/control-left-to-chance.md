@@ -16,7 +16,7 @@ Root cause: a control that breaks by chance. More rounds would have made the cha
 second try would have hidden it. Now the signal is placed where bash breaks, and each round of a
 control must break. For [`give_back`](give-back-cut-by-a-trapped-signal.md), a command substitution
 written just before the function's own sends the signal: the shell has it before that one ends, and
-runs its handler as it starts to read the next. For the
+runs its handler as it starts to read the next, and says so as it breaks. For the
 [lost exit](child-exit-lost-to-a-trapped-signal.md), a `waitpid` of the test's own, loaded in front
 of the C library's, takes the child's exit from the kernel and raises the signal before it returns.
 The text under test goes through the same placed rounds, and differs from its control in nothing but

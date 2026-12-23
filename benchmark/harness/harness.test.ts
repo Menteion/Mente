@@ -3076,7 +3076,9 @@ test("sandbox-root.sh gives the working directory back though a trapped signal c
   // it starts to read a command substitution. So give_back's list, $(seq 100), is written with
   // another before it, whose shell sends the signal: bash has it before that shell ends, and reads
   // $(seq 100) next, whatever the machine's speed. give_back runs at EXIT, as in the half. The
-  // control is the same text with SIGPIPE alone ignored, as it was, and must break by each signal.
+  // control is the same text with SIGPIPE alone ignored, as it was, and must break by each signal, by
+  // bash's own word: it says the handler's text ended too soon. What is lost with it differs with the
+  // place; here it is the handler, and so the signal, and in the bug it was the chown.
   const giveBack = cutOf("sandbox-root.sh", /^give_back\(\) \{\n[\s\S]*?\n\}\n/gm);
   const ignores = "  trap '' TERM INT HUP ALRM USR1 USR2 PIPE\n";
   assert.equal(giveBack.split(ignores).length, 2, "give_back ignores the signals once");
@@ -3111,7 +3113,8 @@ trap give_back EXIT
     );
   const control = giveBack.replace(ignores, "  trap '' PIPE\n");
   for (const signal of ["TERM", "INT", "HUP", "ALRM", "USR1", "USR2"]) {
-    assert.match(placed(control, signal), /^none \(\d+\) \| .*unexpected EOF/, `the control gave the directory back under SIG${signal} and ${BASH_VERSION()}, so this test shows nothing`);
+    const broken = placed(control, signal);
+    assert.match(broken, / \| .*unexpected EOF while looking for matching/, `the control did not break by SIG${signal} under ${BASH_VERSION()}, so this test shows nothing: ${broken}`);
     assert.equal(placed(giveBack, signal), "given back", `SIG${signal}`);
   }
   // Then the storm, for every other place of the function: a hundred calls in one shell, counted by
