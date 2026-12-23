@@ -16,6 +16,7 @@ use mente_sema::gate::{apply_fix, Shown};
 use mente_sema::{check_program, CheckedModule};
 
 mod generated;
+mod planted;
 
 /// The functions the programs call.
 const HELPERS: &str = "module kept
