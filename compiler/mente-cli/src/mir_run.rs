@@ -77,9 +77,10 @@ pub const fn deepest_at(frame: u128) -> u32 {
 pub type Printed = Result<Vec<String>, String>;
 
 /// What a run of the reference interpreter printed, its stop kept as the interpreter gave it: a
-/// reader tells one stop from another by its variant, and prints it only to compare it.
+/// reader tells one stop from another by its variant, and prints it only to compare it. A failure
+/// of the interpreter is no outcome of the program, and is kept apart from both.
 #[cfg(test)]
-pub type Referenced = Result<Vec<String>, mente_interp::Stop>;
+pub type Referenced = Result<Result<Vec<String>, mente_interp::Stop>, mente_interp::Failure>;
 
 /// A call by name, with its arguments, each marked `mut` or not.
 pub type CallArgs = (String, Vec<(bool, Value)>);
@@ -145,10 +146,12 @@ pub fn run_lowered(lowered: &Lowered, name: &str, args: Vec<(bool, Value)>) -> P
     Ok(printed)
 }
 
-/// Calls `name` on `args` through the reference interpreter, and prints as `mn run` does.
+/// Calls `name` on `args` through the reference interpreter, and prints as `mn run` does. A run
+/// the interpreter fails in gives nothing to compare, and fails the test that asks for it.
 #[cfg(test)]
 pub fn reference(module: &CheckedModule, name: &str, args: Vec<(bool, Value)>) -> Printed {
     reference_within(module, name, args, mente_interp::Limits::default())
+        .unwrap_or_else(|failure| panic!("`{name}`: {failure}"))
         .map_err(|stop| stop.to_string())
 }
 
@@ -173,14 +176,17 @@ pub fn reference_within(
 #[cfg(test)]
 pub fn printed(
     marked: &[bool],
-    outcome: Result<(Value, Vec<Value>), mente_interp::Stop>,
+    outcome: Result<mente_interp::Ended, mente_interp::Failure>,
 ) -> Referenced {
-    let (v, finals) = outcome?;
+    let (v, finals) = match outcome? {
+        Ok(ended) => ended,
+        Err(stop) => return Ok(Err(stop)),
+    };
     let mut printed = vec![v.to_string()];
     for (_, last) in marked.iter().zip(finals).filter(|(m, _)| **m) {
         printed.push(format!("leaves {}", last));
     }
-    Ok(printed)
+    Ok(Ok(printed))
 }
 
 /// Native code for every call of `calls` on a lowered module: one executable, built in

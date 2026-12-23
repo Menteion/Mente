@@ -30,7 +30,7 @@ use std::fmt;
 use std::ops::Range;
 use std::panic;
 
-use mente_interp::{Int, Shown, Value};
+use mente_interp::{panic_message, Int, Shown, Value};
 use mente_sema::octagon::RELATIONAL_LIMIT;
 use mente_sema::structs::Structs;
 use mente_sema::CheckedModule;
@@ -7507,16 +7507,6 @@ fn req_text(r: &Req, params: &[Param]) -> String {
 
 // -------------------------------------------------------------------- programs that check
 
-/// What a panic carried, for the problem that reports it: its message, so that a run names
-/// the internal error and not only that there was one.
-pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-        .unwrap_or_else(|| "a panic with no message".to_string())
-}
-
 /// Each bit operation of literals alone of `program` the checker types otherwise than the
 /// generator wrote it (`Program::bits`), as a problem. The generator's model of the type such
 /// literals take (`core-calculus.md`, item 5; `G::lit`) is checked here against the checker's
@@ -8654,6 +8644,13 @@ fn always_traps(
             program.seed, at.line, at.col, d.message, why
         )
     };
+    // The runs that would check the claim have no outcome, which says nothing of the checker.
+    let unchecked = |failure: &mente_interp::Failure| {
+        format!(
+            "seed {}: the claim of E0508 at {}:{} is not checked, since the reference interpreter fails: {}\n  {}",
+            program.seed, at.line, at.col, failure, d.message
+        )
+    };
     if !claim.traps() {
         problems.push(wrong(&format!(
             "a value that is {} may {}, so the claim does not say it always traps",
@@ -8763,16 +8760,17 @@ fn always_traps(
                     }
                 },
             );
+            let end = match end {
+                Ok(end) => end,
+                Err(failure) => {
+                    problems.push(unchecked(&failure));
+                    break;
+                }
+            };
             probe.end = match &end {
                 Ok(_) => "it returns".to_string(),
                 Err(stop) => stop.to_string(),
             };
-            if let Err(stop @ (mente_interp::Stop::Broken(_) | mente_interp::Stop::Panicked(_))) =
-                &end
-            {
-                problems.push(wrong(&stop.to_string()));
-                break;
-            }
             if let Some((statement, indexing)) = assigned {
                 let first = match &end {
                     Err(mente_interp::Stop::Trap(t)) => {
@@ -8830,11 +8828,8 @@ fn always_traps(
     });
     let best = match searched {
         Ok(best) => best,
-        Err(stop) => {
-            problems.push(wrong(&format!(
-                "the reference interpreter stopped checking it: {}",
-                stop
-            )));
+        Err(failure) => {
+            problems.push(unchecked(&failure));
             None
         }
     };
@@ -10544,7 +10539,7 @@ pub fn f(a: u8, c: bool) -> i16
     }
 
     /// A run the interpreter panics in, or that reaches a state the checks rule out, is a problem
-    /// of its own, not a call that never reached the claim: here the last call of a recursion, on
+    /// of its own, neither a call that never reached the claim nor a claim that is wrong: here the last call of a recursion, on
     /// a segment of its own of the host stack, is of a function that has lost its bindings by
     /// hand, or its result's type.
     #[test]
@@ -10573,7 +10568,11 @@ pub fn f(a: u8, c: bool) -> i16
             let mut problems = Vec::new();
             always_traps(&module, &program, 0, &diagnostics[0], &mut problems);
             assert_eq!(problems.len(), 1, "{problems:?}");
-            assert!(problems[0].contains(said), "{problems:?}");
+            assert!(
+                problems[0].contains("is not checked, since the reference interpreter fails: ")
+                    && problems[0].contains(said),
+                "{problems:?}"
+            );
         }
     }
 
@@ -11236,7 +11235,7 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         );
         assert_eq!(
             said(panic::catch_unwind(|| -> u8 { panic::panic_any(7_u8) })),
-            "a panic with no message"
+            "a panic without a message"
         );
         assert_eq!(said(panic::catch_unwind(|| planted(3))), "3");
     }

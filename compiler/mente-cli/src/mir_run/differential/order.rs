@@ -569,7 +569,9 @@ impl Landings<'_, '_> {
     }
 }
 
-/// Runs each call of `calls` twice, traced and observed, and holds both to the definitions.
+/// Runs each call of `calls` twice, traced and observed, and holds both to the definitions, and
+/// the two to one outcome: a run the interpreter fails in shows less than the call does, whichever
+/// of the two it is.
 pub fn check(module: &CheckedModule, calls: &[CallArgs], limits: Limits) -> Seen {
     let functions = Functions::of(module);
     let mut exprs = BTreeMap::new();
@@ -590,22 +592,20 @@ pub fn check(module: &CheckedModule, calls: &[CallArgs], limits: Limits) -> Seen
                 passed: Vec::new(),
                 seen: &mut seen,
             };
-            let outcome = interp.traced(name, values(), &mut |e| run.event(e));
-            match &outcome {
-                Ok(_) => {
+            let traced = interp.traced(name, values(), &mut |e| run.event(e));
+            match &traced {
+                Ok(Ok(_)) => {
                     let all = std::mem::take(&mut run.passed);
                     run.returned(module.index(name).unwrap(), &all);
                 }
-                Err(Stop::Trap(trap)) => run.trapped(trap),
-                Err(
+                Ok(Err(Stop::Trap(trap))) => run.trapped(trap),
+                Ok(Err(
                     Stop::OutOfSteps
                     | Stop::TooLarge(_)
                     | Stop::NoFunction(_)
                     | Stop::BadArguments(_),
-                ) => {}
-                Err(stop @ (Stop::Broken(_) | Stop::Panicked(_))) => {
-                    run.seen.problems.push(format!("{}: {}", name, stop));
-                }
+                )) => {}
+                Err(failure) => run.seen.problems.push(format!("{}: {}", name, failure)),
             }
             let mut landings = Landings {
                 functions: &functions,
@@ -613,10 +613,16 @@ pub fn check(module: &CheckedModule, calls: &[CallArgs], limits: Limits) -> Seen
                 given: None,
                 seen: &mut seen,
             };
-            let _ = interp.observed(name, values(), &mut |span, _, shown| {
+            let observed = interp.observed(name, values(), &mut |span, _, shown| {
                 landings.shown(span, shown)
             });
             exprs = landings.exprs;
+            if observed != traced {
+                seen.problems.push(format!(
+                    "{}: the observed run ends in {:?}, and the traced one in {:?}",
+                    name, observed, traced
+                ));
+            }
         }
     })
     .unwrap();
@@ -777,6 +783,36 @@ pub fn f(x: u8, y: u8) -> u16 {
         let problems = check(&broken, &calls, limits).problems;
         assert!(
             matches!(&problems[..], [p] if p.starts_with("f: broken interpreter state: ")),
+            "{problems:?}"
+        );
+    }
+
+    /// A run that fails only when it is observed is a problem too: here a function no call runs
+    /// stands by hand at the places of the last one called, with no types, so that the look at
+    /// where a value lands panics, deep enough that the panic ends the call alone, and the traced
+    /// run, which looks at no type, returns.
+    #[test]
+    fn test_a_run_that_fails_only_observed_is_a_problem() {
+        let ends = "} else {\n  last(0)\n}\n".repeat(8);
+        let deep = "if n > 0 {\n".repeat(8);
+        let text = format!(
+            "module m\n\npub fn f(n: u8) -> u8 {{\n  if q(3000) > 1 {{\n    return 1\n  }}\n  n\n}}\n\nfn q(n: u32) -> u32 = {deep}q(n - 1)\n{ends}\nfn last(a: u32) -> u32 {{\n  val b: u32 = a\n  b\n}}\n\nfn idle(a: u32) -> u32 = a\n"
+        );
+        let mut module = mente_sema::check_program(&text).unwrap();
+        let calls = [mente_interp::parse_call_modes("f(1)").unwrap()];
+        let limits = Limits::default();
+        assert_eq!(
+            check(&module, &calls, limits).problems,
+            Vec::<String>::new()
+        );
+        let (last, idle) = (module.index("last").unwrap(), module.index("idle").unwrap());
+        let mut untyped = module.functions[last].clone();
+        untyped.as_mut().unwrap().typing.exprs.clear();
+        module.functions[idle] = untyped;
+        let problems = check(&module, &calls, limits).problems;
+        assert!(
+            matches!(&problems[..], [p] if p.starts_with("f: the observed run ends in Err(Panicked(\"index out of bounds")
+                && p.contains("and the traced one in Ok(Ok(")),
             "{problems:?}"
         );
     }

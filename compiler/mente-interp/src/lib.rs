@@ -200,7 +200,9 @@ pub struct Trap {
     pub span: Span,
 }
 
-/// Why a run stopped without a value.
+/// Why a program's run stopped without a value, which is the program's own outcome, or the
+/// caller's where it names no function of the program or gives one other arguments. What stops
+/// the interpreter itself is no outcome of the program, and is a [`Failure`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
     Trap(Trap),
@@ -212,25 +214,54 @@ pub enum Stop {
     NoFunction(String),
     /// The arguments do not match the function's parameters.
     BadArguments(String),
+}
+
+/// How a program's run ended: the value of the function it called and the final value of each
+/// parameter, or why it stopped.
+pub type Ended = Result<(Value, Vec<Value>), Stop>;
+
+/// Why the interpreter has no outcome of a run to give. It says nothing of the program, so every
+/// way to run one gives it apart from the program's outcome, as an error around it: a reader that
+/// takes any stop of a program alike, with `Err(_)`, takes none of these with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
     /// The run reached a state the checks rule out, such as an operand of no integer where one
     /// is read: a bug of the compiler, never of the program.
     Broken(String),
-    /// The interpreter panicked, with what the panic said: a bug of the interpreter, never of
-    /// the program.
+    /// A panic on a thread of the interpreter's, with what it said: a bug of the interpreter, or
+    /// of what its caller had it run there, an [`Observer`], a [`Tracer`] or the closure given to
+    /// [`with_calls`].
     Panicked(String),
+    /// The run had no host stack to begin or to go on: a thread of the interpreter's did not
+    /// start, or its stack is not one the interpreter can measure.
+    NotStarted(String),
 }
 
-impl Stop {
-    /// The stop of a run whose thread panicked with `payload`.
-    fn panicked(payload: &(dyn std::any::Any + Send)) -> Stop {
-        Stop::Panicked(
-            payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "a panic without a message".to_string()),
-        )
+impl Failure {
+    /// The failure of a run whose thread, or a segment of its stack, panicked with `payload`.
+    fn panicked(payload: &(dyn std::any::Any + Send)) -> Failure {
+        Failure::Panicked(panic_message(payload))
     }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Broken(why) => write!(f, "broken interpreter state: {}", why),
+            Failure::Panicked(why) => write!(f, "the interpreter panicked: {}", why),
+            Failure::NotStarted(why) => write!(f, "the interpreter could not start: {}", why),
+        }
+    }
+}
+
+/// What a caught panic's `payload` says. The one reading of a payload, for whatever reports a
+/// panic it caught.
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "a panic without a message".to_string())
 }
 
 impl fmt::Display for Stop {
@@ -248,8 +279,6 @@ impl fmt::Display for Stop {
             Stop::TooLarge(n) => write!(f, "an array of {} elements is over the limit", n),
             Stop::NoFunction(name) => write!(f, "no function `{}` with a body to run", name),
             Stop::BadArguments(why) => write!(f, "{}", why),
-            Stop::Broken(why) => write!(f, "broken interpreter state: {}", why),
-            Stop::Panicked(why) => write!(f, "the interpreter panicked: {}", why),
         }
     }
 }
@@ -280,8 +309,8 @@ pub fn call(
     name: &str,
     args: Vec<Value>,
     limits: Limits,
-) -> Result<Value, Stop> {
-    call_leaving(module, name, args, limits).map(|(v, _)| v)
+) -> Result<Result<Value, Stop>, Failure> {
+    Ok(call_leaving(module, name, args, limits)?.map(|(v, _)| v))
 }
 
 /// Calls the function `name` like [`call`], and returns its result with the final value of
@@ -292,7 +321,7 @@ pub fn call_leaving(
     name: &str,
     args: Vec<Value>,
     limits: Limits,
-) -> Result<(Value, Vec<Value>), Stop> {
+) -> Result<Ended, Failure> {
     run(module, name, args, limits, None)
 }
 
@@ -326,7 +355,7 @@ pub fn call_observed<'m>(
     args: Vec<Value>,
     limits: Limits,
     seen: Observer<'m>,
-) -> Result<(Value, Vec<Value>), Stop> {
+) -> Result<Ended, Failure> {
     run(module, name, args, limits, Some(seen))
 }
 
@@ -386,7 +415,7 @@ impl<'m> Calls<'m> {
         name: &str,
         args: Vec<Value>,
         seen: Observer<'s>,
-    ) -> Result<(Value, Vec<Value>), Stop>
+    ) -> Result<Ended, Failure>
     where
         'm: 's,
     {
@@ -400,7 +429,7 @@ impl<'m> Calls<'m> {
         name: &str,
         args: Vec<Value>,
         trace: Tracer<'s>,
-    ) -> Result<(Value, Vec<Value>), Stop>
+    ) -> Result<Ended, Failure>
     where
         'm: 's,
     {
@@ -416,12 +445,12 @@ pub fn with_calls<'m, R: Send>(
     module: &'m CheckedModule,
     limits: Limits,
     f: impl FnOnce(&mut Calls<'m>) -> R + Send,
-) -> Result<R, Stop> {
+) -> Result<R, Failure> {
     mente_threads::alone(None, mente_threads::Stack::SEGMENT, || {
         f(&mut Calls { module, limits })
     })
-    .map_err(|e| Stop::BadArguments(format!("the interpreter could not start: {}", e)))?
-    .map_err(|e| Stop::panicked(&*e))
+    .map_err(|e| Failure::NotStarted(e.to_string()))?
+    .map_err(|e| Failure::panicked(&*e))
 }
 
 fn run<'m>(
@@ -430,12 +459,12 @@ fn run<'m>(
     args: Vec<Value>,
     limits: Limits,
     seen: Option<Observer<'m>>,
-) -> Result<(Value, Vec<Value>), Stop> {
+) -> Result<Ended, Failure> {
     mente_threads::alone(None, mente_threads::Stack::SEGMENT, || {
         eval::Machine::new(module, limits, seen).enter(name, args)
     })
-    .map_err(|e| Stop::BadArguments(format!("the interpreter could not start: {}", e)))?
-    .unwrap_or_else(|e| Err(Stop::panicked(&*e)))
+    .map_err(|e| Failure::NotStarted(e.to_string()))?
+    .unwrap_or_else(|e| Err(Failure::panicked(&*e)))
 }
 
 /// Runs `name` on `args` like [`call_leaving`], and gives beside its outcome the statements and
@@ -447,7 +476,7 @@ pub fn call_counted(
     name: &str,
     args: Vec<Value>,
     limits: Limits,
-) -> (Result<(Value, Vec<Value>), Stop>, u64) {
+) -> (Result<Ended, Failure>, u64) {
     let ran = mente_threads::alone(None, mente_threads::Stack::SEGMENT, || {
         let mut m = eval::Machine::new(module, limits, None);
         let outcome = m.enter(name, args);
@@ -455,14 +484,8 @@ pub fn call_counted(
     });
     match ran {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => (Err(Stop::panicked(&*e)), 0),
-        Err(e) => (
-            Err(Stop::BadArguments(format!(
-                "the interpreter could not start: {}",
-                e
-            ))),
-            0,
-        ),
+        Ok(Err(e)) => (Err(Failure::panicked(&*e)), 0),
+        Err(e) => (Err(Failure::NotStarted(e.to_string())), 0),
     }
 }
 
@@ -473,7 +496,7 @@ pub(crate) fn deepest_step(
     module: &CheckedModule,
     name: &str,
     args: Vec<Value>,
-) -> (Result<(Value, Vec<Value>), Stop>, usize) {
+) -> (Result<Ended, Failure>, usize) {
     let ran = mente_threads::alone(None, mente_threads::Stack::SEGMENT, || {
         let mut m = eval::Machine::new(module, Limits::default(), None);
         let outcome = m.enter(name, args);
@@ -493,7 +516,7 @@ pub fn host_per_call(
     name: &str,
     args: Vec<Value>,
     limits: Limits,
-) -> (Result<(Value, Vec<Value>), Stop>, usize) {
+) -> (Result<Ended, Failure>, usize) {
     let ran = mente_threads::alone(None, mente_threads::Stack::SEGMENT, || {
         let mut m = eval::Machine::new(module, limits, None);
         let outcome = m.enter(name, args);
@@ -501,19 +524,13 @@ pub fn host_per_call(
     });
     match ran {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => (Err(Stop::panicked(&*e)), 0),
-        Err(e) => (
-            Err(Stop::BadArguments(format!(
-                "the interpreter could not start: {}",
-                e
-            ))),
-            0,
-        ),
+        Ok(Err(e)) => (Err(Failure::panicked(&*e)), 0),
+        Err(e) => (Err(Failure::NotStarted(e.to_string())), 0),
     }
 }
 
 /// Runs a program: its `main`, which takes no parameters (`core-calculus.md`, item 10).
-pub fn run_main(module: &CheckedModule, limits: Limits) -> Result<Value, Stop> {
+pub fn run_main(module: &CheckedModule, limits: Limits) -> Result<Result<Value, Stop>, Failure> {
     call(module, "main", Vec::new(), limits)
 }
 

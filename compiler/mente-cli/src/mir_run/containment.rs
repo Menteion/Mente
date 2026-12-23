@@ -24,7 +24,7 @@
 
 use std::collections::HashSet;
 
-use mente_interp::{Event, Int, Limits, Stop, Value};
+use mente_interp::{panic_message, Event, Failure, Int, Limits, Value};
 use mente_sema::octagon::Exact;
 use mente_sema::tier1::states::{Point, Signed, States};
 use mente_sema::CheckedModule;
@@ -736,14 +736,6 @@ fn claims_of(src: &str, module: &CheckedModule) -> Vec<Option<Claims>> {
     claims
 }
 
-/// The message a panic carries, when it carries one.
-fn panic_message(e: &(dyn std::any::Any + Send)) -> String {
-    e.downcast_ref::<String>()
-        .cloned()
-        .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-        .unwrap_or_default()
-}
-
 /// Runs each call of `calls` traced, watched by `watch`, and keeps its outcome, printed, which
 /// is the reference outcome the comparison of the paths judges. The calls share one thread of
 /// the interpreter's, so a panic there, the interpreter's or the oracle's own, ends its call
@@ -759,10 +751,15 @@ fn watch_calls(watch: &mut Watch<'_>, calls: &[CallArgs], limits: Limits) {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 interp.traced(f, values, &mut |e| watch.event(e))
             }))
-            .unwrap_or_else(|e| Err(Stop::Panicked(panic_message(&*e))));
-            if let Err(Stop::Panicked(why)) = &outcome {
-                let why = format!("the traced run panicked: {}", why);
-                watch.out.problems.push((k, why));
+            .unwrap_or_else(|e| Err(Failure::Panicked(panic_message(&*e))));
+            match &outcome {
+                Err(Failure::Panicked(why)) => {
+                    let why = format!("the traced run panicked: {}", why);
+                    watch.out.problems.push((k, why));
+                }
+                // The comparison of the paths reports every failure in the outcome it judges; a
+                // panic is named here too, since it may be the oracle's own.
+                Ok(_) | Err(Failure::Broken(_) | Failure::NotStarted(_)) => {}
             }
             all.push(printed(&marked, outcome));
         }
@@ -770,10 +767,10 @@ fn watch_calls(watch: &mut Watch<'_>, calls: &[CallArgs], limits: Limits) {
     });
     match ran {
         Ok(all) => watch.out.printed = all,
-        Err(stop) => {
-            // No call ran: each ends in the stop.
-            let why = format!("the traced runs did not run: {}", stop);
-            watch.out.printed = calls.iter().map(|_| Err(stop.clone())).collect();
+        Err(failure) => {
+            // No call ran: each ends in the failure.
+            let why = format!("the traced runs did not run: {}", failure);
+            watch.out.printed = calls.iter().map(|_| Err(failure.clone())).collect();
             watch.out.problems.push((0, why));
         }
     }
@@ -1070,13 +1067,13 @@ mod tests {
         let mut watch = Watch::new(src, &m, &claims);
         watch_calls(&mut watch, &calls, LIMITS);
         let printed = &watch.out.printed;
-        assert_eq!(printed[0], Ok(vec!["1".to_string()]));
+        assert_eq!(printed[0], Ok(Ok(vec!["1".to_string()])));
         assert!(
-            matches!(&printed[1], Err(Stop::Panicked(why)) if why.starts_with("index out of bounds")),
+            matches!(&printed[1], Err(Failure::Panicked(why)) if why.starts_with("index out of bounds")),
             "{:?}",
             printed[1]
         );
-        assert_eq!(printed[2], Ok(vec!["3".to_string()]));
+        assert_eq!(printed[2], Ok(Ok(vec!["3".to_string()])));
         assert!(
             watch
                 .out

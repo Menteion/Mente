@@ -1024,7 +1024,7 @@ impl Run<'_> {
         match result {
             Ok(v) => Some(v),
             Err(payload) => {
-                let message = panic_message(payload.as_ref());
+                let message = caught_panic(payload.as_ref());
                 self.fail(name, Kind::Panic, message);
                 None
             }
@@ -1497,7 +1497,7 @@ fn arg(s: &Scalar) -> native::Arg {
     }
 }
 
-/// Runs every edge call on the reference interpreter, and says how it panicked or broke, if it
+/// Runs every edge call on the reference interpreter, and says how the interpreter failed, if it
 /// did.
 fn interpret(module: &CheckedModule, functions: &[Function]) -> Option<String> {
     let limits = mente_interp::Limits {
@@ -1509,23 +1509,20 @@ fn interpret(module: &CheckedModule, functions: &[Function]) -> Option<String> {
             let args = call.iter().map(value).collect();
             match mente_interp::call(module, &f.name, args, limits) {
                 // The interpreter runs on a thread of its own, and reports its panic this way.
-                Err(mente_interp::Stop::Panicked(why)) => {
+                Err(mente_interp::Failure::Panicked(why)) => {
                     return Some(format!(
                         "the reference interpreter panicked: {}",
                         placed(&why, &last_panic())
                     ));
                 }
-                Err(mente_interp::Stop::Broken(why)) => {
+                Err(mente_interp::Failure::Broken(why)) => {
                     return Some(format!("the reference interpreter broke: {}", why));
                 }
-                Ok(_)
-                | Err(
-                    mente_interp::Stop::Trap(_)
-                    | mente_interp::Stop::OutOfSteps
-                    | mente_interp::Stop::TooLarge(_)
-                    | mente_interp::Stop::NoFunction(_)
-                    | mente_interp::Stop::BadArguments(_),
-                ) => {}
+                Err(mente_interp::Failure::NotStarted(why)) => {
+                    return Some(format!("the reference interpreter did not start: {}", why));
+                }
+                // However the program ends, it ends.
+                Ok(_) => {}
             }
         }
     }
@@ -1597,14 +1594,9 @@ fn install_hook() {
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let payload = info.payload();
-            let message = payload
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "a panic without a message".to_string());
+            let message = mente_interp::panic_message(info.payload());
             let text = match info.location() {
-                Some(l) => format!("{} [at {}:{}:{}]", message, l.file(), l.line(), l.column()),
+                Some(l) => format!("{}{}{}:{}:{}]", message, AT, l.file(), l.line(), l.column()),
                 None => message,
             };
             let current = std::thread::current();
@@ -1632,26 +1624,26 @@ fn passes_on(thread: Option<&str>, silent: bool) -> bool {
     thread != Some(PHASE_THREAD) && !silent
 }
 
+/// What the hook writes between a panic's message and its place.
+const AT: &str = " [at ";
+
 /// The message and place of the panic this phase thread just caught.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+fn caught_panic(payload: &(dyn std::any::Any + Send)) -> String {
     let id = std::thread::current().id();
     let recorded = PHASE_PANICS
         .lock()
         .ok()
         .and_then(|all| all.iter().find(|(i, _)| *i == id).map(|(_, t)| t.clone()));
-    recorded.unwrap_or_else(|| {
-        payload
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "a panic without a message".to_string())
-    })
+    recorded.unwrap_or_else(|| mente_interp::panic_message(payload))
 }
 
 /// What a panic on another thread said, `why`, with its place where `last`, the last panic the
-/// hook recorded, is that one.
+/// hook recorded, is that one: its whole message, and not only how it begins, is `why`.
 fn placed(why: &str, last: &str) -> String {
-    if last.starts_with(why) { last } else { why }.to_string()
+    let own = last
+        .strip_prefix(why)
+        .is_some_and(|rest| rest.starts_with(AT));
+    if own { last } else { why }.to_string()
 }
 
 fn last_panic() -> String {
@@ -3717,6 +3709,8 @@ mod tests {
         let last = "a planted one [at a.rs:1:2]";
         assert_eq!(placed("a planted one", last), last);
         assert_eq!(placed("another planted one", last), "another planted one");
+        // Another panic's message may begin as this one's does.
+        assert_eq!(placed("a planted", last), "a planted");
     }
 
     fn args(line: &str) -> Vec<String> {

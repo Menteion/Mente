@@ -1319,18 +1319,17 @@ fn reached_routed_runs(
         for (name, args) in &calls {
             let values = args.iter().map(|(_, v)| v.clone()).collect();
             let mut this_call: BTreeSet<(usize, u32)> = BTreeSet::new();
+            // A failure of the interpreter says nothing of the clauses.
             let outcome = interp.traced(name, values, &mut |e| {
                 if let Event::Given { function, expr, .. } = e {
                     this_call.insert((function, expr.0));
                 }
-            });
+            })?;
             let stopped = match outcome {
                 Err(Stop::Trap(Trap {
                     kind: TrapKind::Requires(clause),
                     ..
                 })) => Some(clause),
-                // A bug of the interpreter's or the checks' says nothing of the clauses.
-                Err(stop @ (Stop::Broken(_) | Stop::Panicked(_))) => return Err(stop),
                 Ok(_)
                 | Err(
                     Stop::Trap(_)
@@ -1354,10 +1353,10 @@ fn reached_routed_runs(
         }
         Ok(())
     });
-    if let Err(stop) = ran.and_then(|all| all) {
+    if let Err(failure) = ran.and_then(|all| all) {
         return Err(format!(
             "seed {}: the runs of its routed clauses did not run: {}",
-            seed, stop
+            seed, failure
         ));
     }
     for ((k, c, _), run) in clauses.iter().zip(runs.iter_mut()) {

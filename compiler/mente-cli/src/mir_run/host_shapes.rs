@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use mente_interp::{Int, Limits, Stop, TrapKind, Value};
+use mente_interp::{Failure, Int, Limits, Stop, TrapKind, Value};
 use mente_sema::CheckedModule;
 use mente_syntax::tree::{AssignOp, ExprKind, StmtKind, Tree};
 use mente_syntax::Span;
@@ -440,16 +440,17 @@ fn measure() -> Result<Vec<Measured>, String> {
                 mente_interp::host_per_call(&m, "q", (shape.args)(k), Limits::default());
             // Every shape recurses without end, so its run ends at the budget's trap.
             let ran_out = match &outcome {
-                Err(Stop::Trap(t)) => t.kind == TrapKind::StackOverflow,
-                Ok(_)
-                | Err(
-                    Stop::OutOfSteps
-                    | Stop::TooLarge(_)
-                    | Stop::NoFunction(_)
-                    | Stop::BadArguments(_)
-                    | Stop::Broken(_)
-                    | Stop::Panicked(_),
-                ) => false,
+                Ok(Err(Stop::Trap(t))) => t.kind == TrapKind::StackOverflow,
+                Ok(
+                    Ok(_)
+                    | Err(
+                        Stop::OutOfSteps
+                        | Stop::TooLarge(_)
+                        | Stop::NoFunction(_)
+                        | Stop::BadArguments(_),
+                    ),
+                )
+                | Err(Failure::Broken(_) | Failure::Panicked(_) | Failure::NotStarted(_)) => false,
             };
             if !ran_out {
                 return Err(format!(

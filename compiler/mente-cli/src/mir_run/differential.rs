@@ -62,9 +62,9 @@ const NATIVE_TIME: std::time::Duration = std::time::Duration::from_secs(20);
 /// What a difference between the paths means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
-    /// The reference interpreter reached a state the checks rule out (`Stop::Broken`) or panicked
-    /// (`Stop::Panicked`): the interpreter or the checks are wrong, not the paths it is compared
-    /// with.
+    /// The reference interpreter gave no outcome (`mente_interp::Failure`): it reached a state the
+    /// checks rule out, panicked or did not start, so the interpreter, the checks or the harness is
+    /// at fault, not the paths it is compared with.
     Reference,
     /// The reference interpreter trapped at a check Tier 1 proved, which the lowering left out.
     WrongProof,
@@ -237,28 +237,28 @@ fn compare_module(
     };
     // A call that does not end within the reference interpreter's steps, such as a loop that
     // never ends on its arguments, is left out: the paths count steps differently and native
-    // code has no limit. A broken or panicked reference run is the interpreter's fault, or the
-    // checks', whatever MIR prints. Every other stop is compared as it prints.
+    // code has no limit. A reference run the interpreter fails in is no outcome to compare with,
+    // whatever MIR prints. Every other stop is compared as it prints.
     let mut calls_run = 0;
     let mut finished: Vec<(&CallArgs, Printed)> = Vec::new();
     for (c, expected) in calls.iter().zip(expected) {
         match expected {
-            Ok(printed) => finished.push((c, Ok(printed))),
-            Err(Stop::OutOfSteps) => out.unfinished += 1,
-            Err(stop @ (Stop::Broken(_) | Stop::Panicked(_))) => {
-                calls_run += 1;
-                finding(
-                    Kind::Reference,
-                    &show_call(&c.0, &c.1),
-                    format!("the reference run stops: {}", stop),
-                );
-            }
-            Err(
+            Ok(Ok(printed)) => finished.push((c, Ok(printed))),
+            Ok(Err(Stop::OutOfSteps)) => out.unfinished += 1,
+            Ok(Err(
                 stop @ (Stop::Trap(_)
                 | Stop::TooLarge(_)
                 | Stop::NoFunction(_)
                 | Stop::BadArguments(_)),
-            ) => finished.push((c, Err(stop.to_string()))),
+            )) => finished.push((c, Err(stop.to_string()))),
+            Err(failure) => {
+                calls_run += 1;
+                finding(
+                    Kind::Reference,
+                    &show_call(&c.0, &c.1),
+                    format!("the reference run fails: {}", failure),
+                );
+            }
         }
     }
     // A call the reference interpreter ends at the stack budget is compared on MIR, and not run
@@ -351,7 +351,7 @@ fn guarded(f: impl FnOnce() -> Outcome) -> Outcome {
     match panic::catch_unwind(AssertUnwindSafe(f)) {
         Ok(o) => o,
         Err(e) => {
-            let message = generate::panic_message(&*e);
+            let message = mente_interp::panic_message(&*e);
             Outcome {
                 findings: vec![Finding {
                     kind: Kind::Crash,
@@ -1215,8 +1215,9 @@ mod tests {
             }) else {
                 continue;
             };
-            let reference =
-                reference_within(m, name, Vec::new(), STEPS).map_err(|stop| stop.to_string());
+            let reference = reference_within(m, name, Vec::new(), STEPS)
+                .unwrap()
+                .map_err(|stop| stop.to_string());
             let mir = match lower::lower(m) {
                 Ok(l) => run_lowered(&l, name, Vec::new()),
                 Err(e) => panic!("seed {}: not lowered: {}", seed, e),
@@ -1424,10 +1425,11 @@ mod tests {
             let traced = containment::traced_outcomes(m, &calls, STEPS);
             let untraced = references(m, &calls);
             assert_eq!(traced, untraced, "{}", src);
+            assert!(untraced.iter().all(Result::is_ok), "{:?}", untraced);
             calls_seen += calls.len();
             traps += untraced
                 .iter()
-                .filter(|p| matches!(p, Err(Stop::Trap(_))))
+                .filter(|p| matches!(p, Ok(Err(Stop::Trap(_)))))
                 .count();
         }
         // The runs compared hold traps as well as values.
@@ -2087,11 +2089,19 @@ mod tests {
             let traps = calls.iter().filter(|c| c.bare && c.op == op).any(|c| {
                 let (name, args) = mente_interp::parse_call(&c.text).unwrap();
                 match mente_interp::call(&module, &name, args, Limits::default()) {
-                    Err(Stop::Trap(t)) => {
+                    Ok(Err(Stop::Trap(t))) => {
                         matches!(t.kind, TrapKind::Narrowing { into, .. } if into == c.ty)
                     }
-                    Err(stop @ Stop::Panicked(_)) => panic!("{}: {stop}", c.text),
-                    Ok(_) | Err(_) => false,
+                    Ok(
+                        Ok(_)
+                        | Err(
+                            Stop::OutOfSteps
+                            | Stop::TooLarge(_)
+                            | Stop::NoFunction(_)
+                            | Stop::BadArguments(_),
+                        ),
+                    ) => false,
+                    Err(failure) => panic!("{}: {failure}", c.text),
                 }
             });
             assert!(traps, "{op:?}: no call tells whether it is checked");
