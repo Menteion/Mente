@@ -64,7 +64,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/policy/modules.json", "66ebcb0d073d15b334bb349f086491d8a6acffcaeac3b2b096d364483be408a2"],
   [".github/scripts/limits.sh", "1522d4aeac180898275969be4c8589bf3be717f09cbfbd425b8b79ac6f3bc669"],
   [".github/scripts/gate-env.mjs", "27ea7ec71b6b90fa31af1236c95ee17035dc1c1e817bc0ca6004974722c875e5"],
-  [".github/scripts/gate-shell.sh", "8aa410f566391667848ff5f43a2e5a48951a9f0e3990ee3dfd6d6176e35bcc93"],
+  [".github/scripts/gate-shell.sh", "7912776d1ea5eb62325be60fcdc4822586e73d4a0aba0ba4a020d7e11883c05c"],
   [".github/scripts/gate-stage.sh", "1c300adfea6ec84774c459991eecfd91c33c831d3735cd9b0c4b0f933c9e3090"],
   [".github/scripts/bench-base.sh", "a942b9a26d50c47b1bc0e0206199288a6575d90dd17ca9966784fe9a9c97ce70"],
   [".github/scripts/install-lint.sh", "9f6628d259ba3e3fbc006c66e6c2cc9ef86fb769efc299d772d3978a057140a9"],
@@ -87,7 +87,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/test-times.mjs", "66c7820f5430f9e89255ba1862ec58cf3940f20bcaa295d6d024492cce9f72a2"],
   [".github/scripts/test-times.mjs", "7041e78b2628b34f1c6afc6b5eb69b7ace80fa90b221b28ffc195b0ed27a15a4"],
   [".github/scripts/tools.sh", "225879a047f3321bb29f8ea02f15d717093ad5990fa8c496f2cc09e8e0073778"],
-  [".github/scripts/test-sandbox.sh", "7c8b721414f5b598c842f241decaf7a727c5b71f61011d490409b2c94bca7ebf"],
+  [".github/scripts/test-sandbox.sh", "88124e7bcf1a59d3ac1fd6788d19ebec0e1ab44ce4ae782f4c50abb7b77dbfe5"],
   // The sandbox's one program, cargo's runner and the namespace's first process, which
   // test-sandbox.sh builds at setup and every command runs through.
   [".github/scripts/test-sandbox.rs", "8ce1084352c530f615812a052dcbf527f92dafc098d1310e8b64888a42e19b80"],
@@ -107,7 +107,7 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/policy-launch.mjs", "c32e63b25b75dedd781af5b9bc762ade5ed0ab1053971c2d3f7bf99d56a5f43d"],
   [".github/scripts/lib/gate-files.mjs", "6cdd77f3528807175769d02b91afa82f43c88b080e2dbd7ed82b292711fc0da2"],
   [".github/scripts/policy-collect.mjs", "55f32dd98b8a4a9dd3ba0739ff7fc13b591676542ae5ba22d44f97f1e4238727"],
-  [".github/scripts/policy-run.test.mjs", "a82dcaa3307178e1f17dec70fdae6c9e35f3c328385339b5512c0136a5ea2a50"],
+  [".github/scripts/policy-run.test.mjs", "18481f40ca30f702d1568d66c32b3037165070d53b0218e742ca91daf0ce8fbd"],
   [".github/scripts/fixtures/limits-flags.sh", "6ece2ca2338651617b501bea5c40bf666e497f49d962881c426e6db081c44e09"],
   [".github/scripts/fixtures/memory-guard-rounds.sh", "29cf23124f683670ac11dd3c5cf0bea04f670f077734fa51ff0c4b83aa62b364"],
   [".github/scripts/fixtures/sandbox-env.sh", "e600a29b7080e262ab08f4b7d0f552c193b035bc4db737c950a737d526540c0e"],
@@ -131,13 +131,13 @@ export const PINNED_FILES = new Map([
   [".github/scripts/lib/commits.mjs", "242649ee9d2031d17dcc9e1debfdbd59229f1f55ba23dc946405758808f0f65f"],
   [".github/scripts/commits.mjs", "5fec3afabec160c713cc8d8426a97242895fce9711d0f88dedaa30296ca76996"],
   [".github/scripts/lib/gate-env.mjs", "78eae1443b420d0b8a99bfefe24d44cae1c033916e99d229c2e99a3709d2b924"],
-  [".github/scripts/lib/tool-env.mjs", "4b5c19e080f1a88ef8e025007a63df2ba47a10f6a6d9d732f45a2f324c2d64f6"],
+  [".github/scripts/lib/tool-env.mjs", "17a7d9f9650759bb09c1f89fc3b9ed98c0c4e501806dd08c3ef30088b5934ced"],
   // The body CLI, which the run tests spawn (the review of 5264a01).
   [".github/scripts/commits-body.mjs", "14b23c30b836a333ccc2664fbb4f7ac8063496722ff3f97b3f26f00f3c8bf497"],
   // The guard over spec-guard's report and every comment of a Markdown file, which verify:docs
   // runs, and its tests, which the Documentation job runs (spec-guard-status-cannot-disable).
   [".github/scripts/guard-whole.mjs", "36e5867de4c7f90ab88eec9686b5fcb6c35e48bd8ff73656ded536d4ce77c88b"],
-  [".github/scripts/lib/guard-whole.mjs", "8eec1abeba6acf7b78219ee81bf2db3677c6ea5858da4816fb7bf2fdb97907f1"],
+  [".github/scripts/lib/guard-whole.mjs", "4c73a900a0ce65ae91ad9743b415512a3b40cae661c5112822bb7518672ef9bf"],
   [".github/scripts/guard-whole.test.mjs", "4f26dddcd60f3910e6424555094ccbc5f2cf556daf9dd90757a7d4bb6d61846c"],
   // Every file on the API key's path and on the lock's, which run beside the key or as root: a line
   // added anywhere in one, before the key's line or after it, is a change to a gate review sees
@@ -206,6 +206,7 @@ export const PINNED_FILES = new Map([
   [".github/tool-env/passed.txt", "8f3ad0d8f5555ac1ca269afd149ee0ebd055302cc3cc8c8ca6795e905f3891d0"],
   [".github/tool-env/prelim.prelim.Linux-X64.env", "23b3a78f0ad09fb66c4d9bf4fd47aad886e1ff380e36c21589377b96a6ff4cab"],
   [".github/tool-env/probe.write.Linux-X64.env", "36ed80cae7350755647fd8ed6cc378545a508ffbf620599b93ea8812147b137c"],
+  [".github/tool-env/step-env.txt", "0d45694709f4a7494a0c923a0b9a6c6a901c76e2bf69ff98785c2cb4433906d3"],
   ["benchmark/check.test.mjs", "e96a906cd53306daa9fd9c1d9d493ccade477ad71b700fba1600112cdabeaffc"],
   ["benchmark/reference.mjs", "7be4412421d8e0377e7aabe4b816e947c3679b93c27b529d55cd79c806d02be8"],
   ["benchmark/harness/api.ts", "148e64b85cbd17d7444d14209348c333464281fe4a47800b92e709ba28723a7d"],

@@ -1,0 +1,25 @@
+# What a step of a job under the gate shell maps in its `env:` for its own line: the job and the
+# line, and below them each name with its one value, its reason in the comment above it. The policy
+# holds each workflow to exactly these (policy/gate-shell.mjs), and gate-shell.sh refuses GITHUB_TOKEN
+# and every GATE_IN_ name a line was given and does not declare. parseStepEnv of
+# ../scripts/lib/tool-env.mjs is the policy's reader of this file, and gate-shell.sh the other.
+
+commits.yml#commits: node .github/scripts/commits.mjs
+# the script reads the pull request's text from the API, as it stands
+GITHUB_TOKEN=${{ github.token }}
+
+ci.yml#bench: bash .github/scripts/bench-base.sh
+# the commit a merge group stands on, whose medians the change's are compared with
+GATE_IN_GROUP_BASE=${{ github.event.merge_group.base_sha }}
+# the same for a push to main: the commit main was at
+GATE_IN_PUSH_BEFORE=${{ github.event.before }}
+
+ci.yml#docs: bash .github/scripts/no-leaked-secret.sh
+# whether this job, which has no environment, sees the API key
+GATE_IN_KEY_LEAKED=${{ secrets.ANTHROPIC_API_KEY != '' }}
+# whether it sees the held-out set's token
+GATE_IN_HELD_OUT_LEAKED=${{ secrets.MENTE_BENCH_HELDOUT_TOKEN != '' }}
+
+ci.yml#rust: node .github/scripts/test-times.mjs
+# the runner the report names, whose tests' stops it compares with
+GATE_IN_RUNNER=${{ matrix.os }}
