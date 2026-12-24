@@ -1776,10 +1776,10 @@ impl Gen {
             out.push_str(&text);
             functions.push((name, start..out.len(), Written::Leaving));
         }
-        // And now and then a refinement beside operands whose exact results are wide, from another
-        // source of its own, written after them (`refined_ranges`).
+        // And now and then, in a refined program, a refinement beside operands whose exact results
+        // are wide, from another source of its own, written after them (`refined_ranges`).
         let mut rng = stream(self.seed, count, 4);
-        if rng.chance(RANGED_CHANCE) {
+        if self.mode == Mode::Refined && rng.chance(RANGED_CHANCE) {
             let (name, text) = refined_ranges(&mut rng, count + 5);
             out.push('\n');
             let start = out.len();
@@ -7481,7 +7481,7 @@ fn leaving_operands(rng: &mut Rng, k: usize) -> (String, String) {
     (name, text)
 }
 
-/// How often, of every hundred, a program ends with a function of [`refined_ranges`].
+/// How often, of every hundred, a refined program ends with a function of [`refined_ranges`].
 const RANGED_CHANCE: u64 = 40;
 
 /// A public function `f{k}` in which the static range of a refined name decides whether an exact
@@ -9402,8 +9402,8 @@ mod tests {
     /// other. Seed 17's `f0` recurses, `f1` is small, `f2` and `f3` are neither, and `r4` and
     /// `r5` are routed; seed 101's `f1` recurses, and `r3` and `r4` are routed, `r3` not small;
     /// the function of values that leave in an operand both hold, `f7` and `f6`, and the one of
-    /// operands of no type that seed 17 ends with, `f8`, relate nothing; a program of another mode
-    /// holds none.
+    /// operands of no type and the one of a refined name's range that seed 17 ends with, `f8` and
+    /// `f9`, relate nothing; a program of another mode holds none.
     #[test]
     fn test_relating_holds_each_kind_of_function_that_relates() {
         let names = |seed: u64| -> Vec<String> {
@@ -9413,7 +9413,8 @@ mod tests {
                 .map(|(name, _, _)| name)
                 .collect()
         };
-        assert_eq!(names(17), ["f0", "f1", "f2", "f3", "r4", "r5", "f7", "f8"]);
+        let of_17 = ["f0", "f1", "f2", "f3", "r4", "r5", "f7", "f8", "f9"];
+        assert_eq!(names(17), of_17);
         assert_eq!(program(17).relating, [0, 1, 4, 5]);
         assert_eq!(names(101), ["f0", "f1", "f2", "r3", "r4", "f6"]);
         assert_eq!(program(101).relating, [1, 3, 4]);
@@ -9472,8 +9473,10 @@ mod tests {
     /// program's own first, `f` and their places, then the function whose arrays meet, the deep
     /// recursion's, the two routed functions of a refined program, `r` and their places, and the
     /// loops' helpers, `pin` and theirs. Seed 0 holds two of its own, the meeting arrays and the
-    /// deep recursion's two, a leaving operand's and a refined range's, so two are written; seed 14 two of its own, the deep recursion's two
-    /// and two routed, four written; seed 38 four of its own, two routed and a helper, six written.
+    /// deep recursion's two and a leaving operand's, so two are written; seed 14 two of its own, the
+    /// deep recursion's two and two routed, four written; seed 38 four of its own, two routed and a
+    /// helper, six written; seed 17 four of its own, two routed, two of leaving operands and a
+    /// refined range's, six written.
     #[test]
     fn test_each_function_is_listed_with_what_it_is() {
         use Written::{Deep, Helper, Leaving, Meeting, Own, Ranged, Routed};
@@ -9487,6 +9490,23 @@ mod tests {
             pairs.iter().map(|(n, k)| (n.to_string(), *k)).collect()
         };
         assert_eq!(
+            listed(17),
+            (
+                named(&[
+                    ("f0", Own),
+                    ("f1", Own),
+                    ("f2", Own),
+                    ("f3", Own),
+                    ("r4", Routed),
+                    ("r5", Routed),
+                    ("f7", Leaving),
+                    ("f8", Leaving),
+                    ("f9", Ranged),
+                ]),
+                6
+            )
+        );
+        assert_eq!(
             listed(0),
             (
                 named(&[
@@ -9495,8 +9515,7 @@ mod tests {
                     ("f4", Meeting),
                     ("f2", Deep),
                     ("f3", Deep),
-                    ("f5", Leaving),
-                    ("f7", Ranged)
+                    ("f5", Leaving)
                 ]),
                 2
             )
