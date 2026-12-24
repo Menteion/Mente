@@ -374,6 +374,7 @@ pub const INTS: [IntT; 11] = [
 ];
 
 const U8: IntT = INTS[0];
+const U64: IntT = INTS[3];
 const USIZE: IntT = INTS[5];
 /// The type of an expression of literals alone.
 const I64: IntT = INTS[9];
@@ -1103,6 +1104,9 @@ pub enum Written {
     /// of no type (`leaving_operands`), each from a source of its own: never generated again, and
     /// not counted.
     Leaving,
+    /// The function of a refinement beside operands whose exact results are wide
+    /// (`refined_ranges`), from a source of its own: never generated again, and not counted.
+    Ranged,
     /// A function of the recursion the stack budget ends (`deep_recursion`), from a source of its
     /// own: never generated again, and not counted.
     Deep,
@@ -1771,6 +1775,16 @@ impl Gen {
             let start = out.len();
             out.push_str(&text);
             functions.push((name, start..out.len(), Written::Leaving));
+        }
+        // And now and then a refinement beside operands whose exact results are wide, from another
+        // source of its own, written after them (`refined_ranges`).
+        let mut rng = stream(self.seed, count, 4);
+        if rng.chance(RANGED_CHANCE) {
+            let (name, text) = refined_ranges(&mut rng, count + 5);
+            out.push('\n');
+            let start = out.len();
+            out.push_str(&text);
+            functions.push((name, start..out.len(), Written::Ranged));
         }
         (out, functions, bits)
     }
@@ -7456,6 +7470,73 @@ fn leaving_operands(rng: &mut Rng, k: usize) -> (String, String) {
     (name, text)
 }
 
+/// How often, of every hundred, a program ends with a function of [`refined_ranges`].
+const RANGED_CHANCE: u64 = 40;
+
+/// A public function `f{k}` in which the static range of a refined name decides whether an exact
+/// operation has a machine type (`core-calculus.md`, item 4). Half take a parameter whose
+/// refinement holds no value of its type, its ends equal, reversed or both beyond the type, whose
+/// static range is its type's: every call traps at its entry, and the body is lowered all the
+/// same. Half change a variable of a refinement by a compound assignment whose exact result fits
+/// 128 bits for the refinement's values and not always for the type's. The lowering once refused
+/// a function of each kind that the checker had passed (the nightly fuzz run of 2026-12-23, and
+/// the review of its fix).
+fn refined_ranges(rng: &mut Rng, k: usize) -> (String, String) {
+    let name = format!("f{}", k);
+    let narrow: Vec<IntT> = INTS.iter().copied().filter(|t| t.bits <= 64).collect();
+    let text = if rng.chance(50) {
+        // `u64` half the time: beside a wide operand the ends of a range decide its machine type.
+        let x = match rng.below(2) {
+            0 => *rng.pick(&narrow),
+            _ => U64,
+        };
+        let w = *rng.pick(&narrow);
+        let past = w.max().add(Num::small(1)).expect("a type of 64 bits");
+        let refinement = match rng.below(4) {
+            0 => format!("[{0}..{0}]", rng.below(100)),
+            1 => format!("[{}..{}]", rng.below(100), w.min()),
+            2 if !w.signed => format!("[-{}..=-1]", 1 + rng.below(100)),
+            _ => format!(
+                "[{}..={}]",
+                past,
+                past.add(Num::small(9)).expect("a small sum")
+            ),
+        };
+        let mut values = vec![
+            "x + w",
+            "w - x",
+            "(x + w) * 2",
+            "if x == 0 { x } else { w }",
+            "[x, w][0]",
+        ];
+        // Beside a signed `w`, whose type holds negative values, the sum may need more than 128
+        // bits (`E0222`).
+        if !w.signed && !x.signed {
+            values.push("w + x * x");
+        }
+        let value = rng.pick(&values);
+        format!(
+            "pub fn {}(x: {}, w: {}{}) -> i128 = {}\n",
+            name, x.name, w.name, refinement, value
+        )
+    } else {
+        let place = *rng.pick(&narrow);
+        let wide = ["u32", "u64", "u64"];
+        let (c, d) = (*rng.pick(&wide), *rng.pick(&wide));
+        // Twice the product of two `u64` may pass 128 bits, so a place multiplied is at most 1.
+        let (most, change) = if rng.chance(50) {
+            (1, "y *= c * d")
+        } else {
+            (1 + rng.below(100), "if c == 0 { y += c * d }")
+        };
+        format!(
+            "pub fn {}(c: {}, d: {}) -> {} {{\n  var y: {}[0..={}] = 0\n  {}\n  y\n}}\n",
+            name, c, d, place.name, place.name, most, change
+        )
+    };
+    (name, text)
+}
+
 fn field_text(f: &GField) -> String {
     let range = |r: R| match (f.exclusive, r.hi.add(Num::small(1))) {
         (true, Some(end)) => format!("[{}..{}]", r.lo, end),
@@ -8879,6 +8960,17 @@ impl Domain {
                 .unwrap_or(1),
         }
     }
+
+    /// The bare type's domain, where this is an integer's whose refinement of literal bounds
+    /// holds no value.
+    fn unentered(&self) -> Option<Domain> {
+        match self {
+            Domain::Int(t, r) => literal_bounds(*t, r.as_ref())
+                .is_some_and(|(lo, hi)| lo > hi)
+                .then_some(Domain::Int(*t, None)),
+            Domain::Bool | Domain::Array(..) | Domain::Struct(..) | Domain::Enum(..) => None,
+        }
+    }
 }
 
 fn domain(tree: &Tree, t: TypeId, structs: &Structs) -> Option<Domain> {
@@ -9022,6 +9114,16 @@ fn function_calls(
     let mark = |values: Vec<Value>| -> Vec<(bool, Value)> {
         params.iter().map(|p| p.1).zip(values).collect()
     };
+    // No argument fits a refinement of literal bounds that holds no value: one call, of the
+    // lowest value of each such parameter's type, shows the trap at the function's entry.
+    if params.iter().any(|(_, _, d)| d.unentered().is_some()) {
+        let bare: Vec<(String, bool, Domain)> = params
+            .iter()
+            .map(|(name, is_mut, d)| (name.clone(), *is_mut, d.unentered().unwrap_or(d.clone())))
+            .collect();
+        let call = one_call(&bare, rng, Pick::Low);
+        return call.into_iter().map(mark).collect();
+    }
     if let Some(all) = every(params, plan.exhaustive) {
         return all.into_iter().map(mark).collect();
     }
@@ -9359,11 +9461,11 @@ mod tests {
     /// program's own first, `f` and their places, then the function whose arrays meet, the deep
     /// recursion's, the two routed functions of a refined program, `r` and their places, and the
     /// loops' helpers, `pin` and theirs. Seed 0 holds two of its own, the meeting arrays and the
-    /// deep recursion's two, so two are written; seed 14 two of its own, the deep recursion's two
+    /// deep recursion's two, a leaving operand's and a refined range's, so two are written; seed 14 two of its own, the deep recursion's two
     /// and two routed, four written; seed 38 four of its own, two routed and a helper, six written.
     #[test]
     fn test_each_function_is_listed_with_what_it_is() {
-        use Written::{Deep, Helper, Leaving, Meeting, Own, Routed};
+        use Written::{Deep, Helper, Leaving, Meeting, Own, Ranged, Routed};
         let listed = |seed: u64| -> (Vec<(String, Written)>, usize) {
             let p = program(seed);
             let written = Regenerated::default().of(&p).written();
@@ -9382,7 +9484,8 @@ mod tests {
                     ("f4", Meeting),
                     ("f2", Deep),
                     ("f3", Deep),
-                    ("f5", Leaving)
+                    ("f5", Leaving),
+                    ("f7", Ranged)
                 ]),
                 2
             )
@@ -9425,7 +9528,7 @@ mod tests {
             for (k, (name, _, kind)) in p.functions.iter().enumerate() {
                 let holds = match kind {
                     Own => k < own && *name == format!("f{}", k),
-                    Meeting | Leaving | Deep => k >= own && name.starts_with('f'),
+                    Meeting | Leaving | Ranged | Deep => k >= own && name.starts_with('f'),
                     Routed => *name == routed_name(k),
                     Helper => name.starts_with("pin"),
                 };
@@ -10998,6 +11101,61 @@ pub fn f(xs: [4]u8, c: bool) -> i16
         }
     }
 
+    /// `refined_ranges` writes each of its forms, and every function of them checks and lowers. One
+    /// whose parameter's refinement holds no value has one call, which traps at its entry.
+    #[test]
+    fn test_static_ranges_of_refined_names_are_generated() {
+        let mut texts = String::new();
+        for s in 0..300 {
+            let (name, text) = refined_ranges(&mut Rng::new(s), 3);
+            assert_eq!(name, "f3");
+            let source = format!("module m\n{}", text);
+            let module = match mente_sema::check_program(&source) {
+                Ok(m) => m,
+                Err(d) => panic!("{}: {:?}\n{}", s, d, text),
+            };
+            if let Err(why) = mente_codegen::lower::lower(&module) {
+                panic!("{}: {}\n{}", s, why, text);
+            }
+            let plan = CallPlan {
+                random: 4,
+                exhaustive: 16,
+            };
+            let made = calls(&source, &module, s, plan);
+            if text.contains(", w: ") {
+                assert_eq!(made.len(), 1, "{}", text);
+                let args = made[0].1.iter().map(|(_, v)| v.clone()).collect();
+                let end = mente_interp::call(&module, "f3", args, Default::default());
+                let end = format!("{:?}", end);
+                assert!(end.contains("Refinement {"), "{}: {}", text, end);
+            } else {
+                assert_eq!(made.len(), plan.random, "{}", text);
+            }
+            texts.push_str(&text);
+        }
+        let equal = |n: u32| texts.contains(&format!("[{0}..{0}]", n));
+        assert!((0..100).any(equal), "no refinement of equal ends");
+        for form in [
+            "..-128]",
+            "..0]",
+            "[256..=265]",
+            "[18446744073709551616..=18446744073709551625]",
+            " = x + w\n",
+            " = w - x\n",
+            " = (x + w) * 2\n",
+            " = if x == 0 { x } else { w }\n",
+            " = [x, w][0]\n",
+            " = w + x * x\n",
+            "..=-1]",
+            "(c: u64, d: u64) -> u64 {\n",
+            "(c: u64, d: u64) -> i64 {\n",
+            "  y *= c * d\n",
+            "  if c == 0 { y += c * d }\n",
+        ] {
+            assert!(texts.contains(form), "no generated text holds {:?}", form);
+        }
+    }
+
     #[test]
     fn test_arrays_that_meet_in_one_shape_are_generated() {
         let texts: Vec<String> = (0..200)
@@ -11053,8 +11211,9 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             &texts[..PINNED.len()]
         );
         // In a program, before the recursion, named past it, and followed only by the recursion, the
-        // routed function a refined program ends with, the functions the loops' conjuncts call, and
-        // those of values that leave in an operand and of operands of no type, which end a program.
+        // routed function a refined program ends with, the functions the loops' conjuncts call, those
+        // of values that leave in an operand and of operands of no type, and the one of a refined
+        // name's static range, which ends a program.
         let mut seen = 0;
         for seed in 0..300 {
             let p = program(seed);
@@ -11071,8 +11230,11 @@ pub fn f(xs: [4]u8, c: bool) -> i16
                 assert_eq!(*name, format!("f{}", k + 2), "seed {}", seed);
                 assert!(
                     p.functions[k + 1..].iter().all(|(_, _, kind)| match kind {
-                        Written::Deep | Written::Routed | Written::Helper | Written::Leaving =>
-                            true,
+                        Written::Deep
+                        | Written::Routed
+                        | Written::Helper
+                        | Written::Leaving
+                        | Written::Ranged => true,
                         Written::Own | Written::Meeting => false,
                     }),
                     "seed {}: only the recursion, the routed function, the loops' functions and what leaves follow",
