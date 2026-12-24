@@ -1391,6 +1391,84 @@ mod tests {
         ends_the_call(Part::Right);
     }
 
+    /// What stands before the operand that leaves is done as if nothing left after it: an array
+    /// literal whose elements have one type narrows each before it evaluates the next
+    /// (`core-calculus.md`, item 4), so its trap comes first; a literal of mixed types, a call
+    /// and a struct narrow nothing until the last operand is evaluated, and the later one leaves.
+    /// `k + k` fits `u8` for half the calls. MIR and native code once evaluated the elements of
+    /// a literal that gives no value and narrowed none, so `[[v, 0], [151, 2], [return ..]]`
+    /// returned where the interpreter trapped (the nightly run of 2026-12-24).
+    #[test]
+    fn test_what_stands_before_an_operand_that_leaves_is_narrowed_on_every_path() {
+        // Each statement, and how many of its function's 4 calls trap on a narrowing before
+        // `LEAVE` is evaluated: the half where `k + k` is past `u8`, all, or none.
+        const HALF: usize = 2;
+        const ALL: usize = 4;
+        let statements = [
+            ("_ = [k + k, LEAVE]", HALF),
+            ("_ = [k, k + k, LEAVE, k]", HALF),
+            ("_ = [LEAVE, k + k]", 0),
+            ("_ = [[k + k, k], [k, k], [LEAVE, k]]", HALF),
+            ("_ = [[k, k], [LEAVE, k], [k + k, k]]", 0),
+            ("_ = [[k + k; 2], [k, LEAVE]]", HALF),
+            ("_ = [[k, 0], [300, 2], [LEAVE, 1]]", ALL),
+            ("_ = [[[k, 1]], [[300, 2]], [[LEAVE, 1]]]", ALL),
+            ("_ = [[k, 0], [300; 2], [LEAVE; 2]]", ALL),
+            ("_ = [k + k, 1_i32, LEAVE]", 0),
+            ("_ = [[k, k + k], [1_i32, LEAVE]]", HALF),
+            ("_ = [[k, 1_i32], [300, LEAVE]]", 0),
+            ("_ = [k + k, LEAVE][0]", HALF),
+            ("_ = 1 + [k + k, LEAVE][0]", HALF),
+            ("val a: [2]u16 = [k + k, LEAVE]\n  _ = a", HALF),
+            ("_ = array([k + k, LEAVE])", HALF),
+            ("_ = both([k + k, k], LEAVE)", HALF),
+            ("_ = both([k, k], [k + k, LEAVE][0])", HALF),
+            ("_ = two(k + k, LEAVE)", 0),
+            ("_ = P(xs: [k + k, k], y: LEAVE)", HALF),
+            ("_ = P(xs: [k + k, LEAVE], y: k)", HALF),
+        ];
+        for leave in [
+            "if q { return 1 } else { return 2 }",
+            "todo(\"t\")",
+            "(0 + todo(\"t\"))",
+        ] {
+            let mut src = String::from(
+                "module m\n\nstruct P {\n  xs: [2]u8\n  y: u8\n}\n\n\
+                 fn array(xs: [2]u8) -> u8 = xs[0]\n\
+                 fn both(xs: [2]u8, y: u8) -> u8 = y\n\
+                 fn two(x: u8, y: u8) -> u8 = y\n",
+            );
+            for (n, (statement, _)) in statements.iter().enumerate() {
+                src += &format!(
+                    "\npub fn f{}(k: u8[127..=128], q: bool) -> i32 {{\n  {}\n  0\n}}\n",
+                    n,
+                    statement.replace("LEAVE", leave)
+                );
+            }
+            let m = mente_sema::check_program(&src).unwrap_or_else(|d| panic!("{d:?}\n{src}"));
+            let calls = generate::calls(&src, &m, 0, FEW);
+            let mut narrowed = BTreeMap::new();
+            for ((f, _), outcome) in calls.iter().zip(references(&m, &calls)) {
+                let early =
+                    matches!(outcome, Ok(Err(Stop::Trap(t))) if t.kind.name() == "narrowing");
+                let (count, of) = narrowed.entry(f.clone()).or_insert((0, 0));
+                *count += usize::from(early);
+                *of += 1;
+            }
+            let wanted: BTreeMap<String, (usize, usize)> = statements
+                .iter()
+                .enumerate()
+                .map(|(n, (_, early))| (format!("f{}", n), (*early, ALL)))
+                .collect();
+            assert_eq!(narrowed, wanted, "{}", src);
+            let dir = scratch("leaving");
+            let outcome = compare_source(&src, 0, FEW, Some(&dir)).unwrap();
+            fs::remove_dir_all(&dir).ok();
+            assert!(outcome.findings.is_empty(), "{:?}\n{}", outcome, src);
+            assert_eq!(outcome.calls as usize, ALL * statements.len());
+        }
+    }
+
     /// The tracer only observes: the reference interpreter's traced run, whose outcome the other
     /// paths are compared with, prints what a run nobody traces prints, value, trap or what a
     /// `mut` argument leaves, on every fourth conformance program and a few generated ones. A

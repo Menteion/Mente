@@ -3783,23 +3783,27 @@ t0: unreachable @49:51 ["unreachable reached: control left the code the checker 
 
 f8: fn nested(u8, effect) -> u8 frame 84 {
 block0(v0: u8, v1: effect):
-  v2: addr = slot 1 @57:22
-  v3: i64 = int 250 @57:27
-  v4: i64 = cast v0 @57:23
-  v5: i64 = add v4, v3, v1 @57:23
-  v6: i64 = int 0 @57:23
-  v7: bool = ge v5, v6 @57:23
-  v8: i64 = int 255 @57:23
-  v9: bool = le v5, v8 @57:23
-  v10: bool = and v7, v9 @57:23
-  v11: i64 = guard t0 within 0..=255 v10, v5, v5, v1 @57:22
-  v12: u8 = cast v11 @57:22
-  v13: u64 = int 0 @57:22
-  v14: addr = elem 1 v2, v13 @57:22
-  v15: unit = store v14, v12, v11 @57:22
-  trap t1 after v15
-block1(v16: effect):
-  trap t2 after v16
+  v2: addr = slot 2 @57:21
+  v3: addr = slot 1 @57:22
+  v4: i64 = int 250 @57:27
+  v5: i64 = cast v0 @57:23
+  v6: i64 = add v5, v4, v1 @57:23
+  v7: i64 = int 0 @57:23
+  v8: bool = ge v6, v7 @57:23
+  v9: i64 = int 255 @57:23
+  v10: bool = le v6, v9 @57:23
+  v11: bool = and v8, v10 @57:23
+  v12: i64 = guard t0 within 0..=255 v11, v6, v6, v1 @57:22
+  v13: u8 = cast v12 @57:22
+  v14: u64 = int 0 @57:22
+  v15: addr = elem 1 v3, v14 @57:22
+  v16: unit = store v15, v13, v12 @57:22
+  v17: u64 = int 0 @57:22
+  v18: addr = elem 1 v2, v17 @57:22
+  v19: unit = copy 1 v18, v3, v16 @57:22
+  trap t1 after v19
+block1(v20: effect):
+  trap t2 after v20
 t0: narrowing @57:22 ["", " does not fit in `u8`"]
 t1: todo @57:34 ["todo reached: a"]
 t2: unreachable @57:34 ["unreachable reached: control left the code the checker allows"]
@@ -8084,18 +8088,22 @@ block0(v0: bool, v1: bool, v2: u8, v3: effect):
 block1(v4: effect):
   branch v1, block4(v4), block5(v4)
 block2(v5: effect):
-  trap t0 after v5
+  v14: addr = slot 2 @80:9
+  v15: u64 = int 0 @80:10
+  v16: addr = elem 1 v14, v15 @80:10
+  v17: unit = store v16, v2, v5 @80:10
+  trap t0 after v17
 block3(v6: i64, v7: effect):
-  v15: i64 = int 0 @80:13
-  v16: bool = ge v6, v15 @80:13
-  v17: i64 = int 255 @80:13
-  v18: bool = le v6, v17 @80:13
-  v19: bool = and v16, v18 @80:13
-  v20: i64 = guard t1 within 0..=255 v19, v6, v6, v7 @79:18
-  v21: u8 = cast v20 @79:18
-  v22: u8 = not v21 @79:18
-  v23: u16 = cast v22 @79:18
-  return v23 after v20
+  v19: i64 = int 0 @80:13
+  v20: bool = ge v6, v19 @80:13
+  v21: i64 = int 255 @80:13
+  v22: bool = le v6, v21 @80:13
+  v23: bool = and v20, v22 @80:13
+  v24: i64 = guard t1 within 0..=255 v23, v6, v6, v7 @79:18
+  v25: u8 = cast v24 @79:18
+  v26: u8 = not v25 @79:18
+  v27: u16 = cast v26 @79:18
+  return v27 after v24
 block4(v8: effect):
   v12: i64 = int 1 @79:32
   jump block6(v12, v8)
@@ -8104,10 +8112,10 @@ block5(v9: effect):
   jump block6(v13, v9)
 block6(v10: i64, v11: effect):
   jump block3(v10, v11)
-block7(v14: effect):
-  trap t2 after v14
-block8(v24: effect):
-  trap t2 after v24
+block7(v18: effect):
+  trap t2 after v18
+block8(v28: effect):
+  trap t2 after v28
 t0: todo @80:13 ["todo reached: a"]
 t1: narrowing @79:18 ["", " does not fit in `u8`"]
 t2: unreachable @83:3 ["unreachable reached: control left the code the checker allows"]
@@ -8512,17 +8520,18 @@ t2: unreachable @15:45 ["unreachable reached: control left the code the checker 
 
 f2: fn element(bool, u8, effect) -> u8 frame 77 {
 block0(v0: bool, v1: u8, v2: effect):
+  v3: addr = slot 2 @20:18
   branch v0, block1(v2), block2(v2)
-block1(v3: effect):
-  trap t0 after v3
-block2(v4: effect):
-  trap t1 after v4
-block3(v5: effect):
-  trap t2 after v5
-block4(v6: effect):
+block1(v4: effect):
+  trap t0 after v4
+block2(v5: effect):
+  trap t1 after v5
+block3(v6: effect):
   trap t2 after v6
-block5(v7: effect):
+block4(v7: effect):
   trap t2 after v7
+block5(v8: effect):
+  trap t2 after v8
 t0: todo @20:30 ["todo reached: a"]
 t1: todo @20:53 ["todo reached: b"]
 t2: unreachable @20:53 ["unreachable reached: control left the code the checker allows"]
@@ -9127,8 +9136,8 @@ block1(v6: effect):
 block2(v7: effect):
   branch v2, block7(v7), block8(v7)
 block3(v8: addr, v9: effect):
-  v55: unit = copy 16 v0, v8, v9 @49:67
-  return after v55
+  v56: unit = copy 16 v0, v8, v9 @49:67
+  return after v56
 block4(v15: u64, v16: effect):
   v20: u64 = int 1 @49:75
   v21: bool = lt v15, v20 @49:75
@@ -9152,31 +9161,32 @@ block7(v30: effect):
   v37: unit = store v36, v4, v30 @49:93
   jump block9(v34, v37)
 block8(v31: effect):
+  v38: addr = slot 1 @49:105
   trap t0 after v31
 block9(v32: addr, v33: effect):
-  v39: addr = slot 16 @49:110
-  v44: u64 = int 0 @49:110
-  jump block11(v44, v33)
-block10(v38: effect):
-  trap t1 after v38
-block11(v40: u64, v41: effect):
-  v45: u64 = int 1 @49:110
-  v46: bool = lt v40, v45 @49:110
-  branch v46, block12(v41), block13(v41)
-block12(v42: effect):
-  v47: u64 = assume within 0..=0 v40, v42 @49:110
-  v48: addr = elem 8 v32, v47 @49:110
-  v49: addr = elem 16 v39, v47 @49:110
-  v50: u64 = load v48, v47 @49:110
-  v51: i128 = cast v50 @49:110
-  v52: unit = store v49, v51, v50 @49:110
-  v53: u64 = int 1 @49:110
-  v54: u64 = add v40, v53, v52 @49:110
-  jump block11(v54, v52)
-block13(v43: effect):
-  jump block3(v39, v43)
-block14(v56: effect):
-  trap t1 after v56
+  v40: addr = slot 16 @49:110
+  v45: u64 = int 0 @49:110
+  jump block11(v45, v33)
+block10(v39: effect):
+  trap t1 after v39
+block11(v41: u64, v42: effect):
+  v46: u64 = int 1 @49:110
+  v47: bool = lt v41, v46 @49:110
+  branch v47, block12(v42), block13(v42)
+block12(v43: effect):
+  v48: u64 = assume within 0..=0 v41, v43 @49:110
+  v49: addr = elem 8 v32, v48 @49:110
+  v50: addr = elem 16 v40, v48 @49:110
+  v51: u64 = load v49, v48 @49:110
+  v52: i128 = cast v51 @49:110
+  v53: unit = store v50, v52, v51 @49:110
+  v54: u64 = int 1 @49:110
+  v55: u64 = add v41, v54, v53 @49:110
+  jump block11(v55, v53)
+block13(v44: effect):
+  jump block3(v40, v44)
+block14(v57: effect):
+  trap t1 after v57
 t0: todo @49:110 ["todo reached: t"]
 t1: unreachable @49:67 ["unreachable reached: control left the code the checker allows"]
 }
