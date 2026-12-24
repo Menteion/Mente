@@ -1393,8 +1393,12 @@ mod tests {
 
     /// What stands before the operand that leaves is done as if nothing left after it: an array
     /// literal whose elements have one type narrows each before it evaluates the next
-    /// (`core-calculus.md`, item 4), so its trap comes first; a literal of mixed types, a call
-    /// and a struct narrow nothing until the last operand is evaluated, and the later one leaves.
+    /// (`core-calculus.md`, item 4), so its trap comes first, and a struct or a variant narrows
+    /// each field before the next. A call narrows nothing until its last argument is evaluated,
+    /// nor does a literal whose elements no one standard type holds, and the later one leaves. A
+    /// mix that a standard type holds, as `[k + k, 1_i32]`, is narrowed into that type on every
+    /// path, which `k + k` always fits (question 1 of
+    /// `briefs/array-literal-landing-one-definition.md`).
     /// `k + k` fits `u8` for half the calls. MIR and native code once evaluated the elements of
     /// a literal that gives no value and narrowed none, so `[[v, 0], [151, 2], [return ..]]`
     /// returned where the interpreter trapped (the nightly run of 2026-12-24).
@@ -1420,12 +1424,22 @@ mod tests {
             ("_ = [k + k, LEAVE][0]", HALF),
             ("_ = 1 + [k + k, LEAVE][0]", HALF),
             ("val a: [2]u16 = [k + k, LEAVE]\n  _ = a", HALF),
+            // The one place where Tier 1 judges the narrowing of a row of literals alone, and so
+            // where a proof made after the last row would erase a check a run needs.
+            (
+                "val a: [3][2]u8 = [[k, 0], [if q { 300 } else { 3 }, 2], [LEAVE, 1]]\n  _ = a",
+                HALF,
+            ),
             ("_ = array([k + k, LEAVE])", HALF),
             ("_ = both([k + k, k], LEAVE)", HALF),
             ("_ = both([k, k], [k + k, LEAVE][0])", HALF),
             ("_ = two(k + k, LEAVE)", 0),
             ("_ = P(xs: [k + k, k], y: LEAVE)", HALF),
             ("_ = P(xs: [k + k, LEAVE], y: k)", HALF),
+            ("_ = Q(a: k + k, b: LEAVE)", HALF),
+            ("_ = Q(a: LEAVE, b: k + k)", 0),
+            ("_ = E.V(a: k + k, b: LEAVE)", HALF),
+            ("_ = [k + k, -1_i8, 1_u128, LEAVE]", 0),
         ];
         for leave in [
             "if q { return 1 } else { return 2 }",
@@ -1434,6 +1448,8 @@ mod tests {
         ] {
             let mut src = String::from(
                 "module m\n\nstruct P {\n  xs: [2]u8\n  y: u8\n}\n\n\
+                 struct Q {\n  a: u8\n  b: u8\n}\n\n\
+                 enum E {\n  V(a: u8, b: u8)\n}\n\n\
                  fn array(xs: [2]u8) -> u8 = xs[0]\n\
                  fn both(xs: [2]u8, y: u8) -> u8 = y\n\
                  fn two(x: u8, y: u8) -> u8 = y\n",

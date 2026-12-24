@@ -7373,7 +7373,9 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
         }
         // A row that leaves after a typed row and a row of literals alone, which holds a value
         // past `u8` where `c` says so: on one side alone, since a row that always traps may be
-        // refused (`E0508`). The literal is discarded, asked for its length, repeated, or passed.
+        // refused (`E0508`). The literal is discarded, asked for its length, repeated, passed, or
+        // bound to its own type, where alone Tier 1 judges the row's narrowing: a proof of it
+        // made after the last row, in the state no run reaches, would erase a check a run needs.
         12 => {
             let held = [0, 7, 255];
             let (one, other) = (rng.pick(&[0, 255, 256, 300]), rng.pick(&held));
@@ -7387,14 +7389,15 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
                 _ => format!("[{}; 2]", leave(rng)),
             };
             let rows = format!("[[x, 0], {}, {}]", literals, last);
-            let kept = match rng.below(4) {
-                0 => rows,
-                1 => format!("{}.len", rows),
-                2 => format!("[{}; 2]", rows),
-                _ => format!("h{}({})", k, rows),
+            let kept = match rng.below(6) {
+                0 => format!("_ = {}", rows),
+                1 => format!("_ = {}.len", rows),
+                2 => format!("_ = [{}; 2]", rows),
+                3 => format!("_ = h{}({})", k, rows),
+                _ => format!("val a: [3][2]u8 = {}\n  _ = a", rows),
             };
             format!(
-                "fn h{}(p: [3][2]u8) -> u8 = p[1][0]\n{} {{\n  _ = {}\n  x\n}}\n",
+                "fn h{}(p: [3][2]u8) -> u8 = p[1][0]\n{} {{\n  {}\n  x\n}}\n",
                 k, signature, kept
             )
         }
@@ -7517,8 +7520,8 @@ const RANGED_CHANCE: u64 = 40;
 
 /// A public function `f{k}` in which the static range of a refined name decides whether an exact
 /// operation has a machine type (`core-calculus.md`, item 4). Half take a parameter whose
-/// refinement holds no value of its type, its ends equal, reversed or both beyond the type, whose
-/// static range is its type's: every call traps at its entry, and the body is lowered all the
+/// refinement holds no value of its type, its ends equal, reversed or both past one end of the
+/// type, whose static range is its type's: every call traps at its entry, and the body is lowered all the
 /// same. Half change a variable of a refinement by a compound assignment whose exact result fits
 /// 128 bits for the refinement's values and not always for the type's. The lowering once refused
 /// a function of each kind that the checker had passed (the nightly fuzz run of 2026-12-23, and
@@ -7537,7 +7540,11 @@ fn refined_ranges(rng: &mut Rng, k: usize) -> (String, String) {
         let refinement = match rng.below(4) {
             0 => format!("[{0}..{0}]", rng.below(100)),
             1 => format!("[{}..{}]", rng.below(100), w.min()),
-            2 if !w.signed => format!("[-{}..=-1]", 1 + rng.below(100)),
+            2 => {
+                let below = w.min().sub(Num::small(1)).expect("a type of 64 bits");
+                let least = below.sub(Num::small(rng.below(100) as i64));
+                format!("[{}..={}]", least.expect("a small sum"), below)
+            }
             _ => format!(
                 "[{}..={}]",
                 past,
@@ -11073,6 +11080,7 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             ", 1]].len\n",
             "  _ = [[[x, 0], [",
             "  _ = h3([[x, 0], [",
+            "  val a: [3][2]u8 = [[x, 0], [",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(form)),
@@ -11221,6 +11229,8 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             " = [x, w][0]\n",
             " = w + x * x\n",
             "..=-1]",
+            "..=-129]",
+            "..=-9223372036854775809]",
             "(c: u64, d: u64) -> u64 {\n",
             "(c: u64, d: u64) -> i64 {\n",
             "  y *= c * d\n",

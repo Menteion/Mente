@@ -2450,7 +2450,9 @@ impl<'a> Lower<'a> {
 
     /// The shape the array literal `e` is built in; none where its elements are only evaluated,
     /// since it gives no value and has no narrowing on the way: it has no type, or it keeps its
-    /// integers exact. One whose elements have one type narrows each before the next is
+    /// integers exact, being of a mix no standard type holds ([`Lower::exact`]). A mix that one
+    /// holds is narrowed into it, here as in a literal that gives a value, where item 4 keeps it
+    /// exact: question 1 of `briefs/array-literal-landing-one-definition.md`. One whose elements have one type narrows each before the next is
     /// evaluated (`core-calculus.md`, item 4), so those before the element that leaves are
     /// narrowed too, and a narrowing that traps comes before what that element does.
     fn literal_shape(&self, e: ExprId) -> Result<Option<Shape>, String> {

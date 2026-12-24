@@ -11,7 +11,14 @@ protectedFiles: [CLAUDE.md, .github/**]
 
 ## Intent
 
-A row of literals alone takes the type of the rows beside it, and every path narrows it into that type once the row is built (`core-calculus.md`, item 4). Tier 1 judges that narrowing only where the literal is built in its place, whose type is then the literal's own: `val a: [3][2]i8 = [[v, 0], [151, 2], [3, 1]]`, with `v: i8`, is `E0508` at 151. Everywhere else it records nothing for the row, so `mn check` passes a program whose every run traps: `_ = [[v, 0], [151, 2]]`, `.len`, an indexed literal, an argument, a field, and a binding or a return of a wider type, such as `val a: [3][2]i16`. When this round is done, each of those is `E0508` too.
+A row of literals alone takes the type of the rows beside it, and every path narrows it into that type once the row is built (`core-calculus.md`, item 4). Tier 1 judges that narrowing only where the literal is built in its place. That needs a place of the literal's own type, which takes the value as soon as it is evaluated: `val a: [3][2]i8 = [[v, 0], [151, 2], [3, 1]]`, with `v: i8`, is `E0508` at 151, and so is the same literal in a binding that states no type, an assignment, an element store, a struct's or a variant's field and a result, and nested in a literal built in its place. Everywhere else it records nothing for the row, so `mn check` passes a program whose every run traps. Each of these was run on 2026-12-25:
+
+- a literal no place takes: discarded, as in `_ = [[v, 0], [151, 2]]`, asked for its `.len`, indexed, or repeated in a discarded literal;
+- an argument, of the literal's own type or a wider one, since a call narrows its arguments only once the last is evaluated;
+- the value of a branch of an `if`, though the place around it has the literal's own type;
+- a place of a wider type, such as `val a: [3][2]i16`: a binding, an assignment, an element store, a field and a result.
+
+When this round is done, each of those is `E0508` too.
 
 It is a missed refusal and no unsoundness: the lowering keeps a check that no obligation names, so each of those programs traps where item 4 says.
 
@@ -46,6 +53,18 @@ pub fn discarded(v: i8[0..=1], q: bool) -> i32 {
 ```
 
 A call before the check that never returns, because its callee loops for ever, was not tried as a third way to an empty state: the program written for it was refused with `E0218`. Write one that checks, or say why none can.
+
+A third is judged today, and rightly, since its literal is built in its place. It must stay as it is, trapping on 300 where `q` holds, with no proof that erases the check:
+
+```text
+pub fn in_place(k: u8, q: bool) -> i32 {
+  val a: [3][2]u8 = [[k, 0], [if q { 300 } else { 3 }, 2], [0 + todo("t"), 1]]
+  _ = a
+  0
+}
+```
+
+It is a row of `test_what_stands_before_an_operand_that_leaves_is_narrowed_on_every_path`, which must stay green. That row fails where `eval_into` records a row of a literal built in its place after the literal's last element.
 
 ## Negative Scope
 
