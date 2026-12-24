@@ -851,47 +851,56 @@ lock() {
   [ -z "$found" ] || fail "F4's control: a cgroup below this shell's, root's alone, was found writable: $found"
   [ "$planted" = "/sys/fs/cgroup$plant/cgroup.kill, of a cgroup a root half runs in or under, is writable by $(id -un)" ] || fail "F4's plant: a cgroup file given to this user was not found writable: ${planted:-nothing}"
   echo "F4 plant: a cgroup file this user may write, below this shell's cgroup, is found"
-  # And a caller's pid the kernel hands out again at once keeps no root half alive (condition 1 of
-  # B): in a PID namespace of its own, where root sets the next pid, a shell of the runner's starts
-  # the root half and ends; root reaps it and at once starts a process that takes its pid, with
-  # another start time. The root half must end all the same, since its watcher holds a pidfd of the
-  # shell itself, which no later process of that pid is.
-  # Another process of the namespace, such as the root half's own take-back, may take the pid
-  # before the plant does: then the try shows nothing, and it is made again, three times at most.
-  local reused="" try
+  # And a caller's pid that names another process at once keeps no root half alive (condition 1 of
+  # B): in a PID namespace of its own, root starts a shell of the runner's, which starts the root
+  # half and ends; root reaps it and starts a process with its pid and another start time. The root
+  # half must end all the same, since its watcher holds a pidfd of the shell itself, which no later
+  # process of that pid is.
+  # That it ended shows this only where the pid named the other process before the watcher could
+  # look, and still did when the root half had ended. The steps are in that order, each seen done
+  # before the next, so a process held up between two of them makes no pass that shows nothing:
+  #   - the shell stops itself once the root half's command runs: the root half has its watcher by
+  #     then, and has not refused a caller already gone, which would read as ended here too;
+  #   - root stops the watcher, which notices nothing until it is continued (step-root.sh);
+  #   - the shell is continued, ends and is reaped, and clone3 with set_tid makes the next process,
+  #     which gives it exactly the pid it names or fails; the namespace's own next pid is left
+  #     alone, past that one until it has gone round pid_max, so nothing else takes the pid first;
+  #   - the pid is read to name a process with another start time, and the root half to be there;
+  #   - the watcher is continued, and once the root half has ended the pid is read to name that same
+  #     process still.
+  # A step that fails says so in its own words, and whatever root had stopped is continued.
+  local reused take_pid='use strict; my ($user, $gid, $shell, $step, $d) = @ARGV; my ($me, @held) = ($$); END { kill("CONT", @held) if $$ == $me } sub quiet { open(STDIN, "<", "/dev/null"); open(STDOUT, ">", "/dev/null"); open(STDERR, ">", "/dev/null") } sub nap { select(undef, undef, undef, 0.01) } sub of { open(my $f, "<", "/proc/$_[0]/stat") or return ("", ""); local $/; my $s = <$f>; defined $s or return ("", ""); $s =~ s/\A.*\) //s; return (split / /, $s)[0, 19] } my $c = fork; defined $c or die "cannot fork: $!\n"; if ($c == 0) { quiet(); exec("/usr/bin/setpriv", "--reuid", $user, "--regid", $gid, "--init-groups", "--", "/usr/bin/bash", "--noprofile", "--norc", "-c", $shell, "reuse", $step, $d) or exit 127 } my (undef, $first) = of($c); sub watchers { my @w; for my $p (map { m{([0-9]+)\z} } glob("/proc/[0-9]*")) { open(my $f, "<", "/proc/$p/cmdline") or next; local $/; my @a = split /\0/, <$f> // ""; push @w, [$p, $a[7]] if @a == 8 && $a[0] eq "perl" && $a[1] eq "-e" && $a[3] eq "--" && $a[4] eq $c && $a[5] eq $first } return @w } waitpid($c, 2) == $c or die "the caller was lost\n"; (of($c))[0] eq "T" or die "the command of the root half did not run while its caller lived\n"; @held = ($c); my $until = time + 30; my @w; until ((@w = watchers()) == 1) { time < $until or die "the caller has " . @w . " watchers, not one\n"; nap() } my ($w, $half) = @{$w[0]}; push @held, $w; kill("STOP", $w) == 1 or die "the watcher was gone before it was stopped\n"; until ((of($w))[0] eq "T") { time < $until or die "the watcher did not stop\n"; nap() } @held = ($w); kill("CONT", $c); waitpid($c, 0) == $c or die "the caller was lost\n"; my $status = $?; my $tid = pack("i", $c); my $args = pack("Q8", 0, 0, 0, 0, 17, 0, 0, 0) . pack("P", $tid) . pack("Q", 1); my $again = syscall(435, $args, length $args); if ($again == 0) { quiet(); exec("/usr/bin/sleep", "900") or exit 127 } $again == $c or die "clone3 did not give the pid $c again ($again): $!\n"; $status == 0 or die "the caller ended with $status\n"; my (undef, $second) = of($c); $first ne "" && $second ne "" && $first ne $second or die "the pid $c does not name another process now\n"; (of($half))[0] =~ /\A[^ZX]\z/ or die "the root half ended before the pid of its caller named another process\n"; @held = (); kill("CONT", $w) == 1 or die "the watcher was gone before it was continued\n"; print "taken $c $second\n"'
   mkdir -p "$RUNNER_TEMP/runs/reuse"
-  for try in 1 2 3; do
-    reused="$(sudo -n unshare --pid --fork --mount-proc /usr/bin/bash --noprofile --norc -c '
-      user="$1" step="$2" d="$3"
-      setpriv --reuid "$user" --regid "$(id -g "$user")" --init-groups -- /usr/bin/bash --noprofile --norc -c "/usr/bin/sudo -n \"\$1\" --caller \"\$\$\" --write \"\$2\" -- /usr/bin/sleep 600 < /dev/null > /dev/null 2>&1 & for _ in \$(seq 100); do pgrep -f -- \"--write \$2\" > /dev/null && break; sleep 0.1; done; sleep 1" reuse "$step" "$d" < /dev/null > /dev/null 2>&1 &
-      c=$!
-      wait "$c"
-      echo "$((c - 1))" > /proc/sys/kernel/ns_last_pid
-      sleep 30 &
-      again=$!
-      # Whatever the try shows, the namespace ends only once its root half has ended and taken
-      # back, since its end kills every process in it, the root half too, before it removes its
-      # ledger.
-      result=alive
+  reused="$(sudo -n unshare --pid --fork --mount-proc /usr/bin/bash --noprofile --norc -c '
+    user="$1" step="$2" d="$3" take_pid="$4"
+    caller="/usr/bin/sudo -n \"\$1\" --caller \"\$\$\" --write \"\$2\" -- /usr/bin/sleep 600 < /dev/null > /dev/null 2>&1 & for _ in \$(seq 300); do if pgrep -f \"^/usr/bin/sleep 600\\\$\" > /dev/null; then kill -STOP \"\$\$\"; exit 0; fi; sleep 0.1; done; exit 3"
+    taken="$(/usr/bin/perl -e "$take_pid" -- "$user" "$(id -g "$user")" "$caller" "$step" "$d")" || taken=not-taken
+    read -r taken pid start <<< "$taken"
+    # Whatever the plant shows, the namespace ends only once its root half has ended and taken
+    # back, since its end kills every process in it, the root half too, before it removes its
+    # ledger.
+    result=alive
+    for _ in $(seq 150); do
+      if ! pgrep -f -- "--write $d" > /dev/null; then result=ended; break; fi
+      sleep 0.1
+    done
+    if [ "$result" = alive ]; then
+      pkill -TERM -f -- "--write $d" || true
       for _ in $(seq 150); do
-        if ! pgrep -f -- "--write $d" > /dev/null; then result=ended; break; fi
+        if ! pgrep -f -- "--write $d" > /dev/null; then break; fi
         sleep 0.1
       done
-      if [ "$result" = alive ]; then
-        pkill -TERM -f -- "--write $d" || true
-        for _ in $(seq 150); do
-          if ! pgrep -f -- "--write $d" > /dev/null; then break; fi
-          sleep 0.1
-        done
-      fi
-      if [ "$again" != "$c" ]; then echo "not-reused $c $again"; else echo "$result"; fi
-    ' reuse "$(id -un)" "$STEP" "$RUNNER_TEMP/runs/reuse")"
-    case "$reused" in not-reused*) echo "B: try $try, the pid was taken before the plant took it" ;; *) break ;; esac
-  done
+    fi
+    if [ "$taken" = taken ]; then
+      read -r -a stat < "/proc/$pid/stat" || stat=()
+      if [ "${stat[21]:-}" != "$start" ]; then taken=taken-and-lost; fi
+    fi
+    echo "$taken $result"
+  ' reuse "$(id -un)" "$STEP" "$RUNNER_TEMP/runs/reuse" "$take_pid")"
   rmdir "$RUNNER_TEMP/runs/reuse"
-  [ "$reused" = ended ] || fail "B: a root half whose caller's pid was handed out again did not end ($reused)"
-  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B: the tries of a reused pid left a ledger"
-  echo "B: a root half whose caller's pid the kernel handed out again at once ended all the same"
+  [ "$reused" = "taken ended" ] || fail "B: a root half whose caller's pid was handed out again did not end, or the plant did not take the pid and keep it ($reused)"
+  [ -z "$(ls -A "$STEP_LEDGERS")" ] || fail "B: the plant of a reused pid left a ledger"
+  echo "B: a root half whose caller's pid named another process before its watcher could look ended all the same"
   # The least the kernel takes: it refuses 0 for either (measured on the runner, PR 258).
   sudo -n sysctl -q -w kernel.keys.maxkeys=1 kernel.keys.maxbytes=1
   sudo -n sysctl -q -w user.max_user_namespaces=0
