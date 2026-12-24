@@ -560,6 +560,30 @@ mod tests {
         assert!(fix.is_some());
     }
 
+    /// Two items refused by the declaration parser, of each pair of kinds, both ways round: the
+    /// error of the kind that comes first is the module's, wherever it stands.
+    #[test]
+    fn test_the_kind_of_an_error_ranks_it_before_its_place() {
+        let kinds = [
+            ("E0105", "pub fn #() -> u8 = 1 $\n"),
+            ("E0120", "pub fn #<'a>() -> u8 = 1\n"),
+            ("E0109", "import #\n"),
+        ];
+        for (i, (one, first)) in kinds.iter().enumerate() {
+            for (j, (other, last)) in kinds.iter().enumerate() {
+                let (first, last) = (first.replace('#', "a"), last.replace('#', "b"));
+                let src = format!("module m\n{first}{last}");
+                let session = Session::new(&src);
+                let found = session.diagnostics();
+                assert_eq!(found, whole(&src).as_slice(), "{src}");
+                assert_eq!(found.len(), 1, "{src}");
+                assert_eq!(found[0].code, if i <= j { *one } else { *other }, "{src}");
+                // The last item's is the session's own to give.
+                assert_eq!(session.work().whole, i <= j, "{src}");
+            }
+        }
+    }
+
     /// A call is recursive when it calls the function of its caller's name, and no function
     /// that shares its name with another (`E0228`) is proven, in a session as in a whole check
     /// (`tier1::proves`): a call by the name could mean either. Tier 1 once told recursion by

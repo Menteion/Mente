@@ -295,6 +295,20 @@ mod tests {
     }
 
     #[test]
+    fn test_plain_form_of_a_diagnostic() {
+        let mut d = Diagnostic::error("E0417", span(0, 1), "type `u12` has no size");
+        assert_eq!(
+            shown(d.clone()).to_string(),
+            "error[E0417]: type `u12` has no size"
+        );
+        d.severity = Severity::Warning;
+        assert_eq!(
+            shown(d).to_string(),
+            "warning[E0417]: type `u12` has no size"
+        );
+    }
+
+    #[test]
     fn test_json_form_of_a_diagnostic() {
         let src = "module m\nfield: u12\n";
         let d = Diagnostic::error("E0417", span(16, 19), "type `u12` has no \"byte\" size")

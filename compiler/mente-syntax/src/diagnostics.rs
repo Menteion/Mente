@@ -403,4 +403,25 @@ mod tests {
         assert!(apply_edits("é", &fix(vec![(0, 1, "x")])).is_err());
         assert_eq!(apply_edits("é", &fix(vec![(0, 2, "e")])).unwrap(), "e");
     }
+
+    /// JSON takes no character below a space as it stands (RFC 8259, section 7).
+    #[test]
+    fn test_a_json_string_escapes_every_control_character() {
+        for (c, written) in [
+            ('\u{0}', "\\u0000"),
+            ('\u{8}', "\\u0008"),
+            ('\t', "\\t"),
+            ('\n', "\\n"),
+            ('\r', "\\r"),
+            ('\u{1b}', "\\u001b"),
+            ('\u{1f}', "\\u001f"),
+            (' ', " "),
+            ('!', "!"),
+            ('"', "\\\""),
+            ('\\', "\\\\"),
+            ('\u{7f}', "\u{7f}"),
+        ] {
+            assert_eq!(json_string(&c.to_string()), format!("\"{written}\""));
+        }
+    }
 }
