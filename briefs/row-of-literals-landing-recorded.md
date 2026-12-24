@@ -15,6 +15,19 @@ A row of literals alone takes the type of the rows beside it, and every path nar
 
 It is a missed refusal and no unsoundness: the lowering keeps a check that no obligation names, so each of those programs traps where item 4 says.
 
+## Reproduction
+
+`mn check` passes this function, and every call of it traps on 151, on the interpreter, on MIR and as native code:
+
+```text
+pub fn indexed(v: i8) -> i32 {
+  _ = [[v, 0], [151, 2]]
+  0
+}
+```
+
+With the literal bound in its place, `val a: [2][2]i8 = [[v, 0], [151, 2]]`, the same row is `E0508`.
+
 ## Where the record is made
 
 `built_elements` in `compiler/mente-sema/src/tier1.rs` keeps a nested literal apart as `Built::Literal` and records no landing for it. The record belongs there, straight after the row is built and before the next row is evaluated, as the paths narrow it, and never in `land_built`, which runs after every row. An operand of a later row that leaves empties the state, and an empty state proves whatever follows it; a record made after such a row would so be proven, and the lowering would erase a check that a run needs. Each of these two traps on 151 today, on every path, and must go on doing so:
@@ -39,9 +52,14 @@ A call before the check that never returns, because its callee loops for ever, w
 - No change to a check any path performs, or to its identity.
 - The other case of `briefs/array-literal-landing-one-definition.md`, elements of different integer types that a standard type holds, stays there.
 
+## Invariants
+
+- [ ] No check is erased that a run can fail: the identity tests in `compiler/mente-cli/src/identity.rs` and the independent encoding's site test pass.
+- [ ] The three execution paths narrow a row where they do today, once it is built and before the next row.
+- [ ] `node tools/quick.mjs` passes before the push.
+
 ## Acceptance Criteria
 
 - [ ] A conformance program for each place above, seen to pass `mn check` today and refused with `E0508` after.
 - [ ] The two programs above are tests, seen to fail where the record is made in `land_built`.
 - [ ] The rule of `leaving_values` that writes such a row draws no literal that never fits, so that its programs still check.
-- [ ] `node tools/quick.mjs` passes before the push.
