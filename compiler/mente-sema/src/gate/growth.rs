@@ -1,8 +1,10 @@
-//! How what the gate goes through grows with the mistakes of one item (`work.rs`).
+//! How what the gate goes through grows with the mistakes of one item, and with the items that
+//! hold one (`work.rs`).
 
 use mente_syntax::producer::Producer;
 
 use super::work::during;
+use super::Shown;
 use crate::check_program;
 
 /// What every program declares.
@@ -276,6 +278,30 @@ fn test_what_the_gate_goes_through_never_grows_with_the_cube_of_the_mistakes() {
                     "{p:?}: {few} and {many} of {code}, a fix shown: {shown}, {once} and {twice} gone through, of {one:?}"
                 ));
             }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// What the module goes through is its text, whatever number of its functions the parser refuses:
+/// split into its items again for each of them, it would grow with the square.
+#[test]
+fn test_what_the_gate_goes_through_grows_with_the_functions_the_parser_refuses() {
+    let mut problems = Vec::new();
+    // An error with no fix, and one with a fix.
+    for (code, value, fixed) in [("E0110", "a +", false), ("E0124", "!a", true)] {
+        let of = |n: usize| {
+            let one = |k: usize| format!("pub fn f{k}(a: bool) -> bool {{\n{value}\n}}\n");
+            let src = format!("module m\n{}", (0..n).map(one).collect::<String>());
+            let (work, found) = during(|| check_program(&src).err().unwrap_or_default());
+            let right = |d: &Shown| d.code == code && d.fixes.is_empty() != fixed;
+            (work, found.iter().filter(|d| right(d)).count())
+        };
+        let ((once, few), (twice, many)) = (of(MANY), of(2 * MANY));
+        if (few, many) != (MANY, 2 * MANY) || once == 0 || twice > 3 * once {
+            problems.push(format!(
+                "{value}: {few} and {many} of {code}, {once} and {twice} gone through"
+            ));
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));

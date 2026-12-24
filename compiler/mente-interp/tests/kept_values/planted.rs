@@ -104,8 +104,33 @@ enum Around {
     Semicolon,
     /// An arm that assigns with no block.
     Arm,
-    /// Each of [`SECOND`], in a value the mistake holds.
-    Within,
+    /// Each of [`SECOND`] of a quarter, in a value the mistake holds.
+    Within(Quarter),
+}
+
+/// A quarter of the programs that hold a second mistake: checking them all in one test took most
+/// of its time limit on Windows (`.config/nextest.toml`). Every program is of one quarter, so a
+/// new one is checked, and no code but its test names a quarter as a value, so one that lost its
+/// test is a variant never constructed, which the lints of CI refuse.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quarter {
+    First,
+    Second,
+    Third,
+    Fourth,
+}
+
+impl Quarter {
+    /// Whether the program `at` of a mistake is of this quarter.
+    fn holds(self, at: usize) -> bool {
+        let quarter = at % 4;
+        match self {
+            Quarter::First => quarter == 0,
+            Quarter::Second => quarter == 1,
+            Quarter::Third => quarter == 2,
+            Quarter::Fourth => quarter == 3,
+        }
+    }
 }
 
 /// The values of `i64` that hold a second mistake, each with the right one: those the parser
@@ -137,7 +162,7 @@ impl Around {
             }
 
             Around::Arm => place == Value && after.is_empty(),
-            Around::Within => {
+            Around::Within(_) => {
                 return if text.contains("@v") && after.is_empty() {
                     SECOND.len()
                 } else {
@@ -149,6 +174,14 @@ impl Around {
             PROGRAMS
         } else {
             0
+        }
+    }
+
+    /// Whether the program `at` is checked here.
+    fn holds(self, at: usize) -> bool {
+        match self {
+            Around::Alone | Around::Private | Around::Semicolon | Around::Arm => true,
+            Around::Within(quarter) => quarter.holds(at),
         }
     }
 }
@@ -320,7 +353,10 @@ impl Rng {
 
     /// The wrong program and the right one, with `text` in them, the `at`-th planted `around`.
     fn program(&mut self, place: Place, text: &str, around: Around, at: usize) -> (String, String) {
-        let second = (around == Around::Within).then(|| SECOND[at]);
+        let second = match around {
+            Around::Within(_) => Some(SECOND[at]),
+            Around::Alone | Around::Private | Around::Semicolon | Around::Arm => None,
+        };
         let (wrong, right) = self.filled(text, second);
         let set = self.of(&[
             "m = #",
@@ -448,7 +484,11 @@ fn planted_beside(p: Producer, mistake: &Mistake, around: Around, rng: &mut Rng)
     let &(code, place, text, _) = mistake;
     let mut problems = Vec::new();
     for at in 0..around.programs(mistake) {
+        // Written all the same, so that a program is the same whichever others are checked.
         let (src, right) = rng.program(place, text, around, at);
+        if !around.holds(at) {
+            continue;
+        }
         let meant = match check_program(&right) {
             Ok(meant) => meant,
             Err(errors) => {
@@ -559,7 +599,7 @@ fn all_planted(place: Place, around: Around) {
             some = true;
             let mut found = match around {
                 Around::Alone | Around::Private => planted(p, mistake, around, &mut rng),
-                Around::Semicolon | Around::Arm | Around::Within => {
+                Around::Semicolon | Around::Arm | Around::Within(_) => {
                     planted_beside(p, mistake, around, &mut rng)
                 }
             };
@@ -608,12 +648,28 @@ fn test_each_fix_in_an_arm_that_assigns_gives_the_right_program() {
     all_planted(Value, Around::Arm);
 }
 
-#[test]
-fn test_each_fix_of_a_value_that_holds_another_mistake_gives_the_right_program() {
-    all_planted(Value, Around::Within);
+/// Each value and each statement with a second mistake of a quarter.
+fn all_within(quarter: Quarter) {
+    all_planted(Value, Around::Within(quarter));
+    all_planted(Steps, Around::Within(quarter));
 }
 
 #[test]
-fn test_each_fix_of_a_statement_that_holds_another_mistake_gives_the_right_program() {
-    all_planted(Steps, Around::Within);
+fn test_each_fix_beside_another_mistake_gives_the_right_program_in_the_first_quarter() {
+    all_within(Quarter::First);
+}
+
+#[test]
+fn test_each_fix_beside_another_mistake_gives_the_right_program_in_the_second_quarter() {
+    all_within(Quarter::Second);
+}
+
+#[test]
+fn test_each_fix_beside_another_mistake_gives_the_right_program_in_the_third_quarter() {
+    all_within(Quarter::Third);
+}
+
+#[test]
+fn test_each_fix_beside_another_mistake_gives_the_right_program_in_the_fourth_quarter() {
+    all_within(Quarter::Fourth);
 }

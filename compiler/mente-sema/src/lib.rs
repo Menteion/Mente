@@ -368,7 +368,7 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
         .chain(parsed_enums.iter().flat_map(|p| p.errors.iter().cloned()))
         .collect();
     let (structs, declared) = structs::declare(module, &parsed_structs, &parsed_enums);
-    let mut errors = gate::unparsed(src, errors);
+    let mut errors = gate::unparsed(src, [errors]);
     let verified = verify_module_with(module, &structs);
     let (verified, refused) = match verified {
         Ok(report) => (Some(report), Vec::new()),
@@ -440,8 +440,10 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
     let mut checked = Vec::new();
     let mut reports = Vec::new();
     let mut discharged = Vec::new();
+    // In one call, which splits the module into its items once, each function's apart.
+    let unread = parsed.iter().map(|p| p.errors.clone());
+    errors.extend(gate::unparsed(src, unread));
     for (p, routing) in parsed.iter().zip(&routings) {
-        errors.extend(gate::unparsed(src, p.errors.clone()));
         let done = match (&p.syntax, p.errors.is_empty()) {
             (Some(syntax), true) => {
                 let prover = (prove && types_hold).then_some(asked::Prover {
