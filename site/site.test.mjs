@@ -336,15 +336,20 @@ test('build.mjs runs its main through a link to the workspace as by its path, an
   }
 });
 
-test('build.mjs refuses an empty --ref, and never takes HEAD in its place', () => {
+test('build.mjs refuses an option or a variable given empty, and never takes it as left out', () => {
   const script = fileURLToPath(new URL('./build.mjs', import.meta.url));
-  // The unknown option after it ends a run that let the empty value through, before it builds.
-  for (const ref of ['', ' ']) {
-    const r = spawnSync(process.execPath, [script, '--ref', ref, '--no-such-option'], { encoding: 'utf8', timeout: 120000 });
-    assert.deepEqual([r.status, r.stdout, r.stderr.trim()], [1, '', 'site/build.mjs: --ref is empty: name a commit, or leave it out for HEAD']);
+  // The unknown option after it ends a run that let the value through, before it builds.
+  const run = (args, env) => {
+    const own = { ...process.env, ...env };
+    for (const name of ['SITE_TAG', 'MN', 'MDBOOK']) if (!(name in env)) delete own[name];
+    const r = spawnSync(process.execPath, [script, ...args, '--no-such-option'], { encoding: 'utf8', env: own, timeout: 120000 });
+    return [r.status, r.stdout, r.stderr.trim()];
+  };
+  const names = [...['--out', '--mn', '--mdbook', '--tag', '--ref'].map((o) => [o, (v) => run([o, v], {})]), ...['SITE_TAG', 'MN', 'MDBOOK'].map((n) => [n, (v) => run([], { [n]: v })])];
+  for (const [name, give] of names) {
+    for (const v of ['', ' ']) assert.deepEqual(give(v), [1, '', `site/build.mjs: ${name} is empty: give it a value, or leave it out`]);
+    assert.deepEqual(give('main'), [1, '', 'site/build.mjs: unknown option --no-such-option'], name);
   }
-  const named = spawnSync(process.execPath, [script, '--ref', 'main', '--no-such-option'], { encoding: 'utf8', timeout: 120000 });
-  assert.equal(named.stderr.trim(), 'site/build.mjs: unknown option --no-such-option');
 });
 
 test('the book check finds broken links, missing fragments and links outside the site', () => {

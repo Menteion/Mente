@@ -7,9 +7,10 @@
 //   node site/build.mjs [--out target/site] [--mn <mn binary>] [--mdbook <mdbook binary>]
 //                       [--tag <milestone tag>] [--ref <git ref>] [--no-mdbook]
 //
-// Environment: SITE_TAG, MN and MDBOOK stand for the options of the same name, and
+// Environment: SITE_TAG, MN and MDBOOK stand for the options --tag, --mn and --mdbook, and
 // GITHUB_REPOSITORY names the repository the source links point at. The ref has its option alone: left
-// out, it is HEAD, and an empty one is refused, since a caller that gives one meant to name a commit.
+// out, it is HEAD. An option or variable that is given and empty is refused and never read as one left
+// out, since a caller that gives it meant to name something.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -50,12 +51,19 @@ const CODE_STATUS = {
   retired: { label: null, title: 'Retired: withdrawn, and never given to anything else.' },
 };
 
+/** The value `name` was given, or `missing` where it was not given at all; an empty one is refused. */
+function given(name, value, missing) {
+  if (value === undefined) return missing;
+  if (value.trim() === '') throw new Error(`${name} is empty: give it a value, or leave it out`);
+  return value;
+}
+
 function parseArgs(argv) {
   const args = {
     out: 'target/site',
-    mn: process.env.MN || null,
-    mdbook: process.env.MDBOOK || 'mdbook',
-    tag: process.env.SITE_TAG || null,
+    mn: given('MN', process.env.MN, null),
+    mdbook: given('MDBOOK', process.env.MDBOOK, 'mdbook'),
+    tag: given('SITE_TAG', process.env.SITE_TAG, null),
     ref: null,
     runMdbook: true,
   };
@@ -65,16 +73,13 @@ function parseArgs(argv) {
       const v = argv[i + 1];
       if (v === undefined) throw new Error(`${a} needs a value`);
       i += 1;
-      return v;
+      return given(a, v);
     };
     if (a === '--out') args.out = value();
     else if (a === '--mn') args.mn = value();
     else if (a === '--mdbook') args.mdbook = value();
-    else if (a === '--tag') args.tag = value() || null;
-    else if (a === '--ref') {
-      args.ref = value();
-      if (args.ref.trim() === '') throw new Error('--ref is empty: name a commit, or leave it out for HEAD');
-    }
+    else if (a === '--tag') args.tag = value();
+    else if (a === '--ref') args.ref = value();
     else if (a === '--no-mdbook') args.runMdbook = false;
     else throw new Error(`unknown option ${a}`);
   }

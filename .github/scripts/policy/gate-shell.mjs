@@ -5,7 +5,7 @@
 import { ALLOWED_FILE, ALLOWED_LINE, ENV_NAMES, GATE_ENV_NAMES, GATE_LINE, HOP_SETS, NODE_LINE, PASSED_FAMILIES, SHELL_SETS, STEP_ENV_FILE, STEP_LINE, STEP_NAME, STEP_OWN, STEP_OWN_FAMILY, STEP_VARIES, envFile, isStepOwn, parseAllowed, parseEnvFile, parseStepEnv, runnerPlatform } from "../lib/tool-env.mjs";
 import { read } from "./repo.mjs";
 import { BOUND, CHECK, RAN, RECORD, SANDBOX_SOURCES, SETUP, VERIFY, runnersOf, runsCode, runsCodeUnread } from "./sandbox.mjs";
-import { REPORT_FORMS, REPORT_STEPS, WATCH_FORMS, hasWatch, isPlain, normalize, stepKey, steps } from "./workflows.mjs";
+import { REPORT_FORMS, REPORT_STEPS, WATCH_FORMS, hasWatch, isPlain, normalize, stepWork, steps } from "./workflows.mjs";
 
 /// The script every run step of a job under the rule runs in, and its second stage, which it alone
 /// starts.
@@ -83,8 +83,9 @@ export const watchLine = (file) => `node .github/scripts/watch.mjs ${file}`;
 const WATCH_ID = "watch";
 const UPLOAD_NAME = "actions/upload-artifact";
 /// Each step of the gate job `key` with its one role, null where it has none, the `runners` it runs on,
-/// and why it has no role. The one reading of a gate job's steps: every rule that asks which steps
-/// run, where, or under what condition asks it here, and refuses a step with no role.
+/// and why it has no role. The one reading of a gate job's steps: a rule that asks which steps run,
+/// where, or under what condition asks it here, and refuses a step with no role. One rule still reads
+/// them itself, beforeToolchainProblems of toolchain.mjs, for the steps up to the toolchain's.
 ///
 /// - `checkout`, the first step, and `setup-node`, the second: no condition.
 /// - `gate-env`, GATE_ENV_LINE, the first run step; and in a job with a watch `watch`, watchLine, the
@@ -131,7 +132,7 @@ export function stepRoles(key, job) {
     if ("id" in s) return none("it has an id, which the watch alone may have");
     if (watched) {
       if (WATCH_FORMS.includes(condition)) return placed("watched");
-      const report = REPORT_STEPS.has(stepKey(file, id, s));
+      const report = REPORT_STEPS.has(stepWork(file, id, s));
       if (report && REPORT_FORMS.includes(condition)) return placed("report");
       return none(`its if: ${s.if ?? "(none)"} is not ${[...WATCH_FORMS, ...(report ? REPORT_FORMS : [])].join(" or ")}`);
     }
@@ -303,8 +304,8 @@ export const REQUIRED_PINS = new Map([
 export const READ_AS_TEXT = [/\.md$/, /\.mn$/, /^benchmark\/[\w./-]+\/results\.json$/];
 
 /// Every line of a job under the rule that runs none of the change's code, by job, each with its
-/// reason; a line declared for one runner, by `<job>@<runner>`. The change's code is what a pull request can change without its code owner. The scripts
-/// a line names and what their modules import the policy holds to the code owner, and a file a program
+/// reason; a line declared for one runner, by `<job>@<runner>`. The change's code is what a pull
+/// request can change without its code owner. The scripts a line names and what their modules import the policy holds to the code owner, and a file a program
 /// looks up in the root by itself is the owner's or refused (ROOT_LISTED). What they start in turn, and
 /// what a program looks up below the root, is held by review only.
 export const NO_CHANGE_CODE = [
@@ -384,8 +385,8 @@ export const NO_CHANGE_CODE = [
     why: "pinned scripts, which read as text what the tests printed",
   },
 ];
-/// The lines of rust, of execution-paths and of generated after the change's code on Windows, which has no sandbox
-/// yet (docs/design-review.md, untrusted-test-isolation).
+/// The lines of rust, of execution-paths and of generated after the change's code on Windows, which has
+/// no sandbox yet (docs/design-review.md, untrusted-test-isolation).
 const WINDOWS_AFTER = [
   [
     "ci.yml#rust",
@@ -477,8 +478,8 @@ const NODE_DIRECTORY = new Map([
   ["Windows-X64", (version) => `/c/hostedtoolcache/windows/node/${version}/x64`],
 ]);
 /// Why a pinned file's `pairs` are not those the job `key` needs: a required value missing or another, or
-/// one required of other jobs alone; or a PATH that does not start with the node the job sets up, or that names the tool cache where the
-/// job sets none up, where it would find whatever the image has.
+/// one required of other jobs alone; or a PATH that does not start with the node the job sets up, or
+/// that names the tool cache where the job sets none up, where it would find whatever the image has.
 function pinProblems(pairs, platform, key, job) {
   const found = [];
   const values = new Map(pairs);
@@ -511,10 +512,11 @@ const GATE_SETS = { workflowKeys: GATE_WORKFLOW_KEYS, jobKeys: GATE_JOB_KEYS, ru
 /// file's text, or null; `sets` are those above. The workflow, the job and each step hold only the keys
 /// of the job's sets, the job's defaults are the gate shell of each leg's OS alone (runsGateShell), and
 /// an action step uses an action of the job's with its inputs. Each step has a role (stepRoles), which
-/// says on which runners it runs and holds its place, its `if:` and its `id:`. Each run step's script is one line holding no `${{` (the runner substitutes it before bash reads it), and on
-/// each leg of the job the scripts of the steps that run there are the lines declared for it exactly, in
-/// order, the first of them GATE_ENV_LINE. A step's `env:` maps exactly the names declared for its line, each at its
-/// value, which names the secrets context only to say whether a secret is set; every `$NAME` a line
+/// says on which runners it runs and holds its place, its `if:` and its `id:`. Each run step's script is
+/// one line holding no `${{` (the runner substitutes it before bash reads it), and on each leg of the
+/// job the scripts of the steps that run there are the lines declared for it exactly, in order, the
+/// first of them GATE_ENV_LINE. A step's `env:` maps exactly the names declared for its line, each at
+/// its value, which names the secrets context only to say whether a secret is set; every `$NAME` a line
 /// expands is pinned in the job's file, declared for the line, or of a passed family and none a step
 /// maps; and the job's file stands for each platform it runs on, as parseEnvFile reads it, each with
 /// the same names and with what the job needs (pinProblems).
@@ -748,8 +750,8 @@ export function afterCodeProblems(jobs, noChange = NO_CHANGE_CODE, after = AFTER
 /// names a job's file may pin, the passed families, the names the shell sets itself last on each OS, on
 /// Windows with the one /usr/bin/env sets, what a step maps and what a step was given beside the job's
 /// first line, the second stage it hands them to with an empty environment, the shell that runs the
-/// script, and their own PATH, locale and directory of here-strings. What they refuse beside them, the run test holds, by its tables of texts
-/// through them and parseEnvFile.
+/// script, and their own PATH, locale and directory of here-strings. What they refuse beside them, the
+/// run test holds, by its tables of texts through them and parseEnvFile.
 export function gateShellScriptProblems(text, stage) {
   const found = [];
   const pattern = GATE_LINE.source.replace(/[()]/g, "").replace(/\.\*\$$/, "");

@@ -36,7 +36,7 @@ import { ALLOWED_FILE, ENV_NAMES, GATE_ENV_NAMES } from "../lib/tool-env.mjs";
 import { GATE_FILES, owns } from "./pins.mjs";
 import { CHECK, RAN, SANDBOX_SOURCES, SETUP, runnersOf } from "./sandbox.mjs";
 import { SHARD_LOOP } from "./secrets.mjs";
-import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, SHELLS_APART, STEP_SHELLS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, namedShells, needsOf, normalize, outsideComments, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, stepKey, stepScripts, steps, triggers, workflows } from "./workflows.mjs";
+import { REPORT_FORMS, REQUIRED_EVENTS, REQUIRED_FILE, SHELLS_APART, STEP_SHELLS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isPlain, isReport, logicalLines, namedShells, needsOf, normalize, outsideComments, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, stepKey, stepScripts, stepWork, steps, triggers, workflows } from "./workflows.mjs";
 
 /// Every check of this module counts itself when it runs, and the module fails when fewer ran than
 /// FLOOR, the number of checks below: a skip or a filter of the test runner cannot leave the
@@ -56,27 +56,29 @@ after(() => {
 /// The one job-level condition a required job may carry: it holds on both events a required check
 /// reports on, so the job is never skipped there.
 const REQUIRED_JOB_IF = "github.event_name == 'pull_request' || github.event_name == 'merge_group'";
-/// The conditions steps of required jobs without a watch may carry, each by workflow, job and step. In a
-/// job under GATE_SHELL each is one conditionHolds reads, and the step's line is declared for the runners
-/// it holds on.
+/// The conditions steps of required jobs without a watch may carry, each by what the step does
+/// (stepWork). In a job under GATE_SHELL each is one conditionHolds reads, and the step's line is
+/// declared for the runners it holds on.
 const STEP_CONDITIONS = new Map([
   // One platform formats and lints for all three.
-  ["ci.yml#rust#rustfmt", "matrix.os == 'ubuntu-24.04'"],
-  ["ci.yml#rust#clippy", "matrix.os == 'ubuntu-24.04'"],
-  // Windows' runner has cdb; Linux's needs gdb installed.
-  ["ci.yml#debuggers#The image's package lists, for gdb", "runner.os == 'Linux'"],
-  ["ci.yml#debuggers#Install gdb", "runner.os == 'Linux'"],
+  ["ci.yml#rust#cargo fmt --all --check", "matrix.os == 'ubuntu-24.04'"],
+  ["ci.yml#rust#cargo clippy --all-targets --workspace --locked -- -D warnings", "matrix.os == 'ubuntu-24.04'"],
+  // Windows' runner has cdb; Linux's needs the image's package lists and gdb.
+  ["ci.yml#debuggers#sudo apt-get update -q", "runner.os == 'Linux'"],
+  ["ci.yml#debuggers#sudo apt-get install -y -q gdb", "runner.os == 'Linux'"],
   // A shard keeps its outcomes and logs whether it passed or not.
-  ["mutants.yml#shard#Keep this shard's outcomes and logs", "always()"],
+  ["mutants.yml#shard#actions/upload-artifact", "always()"],
 ]);
-/// The steps of required jobs that may fail without failing the job, each with its reason.
+/// The steps of required jobs that may fail without failing the job, each by what it does (stepWork),
+/// with its reason.
 const CONTINUE_ON_ERROR = new Map([
-  // x86-64's runner exposes no counters, so its probe fails there; AArch64's job requires the
-  // counters through perf/run.mjs --require-instructions instead.
-  ["perf.yml#kernels#Install perf and let it count", "the counters are required by run.mjs where they exist"],
-  // The Fable final pass of PR 260, F2: the runner's own timeout is the plant, and the step after it
-  // fails the job unless the plant timed out and left nothing.
-  ["harness.yml#fixtures#A run the runner times out mid-run, through the root half", "the step after it requires that it timed out, and checks what it left"],
+  // "Install perf and let it count": x86-64's runner exposes no counters, so its probe fails there;
+  // AArch64's job requires the counters through perf/run.mjs --require-instructions instead.
+  ["perf.yml#kernels#sha256:2e00ea6e22b2c816153ab1da81e7449fc91a45fd8f91f6807a6c0c30bf5a560d", "the counters are required by run.mjs where they exist"],
+  // "A run the runner times out mid-run, through the root half", the Fable final pass of PR 260, F2:
+  // the runner's own timeout is the plant, and the step after it fails the job unless the plant timed
+  // out and left nothing.
+  ["harness.yml#fixtures#sha256:bc6298c72e9edc02d9b59b67e70e0c82298b9d5f24c25ee96cd37e7b1aa90b6c", "the step after it requires that it timed out, and checks what it left"],
 ]);
 
 check("the required checks are listed once each", () => {
@@ -297,7 +299,7 @@ check("every required job runs the commands it exists for, in steps that cannot 
         // In a job under GATE_SHELL the step's role says when it runs, and a line declared for one
         // runner stands in a step whose condition the policy holds, and holds there.
         const { role, on } = roles.get(s) ?? {};
-        const placed = role === "os-line" ? runner !== null && STEP_CONDITIONS.has(stepKey(file, id, s)) && on.includes(runner) : role !== null && runner === null;
+        const placed = role === "os-line" ? runner !== null && STEP_CONDITIONS.has(stepWork(file, id, s)) && on.includes(runner) : role !== null && runner === null;
         const allowed = roles.has(s) ? placed : hasWatch(job) ? WATCH_FORMS.includes(condition) : !("if" in s);
         assert.ok(allowed, `${where}, runs only if ${s.if}`);
       }
@@ -1093,32 +1095,54 @@ check("every required check is one job that runs on every pull request and in th
   }
 });
 
-check("no step of a required job can let it pass without checking", () => {
-  const conditions = new Set();
-  for (const { file, id, job } of requiredJobs()) {
-    // In a job under GATE_SHELL each step's role says when it runs, whatever the job's kind.
-    const roles = GATE_SHELL_JOBS.has(`${file}#${id}`) ? stepRoles(`${file}#${id}`, job) : null;
-    const watched = roles === null && hasWatch(job);
-    for (const [k, s] of steps(job).entries()) {
-      const key = stepKey(file, id, s);
-      if (roles !== null) assert.notEqual(roles[k].role, null, `${key}: ${roles[k].why}`);
-      if (roles !== null && roles[k].role !== "os-line") continue;
-      if ("continue-on-error" in s) assert.ok(CONTINUE_ON_ERROR.has(key), `${key}: continue-on-error on a step of a required job`);
-      if (String(s.uses ?? "").startsWith("./") || String(s.uses ?? "").startsWith("docker://")) {
-        assert.fail(`${key}: a required job runs ${s.uses}, whose steps the policy cannot read`);
-      }
-      if (watched && k <= 1) continue;
-      if (watched) {
-        const condition = normalize(s.if ?? "");
-        const allowed = WATCH_FORMS.includes(condition) || (REPORT_FORMS.includes(condition) && isReport(file, id, s));
-        assert.ok(allowed, `${key}: if: ${s.if ?? "(none)"} is not ${WATCH_FORMS.join(" or ")}${isReport(file, id, s) ? ` or ${REPORT_FORMS.join(" or ")}` : ""}`);
-      } else if ("if" in s) {
-        assert.equal(normalize(s.if), STEP_CONDITIONS.get(key), `${key}: if: ${s.if} could skip a step of a required job`);
-        conditions.add(key);
-      }
+/// Why a step of the required job `id` of `file` could let it pass without checking. What it reads of
+/// STEP_CONDITIONS and CONTINUE_ON_ERROR it adds to `used`.
+function passingProblems(file, id, job, used = new Set()) {
+  const found = [];
+  // In a job under GATE_SHELL each step's role says when it runs, whatever the job's kind.
+  const roles = GATE_SHELL_JOBS.has(`${file}#${id}`) ? stepRoles(`${file}#${id}`, job) : null;
+  const watched = roles === null && hasWatch(job);
+  for (const [k, s] of steps(job).entries()) {
+    const where = stepKey(file, id, s);
+    const work = stepWork(file, id, s);
+    if (roles !== null && roles[k].role === null) found.push(`${where}: ${roles[k].why}`);
+    if ("continue-on-error" in s) {
+      if (CONTINUE_ON_ERROR.has(work)) used.add(work);
+      else found.push(`${where}: continue-on-error on a step of a required job, which CONTINUE_ON_ERROR does not name as ${work}`);
+    }
+    if (roles !== null && roles[k].role !== "os-line") continue;
+    if (/^(\.\/|docker:\/\/)/.test(String(s.uses ?? ""))) found.push(`${where}: a required job runs ${s.uses}, whose steps the policy cannot read`);
+    if (watched && k <= 1) continue;
+    if (watched) {
+      const forms = [...WATCH_FORMS, ...(isReport(file, id, s) ? REPORT_FORMS : [])];
+      if (!forms.includes(normalize(s.if ?? ""))) found.push(`${where}: if: ${s.if ?? "(none)"} is not ${forms.join(" or ")}`);
+    } else if ("if" in s) {
+      if (normalize(s.if) === STEP_CONDITIONS.get(work)) used.add(work);
+      else found.push(`${where}: if: ${s.if} could skip a step of a required job, which STEP_CONDITIONS does not name so as ${work}`);
     }
   }
-  assert.deepEqual([...STEP_CONDITIONS.keys()].filter((k) => !conditions.has(k)), [], "STEP_CONDITIONS names a step that has no condition");
+  return found;
+}
+
+check("no step of a required job can let it pass without checking", () => {
+  const used = new Set();
+  for (const { file, id, job } of requiredJobs()) assert.deepEqual(passingProblems(file, id, job, used), []);
+  assert.deepEqual([...STEP_CONDITIONS.keys(), ...CONTINUE_ON_ERROR.keys()].filter((k) => !used.has(k)), [], "STEP_CONDITIONS or CONTINUE_ON_ERROR names a step that is not there, or needs it no more");
+  // Planted: a check that takes the name of a step a list names, and with it what the list lets that
+  // step do.
+  for (const [key, taken, check, change, message] of [
+    ["ci.yml#rust", "rustfmt", "The tests, as nextest lists them", { if: "matrix.os == 'ubuntu-24.04'" }, /could skip a step of a required job/],
+    ["perf.yml#kernels", "Install perf and let it count", "Test the measuring script", { "continue-on-error": true }, /continue-on-error on a step of a required job/],
+    ...REPORT_FORMS.flatMap((form) => ["The conformance suite on the three paths", "Enough of them compared"].map((s) => ["generated.yml#paths", "Summary", s, { if: form }, /its if: .* is not steps\.watch/])),
+  ]) {
+    const [file, id] = key.split("#");
+    const { job } = requiredJobs().find((j) => j.file === file && j.id === id);
+    const at = steps(job).findIndex((s) => s.name === check);
+    assert.ok(at >= 0 && steps(job).some((s) => s.name === taken), `${key} has no step ${check} or ${taken}`);
+    const planted = { ...job, steps: steps(job).with(at, { ...steps(job)[at], ...change, name: taken }) };
+    const found = passingProblems(file, id, planted);
+    assert.ok(found.length === 1 && message.test(found[0]), `${key}: ${check} named ${taken}, with ${JSON.stringify(change)}: ${JSON.stringify(found)}`);
+  }
 });
 
 // --------------------------------------------------------------------- milestones and their gates

@@ -2,6 +2,7 @@
 // parsed, its jobs and their checks' names, the required ones, and the forms a step's condition takes.
 
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
@@ -18,9 +19,17 @@ export const WATCH_FORMS = [WATCH, `!cancelled() && ${WATCH}`];
 /// for a step that keeps or reports what the others found, never for a check, which they would
 /// skip whenever the job is passing.
 export const REPORT_FORMS = [`always() && ${WATCH}`, `failure() && ${WATCH}`];
-/// The steps of watch jobs, beside the uploads of artifacts, that only report: workflow, job, step.
-export const REPORT_STEPS = new Set(["generated.yml#paths#Summary"]);
-export const isReport = (file, id, s) => String(s.uses ?? "").startsWith("actions/upload-artifact@") || REPORT_STEPS.has(stepKey(file, id, s));
+/// What a step does, by workflow and job: its action without the commit, its script of one line, or the
+/// SHA-256 of a longer one. A list that lets a step do more than another, such as run on one runner or
+/// fail without failing its job, names it so, and never by the name it gives itself, which any can take.
+export function stepWork(file, id, s) {
+  const run = String(s.run ?? "").replace(/\n$/, "");
+  const work = s.uses !== undefined ? String(s.uses).split("@")[0] : run.includes("\n") ? `sha256:${crypto.createHash("sha256").update(run).digest("hex")}` : run;
+  return `${file}#${id}#${work}`;
+}
+/// The steps of watch jobs, beside the uploads of artifacts, that only report, by stepWork.
+export const REPORT_STEPS = new Set(['generated.yml#paths#node .github/scripts/generated-summary.mjs "$RUNNER_TEMP/generated.txt" "$RUNNER_TEMP/conformance.txt" >> "$GITHUB_STEP_SUMMARY"']);
+export const isReport = (file, id, s) => String(s.uses ?? "").startsWith("actions/upload-artifact@") || REPORT_STEPS.has(stepWork(file, id, s));
 /// The shells a step may run in, named bare: a shell given as a template (`true {0}`) could run
 /// nothing and pass. The one template allowed, SECRET_SHELL, stands only on a step that is
 /// HELD_OUT_STEP or BROKER_STEP exactly, whose script the policy holds too.

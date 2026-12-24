@@ -2284,8 +2284,6 @@ mod tests {
         assert!(report.contained.0 > 0, "{}", report.summary());
     }
 
-    /// One program, the file `MENTE_GEN_FILE` names, compared like a generated one, with the
-    /// arguments `MENTE_GEN_FIRST_SEED` (0) gives: for reproducing and reducing a difference.
     #[test]
     fn test_a_count_that_is_set_and_does_not_parse_stops_the_run() {
         let count = |value: Option<&str>| {
@@ -2302,6 +2300,8 @@ mod tests {
         }
     }
 
+    /// One program, the file `MENTE_GEN_FILE` names, compared like a generated one, with the
+    /// arguments `MENTE_GEN_FIRST_SEED` (0) gives: for reproducing and reducing a difference.
     #[test]
     #[ignore = "reads the program MENTE_GEN_FILE names"]
     fn a_file_runs_alike_on_the_three_paths() {
