@@ -51,7 +51,7 @@ pub(super) fn prove(
         // A guard not shown is no part of the function the others leave, so those are proven
         // again without it, until every one of them is shown.
         loop {
-            if spent > (2 * report.first).max(FLOOR) {
+            if spends_too_much(spent, report.first) {
                 all(&group, Why::Guard(NOT_PROVEN), &mut ruled);
                 break;
             }
@@ -75,6 +75,12 @@ pub(super) fn prove(
         }
     }
     ruled
+}
+
+/// Whether proofs that took `spent` steps are the last run of a function whose first proof took
+/// `first`.
+fn spends_too_much(spent: u64, first: u64) -> bool {
+    spent > (2 * first).max(FLOOR)
 }
 
 /// What a diagnostic says where its guard leaves it standing.
@@ -260,4 +266,18 @@ fn union(group: &[(Place, Vec<Edit>)]) -> Vec<Edit> {
         }
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_the_last_proof_is_the_one_past_twice_the_first() {
+        for (first, most) in [(0, FLOOR), (1, FLOOR), (FLOOR, 2 * FLOOR)] {
+            assert!(!spends_too_much(0, first));
+            assert!(!spends_too_much(most, first), "{first}");
+            assert!(spends_too_much(most + 1, first), "{first}");
+        }
+    }
 }
