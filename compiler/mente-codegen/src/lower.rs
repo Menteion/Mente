@@ -2918,7 +2918,9 @@ impl<'a> Lower<'a> {
     }
 
     /// Evaluates `items`, the operands of a value that gives none, in order, until one leaves,
-    /// as one of them does.
+    /// as one of them does. It serves only a value with no step of its own between them: of an
+    /// array literal, one of no type or one that keeps its integers exact
+    /// ([`Lower::literal_shape`]). A step added to [`Lower::literal_element`] does not reach it.
     fn leaves_first(&mut self, items: &[ExprId]) -> Result<V, String> {
         for &x in items {
             if self.expr(x)?.never() {

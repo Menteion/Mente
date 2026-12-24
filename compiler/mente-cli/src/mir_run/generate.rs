@@ -7226,7 +7226,11 @@ const LEAVING_CHANCE: u64 = 40;
 /// `u8` and beside an `i8`, which holds neither 200 nor a sum of two 127s. And a place that is
 /// written, by an assignment, a compound assignment or a call's `mut`, whose first index may be
 /// out of bounds and whose second may leave: a written place evaluates every index before it
-/// checks one (`core-calculus.md`, item 10; the first review of PR 286).
+/// checks one (`core-calculus.md`, item 10; the first review of PR 286). And an array literal of
+/// rows whose last row leaves, after a typed row and a row of literals alone, which takes that
+/// type and may hold a value past it: the lowering once evaluated the rows of a literal that
+/// leaves and narrowed none, so the function returned where the row traps
+/// (`docs/escapes/literal-that-leaves-skipped-a-narrowing.md`).
 fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     let name = format!("f{}", k);
     // An operand that leaves: a `todo`, which traps, or an `if` that returns both ways, which
@@ -7280,7 +7284,7 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     };
     let signature = format!("pub fn {}(x: u8, c: bool, d: bool) -> u8", name);
     // The last case, which has the most forms, comes for a third of the functions.
-    let text = match rng.below(17) {
+    let text = match rng.below(19) {
         // Every branch or arm leaves in an operand, in each position.
         0 => format!("{} {{\n  val y: u8 = {}\n  y\n}}\n", signature, both(rng)),
         1 => format!(
@@ -7340,6 +7344,33 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
             format!(
                 "fn h{}(mut p: u8) -> u8 {{\n  p = 7\n  p\n}}\n{} {{\n  var xs: [2][2]u8 = [[1, 2], [3, 4]]\n  {}\n  xs[0][1]\n}}\n",
                 k, signature, write
+            )
+        }
+        // A row that leaves after a typed row and a row of literals alone, which holds a value
+        // past `u8` where `c` says so: on one side alone, since a row that always traps may be
+        // refused (`E0508`). The literal is discarded, asked for its length, repeated, or passed.
+        12 => {
+            let held = [0, 7, 255];
+            let (one, other) = (rng.pick(&[0, 255, 256, 300]), rng.pick(&held));
+            let literals = match rng.below(2) {
+                0 => format!("[if c {{ {} }} else {{ {} }}, 2]", one, other),
+                _ => format!("[1, if c {{ {} }} else {{ {} }}]", other, one),
+            };
+            let last = match rng.below(3) {
+                0 => format!("[{}, 1]", leave(rng)),
+                1 => format!("[1, 0 + {}]", leave(rng)),
+                _ => format!("[{}; 2]", leave(rng)),
+            };
+            let rows = format!("[[x, 0], {}, {}]", literals, last);
+            let kept = match rng.below(4) {
+                0 => rows,
+                1 => format!("{}.len", rows),
+                2 => format!("[{}; 2]", rows),
+                _ => format!("h{}({})", k, rows),
+            };
+            format!(
+                "fn h{}(p: [3][2]u8) -> u8 = p[1][0]\n{} {{\n  _ = {}\n  x\n}}\n",
+                k, signature, kept
             )
         }
         // A branch of literals alone beside a typed branch that leaves, in an operand or before
@@ -10849,10 +10880,11 @@ pub fn f(xs: [4]u8, c: bool) -> i16
     /// branch of literals alone beside a typed branch that leaves, in an operand or before its
     /// last expression, under each operation that works in a type, which the reference
     /// interpreter once evaluated in no type (the final review of PR 272), beside a `u8` and
-    /// beside an `i8`.
+    /// beside an `i8`. And a row that leaves after a row of literals alone that `u8` cannot
+    /// always hold, in each place the literal stands.
     #[test]
     fn test_values_that_leave_in_an_operand_are_generated() {
-        let texts: Vec<String> = (0..600)
+        let texts: Vec<String> = (0..2400)
             .map(|s| {
                 let (name, text) = leaving_values(&mut Rng::new(s), 3);
                 assert_eq!(name, "f3");
@@ -10896,6 +10928,15 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             "] = 5\n",
             "] += 5\n",
             "(mut xs[x][if c { ",
+            "  _ = [[x, 0], [if c { 256 } else { ",
+            "  _ = [[x, 0], [if c { 300 } else { ",
+            "  _ = [[x, 0], [1, if c { ",
+            ", 2], [todo(\"not handled\"), 1]]",
+            ", 2], [(if d { return ",
+            ", 2], [1, 0 + ",
+            ", 1]].len\n",
+            "  _ = [[[x, 0], [",
+            "  _ = h3([[x, 0], [",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(form)),
