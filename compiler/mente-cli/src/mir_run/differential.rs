@@ -917,11 +917,21 @@ fn plan_from_env() -> CallPlan {
     }
 }
 
+/// The count the environment gives under `name`, or `default` where the name is not set.
 fn env_or(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(default)
+    count_or(name, std::env::var_os(name), default)
+}
+
+/// A value that is set and is no count stops the run: taken for the default, it would compare
+/// another number of programs or calls than its caller asked for, and pass.
+fn count_or(name: &str, value: Option<std::ffi::OsString>, default: u64) -> u64 {
+    let Some(value) = value else {
+        return default;
+    };
+    match value.to_str().and_then(|v| v.trim().parse().ok()) {
+        Some(count) => count,
+        None => panic!("{} is {:?}, which is no count", name, value),
+    }
 }
 
 #[cfg(test)]
@@ -2276,6 +2286,22 @@ mod tests {
 
     /// One program, the file `MENTE_GEN_FILE` names, compared like a generated one, with the
     /// arguments `MENTE_GEN_FIRST_SEED` (0) gives: for reproducing and reducing a difference.
+    #[test]
+    fn test_a_count_that_is_set_and_does_not_parse_stops_the_run() {
+        let count = |value: Option<&str>| {
+            let value = value.map(std::ffi::OsString::from);
+            panic::catch_unwind(|| super::count_or("MENTE_GEN_PROGRAMS", value, 300))
+                .map_err(|e| *e.downcast::<String>().expect("a message"))
+        };
+        assert_eq!(count(None), Ok(300));
+        assert_eq!(count(Some("0")), Ok(0));
+        assert_eq!(count(Some(" 40\n")), Ok(40));
+        for value in ["", " ", "x", "-1", "1.5", "18446744073709551616"] {
+            let refused = format!("MENTE_GEN_PROGRAMS is {:?}, which is no count", value);
+            assert_eq!(count(Some(value)), Err(refused));
+        }
+    }
+
     #[test]
     #[ignore = "reads the program MENTE_GEN_FILE names"]
     fn a_file_runs_alike_on_the_three_paths() {
