@@ -7251,7 +7251,11 @@ const LEAVING_CHANCE: u64 = 40;
 /// `u8` and beside an `i8`, which holds neither 200 nor a sum of two 127s. And a place that is
 /// written, by an assignment, a compound assignment or a call's `mut`, whose first index may be
 /// out of bounds and whose second may leave: a written place evaluates every index before it
-/// checks one (`core-calculus.md`, item 10; the first review of PR 286).
+/// checks one (`core-calculus.md`, item 10; the first review of PR 286). And an array literal of
+/// rows whose last row leaves, after a typed row and a row of literals alone, which takes that
+/// type and may hold a value past it: the lowering once evaluated the rows of a literal that
+/// leaves and narrowed none, so the function returned where the row traps
+/// (`docs/escapes/literal-that-leaves-skipped-a-narrowing.md`).
 fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     let name = format!("f{}", k);
     // An operand that leaves: a `todo`, which traps, or an `if` that returns both ways, which
@@ -7305,7 +7309,7 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
     };
     let signature = format!("pub fn {}(x: u8, c: bool, d: bool) -> u8", name);
     // The last case, which has the most forms, comes for a third of the functions.
-    let text = match rng.below(17) {
+    let text = match rng.below(19) {
         // Every branch or arm leaves in an operand, in each position.
         0 => format!("{} {{\n  val y: u8 = {}\n  y\n}}\n", signature, both(rng)),
         1 => format!(
@@ -7365,6 +7369,36 @@ fn leaving_values(rng: &mut Rng, k: usize) -> (String, String) {
             format!(
                 "fn h{}(mut p: u8) -> u8 {{\n  p = 7\n  p\n}}\n{} {{\n  var xs: [2][2]u8 = [[1, 2], [3, 4]]\n  {}\n  xs[0][1]\n}}\n",
                 k, signature, write
+            )
+        }
+        // A row that leaves after a typed row and a row of literals alone, which holds a value
+        // past `u8` where `c` says so: on one side alone, since a row that always traps may be
+        // refused (`E0508`). The literal is discarded, asked for its length, repeated, passed, or
+        // bound to its own type, where alone Tier 1 judges the row's narrowing: a proof of it
+        // made after the last row, in the state no run reaches, would erase a check a run needs.
+        12 => {
+            let held = [0, 7, 255];
+            let (one, other) = (rng.pick(&[0, 255, 256, 300]), rng.pick(&held));
+            let literals = match rng.below(2) {
+                0 => format!("[if c {{ {} }} else {{ {} }}, 2]", one, other),
+                _ => format!("[1, if c {{ {} }} else {{ {} }}]", other, one),
+            };
+            let last = match rng.below(3) {
+                0 => format!("[{}, 1]", leave(rng)),
+                1 => format!("[1, 0 + {}]", leave(rng)),
+                _ => format!("[{}; 2]", leave(rng)),
+            };
+            let rows = format!("[[x, 0], {}, {}]", literals, last);
+            let kept = match rng.below(6) {
+                0 => format!("_ = {}", rows),
+                1 => format!("_ = {}.len", rows),
+                2 => format!("_ = [{}; 2]", rows),
+                3 => format!("_ = h{}({})", k, rows),
+                _ => format!("val a: [3][2]u8 = {}\n  _ = a", rows),
+            };
+            format!(
+                "fn h{}(p: [3][2]u8) -> u8 = p[1][0]\n{} {{\n  {}\n  x\n}}\n",
+                k, signature, kept
             )
         }
         // A branch of literals alone beside a typed branch that leaves, in an operand or before
@@ -7486,8 +7520,8 @@ const RANGED_CHANCE: u64 = 40;
 
 /// A public function `f{k}` in which the static range of a refined name decides whether an exact
 /// operation has a machine type (`core-calculus.md`, item 4). Half take a parameter whose
-/// refinement holds no value of its type, its ends equal, reversed or both beyond the type, whose
-/// static range is its type's: every call traps at its entry, and the body is lowered all the
+/// refinement holds no value of its type, its ends equal, reversed or both past one end of the
+/// type, whose static range is its type's: every call traps at its entry, and the body is lowered all the
 /// same. Half change a variable of a refinement by a compound assignment whose exact result fits
 /// 128 bits for the refinement's values and not always for the type's. The lowering once refused
 /// a function of each kind that the checker had passed (the nightly fuzz run of 2026-12-23, and
@@ -7506,7 +7540,11 @@ fn refined_ranges(rng: &mut Rng, k: usize) -> (String, String) {
         let refinement = match rng.below(4) {
             0 => format!("[{0}..{0}]", rng.below(100)),
             1 => format!("[{}..{}]", rng.below(100), w.min()),
-            2 if !w.signed => format!("[-{}..=-1]", 1 + rng.below(100)),
+            2 => {
+                let below = w.min().sub(Num::small(1)).expect("a type of 64 bits");
+                let least = below.sub(Num::small(rng.below(100) as i64));
+                format!("[{}..={}]", least.expect("a small sum"), below)
+            }
             _ => format!(
                 "[{}..={}]",
                 past,
@@ -10985,10 +11023,11 @@ pub fn f(xs: [4]u8, c: bool) -> i16
     /// branch of literals alone beside a typed branch that leaves, in an operand or before its
     /// last expression, under each operation that works in a type, which the reference
     /// interpreter once evaluated in no type (the final review of PR 272), beside a `u8` and
-    /// beside an `i8`.
+    /// beside an `i8`. And a row that leaves after a row of literals alone that `u8` cannot
+    /// always hold, in each place the literal stands.
     #[test]
     fn test_values_that_leave_in_an_operand_are_generated() {
-        let texts: Vec<String> = (0..600)
+        let texts: Vec<String> = (0..2400)
             .map(|s| {
                 let (name, text) = leaving_values(&mut Rng::new(s), 3);
                 assert_eq!(name, "f3");
@@ -11032,6 +11071,16 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             "] = 5\n",
             "] += 5\n",
             "(mut xs[x][if c { ",
+            "  _ = [[x, 0], [if c { 256 } else { ",
+            "  _ = [[x, 0], [if c { 300 } else { ",
+            "  _ = [[x, 0], [1, if c { ",
+            ", 2], [todo(\"not handled\"), 1]]",
+            ", 2], [(if d { return ",
+            ", 2], [1, 0 + ",
+            ", 1]].len\n",
+            "  _ = [[[x, 0], [",
+            "  _ = h3([[x, 0], [",
+            "  val a: [3][2]u8 = [[x, 0], [",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(form)),
@@ -11180,6 +11229,8 @@ pub fn f(xs: [4]u8, c: bool) -> i16
             " = [x, w][0]\n",
             " = w + x * x\n",
             "..=-1]",
+            "..=-129]",
+            "..=-9223372036854775809]",
             "(c: u64, d: u64) -> u64 {\n",
             "(c: u64, d: u64) -> i64 {\n",
             "  y *= c * d\n",

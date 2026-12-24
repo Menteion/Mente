@@ -1,0 +1,25 @@
+// expect: pass
+module conformance
+// A row of literals alone takes the type of the rows beside it and is narrowed into it before
+// the next row is evaluated, and a row that leaves changes nothing before it (core-calculus.md,
+// item 4): with `c`, 151 does not fit in `i8` and each function traps there on every path;
+// without it the row fits, and the last row returns. The lowering once evaluated the rows of a
+// literal that leaves and narrowed none, so MIR and native code returned in both cases.
+
+pub fn discarded(v: i8, c: bool, q: bool) -> i32 {
+  _ = [[v, 0], [if c { 151 } else { 15 }, 2], [if q { return 1 } else { return 2 }, 1]]
+  0
+}
+
+pub fn measured(v: i8, c: bool, q: bool) -> usize =
+  [[v, 0], [2, if c { 151 } else { 15 }], [1, 0 + (if q { return 1 } else { return 2 })]].len
+
+pub fn repeated(v: i8, c: bool, q: bool) -> i32 {
+  _ = [[[v, 0], [if c { 151 } else { 15 }, 2], [if q { return 1 } else { return 2 }; 2]]; 2]
+  0
+}
+
+pub fn wider(v: i8, c: bool) -> i16 {
+  val a: [3][2]i16 = [[v, 0], [if c { 151 } else { 15 }, 2], [todo("no last row"), 1]]
+  a[0][0]
+}
