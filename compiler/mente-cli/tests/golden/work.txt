@@ -61,6 +61,7 @@ core-calculus/compound_assignment_by_a_mixed_right_side.mn 12128 17 118 21
 core-calculus/compound_assignment_by_a_right_side_no_type_holds.mn 0 0 - -
 core-calculus/compound_assignment_joins_its_value.mn 68006 53 429 76
 core-calculus/compound_assignment_reads_its_place_first.mn 17110 8 - -
+core-calculus/compound_assignment_reads_its_places_refinement.mn 16434 10 54 13
 core-calculus/condition_computed_before_its_statement.mn 101238 24 132 150
 core-calculus/condition_that_leaves_by_break.mn 32202 5 66 28
 core-calculus/condition_that_passes_mut_after_an_or.mn 1406 2 - -

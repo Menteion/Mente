@@ -14536,6 +14536,80 @@ t0: stack-overflow @91:8 ["the call stack ran out"]
 t1: unreachable @91:8 ["unreachable reached: control left the code the checker allows"]
 }
 == conformance/core-calculus/compound_assignment_reads_its_place_first.mn == (exit 2)
+== conformance/core-calculus/compound_assignment_reads_its_places_refinement.mn ==
+mente-dump 3 mir
+f0: fn scaled(u64, u64, effect) -> u64 frame 128 {
+block0(v0: u64, v1: u64, v2: effect):
+  v3: i64 = int 0 @7:23
+  v4: i64 = assume within 0..=18446744073709551615 v3, v2 @7:23
+  v5: u64 = cast v4 @7:23
+  v6: addr = slot 8 @7:23
+  v7: unit = store v6, v5, v4 @7:23
+  v8: u64 = load v6, v7 @8:3
+  v9: u128 = cast v0 @8:8
+  v10: u128 = cast v1 @8:8
+  v11: u128 = mul v9, v10, v8 @8:8
+  v12: u128 = cast v8 @8:8
+  v13: u128 = mul v12, v11, v8 @8:8
+  v14: u128 = assume within 0..=18446744073709551615 v13, v8 @8:8
+  v15: u64 = cast v14 @8:8
+  v16: unit = store v6, v15, v14 @8:8
+  v17: u64 = load v6, v16 @9:3
+  return v17 after v17
+block1(v18: effect):
+  trap t0 after v18
+t0: unreachable @9:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn added(u64, u64, effect) -> i64 frame 144 {
+block0(v0: u64, v1: u64, v2: effect):
+  v3: i64 = int 4 @13:23
+  v4: addr = slot 8 @13:23
+  v5: unit = store v4, v3, v2 @13:23
+  v6: i64 = int 0 @14:11
+  v7: i128 = cast v0 @14:11
+  v8: i128 = cast v6 @14:11
+  v9: bool = eq v7, v8 @14:11
+  branch v9, block1(v5), block2(v5)
+block1(v10: effect):
+  v13: i64 = load v4, v10 @14:15
+  v14: u128 = cast v0 @14:20
+  v15: u128 = cast v1 @14:20
+  v16: u128 = mul v14, v15, v13 @14:20
+  v17: i64 = assume within 0..=340282366920938463463374607431768211455 v13, v13 @14:20
+  v18: u128 = cast v17 @14:20
+  v19: u128 = add v18, v16, v17 @14:20
+  v20: u128 = assume within -9223372036854775808..=9223372036854775807 v19, v17 @14:20
+  v21: i64 = cast v20 @14:20
+  v22: unit = store v4, v21, v20 @14:20
+  jump block3(v22)
+block2(v11: effect):
+  jump block3(v11)
+block3(v12: effect):
+  v23: i64 = load v4, v12 @15:3
+  return v23 after v23
+block4(v24: effect):
+  trap t0 after v24
+t0: unreachable @15:3 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn enter scaled(u64, u64, effect) -> u64 {
+block0(v0: u64, v1: u64, v2: effect):
+  v3: unit = enter f0 t0 v0, v1, v2 @6:8
+  v4: u64 = call f0 v0, v1, v3 @6:8
+  return v4 after v4
+t0: stack-overflow @6:8 ["the call stack ran out"]
+t1: unreachable @6:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn enter added(u64, u64, effect) -> i64 {
+block0(v0: u64, v1: u64, v2: effect):
+  v3: unit = enter f1 t0 v0, v1, v2 @12:8
+  v4: i64 = call f1 v0, v1, v3 @12:8
+  return v4 after v4
+t0: stack-overflow @12:8 ["the call stack ran out"]
+t1: unreachable @12:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/condition_computed_before_its_statement.mn ==
 mente-dump 3 mir
 f0: fn next(addr, effect) -> u8 frame 75 {

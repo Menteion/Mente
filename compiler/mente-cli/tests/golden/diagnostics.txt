@@ -124,6 +124,8 @@
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/compound_assignment_reads_its_place_first.mn ==
 {"version":1,"diagnostics":[{"code":"E0502","severity":"error","message":"Tier 1 cannot rule out `x = 0`, outside `u8[9..=9]`, the type of the result of `f`","primary":{"file":"compound_assignment_reads_its_place_first.mn","start":268,"end":269,"line":15,"column":3},"related":[],"fixes":[{"message":"insert `guard x >= 9 else { todo(\"x >= 9 is false here\") }`","applicability":"suggestion","edits":[{"span":{"file":"compound_assignment_reads_its_place_first.mn","start":266,"end":266,"line":15,"column":1},"replacement":"  guard x >= 9 else { todo(\"x >= 9 is false here\") }\n"}]}]}],"todos":[],"trusted":[]}
+== core-calculus/compound_assignment_reads_its_places_refinement.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/condition_computed_before_its_statement.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/condition_that_leaves_by_break.mn ==

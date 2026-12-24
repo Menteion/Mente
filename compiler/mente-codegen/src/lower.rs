@@ -1504,7 +1504,7 @@ impl<'a> Lower<'a> {
                 let (Some(l), Some(r)) = (current, self.given(value, &what)?) else {
                     return Ok(V::Never);
                 };
-                let iv = Self::place_interval(&shape);
+                let iv = self.interval(place);
                 let viv = self.interval(value);
                 let combined = match (iv, viv) {
                     (Some(a), Some(b)) => wide::combine(op, a, b),
@@ -2581,21 +2581,6 @@ impl<'a> Lower<'a> {
 
     fn interval(&self, e: ExprId) -> Option<Interval> {
         self.s.iv.get(e.0 as usize).copied().flatten()
-    }
-
-    /// The range of a place of `shape`: its type's, which holds every value it can take.
-    fn place_interval(shape: &Shape) -> Option<Interval> {
-        let t = match shape {
-            Shape::Int(t) => mir(*t),
-            Shape::Bool | Shape::Array(..) | Shape::Struct(_) | Shape::Enum(_) | Shape::Unit => {
-                return None
-            }
-        };
-        let (lo, hi) = (t.min(), t.max());
-        Some(Interval {
-            lo: (lo.neg, lo.mag),
-            hi: (hi.neg, hi.mag),
-        })
     }
 
     /// The value of `e`, checked against the checker's verdict on whether control reaches its
@@ -5348,6 +5333,37 @@ pub fn passes(mut r: R) -> u8 = set(mut r)
             }
             assert!(lowered > 0, "`{body}` checks for some pair of types");
         }
+    }
+
+    /// A compound assignment's place has the static range the checker gave it, a name's declared
+    /// refinement's and an element's its type's: what the checker passes is lowered, for every
+    /// pair of types. Lowering once gave a refined name its type's range, and refused
+    /// `y *= c * d` for a `y: u64[0..=1]`, which the checker had passed
+    /// (`core-calculus.md`, item 4).
+    #[test]
+    fn test_a_compound_assignment_reads_its_place_in_the_checkers_range() {
+        let checked = |w: &str, x: &str, statement: &str| {
+            mente_sema::check_program_without_proofs(&format!(
+                "module m\nfn f(mut w: {w}, mut a: [1]{w}, x: {x}, y: {x}) {{ {statement} }}\n"
+            ))
+        };
+        let mut narrower = 0;
+        for statement in ["w += x * y", "w -= x * y", "w *= x * y", "a[0] *= x * y"] {
+            for x in mente_sema::types::INT_TYPES {
+                for w in mente_sema::types::INT_TYPES {
+                    let bare = checked(w.name, x.name, statement).is_ok();
+                    for r in ["0..2", "5..2", "300..=400"] {
+                        let w = format!("{}[{}]", w.name, r);
+                        if let Ok(m) = checked(&w, x.name, statement) {
+                            let l = lower(&m).map(|_| ());
+                            assert_eq!(l, Ok(()), "`{statement}` of {w} and {}", x.name);
+                            narrower += usize::from(!bare);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(narrower > 0, "a refinement lets some statement check");
     }
 
     #[test]
