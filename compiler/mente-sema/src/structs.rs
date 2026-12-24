@@ -20,6 +20,7 @@
 use std::collections::{HashMap, HashSet};
 
 use mente_syntax::diagnostics::Diagnostic;
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     Bound, EnumSyntax, ExprKind, FieldSyntax, Payload, StructSyntax, Tree, TypeId, TypeKind,
 };
@@ -1041,12 +1042,7 @@ pub fn unknown_type(structs: &Structs, n: &str, span: Span) -> Option<Diagnostic
     };
     let mut d = Diagnostic::error("E0116", span, message);
     if let Some(c) = close {
-        d = d.with_fix(
-            mente_syntax::diagnostics::Applicability::Suggestion,
-            format!("write `{}`", c),
-            span,
-            c,
-        );
+        d = d.proposing(Producer::WriteCloseName, format!("write `{}`", c), span, c);
     }
     Some(d)
 }

@@ -17,12 +17,12 @@
 use std::rc::Rc;
 
 use mente_syntax::checks::Performer;
-use mente_syntax::diagnostics::{Applicability, Edit, Fix};
+use mente_syntax::diagnostics::{Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     ArmBody, AssignOp, BinaryOp, Body, ExprId, ExprKind, Holder, Holders, Site, Step, StmtId,
     StmtKind, UnaryOp,
 };
-use mente_syntax::Span;
 
 use super::{arithmetic, may_be_negative, Arith, Range, Wide};
 use crate::check::Typing;
@@ -42,7 +42,7 @@ enum Region {
     /// computes it.
     Arm(ExprId),
     /// Into the function's expression body, made a block.
-    Body(ExprId),
+    Body,
 }
 
 /// Where a value whose type changed goes.
@@ -57,7 +57,7 @@ enum Goes {
 impl Wide<'_> {
     /// The fix that binds `e` to `to` before what computes it; none where no binding can be
     /// written there, or where it might change the program's value.
-    pub(super) fn binding(&mut self, e: ExprId, to: &Ty) -> Option<Fix> {
+    pub(super) fn binding(&mut self, e: ExprId, to: &Ty) -> Option<Proposal> {
         let region = self.region(e)?;
         if !self.keeps_types(e, to) {
             return None;
@@ -72,45 +72,25 @@ impl Wide<'_> {
             text.to_string()
         };
         let line = format!("val {}: {} = {}", name, to.spelling(), value);
-        let (edits, place) = match region {
-            Region::Statement(s) => {
-                let insert = line_before(self.src, self.tree.stmt(s).span.start, &line)?;
-                let renamed = Edit {
-                    span: bound,
-                    replacement: name.clone(),
-                };
-                (vec![insert, renamed], "first")
-            }
-            Region::Arm(arm) => {
-                let value = self.renamed(arm, bound, &name)?;
-                (
-                    vec![arm_block(self.tree, self.src, arm, &line, &value)],
-                    "in its arm",
-                )
-            }
-            Region::Body(body) => {
-                let value = self.renamed(body, bound, &name)?;
-                (
-                    vec![body_block(self.syntax, self.src, &line, &value)?],
-                    "first",
-                )
-            }
+        let (mut edits, place) = match region {
+            Region::Statement(s) => (
+                vec![line_before(self.src, self.tree.stmt(s).span.start, &line)?],
+                "first",
+            ),
+            Region::Arm(arm) => (arm_block(self.tree, self.src, arm, &line), "in its arm"),
+            Region::Body => (body_block(self.syntax, self.src, &line)?, "first"),
         };
-        let fix = Fix {
+        edits.push(Edit {
+            span: bound,
+            replacement: name.clone(),
+        });
+        let fix = Proposal {
             message: format!("bind `{}` to `{}: {}` {}", text, name, to.spelling(), place),
-            applicability: Applicability::Suggestion,
+            producer: Producer::BindWide,
             edits,
         };
         self.given.push(name);
         Some(fix)
-    }
-
-    /// The text of `e`, its parentheses included, with `bound` in it replaced by `name`.
-    fn renamed(&self, e: ExprId, bound: Span, name: &str) -> Option<String> {
-        let at = self.tree.expr(e).written;
-        let before = self.src.get(at.start..bound.start)?;
-        let after = self.src.get(bound.end..at.end)?;
-        Some(format!("{before}{name}{after}"))
     }
 
     /// What holds each node of the tree, read once.
@@ -132,7 +112,7 @@ impl Wide<'_> {
             let (before, region) = match holders.exprs[x.0 as usize] {
                 None => {
                     let whole = self.syntax.body == Some(Body::Expr(x));
-                    return whole.then_some(Region::Body(x));
+                    return whole.then_some(Region::Body);
                 }
                 Some(Holder::Expr(p)) => {
                     if self.arms(p).contains(&ArmBody::Expr(x)) {

@@ -25,7 +25,8 @@
 //! at its first leave, with no fix. A leave of a clause inside another clause that leaves the
 //! outer one too is reported for the outer one alone.
 
-use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
+use mente_syntax::diagnostics::{Diagnostic, Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     Arg, ArmBody, BinaryOp, BlockId, Body, ContractKind, Else, ExprId, ExprKind, FnSyntax, Leave,
     Payload, Site, Step, StmtId, StmtKind, Tree,
@@ -596,13 +597,13 @@ fn report(
         line_before(src, stmt.start, &line).map(|insert| (insert, c))
     });
     if let Some((insert, c)) = fix {
-        d.fixes.push(Fix {
+        d.proposals.push(Proposal {
             message: format!(
                 "compute `{}` into `{}` on the line before",
                 text(tree.expr(c).span),
                 name
             ),
-            applicability: Applicability::MachineApplicable,
+            producer: Producer::BindCondition,
             edits: vec![
                 insert,
                 Edit {
@@ -620,7 +621,9 @@ fn report(
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::{apply_fix, Applicability, Diagnostic};
+    use mente_syntax::diagnostics::Applicability;
+
+    use crate::gate::{apply_fix, Shown};
 
     use crate::check_source;
 
@@ -630,12 +633,12 @@ mod tests {
         format!("module t\n{}{}\n", NEXT, body)
     }
 
-    fn diagnostics(body: &str) -> Vec<Diagnostic> {
+    fn diagnostics(body: &str) -> Vec<Shown> {
         check_source(&module(body)).err().unwrap_or_default()
     }
 
     /// The one diagnostic of `body`, which must be `E0236`, with the text at its span.
-    fn refused(body: &str) -> (Diagnostic, String) {
+    fn refused(body: &str) -> (Shown, String) {
         let src = module(body);
         let d = check_source(&src).err().unwrap_or_default();
         assert_eq!(
@@ -772,12 +775,12 @@ mod tests {
             in_fn("requires", "todo(\"later\")"),
             "@checked\npub fn f(b: bool) -> u8 {\n  var i: u8 = 0\n  while i < 3 invariant (if b {\n    while b {\n      if i > 1 {\n        continue\n      }\n      break\n    }\n    i <= 3\n  } else {\n    i <= 3\n  }) {\n    i += 1\n  }\n  i\n}".to_string(),
         ] {
-            assert_eq!(diagnostics(&body), Vec::<Diagnostic>::new(), "{}", body);
+            assert_eq!(diagnostics(&body), Vec::<Shown>::new(), "{}", body);
         }
     }
 
     /// The one diagnostic of `body`, which must be of `code`, with the text at its span.
-    fn refused_as(body: &str, code: &str) -> (Diagnostic, String) {
+    fn refused_as(body: &str, code: &str) -> (Shown, String) {
         let src = module(body);
         let d = check_source(&src).err().unwrap_or_default();
         assert_eq!(
@@ -831,7 +834,7 @@ mod tests {
                 "pub fn f(n: u8, a: bool, b: bool) -> u8 {{\n  var i = n\n  var r: u8 = 0\n  while {} {{\n    r += 1\n  }}\n  r\n}}",
                 cond
             );
-            refused(&body).0.message
+            refused(&body).0.message.clone()
         };
         let ends = |cond: &str, end: &str| {
             let m = message(cond);
