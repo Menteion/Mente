@@ -7,7 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
-import { GATE_SHELL_JOBS, stepRoles } from "./gate-shell.mjs";
+import { ALLOWED_FILE, STEP_ENV_FILE } from "../lib/tool-env.mjs";
+import { GATE_ENV_LINE, GATE_SHELL_JOBS, GATE_SHELL_SCRIPT, GATE_STAGE_SCRIPT, jobEnvFiles, stepRoles } from "./gate-shell.mjs";
 import { isReference, nodes, readModule } from "./js.mjs";
 import { ROOT, filesUnder, moduleSource, read, tracked, workspace } from "./repo.mjs";
 import { REPORT_FORMS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isReport, logicalLines, needsOf, nodeStarts, normalize, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, shellWords, steps } from "./workflows.mjs";
@@ -213,12 +214,32 @@ check("the path lists read as the watch reads them", () => {
   }
 });
 
+/// The files a job under the gate shell reads that none of its lines names: its pinned environment on
+/// each platform, the tables of values and of what a step maps, the shell with the stage it starts,
+/// and what holds the environment, with the modules that imports.
+const gateInputs = (key, job) =>
+  GATE_SHELL_JOBS.has(key) ? [...jobEnvFiles(key, job), ALLOWED_FILE, STEP_ENV_FILE, GATE_SHELL_SCRIPT, GATE_STAGE_SCRIPT, ...repoPaths([GATE_ENV_LINE])] : [];
+/// The files of `needed` that neither `patterns`, a section's, nor `always` watches.
+const unwatched = (needed, patterns, always = ALWAYS) => [...needed].filter((f) => !matches(patterns, f) && !matches(always, f));
+
 check("every path list names everything its jobs build, run and read", () => {
   const sections = parsePaths(read(PATHS_FILE));
   const crates = workspace();
+  // Planted: what a gate job's list or ALWAYS leaves out is found, each by its name alone.
+  for (const file of ["generated.yml", "fuzz.yml", "mir-mutants.yml"]) {
+    const { id, job } = allJobs().find((j) => j.file === file && GATE_SHELL_JOBS.has(`${j.file}#${j.id}`));
+    const key = `${file}#${id}`;
+    const needed = gateInputs(key, job);
+    const { patterns } = sections.get(file);
+    for (const f of [...jobEnvFiles(key, job), ALLOWED_FILE, STEP_ENV_FILE]) assert.deepEqual(unwatched(needed, patterns.filter((p) => p !== f)), [f]);
+    for (const f of [GATE_SHELL_SCRIPT, GATE_STAGE_SCRIPT, ".github/scripts/gate-env.mjs", ".github/scripts/lib/gate-env.mjs", ".github/scripts/lib/tool-env.mjs"]) {
+      assert.deepEqual(unwatched(needed, patterns, ALWAYS.filter((p) => p !== f)), [f]);
+    }
+  }
   for (const [file, section] of sections) {
     const needed = new Set([`${WORKFLOWS}/${file}`]);
-    for (const { doc, job } of allJobs().filter((j) => j.file === file)) {
+    for (const { id, doc, job } of allJobs().filter((j) => j.file === file)) {
+      gateInputs(`${file}#${id}`, job).forEach((f) => needed.add(f));
       const texts = scriptTexts(doc, job);
       const { cargo, names } = cratesBuilt(texts, crates);
       if (cargo) {
@@ -234,7 +255,7 @@ check("every path list names everything its jobs build, run and read", () => {
       assert.ok(corpus.length > 0, `${source}: \`${marker}\` names no directory of the repository`);
       corpus.forEach((dir) => filesUnder(dir).forEach((f) => needed.add(f)));
     }
-    const missing = [...needed].filter((f) => !matches(section.patterns, f) && !matches(ALWAYS, f));
+    const missing = unwatched(needed, section.patterns);
     assert.deepEqual(missing.slice(0, 20), [], `${PATHS_FILE}, [${file}] does not watch ${missing.length} files its jobs build, run or read`);
   }
 });

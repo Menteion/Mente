@@ -1,5 +1,6 @@
 // Whether an instrument has anything to check in this run: the first step of every instrument
-// workflow after its checkout (docs/design-review.md, guard-per-problem). The workflows run on
+// workflow after its checkout, or in a job under the gate shell after the line that holds its
+// environment (docs/design-review.md, guard-per-problem). The workflows run on
 // every pull request and merge group, so that each can be a required check of `main`, and this
 // step ends their work at once, successfully, when no path the instrument watches changed.
 //
@@ -23,14 +24,20 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const PATHS_FILE = ".github/instrument-paths.txt";
-/// The files whose change runs every instrument: the lists, the code that reads them, and what
-/// configures every cargo command (a `.cargo` directory, the toolchain files).
+/// The files whose change runs every instrument: the lists, the code that reads them, the gate shell
+/// with what holds its environment, and what configures every cargo command (a `.cargo` directory, the
+/// toolchain files).
 export const ALWAYS = [
   PATHS_FILE,
   ".github/scripts/watch.mjs",
   ".github/scripts/lib/watch.mjs",
   // Every job that builds in release runs it, so a change to it runs them all.
   ".github/scripts/overflow-proof.sh",
+  ".github/scripts/gate-shell.sh",
+  ".github/scripts/gate-stage.sh",
+  ".github/scripts/gate-env.mjs",
+  ".github/scripts/lib/gate-env.mjs",
+  ".github/scripts/lib/tool-env.mjs",
   ".cargo/**",
   "rust-toolchain",
   "rust-toolchain.toml",

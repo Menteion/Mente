@@ -75,20 +75,20 @@ export function outOfSight(s, textOf = read) {
 /// none of them fails the check below, so that a job that leaves the sandboxed ones, or a required job
 /// added later, is classified where review sees it, not by a pattern of what its steps run.
 ///
-/// LEFT_OUTSIDE: in each, the change's own code produces the evidence its step reads, so a sandbox
-/// would keep that code from the runner but not from its own result; what bringing each in would
-/// take is in ROADMAP.md, M2, the guards of the audit.
+/// LEFT_OUTSIDE: each says what runs the change's code outside the sandbox and, for a job whose verdict is
+/// read from what that code did, what the verdict rests on. What bringing each in would take is in
+/// ROADMAP.md, M2, the guards of the audit.
 export const LEFT_OUTSIDE = new Map([
   ["ci.yml#bench", "its tests read the base branch's medians from a file of the runner's and write the job's summary"],
   ["ci.yml#tier1-latency", "its test writes the job's summary"],
   ["ci.yml#debuggers", "what runs the change's code there is check.sh, its last line, which drives the debugger over the binary built from the change; the push guard's tests and the lines before it run files the owner holds"],
   ["ci.yml#docs", "it runs the owner's node code, which starts git and sandboxes of its own"],
-  ["smt.yml#z3", "it runs mn by its path, which cargo's runner never sees, and writes outside the workspace"],
-  ["fuzz.yml#fuzz", "it runs mn by its path, which cargo's runner never sees, and writes outside the workspace"],
-  ["mir-mutants.yml#gate", "it runs mn by its path, which cargo's runner never sees, and writes outside the workspace"],
-  ["perf.yml#kernels", "it measures mn and its kernels through perf, with the base branch's compiler beside the change's"],
+  ["smt.yml#z3", "it runs mn by its path, which cargo's runner never sees; its verdict rests on the change's exports, on --confirm and --compare, and on Z3's answers and the base's export, which are not the change's word, though its code could write over them"],
+  ["fuzz.yml#fuzz", "it runs mn by its path, which cargo's runner never sees; its verdict rests on that mn's status and summary, which mn decides itself"],
+  ["mir-mutants.yml#gate", "it runs mn by its path, which cargo's runner never sees; its verdict rests on that mn's status, which mn decides itself"],
+  ["perf.yml#kernels", "it measures mn and its kernels through perf; its verdict rests on the counters, the owner's scripts, the base's compiler and the waivers, not on the change's word, though its code could write over the base's mn or the results while it runs"],
   ["harness.yml#fixtures", "its own sandbox confines agent code, not mn"],
-  ["pages.yml#build", "it runs the change's site generator, its tests and `mn explain`, whose output is the site its link check reads"],
+  ["pages.yml#build", "its verdict rests on the change's own site generator and link check, over what the change's mn prints: site/ has no code owner, so they decide it themselves"],
 ]);
 /// GATE_ONLY: the required or pinned jobs that run no code of the change but the gate's own scripts
 /// under .github/. Each is pinned whole, with every script it runs: an allowlist of exact steps, where a

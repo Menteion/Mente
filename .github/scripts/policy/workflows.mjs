@@ -64,18 +64,16 @@ export function matrixLegs(id, job) {
 }
 
 /// The names GitHub gives a job's checks: its `name:`, or its id, once for each combination of its
-/// matrix, with `${{ matrix.<key> }}` filled in, or, where the name has no matrix expression, the
-/// combination's values appended in parentheses.
+/// matrix, with `${{ matrix.<key> }}` filled in. A literal matrix's job names its legs itself: where
+/// its name has no matrix expression GitHub appends the combination's values, nested ones and nulls
+/// by rules of its own, so such a name is refused rather than guessed.
 export function checkNames(id, job) {
   const template = String(job.name ?? id);
   const legs = matrixLegs(id, job);
   if (!legs) return [template];
   const expression = () => /\$\{\{\s*matrix\.([\w-]+)\s*\}\}/g;
-  return legs.map((c) =>
-    expression().test(template)
-      ? template.replace(expression(), (all, key) => (key in c ? String(c[key]) : all))
-      : `${template} (${Object.values(c).map(String).join(", ")})`,
-  );
+  if (!expression().test(template)) throw new Error(`${id}: the job runs once for each leg of its matrix, and its name, ${JSON.stringify(template)}, has no matrix expression`);
+  return legs.map((c) => template.replace(expression(), (all, key) => (key in c ? String(c[key]) : all)));
 }
 
 export function allJobs() {
@@ -265,7 +263,7 @@ export function logicalLines(script) {
 }
 
 /// The shell files that hold what a step's own script held before its job came under GATE_SHELL.
-export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/install-lint.sh", ".github/scripts/lint-sh.sh", ".github/scripts/no-leaked-secret.sh"];
+export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/install-lint.sh", ".github/scripts/install-mdbook.sh", ".github/scripts/lint-sh.sh", ".github/scripts/no-leaked-secret.sh"];
 /// The other shell files the lines of a job under GATE_SHELL name, or a file of STEP_SHELLS names in
 /// turn, each with why the rules of a step's script do not read it. A file in neither list fails.
 export const SHELLS_APART = new Map([

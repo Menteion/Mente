@@ -151,6 +151,10 @@ export const GATE_SHELL_JOBS = new Map([
   ["ci.yml#rust", "B1b: the workspace's tests, on each platform"],
   ["ci.yml#execution-paths", "B1b: the compiled paths against the reference interpreter, on each platform"],
   ["ci.yml#debuggers", "B1b: the debuggers over a compiled program, and the push guard's tests, on each platform"],
+  ["generated.yml#paths", "B2a: generated programs and the conformance suite on the three paths, on each platform"],
+  ["fuzz.yml#fuzz", "B2a: mn fuzz over the repository's programs"],
+  ["mir-mutants.yml#gate", "B2a: the MIR mutation gate, with the agent programs"],
+  ["pages.yml#build", "B2a: the documentation site and its link check"],
 ]);
 
 // What a workflow with a job under the rule, the job and its steps may hold: closed sets, each job's
@@ -163,6 +167,10 @@ export const GATE_SHELL_JOBS = new Map([
 export const GATE_WORKFLOW_KEYS = new Map([
   ["commits.yml", new Set(["name", "on", "permissions", "concurrency", "jobs"])],
   ["ci.yml", new Set(["name", "on", "permissions", "concurrency", "jobs"])],
+  ["generated.yml", new Set(["name", "on", "permissions", "concurrency", "jobs"])],
+  ["fuzz.yml", new Set(["name", "on", "permissions", "concurrency", "jobs"])],
+  ["mir-mutants.yml", new Set(["name", "on", "permissions", "concurrency", "jobs"])],
+  ["pages.yml", new Set(["name", "on", "permissions", "concurrency", "jobs"])],
 ]);
 /// Each job's keys; its `defaults` are its shell alone (runsGateShell).
 export const GATE_JOB_KEYS = new Map([
@@ -173,8 +181,12 @@ export const GATE_JOB_KEYS = new Map([
   ["ci.yml#rust", new Set(["name", "strategy", "runs-on", "timeout-minutes", "defaults", "steps"])],
   ["ci.yml#execution-paths", new Set(["name", "strategy", "runs-on", "timeout-minutes", "defaults", "steps"])],
   ["ci.yml#debuggers", new Set(["name", "strategy", "runs-on", "timeout-minutes", "defaults", "steps"])],
+  ["generated.yml#paths", new Set(["name", "strategy", "runs-on", "timeout-minutes", "defaults", "steps"])],
+  ["fuzz.yml#fuzz", new Set(["name", "runs-on", "timeout-minutes", "defaults", "steps"])],
+  ["mir-mutants.yml#gate", new Set(["name", "runs-on", "timeout-minutes", "defaults", "steps"])],
+  ["pages.yml#build", new Set(["name", "runs-on", "timeout-minutes", "defaults", "steps"])],
 ]);
-/// The keys of a job's run steps; an `if:` is one conditionHolds reads.
+/// The keys of a job's run steps; what an `if:` or an `id:` may say, stepRoles holds.
 export const GATE_RUN_KEYS = new Map([
   ["commits.yml#commits", new Set(["name", "env", "run"])],
   ["ci.yml#tier1-latency", new Set(["name", "run"])],
@@ -183,6 +195,10 @@ export const GATE_RUN_KEYS = new Map([
   ["ci.yml#rust", new Set(["name", "if", "env", "run"])],
   ["ci.yml#execution-paths", new Set(["name", "run"])],
   ["ci.yml#debuggers", new Set(["name", "if", "run"])],
+  ["generated.yml#paths", new Set(["name", "id", "if", "env", "run"])],
+  ["fuzz.yml#fuzz", new Set(["name", "id", "if", "run"])],
+  ["mir-mutants.yml#gate", new Set(["name", "id", "if", "run"])],
+  ["pages.yml#build", new Set(["name", "env", "run"])],
 ]);
 /// The keys of a job's steps that use an action.
 export const GATE_ACTION_KEYS = new Map([
@@ -193,18 +209,29 @@ export const GATE_ACTION_KEYS = new Map([
   ["ci.yml#rust", new Set(["uses", "with"])],
   ["ci.yml#execution-paths", new Set(["uses", "with"])],
   ["ci.yml#debuggers", new Set(["uses", "with"])],
+  ["generated.yml#paths", new Set(["uses", "with"])],
+  ["fuzz.yml#fuzz", new Set(["uses", "if", "with"])],
+  ["mir-mutants.yml#gate", new Set(["uses", "if", "with"])],
+  ["pages.yml#build", new Set(["name", "uses", "with"])],
 ]);
 const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 const SETUP_NODE = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+const UPLOAD = `${UPLOAD_NAME}@cf430e030ddbb5b0abf93d22962f4752f3646cd9`;
 const WHOLE_HISTORY = { with: { "fetch-depth": 0, "persist-credentials": false }, why: "the change's tree with its history, in the workspace itself, and no credential left in it" };
 const TREE_ALONE = { with: { "persist-credentials": false }, why: "the change's tree, in the workspace itself, and no credential left in it" };
 const ONE_NODE = {
   with: { "node-version": "24.22.1", "package-manager-cache": false },
   why: "the one node every job sets up, with no cache of its own; it writes its directory to $GITHUB_PATH, which the gate shell does not read",
 };
+/// The inputs of a job's upload, and why it may stand after the run steps.
+const uploads = (inputs) => ({
+  with: inputs,
+  why: "the job's last step, so that no line runs in what it writes to $GITHUB_ENV; what the last line wrote there reaches it uncompared, and can change the artifact and none of the job's checks",
+});
 /// The actions a job's steps may use, each at its full commit with exactly the inputs it takes and the
-/// reason it may stand there: before the first run step, where it could write $GITHUB_ENV. No local
-/// action, whose code is the change's own. An action's update changes its entry here.
+/// reason it may stand where stepRoles places it: before the first run step, where it could write
+/// $GITHUB_ENV, or as the job's last. No local action, whose code is the change's own. An action's
+/// update changes its entry here.
 export const GATE_ACTIONS = new Map([
   ["commits.yml#commits", new Map([[CHECKOUT, WHOLE_HISTORY]])],
   ["ci.yml#tier1-latency", new Map([[CHECKOUT, TREE_ALONE]])],
@@ -223,6 +250,35 @@ export const GATE_ACTIONS = new Map([
       [SETUP_NODE, ONE_NODE],
     ]),
   ]),
+  [
+    "generated.yml#paths",
+    new Map([
+      [CHECKOUT, WHOLE_HISTORY],
+      [SETUP_NODE, ONE_NODE],
+    ]),
+  ],
+  [
+    "fuzz.yml#fuzz",
+    new Map([
+      [CHECKOUT, WHOLE_HISTORY],
+      [UPLOAD, uploads({ name: "fuzz-failures", path: "fuzz-out", "if-no-files-found": "ignore" })],
+    ]),
+  ],
+  [
+    "mir-mutants.yml#gate",
+    new Map([
+      [CHECKOUT, WHOLE_HISTORY],
+      [UPLOAD, uploads({ name: "mir-mutants", path: "${{ runner.temp }}/gate.txt", "if-no-files-found": "ignore" })],
+    ]),
+  ],
+  [
+    "pages.yml#build",
+    new Map([
+      [CHECKOUT, TREE_ALONE],
+      [SETUP_NODE, ONE_NODE],
+      [UPLOAD, uploads({ name: "docs-site", path: "target/site/book", "retention-days": 14 })],
+    ]),
+  ],
 ]);
 /// The names a run step maps in its `env:`, by the job and the step's line, each with its one value
 /// and its reason: STEP_ENV_FILE, which gate-shell.sh reads too. An entry is a name a step may map
@@ -239,6 +295,7 @@ const SECRET_IS_SET = /^\$\{\{ secrets\.[A-Z][A-Z0-9_]* != '' \}\}$/;
 export const REQUIRED_PINS = new Map([
   ["CI", { value: "true", jobs: [...GATE_SHELL_JOBS.keys()], why: "the harness and the tools read it, and refuse in CI what they let a laptop skip" }],
   ["RUSTFLAGS", { value: "-D warnings", jobs: ["ci.yml#rust"], why: "a warning of rustc fails the tests' build, which clippy's line, on one platform, would not see on the others" }],
+  ["CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", { value: "true", jobs: ["fuzz.yml#fuzz"], why: "the fuzzed mn checks its own assertions, so that a broken one is a crash the fuzzer sees" }],
 ]);
 
 /// The tracked files a line of NO_CHANGE_CODE may name with no code owner: text the line reads and
@@ -255,9 +312,14 @@ export const NO_CHANGE_CODE = [
   { lines: ["node .github/scripts/commits.mjs"], jobs: ["commits.yml#commits"], why: "it is pinned, and reads the change as text" },
   {
     lines: ["node .github/scripts/build-time-code.mjs --before-toolchain", "rustup toolchain install", "node .github/scripts/build-time-code.mjs"],
-    jobs: ["ci.yml#tier1-latency", "ci.yml#bench", "ci.yml#docs", "ci.yml#rust", "ci.yml#execution-paths", "ci.yml#debuggers"],
+    jobs: [...GATE_SHELL_JOBS.keys()].filter((key) => key !== "commits.yml#commits"),
     why: "the script is pinned, and the owner holds rust-toolchain.toml, which the first run holds to a release alone, with no rust-toolchain beside it",
   },
+  ...["generated.yml", "fuzz.yml", "mir-mutants.yml"].map((file) => ({
+    lines: [watchLine(file)],
+    jobs: [...GATE_SHELL_JOBS.keys()].filter((key) => key.startsWith(`${file}#`)),
+    why: "it is pinned, and reads the names of the changed files",
+  })),
   { lines: ["bash .github/scripts/bench-base.sh"], jobs: ["ci.yml#bench"], why: "it builds and runs the base branch's code alone, in a worktree beside the checkout" },
   {
     lines: [
@@ -299,21 +361,30 @@ export const NO_CHANGE_CODE = [
     why: "the pinned toolchain reads and checks the change, and build-time-code.mjs has refused a build script and a proc macro, so none of it runs",
   },
   { lines: ["cargo test --locked --workspace --no-run"], jobs: ["ci.yml#rust"], why: "it compiles the change and starts nothing of it: build-time-code.mjs has refused what runs at build time" },
-  { lines: ["cargo build --locked --bin mn"], jobs: ["ci.yml#debuggers"], why: "the same" },
+  { lines: ["cargo build --locked --bin mn"], jobs: ["ci.yml#debuggers", "pages.yml#build"], why: "the same" },
+  { lines: [`${SANDBOX_SOURCES[1]}; cargo test --release --locked -p mente-cli --no-run`], jobs: ["generated.yml#paths"], why: "the same" },
+  { lines: ["cargo build --locked --release --bin mn"], jobs: ["fuzz.yml#fuzz"], why: "the same" },
+  { lines: ["cargo build --release --locked --bin mn"], jobs: ["mir-mutants.yml#gate"], why: "the same" },
+  { lines: ["bash .github/scripts/install-mdbook.sh"], jobs: ["pages.yml#build"], why: "a pinned script, which fetches mdBook by its digest" },
   {
     lines: ['. .github/scripts/limits.sh; cargo test --locked --workspace --doc -- --list > "$RUNNER_TEMP/doctests.txt" 2>&1'],
     jobs: ["ci.yml#rust"],
     why: "rustdoc lists the examples it finds in the text and compiles none",
   },
   { lines: ["bash .github/scripts/install-nextest.sh", RECORD, VERIFY], jobs: ["ci.yml#rust"], why: "pinned scripts: nextest by its digest, and the digests of the tools" },
-  { lines: [SETUP, CHECK, RAN, BOUND], jobs: ["ci.yml#rust", "ci.yml#execution-paths"], why: "the sandbox's own script, pinned, whose canary is the policy's" },
+  { lines: [SETUP, CHECK, RAN, BOUND], jobs: ["ci.yml#rust", "ci.yml#execution-paths", "generated.yml#paths"], why: "the sandbox's own script, pinned, whose canary is the policy's" },
   {
     lines: ['node .github/scripts/test-list.mjs nextest "$RUNNER_TEMP/tests.json"', 'node .github/scripts/test-list.mjs doctests "$RUNNER_TEMP/doctests.txt"', "node .github/scripts/test-times.mjs"],
     jobs: ["ci.yml#rust"],
     why: "pinned scripts, which read as text what the line before them left",
   },
+  {
+    lines: ['node .github/scripts/generated-floor.mjs "$RUNNER_TEMP/generated.txt"', 'node .github/scripts/generated-summary.mjs "$RUNNER_TEMP/generated.txt" "$RUNNER_TEMP/conformance.txt" >> "$GITHUB_STEP_SUMMARY"'],
+    jobs: ["generated.yml#paths"],
+    why: "pinned scripts, which read as text what the tests printed",
+  },
 ];
-/// The lines of rust and of execution-paths after the change's code on Windows, which has no sandbox
+/// The lines of rust, of execution-paths and of generated after the change's code on Windows, which has no sandbox
 /// yet (docs/design-review.md, untrusted-test-isolation).
 const WINDOWS_AFTER = [
   [
@@ -337,6 +408,16 @@ const WINDOWS_AFTER = [
     "ci.yml#execution-paths",
     [RAN, ". .github/scripts/test-sandbox-env.sh; timeout 15m cargo test --release --locked -p mente-cli -- --ignored matches_the_reference_interpreter", BOUND],
   ],
+  [
+    "generated.yml#paths",
+    [
+      RAN,
+      ...[...TEST_FORMS.get("generated.yml#paths").keys()].map((form) => `${SANDBOX_SOURCES[1]}; ${form}`),
+      'node .github/scripts/generated-floor.mjs "$RUNNER_TEMP/generated.txt"',
+      BOUND,
+      'node .github/scripts/generated-summary.mjs "$RUNNER_TEMP/generated.txt" "$RUNNER_TEMP/conformance.txt" >> "$GITHUB_STEP_SUMMARY"',
+    ],
+  ],
 ];
 /// The lines that stand after the change's code outside the tests' sandbox, where that code can write
 /// what a later step reads, or the gate shell itself, and nothing holds what it writes. Each is a
@@ -349,6 +430,19 @@ export const AFTER_CHANGE_CODE = new Map([
   [
     'ci.yml#bench@ubuntu-24.04: MENTE_BENCH_BASELINE="$RUNNER_TEMP/base-medians.txt" MENTE_BENCH_ENFORCE=1 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture view_projection_protocol',
     "the same; the proof's tests could alter the base's medians too, and so could the measured test",
+  ],
+  ...[
+    ['target/release/mn fuzz --seed 1 --seconds 120 --jobs "$(nproc)" --out fuzz-out', "it is the change's mn, whose status and summary are the verdict; the proof's tests, before it, add no power over them"],
+    ["node .github/scripts/fuzz-floor.mjs fuzz-out/summary.txt", "it reads what that mn wrote, which mn itself decides"],
+    ['node .github/scripts/fuzz-summary.mjs fuzz-out "mn fuzz --seed 1 --seconds 120" >> "$GITHUB_STEP_SUMMARY"', "it shows what that mn wrote, and decides nothing"],
+  ].map(([line, why]) => [`fuzz.yml#fuzz@ubuntu-24.04: ${line}`, why]),
+  ...[
+    ['target/release/mn test --mutate --reported examples > "$RUNNER_TEMP/gate.txt"', "it is the change's mn, whose status is the verdict; the proof's tests, before it, add no power over it"],
+    ['node .github/scripts/mir-mutants-summary.mjs "$RUNNER_TEMP/gate.txt" >> "$GITHUB_STEP_SUMMARY"', "it shows what that mn printed, and decides nothing"],
+  ].map(([line, why]) => [`mir-mutants.yml#gate@ubuntu-24.04: ${line}`, why]),
+  [
+    'pages.yml#build@ubuntu-24.04: node site/build.mjs --mn target/debug/mn --mdbook "$HOME/.local/mdbook/mdbook" --ref "$GATE_IN_SITE_REF"',
+    "it is the change's own site generator, with its link check, over what the change's mn prints; site/ has no code owner, so its tests, before it, add no power over it",
   ],
   ...WINDOWS_AFTER.flatMap(([key, lines]) => lines.map((line) => [`${key}@windows-2025: ${line}`, "the Linux legs run the same line, and there the change's code is in the sandbox"])),
 ]);
@@ -416,12 +510,10 @@ const GATE_SETS = { workflowKeys: GATE_WORKFLOW_KEYS, jobKeys: GATE_JOB_KEYS, ru
 /// `lines` ({ runner, line }) say, in the environment GATE_SHELL builds; `read(path)` gives a tracked
 /// file's text, or null; `sets` are those above. The workflow, the job and each step hold only the keys
 /// of the job's sets, the job's defaults are the gate shell of each leg's OS alone (runsGateShell), and
-/// an action step stands before every run step and uses an action of the job's with its inputs. Each run
-/// step's script is one line holding no `${{` (the runner substitutes it before bash reads it), and on
+/// an action step uses an action of the job's with its inputs. Each step has a role (stepRoles), which
+/// says on which runners it runs and holds its place, its `if:` and its `id:`. Each run step's script is one line holding no `${{` (the runner substitutes it before bash reads it), and on
 /// each leg of the job the scripts of the steps that run there are the lines declared for it exactly, in
-/// order, the first of them GATE_ENV_LINE: a step's `if:` is one conditionHolds reads, and holds on some
-/// legs and not on others, so that a step that runs nowhere, or a condition that says nothing, is
-/// refused. A step's `env:` maps exactly the names declared for its line, each at its
+/// order, the first of them GATE_ENV_LINE. A step's `env:` maps exactly the names declared for its line, each at its
 /// value, which names the secrets context only to say whether a secret is set; every `$NAME` a line
 /// expands is pinned in the job's file, declared for the line, or of a passed family and none a step
 /// maps; and the job's file stands for each platform it runs on, as parseEnvFile reads it, each with

@@ -25,8 +25,10 @@
 # line. The step's own value wins there over one written to $GITHUB_ENV, and GITHUB_TOKEN or a name of
 # GATE_IN_ that is declared for another line, or for none, is refused. It holds a careless write, not an
 # attack: outside the sandbox the change's code can write that file as it can the record of the tools.
-# In the sandbox it can neither read nor write it, which the sandbox's check proves. No step follows a
-# job's last line, so nothing says what that line wrote; nothing reads it either.
+# In the sandbox it can neither read nor write it, which the sandbox's check proves. No line follows a
+# job's last, so nothing says what that line wrote. A job's upload, its last step where it has one, is an
+# action, which this shell does not start: it takes what the last line wrote uncompared, which can
+# change the artifact and none of the job's checks.
 #
 # Three kinds of writes pass unseen, and none changes what a line runs with. One that gives a name the
 # value it already has. One to a name of STEP_VARIES, over which the runner sets the step's own value. And
@@ -129,7 +131,7 @@ while IFS= read -r gate_line || [ -n "$gate_line" ]; do
   gate_pin=${gate_line%%=*}
   # Exactly ENV_NAMES and GATE_ENV_NAMES of lib/tool-env.mjs, which hold no name passed or set below.
   case "$gate_pin" in
-    PATH | HOME | CARGO_HOME | RUSTUP_HOME | CI | RUSTFLAGS | CARGO_TERM_COLOR) ;;
+    PATH | HOME | CARGO_HOME | RUSTUP_HOME | CI | RUSTFLAGS | CARGO_TERM_COLOR | CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS) ;;
     *) gate_fail "$gate_file: $gate_pin is none of the names a gate job pins (ENV_NAMES, GATE_ENV_NAMES)" ;;
   esac
   case "$gate_seen" in

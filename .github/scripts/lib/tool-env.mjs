@@ -20,6 +20,7 @@ export const ENV_NAMES = new Map([
 export const GATE_ENV_NAMES = new Map([
   ["RUSTFLAGS", "the flags of every rustc cargo starts: a warning fails the build"],
   ["CARGO_TERM_COLOR", "cargo's colours in the log"],
+  ["CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "whether a release build checks its own assertions, as the fuzzed mn does"],
 ]);
 /// The families a gate step passes as it has them, each with its reason: where the job's files are
 /// and what it runs for. A name passes by its prefix alone; gate-shell.sh fails a step given one, or
