@@ -34,6 +34,8 @@
 {"version":1,"diagnostics":[{"code":"E0222","severity":"error","message":"the elements of this array literal give values that no one of `i128` and `u128` holds together, and they are kept in one of them","primary":{"file":"array_literal_of_array_literals_beyond_128_bits.mn","start":273,"end":283,"line":6,"column":24},"related":[],"fixes":[{"message":"bind `b` to `wide: i128` first","applicability":"suggestion","edits":[{"span":{"file":"array_literal_of_array_literals_beyond_128_bits.mn","start":250,"end":250,"line":6,"column":1},"replacement":"  val wide: i128 = b\n"},{"span":{"file":"array_literal_of_array_literals_beyond_128_bits.mn","start":280,"end":281,"line":6,"column":31},"replacement":"wide"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/array_literal_of_mixed_integers.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
+== core-calculus/array_literal_rows_before_one_that_leaves.mn ==
+{"version":1,"diagnostics":[],"todos":[{"reason":"no last row","span":{"file":"array_literal_rows_before_one_that_leaves.mn","start":1048,"end":1067,"line":23,"column":63}}],"trusted":[]}
 == core-calculus/array_of_no_type_in_every_position.mn ==
 {"version":1,"diagnostics":[],"todos":[{"reason":"q","span":{"file":"array_of_no_type_in_every_position.mn","start":1110,"end":1119,"line":44,"column":29}},{"reason":"a","span":{"file":"array_of_no_type_in_every_position.mn","start":1335,"end":1344,"line":57,"column":34}},{"reason":"t","span":{"file":"array_of_no_type_in_every_position.mn","start":1407,"end":1416,"line":61,"column":48}}],"trusted":[]}
 == core-calculus/array_of_the_most_elements.mn ==

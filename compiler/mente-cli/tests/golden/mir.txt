@@ -3389,6 +3389,352 @@ block0(v0: addr, v1: i32, v2: u64, v3: effect):
 t0: stack-overflow @3:8 ["the call stack ran out"]
 t1: unreachable @3:8 ["unreachable reached: control left the code the checker allows"]
 }
+== conformance/core-calculus/array_literal_rows_before_one_that_leaves.mn ==
+mente-dump 3 mir
+f0: fn discarded(i8, bool, bool, effect) -> i32 frame 94 {
+block0(v0: i8, v1: bool, v2: bool, v3: effect):
+  v4: addr = slot 6 @10:7
+  v5: addr = slot 2 @10:8
+  v6: u64 = int 0 @10:9
+  v7: addr = elem 1 v5, v6 @10:9
+  v8: unit = store v7, v0, v3 @10:9
+  v9: i64 = int 0 @10:12
+  v10: i64 = assume within -128..=127 v9, v8 @10:12
+  v11: i8 = cast v10 @10:12
+  v12: u64 = int 1 @10:12
+  v13: addr = elem 1 v5, v12 @10:12
+  v14: unit = store v13, v11, v10 @10:12
+  v15: u64 = int 0 @10:12
+  v16: addr = elem 2 v4, v15 @10:12
+  v17: unit = copy 2 v16, v5, v14 @10:12
+  v18: addr = slot 16 @10:16
+  branch v1, block1(v17), block2(v17)
+block1(v19: effect):
+  v23: i64 = int 151 @10:24
+  jump block3(v23, v19)
+block2(v20: effect):
+  v24: i64 = int 15 @10:37
+  jump block3(v24, v20)
+block3(v21: i64, v22: effect):
+  v25: u64 = int 0 @10:37
+  v26: addr = elem 8 v18, v25 @10:37
+  v27: unit = store v26, v21, v22 @10:37
+  v28: i64 = int 2 @10:43
+  v29: u64 = int 1 @10:43
+  v30: addr = elem 8 v18, v29 @10:43
+  v31: unit = store v30, v28, v27 @10:43
+  v32: addr = slot 2 @10:43
+  v37: u64 = int 0 @10:43
+  jump block4(v37, v31)
+block4(v33: u64, v34: effect):
+  v38: u64 = int 2 @10:43
+  v39: bool = lt v33, v38 @10:43
+  branch v39, block5(v34), block6(v34)
+block5(v35: effect):
+  v40: u64 = assume within 0..=1 v33, v35 @10:43
+  v41: addr = elem 8 v18, v40 @10:43
+  v42: addr = elem 1 v32, v40 @10:43
+  v43: i64 = load v41, v40 @10:43
+  v44: i64 = int -128 @10:43
+  v45: bool = ge v43, v44 @10:43
+  v46: i64 = int 127 @10:43
+  v47: bool = le v43, v46 @10:43
+  v48: bool = and v45, v47 @10:43
+  v49: i64 = guard t0 within -128..=127 v48, v43, v43, v43 @10:7
+  v50: i8 = cast v49 @10:7
+  v51: unit = store v42, v50, v49 @10:7
+  v52: u64 = int 1 @10:7
+  v53: u64 = add v33, v52, v51 @10:7
+  jump block4(v53, v51)
+block6(v36: effect):
+  v54: u64 = int 1 @10:7
+  v55: addr = elem 2 v4, v54 @10:7
+  v56: unit = copy 2 v55, v32, v36 @10:7
+  branch v2, block7(v56), block8(v56)
+block7(v57: effect):
+  v60: i64 = int 1 @10:62
+  v61: i64 = assume within -2147483648..=2147483647 v60, v57 @10:62
+  v62: i32 = cast v61 @10:62
+  return v62 after v61
+block8(v58: effect):
+  v64: i64 = int 2 @10:80
+  v65: i64 = assume within -2147483648..=2147483647 v64, v58 @10:80
+  v66: i32 = cast v65 @10:80
+  return v66 after v65
+block9(v59: effect):
+  trap t1 after v59
+block10(v63: effect):
+  trap t1 after v63
+block11(v67: effect):
+  trap t1 after v67
+t0: narrowing @10:7 ["", " does not fit in `i8`"]
+t1: unreachable @10:80 ["unreachable reached: control left the code the checker allows"]
+}
+
+f1: fn measured(i8, bool, bool, effect) -> u64 frame 95 {
+block0(v0: i8, v1: bool, v2: bool, v3: effect):
+  v4: addr = slot 6 @15:3
+  v5: addr = slot 2 @15:4
+  v6: u64 = int 0 @15:5
+  v7: addr = elem 1 v5, v6 @15:5
+  v8: unit = store v7, v0, v3 @15:5
+  v9: i64 = int 0 @15:8
+  v10: i64 = assume within -128..=127 v9, v8 @15:8
+  v11: i8 = cast v10 @15:8
+  v12: u64 = int 1 @15:8
+  v13: addr = elem 1 v5, v12 @15:8
+  v14: unit = store v13, v11, v10 @15:8
+  v15: u64 = int 0 @15:8
+  v16: addr = elem 2 v4, v15 @15:8
+  v17: unit = copy 2 v16, v5, v14 @15:8
+  v18: addr = slot 16 @15:12
+  v19: i64 = int 2 @15:13
+  v20: u64 = int 0 @15:13
+  v21: addr = elem 8 v18, v20 @15:13
+  v22: unit = store v21, v19, v17 @15:13
+  branch v1, block1(v22), block2(v22)
+block1(v23: effect):
+  v27: i64 = int 151 @15:23
+  jump block3(v27, v23)
+block2(v24: effect):
+  v28: i64 = int 15 @15:36
+  jump block3(v28, v24)
+block3(v25: i64, v26: effect):
+  v29: u64 = int 1 @15:36
+  v30: addr = elem 8 v18, v29 @15:36
+  v31: unit = store v30, v25, v26 @15:36
+  v32: addr = slot 2 @15:36
+  v37: u64 = int 0 @15:36
+  jump block4(v37, v31)
+block4(v33: u64, v34: effect):
+  v38: u64 = int 2 @15:36
+  v39: bool = lt v33, v38 @15:36
+  branch v39, block5(v34), block6(v34)
+block5(v35: effect):
+  v40: u64 = assume within 0..=1 v33, v35 @15:36
+  v41: addr = elem 8 v18, v40 @15:36
+  v42: addr = elem 1 v32, v40 @15:36
+  v43: i64 = load v41, v40 @15:36
+  v44: i64 = int -128 @15:36
+  v45: bool = ge v43, v44 @15:36
+  v46: i64 = int 127 @15:36
+  v47: bool = le v43, v46 @15:36
+  v48: bool = and v45, v47 @15:36
+  v49: i64 = guard t0 within -128..=127 v48, v43, v43, v43 @15:3
+  v50: i8 = cast v49 @15:3
+  v51: unit = store v42, v50, v49 @15:3
+  v52: u64 = int 1 @15:3
+  v53: u64 = add v33, v52, v51 @15:3
+  jump block4(v53, v51)
+block6(v36: effect):
+  v54: u64 = int 1 @15:3
+  v55: addr = elem 2 v4, v54 @15:3
+  v56: unit = copy 2 v55, v32, v36 @15:3
+  v57: i64 = int 1 @15:44
+  v58: i64 = int 0 @15:47
+  branch v2, block7(v56), block8(v56)
+block7(v59: effect):
+  v62: i64 = int 1 @15:66
+  v63: i64 = assume within 0..=18446744073709551615 v62, v59 @15:66
+  v64: u64 = cast v63 @15:66
+  return v64 after v63
+block8(v60: effect):
+  v66: i64 = int 2 @15:84
+  v67: i64 = assume within 0..=18446744073709551615 v66, v60 @15:84
+  v68: u64 = cast v67 @15:84
+  return v68 after v67
+block9(v61: effect):
+  trap t1 after v61
+block10(v65: effect):
+  trap t1 after v65
+block11(v69: effect):
+  trap t1 after v69
+t0: narrowing @15:3 ["", " does not fit in `i8`"]
+t1: unreachable @15:84 ["unreachable reached: control left the code the checker allows"]
+}
+
+f2: fn repeated(i8, bool, bool, effect) -> i32 frame 106 {
+block0(v0: i8, v1: bool, v2: bool, v3: effect):
+  v4: addr = slot 6 @18:8
+  v5: addr = slot 2 @18:9
+  v6: u64 = int 0 @18:10
+  v7: addr = elem 1 v5, v6 @18:10
+  v8: unit = store v7, v0, v3 @18:10
+  v9: i64 = int 0 @18:13
+  v10: i64 = assume within -128..=127 v9, v8 @18:13
+  v11: i8 = cast v10 @18:13
+  v12: u64 = int 1 @18:13
+  v13: addr = elem 1 v5, v12 @18:13
+  v14: unit = store v13, v11, v10 @18:13
+  v15: u64 = int 0 @18:13
+  v16: addr = elem 2 v4, v15 @18:13
+  v17: unit = copy 2 v16, v5, v14 @18:13
+  v18: addr = slot 16 @18:17
+  branch v1, block1(v17), block2(v17)
+block1(v19: effect):
+  v23: i64 = int 151 @18:25
+  jump block3(v23, v19)
+block2(v20: effect):
+  v24: i64 = int 15 @18:38
+  jump block3(v24, v20)
+block3(v21: i64, v22: effect):
+  v25: u64 = int 0 @18:38
+  v26: addr = elem 8 v18, v25 @18:38
+  v27: unit = store v26, v21, v22 @18:38
+  v28: i64 = int 2 @18:44
+  v29: u64 = int 1 @18:44
+  v30: addr = elem 8 v18, v29 @18:44
+  v31: unit = store v30, v28, v27 @18:44
+  v32: addr = slot 2 @18:44
+  v37: u64 = int 0 @18:44
+  jump block4(v37, v31)
+block4(v33: u64, v34: effect):
+  v38: u64 = int 2 @18:44
+  v39: bool = lt v33, v38 @18:44
+  branch v39, block5(v34), block6(v34)
+block5(v35: effect):
+  v40: u64 = assume within 0..=1 v33, v35 @18:44
+  v41: addr = elem 8 v18, v40 @18:44
+  v42: addr = elem 1 v32, v40 @18:44
+  v43: i64 = load v41, v40 @18:44
+  v44: i64 = int -128 @18:44
+  v45: bool = ge v43, v44 @18:44
+  v46: i64 = int 127 @18:44
+  v47: bool = le v43, v46 @18:44
+  v48: bool = and v45, v47 @18:44
+  v49: i64 = guard t0 within -128..=127 v48, v43, v43, v43 @18:8
+  v50: i8 = cast v49 @18:8
+  v51: unit = store v42, v50, v49 @18:8
+  v52: u64 = int 1 @18:8
+  v53: u64 = add v33, v52, v51 @18:8
+  jump block4(v53, v51)
+block6(v36: effect):
+  v54: u64 = int 1 @18:8
+  v55: addr = elem 2 v4, v54 @18:8
+  v56: unit = copy 2 v55, v32, v36 @18:8
+  branch v2, block7(v56), block8(v56)
+block7(v57: effect):
+  v60: i64 = int 1 @18:63
+  v61: i64 = assume within -2147483648..=2147483647 v60, v57 @18:63
+  v62: i32 = cast v61 @18:63
+  return v62 after v61
+block8(v58: effect):
+  v64: i64 = int 2 @18:81
+  v65: i64 = assume within -2147483648..=2147483647 v64, v58 @18:81
+  v66: i32 = cast v65 @18:81
+  return v66 after v65
+block9(v59: effect):
+  trap t1 after v59
+block10(v63: effect):
+  trap t1 after v63
+block11(v67: effect):
+  trap t1 after v67
+t0: narrowing @18:8 ["", " does not fit in `i8`"]
+t1: unreachable @18:81 ["unreachable reached: control left the code the checker allows"]
+}
+
+f3: fn wider(i8, bool, effect) -> i16 frame 108 {
+block0(v0: i8, v1: bool, v2: effect):
+  v3: addr = slot 6 @23:22
+  v4: addr = slot 2 @23:23
+  v5: u64 = int 0 @23:24
+  v6: addr = elem 1 v4, v5 @23:24
+  v7: unit = store v6, v0, v2 @23:24
+  v8: i64 = int 0 @23:27
+  v9: i64 = assume within -128..=127 v8, v7 @23:27
+  v10: i8 = cast v9 @23:27
+  v11: u64 = int 1 @23:27
+  v12: addr = elem 1 v4, v11 @23:27
+  v13: unit = store v12, v10, v9 @23:27
+  v14: u64 = int 0 @23:27
+  v15: addr = elem 2 v3, v14 @23:27
+  v16: unit = copy 2 v15, v4, v13 @23:27
+  v17: addr = slot 16 @23:31
+  branch v1, block1(v16), block2(v16)
+block1(v18: effect):
+  v22: i64 = int 151 @23:39
+  jump block3(v22, v18)
+block2(v19: effect):
+  v23: i64 = int 15 @23:52
+  jump block3(v23, v19)
+block3(v20: i64, v21: effect):
+  v24: u64 = int 0 @23:52
+  v25: addr = elem 8 v17, v24 @23:52
+  v26: unit = store v25, v20, v21 @23:52
+  v27: i64 = int 2 @23:58
+  v28: u64 = int 1 @23:58
+  v29: addr = elem 8 v17, v28 @23:58
+  v30: unit = store v29, v27, v26 @23:58
+  v31: addr = slot 2 @23:58
+  v36: u64 = int 0 @23:58
+  jump block4(v36, v30)
+block4(v32: u64, v33: effect):
+  v37: u64 = int 2 @23:58
+  v38: bool = lt v32, v37 @23:58
+  branch v38, block5(v33), block6(v33)
+block5(v34: effect):
+  v39: u64 = assume within 0..=1 v32, v34 @23:58
+  v40: addr = elem 8 v17, v39 @23:58
+  v41: addr = elem 1 v31, v39 @23:58
+  v42: i64 = load v40, v39 @23:58
+  v43: i64 = int -128 @23:58
+  v44: bool = ge v42, v43 @23:58
+  v45: i64 = int 127 @23:58
+  v46: bool = le v42, v45 @23:58
+  v47: bool = and v44, v46 @23:58
+  v48: i64 = guard t0 within -128..=127 v47, v42, v42, v42 @23:22
+  v49: i8 = cast v48 @23:22
+  v50: unit = store v41, v49, v48 @23:22
+  v51: u64 = int 1 @23:22
+  v52: u64 = add v32, v51, v50 @23:22
+  jump block4(v52, v50)
+block6(v35: effect):
+  v53: u64 = int 1 @23:22
+  v54: addr = elem 2 v3, v53 @23:22
+  v55: unit = copy 2 v54, v31, v35 @23:22
+  trap t1 after v55
+block7(v56: effect):
+  trap t2 after v56
+t0: narrowing @23:22 ["", " does not fit in `i8`"]
+t1: todo @23:63 ["todo reached: no last row"]
+t2: unreachable @23:63 ["unreachable reached: control left the code the checker allows"]
+}
+
+f4: fn enter discarded(i8, bool, bool, effect) -> i32 {
+block0(v0: i8, v1: bool, v2: bool, v3: effect):
+  v4: unit = enter f0 t0 v0, v1, v2, v3 @9:8
+  v5: i32 = call f0 v0, v1, v2, v4 @9:8
+  return v5 after v5
+t0: stack-overflow @9:8 ["the call stack ran out"]
+t1: unreachable @9:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f5: fn enter measured(i8, bool, bool, effect) -> u64 {
+block0(v0: i8, v1: bool, v2: bool, v3: effect):
+  v4: unit = enter f1 t0 v0, v1, v2, v3 @14:8
+  v5: u64 = call f1 v0, v1, v2, v4 @14:8
+  return v5 after v5
+t0: stack-overflow @14:8 ["the call stack ran out"]
+t1: unreachable @14:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f6: fn enter repeated(i8, bool, bool, effect) -> i32 {
+block0(v0: i8, v1: bool, v2: bool, v3: effect):
+  v4: unit = enter f2 t0 v0, v1, v2, v3 @17:8
+  v5: i32 = call f2 v0, v1, v2, v4 @17:8
+  return v5 after v5
+t0: stack-overflow @17:8 ["the call stack ran out"]
+t1: unreachable @17:8 ["unreachable reached: control left the code the checker allows"]
+}
+
+f7: fn enter wider(i8, bool, effect) -> i16 {
+block0(v0: i8, v1: bool, v2: effect):
+  v3: unit = enter f3 t0 v0, v1, v2 @22:8
+  v4: i16 = call f3 v0, v1, v3 @22:8
+  return v4 after v4
+t0: stack-overflow @22:8 ["the call stack ran out"]
+t1: unreachable @22:8 ["unreachable reached: control left the code the checker allows"]
+}
 == conformance/core-calculus/array_of_no_type_in_every_position.mn ==
 mente-dump 3 mir
 f0: fn first(u8, addr, effect) -> u8 frame 74 {

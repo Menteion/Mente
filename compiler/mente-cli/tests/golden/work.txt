@@ -16,6 +16,7 @@ core-calculus/array_literal_of_an_array_and_array_literals.mn 7462 20 885 0
 core-calculus/array_literal_of_array_literals.mn 2686 9 220 0
 core-calculus/array_literal_of_array_literals_beyond_128_bits.mn 0 0 - -
 core-calculus/array_literal_of_mixed_integers.mn 764 1 21 0
+core-calculus/array_literal_rows_before_one_that_leaves.mn 14532 16 286 17
 core-calculus/array_of_no_type_in_every_position.mn 12894 32 411 36
 core-calculus/array_of_the_most_elements.mn 1199 2 41 0
 core-calculus/array_of_too_many_elements_in_a_body.mn 0 0 - -
