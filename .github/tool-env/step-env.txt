@@ -23,3 +23,15 @@ GATE_IN_HELD_OUT_LEAKED=${{ secrets.MENTE_BENCH_HELDOUT_TOKEN != '' }}
 ci.yml#rust: node .github/scripts/test-times.mjs
 # the runner the report names, whose tests' stops it compares with
 GATE_IN_RUNNER=${{ matrix.os }}
+
+generated.yml#paths: . .github/scripts/test-sandbox-env.sh; MENTE_GEN_FIRST_SEED=0 MENTE_GEN_PROGRAMS="$GATE_IN_PROGRAMS" MENTE_GEN_SHOW=50 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture --exact mir_run::differential::tests::generated_programs_run_alike_on_the_three_paths 2>&1 | tee "$RUNNER_TEMP/generated.txt"
+# how many programs the leg generates, fewer on Windows, where each takes longer
+GATE_IN_PROGRAMS=${{ matrix.programs }}
+
+generated.yml#paths: node .github/scripts/generated-floor.mjs "$RUNNER_TEMP/generated.txt"
+# the same number, whose three in four is the floor
+GATE_IN_PROGRAMS=${{ matrix.programs }}
+
+pages.yml#build: node site/build.mjs --mn target/debug/mn --mdbook "$HOME/.local/mdbook/mdbook" --ref "$GATE_IN_SITE_REF"
+# the commit the site names: a pull request's own, where github.sha is its merge with main
+GATE_IN_SITE_REF=${{ github.event.pull_request.head.sha || github.sha }}

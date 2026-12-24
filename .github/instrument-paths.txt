@@ -1,6 +1,6 @@
 # The paths each instrument watches: the one list per instrument workflow, read by the workflow's
-# first step after its checkout (.github/scripts/watch.mjs) and by the workflow policy test
-# (.github/scripts/policy/). The workflows themselves carry no `paths:` filter, since a
+# watch step, before it builds or reads anything (.github/scripts/watch.mjs), and by the workflow
+# policy test (.github/scripts/policy/). The workflows themselves carry no `paths:` filter, since a
 # workflow that a filter skips never reports, and so cannot be a required check of `main`
 # (docs/design-review.md, guard-per-problem).
 #
@@ -11,8 +11,8 @@
 # A list names everything its jobs build or read: Cargo.toml, Cargo.lock, rust-toolchain.toml and
 # every file of every crate the job builds (the policy test computes them from the manifests), its
 # own workflow, every repository path its scripts name with what those scripts import, and the
-# corpora the compiler reads for it. A change to this file, to the watch, to a `.cargo` directory or
-# to a toolchain file runs every instrument (ALWAYS in .github/scripts/lib/watch.mjs).
+# corpora the compiler reads for it. A change to this file, to the watch, to the gate shell, to a
+# `.cargo` directory or to a toolchain file runs every instrument (ALWAYS in .github/scripts/lib/watch.mjs).
 
 [mutants.yml]
 merge_group: skip
@@ -61,7 +61,17 @@ rust-toolchain.toml
 .github/scripts/test-sandbox.sh
 .github/scripts/test-sandbox.rs
 .github/scripts/test-sandbox-env.sh
+# The floor of work done, and the summary.
+.github/scripts/generated-floor.mjs
+.github/scripts/generated-summary.mjs
 .github/workflows/generated.yml
+# The environment its gate shell pins, one file a platform, the values a file may pin and the names
+# its steps map.
+.github/tool-env/generated.paths.Linux-X64.env
+.github/tool-env/generated.paths.Linux-ARM64.env
+.github/tool-env/generated.paths.Windows-X64.env
+.github/tool-env/allowed.txt
+.github/tool-env/step-env.txt
 # The check that nothing of the change can run where cargo builds, which runs first.
 .github/scripts/build-time-code.mjs
 .github/scripts/lib/build-time-code.mjs
@@ -85,8 +95,14 @@ Cargo.toml
 Cargo.lock
 rust-toolchain.toml
 .github/workflows/fuzz.yml
-# The summary of its run, every part capped.
+# The floor of work done, and the summary of its run, every part capped.
+.github/scripts/fuzz-floor.mjs
 .github/scripts/fuzz-summary.mjs
+# The environment its gate shell pins, one file a platform, the values a file may pin and the names
+# its steps map.
+.github/tool-env/fuzz.fuzz.Linux-X64.env
+.github/tool-env/allowed.txt
+.github/tool-env/step-env.txt
 # The check that nothing of the change can run where cargo builds, which runs first.
 .github/scripts/build-time-code.mjs
 .github/scripts/lib/build-time-code.mjs
@@ -130,6 +146,12 @@ Cargo.toml
 Cargo.lock
 rust-toolchain.toml
 .github/workflows/mir-mutants.yml
+.github/scripts/mir-mutants-summary.mjs
+# The environment its gate shell pins, one file a platform, the values a file may pin and the names
+# its steps map.
+.github/tool-env/mir-mutants.gate.Linux-X64.env
+.github/tool-env/allowed.txt
+.github/tool-env/step-env.txt
 # The check that nothing of the change can run where cargo builds, which runs first.
 .github/scripts/build-time-code.mjs
 .github/scripts/lib/build-time-code.mjs

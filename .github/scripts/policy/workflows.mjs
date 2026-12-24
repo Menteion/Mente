@@ -2,6 +2,7 @@
 // parsed, its jobs and their checks' names, the required ones, and the forms a step's condition takes.
 
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseYaml } from "../lib/yaml.mjs";
@@ -18,9 +19,17 @@ export const WATCH_FORMS = [WATCH, `!cancelled() && ${WATCH}`];
 /// for a step that keeps or reports what the others found, never for a check, which they would
 /// skip whenever the job is passing.
 export const REPORT_FORMS = [`always() && ${WATCH}`, `failure() && ${WATCH}`];
-/// The steps of watch jobs, beside the uploads of artifacts, that only report: workflow, job, step.
-export const REPORT_STEPS = new Set(["generated.yml#paths#Summary"]);
-export const isReport = (file, id, s) => String(s.uses ?? "").startsWith("actions/upload-artifact@") || REPORT_STEPS.has(stepKey(file, id, s));
+/// What a step does, by workflow and job: its action without the commit, its script of one line, or the
+/// SHA-256 of a longer one. A list that lets a step do more than another, such as run on one runner or
+/// fail without failing its job, names it so, and never by the name it gives itself, which any can take.
+export function stepWork(file, id, s) {
+  const run = String(s.run ?? "").replace(/\n$/, "");
+  const work = s.uses !== undefined ? String(s.uses).split("@")[0] : run.includes("\n") ? `sha256:${crypto.createHash("sha256").update(run).digest("hex")}` : run;
+  return `${file}#${id}#${work}`;
+}
+/// The steps of watch jobs, beside the uploads of artifacts, that only report, by stepWork.
+export const REPORT_STEPS = new Set(['generated.yml#paths#node .github/scripts/generated-summary.mjs "$RUNNER_TEMP/generated.txt" "$RUNNER_TEMP/conformance.txt" >> "$GITHUB_STEP_SUMMARY"']);
+export const isReport = (file, id, s) => String(s.uses ?? "").startsWith("actions/upload-artifact@") || REPORT_STEPS.has(stepWork(file, id, s));
 /// The shells a step may run in, named bare: a shell given as a template (`true {0}`) could run
 /// nothing and pass. The one template allowed, SECRET_SHELL, stands only on a step that is
 /// HELD_OUT_STEP or BROKER_STEP exactly, whose script the policy holds too.
@@ -64,18 +73,16 @@ export function matrixLegs(id, job) {
 }
 
 /// The names GitHub gives a job's checks: its `name:`, or its id, once for each combination of its
-/// matrix, with `${{ matrix.<key> }}` filled in, or, where the name has no matrix expression, the
-/// combination's values appended in parentheses.
+/// matrix, with `${{ matrix.<key> }}` filled in. A literal matrix's job names its legs itself: where
+/// its name has no matrix expression GitHub appends the combination's values, nested ones and nulls
+/// by rules of its own, so such a name is refused rather than guessed.
 export function checkNames(id, job) {
   const template = String(job.name ?? id);
   const legs = matrixLegs(id, job);
   if (!legs) return [template];
   const expression = () => /\$\{\{\s*matrix\.([\w-]+)\s*\}\}/g;
-  return legs.map((c) =>
-    expression().test(template)
-      ? template.replace(expression(), (all, key) => (key in c ? String(c[key]) : all))
-      : `${template} (${Object.values(c).map(String).join(", ")})`,
-  );
+  if (!expression().test(template)) throw new Error(`${id}: the job runs once for each leg of its matrix, and its name, ${JSON.stringify(template)}, has no matrix expression`);
+  return legs.map((c) => template.replace(expression(), (all, key) => (key in c ? String(c[key]) : all)));
 }
 
 export function allJobs() {
@@ -265,7 +272,7 @@ export function logicalLines(script) {
 }
 
 /// The shell files that hold what a step's own script held before its job came under GATE_SHELL.
-export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/install-lint.sh", ".github/scripts/lint-sh.sh", ".github/scripts/no-leaked-secret.sh"];
+export const STEP_SHELLS = [".github/scripts/bench-base.sh", ".github/scripts/install-lint.sh", ".github/scripts/install-mdbook.sh", ".github/scripts/lint-sh.sh", ".github/scripts/no-leaked-secret.sh"];
 /// The other shell files the lines of a job under GATE_SHELL name, or a file of STEP_SHELLS names in
 /// turn, each with why the rules of a step's script do not read it. A file in neither list fails.
 export const SHELLS_APART = new Map([

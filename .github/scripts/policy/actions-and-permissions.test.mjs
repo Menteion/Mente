@@ -614,7 +614,7 @@ check("a check that names a platform runs on that platform's runner, in every wo
     const runner = job["runs-on"] === MATRIX_RUNNER ? matrixLegs(id, job)[names.indexOf(c)].os : job["runs-on"];
     assert.ok(c.endsWith(`(${PLATFORMS.get(runner)})`), `${c} is reported from ${runner}`);
   }
-  // Planted in the real jobs whose required checks name a platform, one under the gate shell and two not.
+  // Planted in the real jobs whose required checks name a platform, under the gate shell and not.
   const real = (file, id) => structuredClone(jobs.find((j) => j.file === file && j.id === id).job);
   const leg = (job, os) => job.strategy.matrix.include.find((l) => l.os === os);
   for (const [file, id] of [["ci.yml", "debuggers"], ["generated.yml", "paths"], ["perf.yml", "kernels"]]) {
@@ -667,7 +667,7 @@ check("every step runs in a shell named bare", () => {
   const ci = workflows().find((w) => w.file === "ci.yml").doc.jobs;
   for (const id of ["docs", "rust"]) {
     assert.ok(jobShellOk(`ci.yml#${id}`, ci[id]));
-    assert.ok(!jobShellOk("fuzz.yml#fuzz", ci[id]), `the shell of ${id} passes in a job under no gate shell`);
+    assert.ok(!jobShellOk("ci.yml#made-up", ci[id]), `the shell of ${id} passes in a job under no gate shell`);
     for (const shell of ["true {0}", `${GATE_SHELL} x`, "${{ matrix.os }}"]) assert.ok(!jobShellOk(`ci.yml#${id}`, { ...ci[id], defaults: { run: { shell } } }), `${id} passes with the shell ${shell}`);
   }
   // Planted: a template that could run nothing, and SECRET_SHELL on a step that is no secret step.
@@ -687,8 +687,12 @@ check("every step runs in a shell named bare", () => {
 });
 
 check("the matrix names a check as GitHub does", () => {
-  assert.deepEqual(checkNames("a", { name: "Fuzz", strategy: { matrix: { include: [{ name: "x86-64 Linux" }] } } }), ["Fuzz (x86-64 Linux)"]);
   assert.deepEqual(checkNames("a", { name: "R (${{ matrix.name }})", strategy: { matrix: { include: [{ name: "L", os: "u" }] } } }), ["R (L)"]);
-  assert.deepEqual(checkNames("job", { strategy: { matrix: { shard: [0, 1] } } }), ["job (0)", "job (1)"]);
+  assert.deepEqual(checkNames("a", { name: "S ${{ matrix.shard }}", strategy: { matrix: { shard: [0, 1] } } }), ["S 0", "S 1"]);
+  // Planted: a job whose name leaves its legs to GitHub, which spells a nested value and a null by
+  // rules of its own.
+  for (const [name, matrix] of [["Fuzz", { include: [{ name: "x86-64 Linux" }] }], ["Fuzz", { include: [{ os: { image: "u", arch: "x64" } }] }], ["Fuzz", { include: [{ name: null }] }], [undefined, { shard: [0, 1] }], [undefined, { shard: [[0, 1], null] }]]) {
+    assert.throws(() => checkNames("job", { name, strategy: { matrix } }), /^Error: job: the job runs once for each leg of its matrix, and its name, "(Fuzz|job)", has no matrix expression$/, JSON.stringify(matrix));
+  }
   assert.deepEqual(checkNames("job", {}), ["job"]);
 });

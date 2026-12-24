@@ -22,14 +22,16 @@ concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   build:
     name: Build the site
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env (.github/scripts/policy/gate-shell.mjs).
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,28 +40,31 @@ jobs:
         with:
           node-version: 24.22.1
           package-manager-cache: false
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
-        # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
-        # alone and no cargo configuration file is there; then cargo reads the manifests and the
-        # lock, and a package with code that runs at build time, or a crate not approved, fails the
-        # job before anything is built (.github/scripts/build-time-code.mjs).
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
-      - name: Test the site generator and its link check
-        run: npm run test:site
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        run: node .github/scripts/build-time-code.mjs
       - name: Install mdBook
         # Downloaded and checked against its digest on every run: no cache, which another job of the
         # same pull request could have written (.github/scripts/install-mdbook.sh).
         run: bash .github/scripts/install-mdbook.sh
       - name: Build mn, whose `mn explain` the error-code pages come from
         run: cargo build --locked --bin mn
+      - name: Test the site generator and its link check
+        run: npm run test:site
       - name: Build the site and check every link
         env:
           # The commit the site is built from, which an unreleased build names.
-          SITE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node site/build.mjs --mn target/debug/mn --mdbook "$HOME/.local/mdbook/mdbook"
+          GATE_IN_SITE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node site/build.mjs --mn target/debug/mn --mdbook "$HOME/.local/mdbook/mdbook" --ref "$GATE_IN_SITE_REF"
       - name: Keep the built site for review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -15,7 +15,7 @@ The escape `plan-downloaded-into-the-checkout`: a job that runs the tests did no
 - the Mutants plan writes `pr.diff`, its mutant lists, `deleted-re.txt`, `base-mutants.toml` and `missing.txt` into its checkout before its baseline, and `baseline.log` while the tests run (`tee`);
 - each shard writes `shard-mutants.json` and `unlisted.txt` before its baseline, and `baseline.log` while it runs;
 - `mutants-full.yml` writes `baseline.log` while its baseline runs;
-- `fuzz.yml` writes `--out fuzz-out`, `mir-mutants.yml` writes `> gate.txt`, and `spike-tier1.yml` writes `| tee result.txt`, each into its checkout after its gate command, which an after-check would refuse (the review of 62f8265).
+- `fuzz.yml` writes `--out fuzz-out` and `spike-tier1.yml` writes `| tee result.txt`, each into its checkout after its gate command, which an after-check would refuse (the review of 62f8265).
 
 Every one of them moves under `$RUNNER_TEMP`.
 

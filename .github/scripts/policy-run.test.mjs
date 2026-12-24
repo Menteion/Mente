@@ -131,7 +131,7 @@ const workflowText = () =>
     .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
     .map((f) => read(`${WORKFLOWS}/${f}`));
 
-const FLOOR = 40;
+const FLOOR = 41;
 let ran = 0;
 function check(name, fn) {
   test(name, (...args) => {
@@ -857,7 +857,11 @@ const LINK_RUNS = new Map([
   [".github/scripts/build-time-code.mjs", { args: ["--no-such-option"], status: 2, says: "::error::usage: node .github/scripts/build-time-code.mjs [--before-toolchain]" }],
   [".github/scripts/commits.mjs", { args: ["--no-such-option"], status: 1, says: "error: GITHUB_EVENT_PATH is not set" }],
   [".github/scripts/gate-env.mjs", { args: ["--no-such-option"], status: 2, says: "usage: node .github/scripts/gate-env.mjs, which takes no arguments" }],
-  [".github/scripts/fuzz-summary.mjs", { args: ["--no-such-option"], status: 2, says: "usage: fuzz-summary.mjs <fuzz output> <title> <mn fuzz's status>" }],
+  [".github/scripts/fuzz-summary.mjs", { args: ["--no-such-option"], status: 2, says: "usage: fuzz-summary.mjs <fuzz output> <title> [<mn fuzz's status>]" }],
+  [".github/scripts/fuzz-floor.mjs", { args: ["--no-such-option"], status: 1, says: "::error::mn fuzz ran no cases" }],
+  [".github/scripts/generated-floor.mjs", { args: ["--no-such-option"], status: 1, says: '::error::GATE_IN_PROGRAMS is "", not how many programs were asked for' }],
+  [".github/scripts/generated-summary.mjs", { args: [], status: 2, says: "usage: generated-summary.mjs <output>..." }],
+  [".github/scripts/mir-mutants-summary.mjs", { args: [], status: 2, says: "usage: mir-mutants-summary.mjs <the gate's output>" }],
   [".github/scripts/graph-whole.mjs", { args: ["--no-such-option"], status: 1, says: "spec-graph's report on standard input is not JSON: Unexpected end of JSON input" }],
   [".github/scripts/guard-whole.mjs", { args: ["--no-such-option"], status: 1, says: "spec-guard's report on standard input is not JSON: Unexpected end of JSON input" }],
   [".github/scripts/mutants-floor.mjs", { args: ["--no-such-option"], status: 1, says: "error: usage: mutants-floor.mjs tree | evidence <mutants.out>... | expected <pr.diff> <base-all.json> | deleted <pr.diff> <all.json> <diff.json> | missing <pr.diff> <base-all.json> <diff.json> <deleted.json> | count <list.json> | plan <diff.json> <deleted.json> <seconds> <dir> | assigned <shard.json> <list.json | mutants.out>" }],
@@ -1967,10 +1971,75 @@ check("the fuzz summary stays under GitHub's limit for a step's summary, reads b
     assert.ok(text.includes("--- cut here: 2000 of its 6000 bytes are past 40 lines or 4096 bytes"), "a cut by lines is not said");
     const more = /--- (\d+) more failures are not shown here/.exec(text);
     assert.ok(more && Number(more[1]) > 0 && Number(more[1]) < 300, `the failures left out are not counted: ${more?.[0]}`);
-    // Without its three arguments it fails, and without a summary it says so.
-    assert.equal(summary().status, 2);
+    // The status is the nightly's alone, which reads it; without two arguments or with four it fails, and
+    // without a summary it says so, with the status where it has one.
+    assert.deepEqual(summary(out, "mn fuzz --seed 1").stdout, r.stdout);
+    for (const args of [[], [out], [out, "t", "0", "x"]]) assert.equal(summary(...args).status, 2, args.join(" "));
     fs.rmSync(path.join(out, "summary.txt"));
-    assert.match(summary(out, "t", "101").stdout.toString("utf8"), /no summary: mn fuzz exited with 101/);
+    assert.match(summary(out, "t", "101").stdout.toString("utf8"), /no summary: mn fuzz exited with 101\n/);
+    assert.match(summary(out, "t").stdout.toString("utf8"), /no summary: mn fuzz wrote none\n/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+check("the floors and the summaries of generated.yml, fuzz.yml and mir-mutants.yml refuse a run that did too little, and say what one did", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mente-floors-"));
+  try {
+    const at = (name) => path.join(dir, name);
+    const write = (name, text) => {
+      fs.writeFileSync(at(name), text);
+      return at(name);
+    };
+    const run = (script, args, env = {}) => {
+      const r = spawnSync(process.execPath, [path.join(HERE, script), ...args], { env: { ...process.env, ...env }, encoding: "utf8", timeout: 30000 });
+      return { status: r.status, out: r.stdout, err: r.stderr };
+    };
+    // generated-floor.mjs over the comparison's output, for the programs asked for: its status, and what it
+    // adds to the run's summary.
+    const counts = (accepted, calls) => `running 1 test\nseeds 0 ..= 399\n400 programs, ${accepted} pass every check\n${calls} calls compared on three paths\nok\n`;
+    const floor = (text, asked) => {
+      const summary = write("step.md", "");
+      const env = { GITHUB_STEP_SUMMARY: summary };
+      if (asked !== undefined) env.GATE_IN_PROGRAMS = asked;
+      return { ...run("generated-floor.mjs", [write("generated.txt", text)], env), summary: fs.readFileSync(summary, "utf8") };
+    };
+    const enough = floor(counts(300, 9), "400");
+    assert.deepEqual([enough.status, enough.summary], [0, "Seeds 0 ..= 399\nPrograms that pass every check: 300, floor 300; calls compared: 9\n"], enough.out + enough.err);
+    for (const [what, text, asked, says] of [
+      ["fewer than three in four programs", counts(299, 9), "400", /^::error::299 programs passed every check and 9 calls were compared, below the floor of 300 programs$/m],
+      ["no call compared", counts(400, 0), "400", /^::error::400 programs passed every check and 0 calls/m],
+      ["no output", "", "400", /^::error::no programs passed every check and no calls/m],
+      ["no count of programs", counts(400, 9).replace(/^400 programs.*\n/m, ""), "400", /^::error::no programs passed/m],
+      ["no count of calls", counts(400, 9).replace(/^9 calls.*\n/m, ""), "400", /and no calls were compared/],
+      ["two counts of programs", counts(400, 9) + counts(400, 9), "400", /^::error::no programs passed every check and no calls/m],
+      ["a count that does not start its line", counts(400, 9).replace("400 programs", "x 400 programs"), "400", /^::error::no programs passed/m],
+      ...[undefined, "", "0", "x", "-1", "1.5", "400 ", "1e2", "0x10"].map((asked) => [`${JSON.stringify(asked)} programs asked for`, counts(400, 9), asked, /^::error::GATE_IN_PROGRAMS is ".*", not how many programs were asked for$/m]),
+    ]) {
+      const r = floor(text, asked);
+      assert.equal(r.status, 1, `the floor passes ${what}: ${r.out}`);
+      assert.match(r.out, says, what);
+    }
+    assert.notEqual(run("generated-floor.mjs", [at("gone.txt")], { GATE_IN_PROGRAMS: "400", GITHUB_STEP_SUMMARY: at("step.md") }).status, 0);
+    for (const args of [[], [at("generated.txt"), "x"]]) assert.equal(run("generated-floor.mjs", args, { GATE_IN_PROGRAMS: "400" }).status, 2);
+
+    // generated-summary.mjs: the lines that count, of each file that is there.
+    write("generated.txt", counts(300, 9));
+    const both = run("generated-summary.mjs", [at("generated.txt"), at("gone.txt")]);
+    assert.deepEqual([both.status, both.out], [0, "## generated\n```text\nseeds 0 ..= 399\n400 programs, 300 pass every check\n9 calls compared on three paths\n```\n"], both.err);
+
+    // fuzz-floor.mjs over the campaign's summary.
+    const cases = (text) => run("fuzz-floor.mjs", [write("summary.txt", text)]);
+    assert.deepEqual([cases("seed: 1\nruns: 12\nfailures: 0\n").status, cases("runs: 12\n").out], [0, "mn fuzz ran 12 cases\n"]);
+    for (const text of ["", "runs: 0\n", "runs: 00\n", "runs: x\n", "runs:\n", "reruns: 12\n", "runs: 12\nruns: 12\n"]) assert.equal(cases(text).status, 1, `the floor passes ${JSON.stringify(text)}`);
+    assert.equal(run("fuzz-floor.mjs", [at("gone.txt")]).status, 1);
+    for (const args of [[], [at("summary.txt"), "x"]]) assert.equal(run("fuzz-floor.mjs", args).status, 2);
+
+    // mir-mutants-summary.mjs: the gate's report from its first line, the survivors counted alone.
+    const gate = run("mir-mutants-summary.mjs", [write("gate.txt", "   Compiling mn\nMIR mutation gate on 3 programs\n  survives: a\n  survives: b\nkilled 7 of 9\n")]);
+    assert.deepEqual([gate.status, gate.out], [0, "## MIR mutation gate on lowered code\n\n```text\nMIR mutation gate on 3 programs\nkilled 7 of 9\n```\n\nSurvivors of the agent programs, reported: 2 (in the uploaded log)\n"]);
+    for (const file of [write("empty.txt", ""), at("gone.txt")]) assert.match(run("mir-mutants-summary.mjs", [file]).out, /^The gate printed nothing\.$/m);
+    for (const args of [[], [at("gate.txt"), "x"]]) assert.equal(run("mir-mutants-summary.mjs", args).status, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

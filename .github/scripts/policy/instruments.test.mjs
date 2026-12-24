@@ -1,5 +1,5 @@
 // The workflow policy: the instruments and their path lists (README.md in this directory). Each
-// instrument decides at its first step, and its list names everything its jobs read.
+// instrument decides before it builds or reads anything, and its list names everything its jobs read.
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,6 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
+import { ALLOWED_FILE, STEP_ENV_FILE } from "../lib/tool-env.mjs";
+import { GATE_ENV_LINE, GATE_SHELL_JOBS, GATE_SHELL_SCRIPT, GATE_STAGE_SCRIPT, jobEnvFiles, stepRoles } from "./gate-shell.mjs";
 import { isReference, nodes, readModule } from "./js.mjs";
 import { ROOT, filesUnder, moduleSource, read, tracked, workspace } from "./repo.mjs";
 import { REPORT_FORMS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isReport, logicalLines, needsOf, nodeStarts, normalize, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, shellWords, steps } from "./workflows.mjs";
@@ -31,6 +33,10 @@ const isDir = (dir) => [...tracked()].some((f) => f.startsWith(`${dir}/`));
 
 // ------------------------------------------------------------------ the watch and its path lists
 
+/// The watch step of the job `key`: the step a gate job's roles give, and in any other the one after the
+/// checkout, by its id.
+const watchStep = (key, job) => (GATE_SHELL_JOBS.has(key) ? stepRoles(key, job).find((r) => r.role === "watch")?.s : steps(job).slice(1, 2).find((s) => s.id === "watch"));
+
 /// Why a job of a workflow decides otherwise than an instrument must: a job with a watch step
 /// checks out first with the whole history, then runs the watch over its workflow's list, alone,
 /// and every later step obeys the decision; a required job of an instrument workflow with no watch
@@ -47,23 +53,27 @@ export function watchProblems(file, doc, id, job, names, sections, required) {
     if (sections.has(file) && names.some((n) => required.has(n)) && !planned) found.push(`${where}: a required job of an instrument workflow with no watch step, and no job it needs holds one`);
     return found;
   }
+  const key = `${file}#${id}`;
   if (!sections.has(file)) found.push(`${where}: a watch step, but ${PATHS_FILE} has no [${file}]`);
   if (!/^actions\/checkout@/.test(String(all[0]?.uses ?? ""))) found.push(`${where}: the first step is not the checkout`);
   if (all[0]?.with?.["fetch-depth"] !== 0) found.push(`${where}: the checkout needs fetch-depth: 0 for the diff`);
-  const watch = all[1];
-  if (watch?.id !== "watch") found.push(`${where}: the step after the checkout is not the watch`);
+  // A job under GATE_SHELL runs GATE_ENV_LINE before it, and its steps' roles say which obeys (stepRoles).
+  const roles = GATE_SHELL_JOBS.has(key) ? stepRoles(key, job) : null;
+  const watch = watchStep(key, job);
+  if (watch === undefined) found.push(`${where}: the step after the ${roles === null ? "checkout" : "job's first line"} is not the watch`);
   else {
     if (String(watch.run).trim() !== `node .github/scripts/watch.mjs ${file}`) found.push(`${where}: the watch step reads another list`);
     if (Object.keys(watch).sort().join(",") !== "id,name,run") found.push(`${where}: the watch step carries more than its name, id and command`);
   }
-  for (const s of all.slice(2)) {
+  for (const { s, role, why } of roles ?? []) if (role === null) found.push(`${where}, step "${s.name ?? s.uses ?? s.run}": ${why}`);
+  for (const s of roles === null ? all.slice(2) : []) {
     const condition = normalize(s.if ?? "");
     if (!(WATCH_FORMS.includes(condition) || (REPORT_FORMS.includes(condition) && isReport(file, id, s)))) found.push(`${where}, step "${s.name ?? s.uses ?? s.run}": its if: is not one of the watch's forms`);
   }
   return found;
 }
 
-check("every instrument workflow decides at its first step, and every later step obeys", () => {
+check("every instrument workflow decides before it builds or reads anything, and every later step obeys", () => {
   const sections = parsePaths(read(PATHS_FILE));
   const required = new Set(requiredChecks());
   for (const { file, doc, id, job, names } of allJobs()) assert.deepEqual(watchProblems(file, doc, id, job, names, sections, required), []);
@@ -92,13 +102,33 @@ check("every instrument workflow decides at its first step, and every later step
   }
   const plan = job("plan");
   for (const [what, j] of [
+    // A line of the gate shell's in a job that is not under it: the watch is then no longer the second step.
+    ["the gate shell's first line before the watch", { ...plan.job, steps: steps(plan.job).toSpliced(1, 0, { name: "Planted", run: GATE_ENV_LINE }) }],
     ["the watch after another step", { ...plan.job, steps: [steps(plan.job)[0], steps(plan.job)[2], steps(plan.job)[1], ...steps(plan.job).slice(3)] }],
     ["a step under another condition", { ...plan.job, steps: [...steps(plan.job).slice(0, 2), { ...steps(plan.job)[2], if: "true" }, ...steps(plan.job).slice(3)] }],
   ]) {
     assert.ok(verdict(doc, "plan", j, plan.names).length > 0, `a watched job with ${what} passes`);
   }
+  // Planted, in a job under the gate shell, whose watch is the step its roles name.
+  const fuzz = allJobs().find((j) => j.file === "fuzz.yml" && j.id === "fuzz");
+  const at = steps(fuzz.job).findIndex((s) => s.id === "watch");
+  const last = steps(fuzz.job).length - 1;
+  assert.equal(at, 2);
+  for (const [what, change, message] of [
+    ["the watch before the gate shell's line", (all) => all.toSpliced(at - 1, 2, all[at], all[at - 1]), /is not the watch$/],
+    ["the watch under a condition", (all) => all.with(at, { ...all[at], if: WATCH_FORMS[0] }), /is not the watch$/],
+    ["the watch under another id", (all) => all.with(at, { ...all[at], id: "x" }), /is not the watch$/],
+    ["the watch of another list", (all) => all.with(at, { ...all[at], run: "node .github/scripts/watch.mjs smt.yml" }), /is not the watch$/],
+    ["an env: on the watch", (all) => all.with(at, { ...all[at], env: {} }), /more than its name, id and command$/],
+    ["a later line with no condition", (all) => all.with(at + 1, { name: "x", run: all[at + 1].run }), /its if: .* is not steps\.watch\.outputs\.run/],
+    ["a report's condition on a check", (all) => all.with(at + 1, { ...all[at + 1], if: REPORT_FORMS[0] }), /its if: .* is not steps\.watch\.outputs\.run/],
+    ["an upload with no condition", (all) => all.with(last, { uses: all[last].uses, with: all[last].with }), /its if: \(none\) is not always\(\) && /],
+  ]) {
+    const found = watchProblems("fuzz.yml", fuzz.doc, "fuzz", { ...fuzz.job, steps: change(steps(fuzz.job)) }, fuzz.names, sections, required);
+    assert.ok(found.some((p) => message.test(p)), `a watched job under the gate shell with ${what}: ${JSON.stringify(found)}`);
+  }
   for (const file of sections.keys()) {
-    assert.ok(allJobs().some((j) => j.file === file && steps(j.job)[1]?.id === "watch"), `${PATHS_FILE}: no job of ${file} reads [${file}]`);
+    assert.ok(allJobs().some((j) => j.file === file && watchStep(`${file}#${j.id}`, j.job) !== undefined), `${PATHS_FILE}: no job of ${file} reads [${file}]`);
   }
 });
 
@@ -204,12 +234,32 @@ check("the path lists read as the watch reads them", () => {
   }
 });
 
+/// The files a job under the gate shell reads that none of its lines names: its pinned environment on
+/// each platform, the tables of values and of what a step maps, the shell with the stage it starts,
+/// and what holds the environment, with the modules that imports.
+const gateInputs = (key, job) =>
+  GATE_SHELL_JOBS.has(key) ? [...jobEnvFiles(key, job), ALLOWED_FILE, STEP_ENV_FILE, GATE_SHELL_SCRIPT, GATE_STAGE_SCRIPT, ...repoPaths([GATE_ENV_LINE])] : [];
+/// The files of `needed` that neither `patterns`, a section's, nor `always` watches.
+const unwatched = (needed, patterns, always = ALWAYS) => [...needed].filter((f) => !matches(patterns, f) && !matches(always, f));
+
 check("every path list names everything its jobs build, run and read", () => {
   const sections = parsePaths(read(PATHS_FILE));
   const crates = workspace();
+  // Planted: what a gate job's list or ALWAYS leaves out is found, each by its name alone.
+  for (const file of ["generated.yml", "fuzz.yml", "mir-mutants.yml"]) {
+    const { id, job } = allJobs().find((j) => j.file === file && GATE_SHELL_JOBS.has(`${j.file}#${j.id}`));
+    const key = `${file}#${id}`;
+    const needed = gateInputs(key, job);
+    const { patterns } = sections.get(file);
+    for (const f of [...jobEnvFiles(key, job), ALLOWED_FILE, STEP_ENV_FILE]) assert.deepEqual(unwatched(needed, patterns.filter((p) => p !== f)), [f]);
+    for (const f of [GATE_SHELL_SCRIPT, GATE_STAGE_SCRIPT, ".github/scripts/gate-env.mjs", ".github/scripts/lib/gate-env.mjs", ".github/scripts/lib/tool-env.mjs"]) {
+      assert.deepEqual(unwatched(needed, patterns, ALWAYS.filter((p) => p !== f)), [f]);
+    }
+  }
   for (const [file, section] of sections) {
     const needed = new Set([`${WORKFLOWS}/${file}`]);
-    for (const { doc, job } of allJobs().filter((j) => j.file === file)) {
+    for (const { id, doc, job } of allJobs().filter((j) => j.file === file)) {
+      gateInputs(`${file}#${id}`, job).forEach((f) => needed.add(f));
       const texts = scriptTexts(doc, job);
       const { cargo, names } = cratesBuilt(texts, crates);
       if (cargo) {
@@ -225,7 +275,7 @@ check("every path list names everything its jobs build, run and read", () => {
       assert.ok(corpus.length > 0, `${source}: \`${marker}\` names no directory of the repository`);
       corpus.forEach((dir) => filesUnder(dir).forEach((f) => needed.add(f)));
     }
-    const missing = [...needed].filter((f) => !matches(section.patterns, f) && !matches(ALWAYS, f));
+    const missing = unwatched(needed, section.patterns);
     assert.deepEqual(missing.slice(0, 20), [], `${PATHS_FILE}, [${file}] does not watch ${missing.length} files its jobs build, run or read`);
   }
 });

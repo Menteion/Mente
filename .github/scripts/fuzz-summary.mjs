@@ -7,7 +7,7 @@
 // every count in true bytes (the review of 4ae3c27). The whole of every file is in the run's
 // artifact. The run tests feed it each of those inputs.
 //
-//   node .github/scripts/fuzz-summary.mjs <fuzz output> <title> <mn fuzz's status> >> "$GITHUB_STEP_SUMMARY"
+//   node .github/scripts/fuzz-summary.mjs <fuzz output> <title> [<mn fuzz's status>] >> "$GITHUB_STEP_SUMMARY"
 import fs from "node:fs";
 import path from "node:path";
 
@@ -99,14 +99,14 @@ function show(file) {
 }
 
 const [out, title, status, ...more] = process.argv.slice(2);
-if (out === undefined || title === undefined || status === undefined || more.length > 0) {
-  console.error("usage: fuzz-summary.mjs <fuzz output> <title> <mn fuzz's status>");
+if (out === undefined || title === undefined || more.length > 0) {
+  console.error("usage: fuzz-summary.mjs <fuzz output> <title> [<mn fuzz's status>]");
   process.exit(2);
 }
 say(`## ${title}`);
 const summary = path.join(out, "summary.txt");
 if (fs.existsSync(summary)) show(summary);
-else say(`no summary: mn fuzz exited with ${status}`);
+else say(status === undefined ? "no summary: mn fuzz wrote none" : `no summary: mn fuzz exited with ${status}`);
 const failures = (fs.existsSync(out) ? fs.readdirSync(out) : [])
   .filter((f) => f.endsWith(".found") && fs.statSync(path.join(out, f)).isFile())
   .sort();

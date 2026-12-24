@@ -7,7 +7,7 @@ import os from "node:os";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
 import { readingLines, regionProblems, sourcingLines, trapForm, trapLines } from "./handler-region.mjs";
-import { CHECKERS, GATE_SHELL_JOBS, INSTALL_NEXTEST, gateCommand, legOrderProblems, legScripts } from "./gate-shell.mjs";
+import { CHECKERS, GATE_SHELL_JOBS, INSTALL_NEXTEST, TEST_FORMS, gateCommand, legOrderProblems, legScripts, runsInSandbox } from "./gate-shell.mjs";
 import { isShellFile, read, tracked } from "./repo.mjs";
 import { BOUND, CHECK, GATE_ONLY, LEFT_OUTSIDE, RAN, RECORD, RUNNERS, SANDBOX_SHELLS, SANDBOX_SOURCES, SETUP, TESTING_JOBS, VERIFY, outOfSight, runnersOf, runsCode, runsCodeUnread } from "./sandbox.mjs";
 import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
@@ -247,22 +247,27 @@ const MUTANTS_CAP = /\s--cap-lints\b/;
 /// JSON messages, rustc's diagnostics among them, into each mutant's build log, where the floor reads
 /// them (the review of 75e5eeb: rustc's rendering for people placed an error where it was not).
 const MUTANTS_JSON = " --cargo-arg=--cargo-message-format=json ";
-/// The ways past the order of a gate job's lines, over the legs of the two jobs under it as they are.
+/// The ways past the order of a gate job's lines, over the legs of the jobs under it as they are.
 function plantOrder() {
-  const ci = workflows().find((w) => w.file === "ci.yml").doc.jobs;
   const [limits, env] = SANDBOX_SOURCES;
-  for (const [id, records] of [["rust", true], ["execution-paths", false]]) {
-    for (const runner of runnersOf(ci[id])) {
-      const lines = legScripts(ci[id], runner);
-      const refused = (planted, what) => assert.ok(legOrderProblems(planted, records).length > 0, `${id} on ${runner}: the order lets through ${what}`);
+  for (const [key, records] of [["ci.yml#rust", true], ["ci.yml#execution-paths", false], ["generated.yml#paths", false]]) {
+    const [file, id] = key.split("#");
+    const job = workflows().find((w) => w.file === file).doc.jobs[id];
+    const code = (l) => runsCode(gateCommand(l, key).command);
+    // What the order holds in place: every line of a job that records its tools, and in another the
+    // order's own and the code's; the declared lines hold that a build or a report stands.
+    const placed = (l) => records || code(l) || [SETUP, CHECK, RAN, BOUND, ...CHECKERS.values()].includes(l);
+    for (const runner of runnersOf(job)) {
+      const lines = legScripts(key, job, runner);
+      const refused = (planted, what) => assert.ok(legOrderProblems(planted, records, key).length > 0, `${key} on ${runner}: the order lets through ${what}`);
       const from = lines.indexOf(records ? INSTALL_NEXTEST : SETUP);
       assert.ok(from > 0);
       // From the sandbox's setup on, in rust from nextest's install: no line can go, stand twice, change
       // places with the next, or, in rust, have another before or after it. A run with no record holds a
       // group of lines together, and between two groups afterCodeProblems refuses a line.
-      const groups = (k) => records || (lines[k] !== RAN && lines[k] !== CHECK) || lines[k + 1] === BOUND;
+      const groups = (k) => records || ![RAN, CHECK, BOUND].includes(lines[k]) || lines[k + 1] === BOUND;
       for (let k = from; k < lines.length; k++) {
-        // A build of the tests can go as a group: the declared lines hold that it stands.
+        if (!placed(lines[k])) continue;
         refused(lines.toSpliced(k, 1), `no ${lines[k]} at ${k}`);
         refused(lines.toSpliced(k, 0, lines[k]), `${lines[k]} twice at ${k}`);
         if (k + 1 < lines.length) refused(lines.toSpliced(k, 2, lines[k + 1], lines[k]), `${lines[k + 1]} before ${lines[k]} at ${k}`);
@@ -273,7 +278,7 @@ function plantOrder() {
       for (const l of ["cargo test --locked", `${limits}; cargo test --locked`, `${env}; cargo run --bin mn`, RAN, VERIFY, BOUND, CHECK]) refused(lines.toSpliced(1, 0, l), `${l} before the sandbox`);
       // A code line whose prefix goes, or, for nextest's, is the sandbox's alone; and one with an own ran.
       for (const [k, l] of lines.entries()) {
-        const { prefix, command } = gateCommand(l);
+        const { prefix, command } = gateCommand(l, key);
         if (prefix === null || !runsCode(command)) continue;
         refused(lines.with(k, command), `${command} with no prefix`);
         refused(lines.with(k, `${prefix}; ${l}`), `${command} with two`);
@@ -282,11 +287,70 @@ function plantOrder() {
       for (const [l, spelled] of [[RAN, `${RAN} 0`], [BOUND, `${BOUND} 0`], [SETUP, SETUP.replace("/usr/bin/", "")], [CHECK, `${CHECK} || true`], ...(records ? [[VERIFY, VERIFY.replace("/usr/bin/", "")], [RECORD, `${RECORD} x`]] : [])]) {
         refused(lines.with(lines.lastIndexOf(l), spelled), spelled);
       }
-      refused(lines.filter((l) => !runsCode(gateCommand(l).command) && l !== RAN && l !== BOUND), "no code of the change at all");
-      // The three legs' own: a checker of the other list, and the job held as the other kind.
-      if (records) for (const [list, checker] of CHECKERS) refused(lines.with(lines.indexOf(checker), [...CHECKERS.values()].find((c) => c !== checker)), `the other checker after ${list}`);
-      assert.ok(legOrderProblems(lines, !records).length > 0, `${id} passes as a job of the other kind`);
+      refused(lines.filter((l) => !code(l) && l !== RAN && l !== BOUND), "no code of the change at all");
+      // The three legs' own: a checker of another list, or one given other words, and the job held as
+      // the other kind.
+      for (const [list, checker] of CHECKERS) {
+        const k = lines.indexOf(checker);
+        assert.equal(k >= 0, lines.includes(list), `${key} on ${runner}: ${checker}`);
+        if (k < 0) continue;
+        refused(lines.with(k, [...CHECKERS.values()].find((c) => c !== checker)), `another checker after ${list}`);
+        refused(lines.with(k, `${checker} x`), `${checker} with another word`);
+      }
+      assert.ok(legOrderProblems(lines, !records, key).length > 0, `${key} passes as a job of the other kind`);
     }
+  }
+}
+
+/// The ways past TEST_FORMS: a form in another job, or with one part of it changed, is a line no reader
+/// takes for the change's code in the sandbox, and in its job's place the order refuses it.
+function plantForms() {
+  const [, env] = SANDBOX_SOURCES;
+  const key = "generated.yml#paths";
+  const job = workflows().find((w) => w.file === "generated.yml").doc.jobs.paths;
+  assert.deepEqual([...TEST_FORMS.keys()], [key]);
+  const forms = [...TEST_FORMS.get(key).keys()];
+  const [programs, conformance] = forms;
+  assert.equal(forms.length, 2);
+  const variables = (form) => form.slice(0, form.indexOf(" timeout "));
+  const refused = (form, line, what, k = key) => {
+    assert.ok(!runsInSandbox(line, k), `${what}: the sandbox takes ${line} in ${k}`);
+    assert.equal(gateCommand(line, k).command, line.startsWith(`${env}; `) ? line.slice(env.length + 2) : line, `${what}: part of ${line} is taken off`);
+    for (const runner of runnersOf(job)) {
+      const lines = legScripts(key, job, runner);
+      const at = lines.indexOf(`${env}; ${form}`);
+      assert.ok(at > 0, `${form} is no line on ${runner}`);
+      if (k === key) assert.ok(legOrderProblems(lines.with(at, line), false, key).length > 0, `${what}: the order on ${runner} lets through ${line}`);
+    }
+  };
+  for (const form of forms) {
+    const line = `${env}; ${form}`;
+    assert.ok(runsInSandbox(line, key), line);
+    for (const other of ["ci.yml#rust", "ci.yml#execution-paths", "fuzz.yml#fuzz"]) refused(form, line, "another job", other);
+    const file = /"\$RUNNER_TEMP\/([a-z]+\.txt)"$/.exec(form)[1];
+    for (const [what, planted] of [
+      ["no native code", form.replace("MENTE_GEN_SHOW=50", "MENTE_GEN_NATIVE=0 MENTE_GEN_SHOW=50")],
+      ["no checked run", form.replace("MENTE_GEN_SHOW=50", "MENTE_GEN_SHOW=50 MENTE_GEN_CHECKED=0")],
+      ["a misspelt name", form.replace("MENTE_GEN_SHOW=50", "MENTE_GEN_SHOWN=50")],
+      ["a variable less", form.replace(" MENTE_GEN_SHOW=50", "")],
+      ["another value", form === programs ? form.replace('"$GATE_IN_PROGRAMS"', "1") : form.replace("CALLS=64", "CALLS=1")],
+      ["the other test's variables", form.replace(variables(form), variables(form === programs ? conformance : programs))],
+      ["another test", form.replace(/_run_alike_on_the_three_paths/, "_x")],
+      ["a second pipe", `${form} | cat`],
+      ["another file", form.replace(file, "x.txt")],
+      ["a file in the checkout", form.replace(`"$RUNNER_TEMP/${file}"`, file)],
+      ["its failure passed over", `${form} || true`],
+      ["a command after it", `${form}; true`],
+      ["no standard error", form.replace(" 2>&1", "")],
+      ["a longer time", form.replace("timeout 15m", "timeout 60m")],
+    ]) {
+      assert.notEqual(planted, form, what);
+      refused(form, `${env}; ${planted}`, what);
+    }
+    // The variables before the prefix, which then takes none of them off, and the form with no prefix.
+    refused(form, form.replace(variables(form), `${variables(form)} ${env};`), "the variables before the prefix");
+    refused(form, form.replace(" timeout ", ` ${env}; timeout `), "the prefix after the variables");
+    assert.ok(!runsInSandbox(form, key), `the sandbox takes ${form} with no prefix`);
   }
 }
 
@@ -311,9 +375,9 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     // Under GATE_SHELL each of these lines is a step, held to its order on each leg.
     if (GATE_SHELL_JOBS.has(key)) {
       for (const runner of runnersOf(job)) {
-        const lines = legScripts(job, runner);
-        assert.deepEqual(legOrderProblems(lines, TESTING_JOBS.includes(key)), [], `${key} on ${runner}`);
-        const running = lines.filter((l) => runsCode(gateCommand(l).command)).length;
+        const lines = legScripts(key, job, runner);
+        assert.deepEqual(legOrderProblems(lines, TESTING_JOBS.includes(key), key), [], `${key} on ${runner}`);
+        const running = lines.filter((l) => runsCode(gateCommand(l, key).command)).length;
         assert.ok(running >= CODE_STEPS.get(key), `${key} on ${runner}: the policy reads ${running} lines that run code of the change, fewer than CODE_STEPS holds`);
       }
       continue;
@@ -372,6 +436,7 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     assert.deepEqual(boundPlacementProblems(key, all), []);
   }
   plantOrder();
+  plantForms();
   // The planted cases: the bound missing, twice, spelled otherwise, before the `ran`, after the
   // check of the tools, or in a step before the last that runs code.
   const tests = ". .github/scripts/limits.sh\ncargo-nextest nextest run --locked --workspace --profile ci";

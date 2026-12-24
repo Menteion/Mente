@@ -294,7 +294,7 @@ check("the tests run through the pinned nextest under the shared limits, which n
     const outside = (run) => {
       const lines = logicalLines(run).map((l) => l.trim());
       const source = lines.indexOf(LIMITS);
-      return lines.filter((l, k) => (gated ? RUNS_TESTS.test(gateCommand(l).command) && gateCommand(l).prefix !== LIMITS : RUNS_TESTS.test(l) && !(source >= 0 && source < k)));
+      return lines.filter((l, k) => (gated ? RUNS_TESTS.test(gateCommand(l, key).command) && gateCommand(l, key).prefix !== LIMITS : RUNS_TESTS.test(l) && !(source >= 0 && source < k)));
     };
     for (const s of all.filter((x) => typeof x.run === "string")) assert.deepEqual(outside(s.run), [], `${stepKey(file, id, s)} runs tests outside the shared limits`);
     for (const l of ["cargo-nextest nextest run", "cargo nextest run", "cargo mutants --in-place"]) {
@@ -310,7 +310,7 @@ check("the tests run through the pinned nextest under the shared limits, which n
     // Under GATE_SHELL each check is a step of its own, in the shell of the job, and legOrderProblems
     // holds that one follows each line, or the group it ends.
     if (gated) {
-      for (const runner of runnersOf(job)) assert.deepEqual(legOrderProblems(legScripts(job, runner), true), [], `${key} on ${runner}`);
+      for (const runner of runnersOf(job)) assert.deepEqual(legOrderProblems(legScripts(key, job, runner), true, key), [], `${key} on ${runner}`);
       continue;
     }
     for (const s of all.slice(record + 1).filter((x) => typeof x.run === "string")) {
