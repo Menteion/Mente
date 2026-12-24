@@ -1,13 +1,15 @@
 first node .github/scripts/gate-env.mjs
-names env | cut -d= -f1 | sort | tr '\n' ' '
 toolchain rustup toolchain install
 clang bash spikes/tier1-latency/b2b/install-clang.sh
+compilers command -v clang-18 clang++-18 rustc; rustc -vV; clang++-18 --version
 perf bash spikes/tier1-latency/b2b/install-perf.sh
-paranoid cat /proc/sys/kernel/perf_event_paranoid
+soft bash spikes/tier1-latency/b2b/soft-fail.sh
+after echo the line after a forgiven failure runs; echo TRIAL after=ran
 build cargo build --release --locked --bin mn
+runtest node --test perf/run.test.mjs
 measure bash spikes/tier1-latency/b2b/perf-measure.sh
 z3 bash spikes/tier1-latency/b2b/install-z3.sh
+kinds bash spikes/tier1-latency/b2b/z3-kinds.sh
 constructs MENTE_SMT_CONSTRUCTS="$RUNNER_TEMP/constructs" timeout 15m cargo test --release --locked -p mente-cli --test smt -- --ignored --exact write_construct_programs --nocapture
-export bash spikes/tier1-latency/b2b/smt-export.sh
-answers bash spikes/tier1-latency/b2b/compare-answers.sh
-last echo the environment is still the first line's
+independent bash spikes/tier1-latency/b2b/smt-independent.sh
+last echo the environment is still that of the first line

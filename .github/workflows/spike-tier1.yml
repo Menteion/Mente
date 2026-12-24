@@ -42,38 +42,47 @@ jobs:
           package-manager-cache: false
       - name: first
         run: . spikes/tier1-latency/b2b/step.sh first
-      - name: names
-        run: . spikes/tier1-latency/b2b/step.sh names
+      - name: toolchain
+        if: ${{ !cancelled() }}
+        run: . spikes/tier1-latency/b2b/step.sh toolchain
       - name: clang
+        if: ${{ !cancelled() }}
         run: . spikes/tier1-latency/b2b/step.sh clang
+      - name: compilers
+        if: ${{ !cancelled() }}
+        run: . spikes/tier1-latency/b2b/step.sh compilers
       - name: perf
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: . spikes/tier1-latency/b2b/step.sh perf
-      - name: paranoid
+      - name: soft
         if: ${{ !cancelled() }}
-        run: . spikes/tier1-latency/b2b/step.sh paranoid
-      - name: toolchain
+        continue-on-error: true
+        run: . spikes/tier1-latency/b2b/step.sh soft
+      - name: after
         if: ${{ !cancelled() }}
-        run: . spikes/tier1-latency/b2b/step.sh toolchain
+        run: . spikes/tier1-latency/b2b/step.sh after
       - name: build
         if: ${{ !cancelled() }}
         run: . spikes/tier1-latency/b2b/step.sh build
+      - name: runtest
+        if: ${{ !cancelled() }}
+        run: . spikes/tier1-latency/b2b/step.sh runtest
       - name: measure
         if: ${{ !cancelled() }}
         run: . spikes/tier1-latency/b2b/step.sh measure
       - name: z3
         if: ${{ !cancelled() && runner.arch == 'X64' }}
         run: . spikes/tier1-latency/b2b/step.sh z3
+      - name: kinds
+        if: ${{ !cancelled() && runner.arch == 'X64' }}
+        run: . spikes/tier1-latency/b2b/step.sh kinds
       - name: constructs
         if: ${{ !cancelled() && runner.arch == 'X64' }}
         run: . spikes/tier1-latency/b2b/step.sh constructs
-      - name: export
+      - name: independent
         if: ${{ !cancelled() && runner.arch == 'X64' }}
-        run: . spikes/tier1-latency/b2b/step.sh export
-      - name: answers
-        if: ${{ !cancelled() && runner.arch == 'X64' }}
-        run: . spikes/tier1-latency/b2b/step.sh answers
+        run: . spikes/tier1-latency/b2b/step.sh independent
       - name: last
         if: ${{ !cancelled() }}
         run: . spikes/tier1-latency/b2b/step.sh last
