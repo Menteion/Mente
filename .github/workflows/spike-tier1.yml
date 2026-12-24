@@ -1,7 +1,5 @@
-# The M0b Tier-1 latency spike (spikes/tier1-latency/README.md): the Tier-1 protocol of
-# ROADMAP.md, run on the generated module on each CI platform. Benchmarks run here, never on a
-# developer's machine. The result is data for the register; the job fails only when the spike
-# itself breaks, not when the target is missed.
+# Throwaway, never for main: the tools of perf.yml and smt.yml under the gate shell, for section 7 of the
+# B2b design (spikes/tier1-latency/b2b/step.sh). No secret and no environment.
 name: Tier-1 latency spike
 
 on:
@@ -15,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: spike-tier1-${{ github.ref }}
+  group: throwaway-b2b-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,11 +25,10 @@ jobs:
         include:
           - name: x86-64 Linux
             os: ubuntu-24.04
-          - name: x86-64 Windows
-            os: windows-2025
           - name: AArch64 Linux
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -39,21 +36,44 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
-      - name: Record the machine
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          else
-            lscpu | grep -E '^(Model name|CPU\(s\)|Architecture)'; uname -sr
-          fi
-          nproc
-      - name: Build
-        run: cargo build --release --locked -p spike-tier1-latency
-      - name: Run the protocol
-        env:
-          PLATFORM: ${{ matrix.name }}
-        run: |
-          cargo run --release --locked -p spike-tier1-latency -- measure | tee result.txt
-          { echo "### $PLATFORM"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: first
+        run: . spikes/tier1-latency/b2b/step.sh first
+      - name: names
+        run: . spikes/tier1-latency/b2b/step.sh names
+      - name: clang
+        run: . spikes/tier1-latency/b2b/step.sh clang
+      - name: perf
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: . spikes/tier1-latency/b2b/step.sh perf
+      - name: paranoid
+        if: ${{ !cancelled() }}
+        run: . spikes/tier1-latency/b2b/step.sh paranoid
+      - name: toolchain
+        if: ${{ !cancelled() }}
+        run: . spikes/tier1-latency/b2b/step.sh toolchain
+      - name: build
+        if: ${{ !cancelled() }}
+        run: . spikes/tier1-latency/b2b/step.sh build
+      - name: measure
+        if: ${{ !cancelled() }}
+        run: . spikes/tier1-latency/b2b/step.sh measure
+      - name: z3
+        if: ${{ !cancelled() && runner.arch == 'X64' }}
+        run: . spikes/tier1-latency/b2b/step.sh z3
+      - name: constructs
+        if: ${{ !cancelled() && runner.arch == 'X64' }}
+        run: . spikes/tier1-latency/b2b/step.sh constructs
+      - name: export
+        if: ${{ !cancelled() && runner.arch == 'X64' }}
+        run: . spikes/tier1-latency/b2b/step.sh export
+      - name: answers
+        if: ${{ !cancelled() && runner.arch == 'X64' }}
+        run: . spikes/tier1-latency/b2b/step.sh answers
+      - name: last
+        if: ${{ !cancelled() }}
+        run: . spikes/tier1-latency/b2b/step.sh last

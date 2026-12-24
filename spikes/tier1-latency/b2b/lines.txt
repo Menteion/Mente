@@ -1,0 +1,13 @@
+first node .github/scripts/gate-env.mjs
+names env | cut -d= -f1 | sort | tr '\n' ' '
+toolchain rustup toolchain install
+clang bash spikes/tier1-latency/b2b/install-clang.sh
+perf bash spikes/tier1-latency/b2b/install-perf.sh
+paranoid cat /proc/sys/kernel/perf_event_paranoid
+build cargo build --release --locked --bin mn
+measure bash spikes/tier1-latency/b2b/perf-measure.sh
+z3 bash spikes/tier1-latency/b2b/install-z3.sh
+constructs MENTE_SMT_CONSTRUCTS="$RUNNER_TEMP/constructs" timeout 15m cargo test --release --locked -p mente-cli --test smt -- --ignored --exact write_construct_programs --nocapture
+export bash spikes/tier1-latency/b2b/smt-export.sh
+answers bash spikes/tier1-latency/b2b/compare-answers.sh
+last echo the environment is still the first line's
