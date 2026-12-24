@@ -16,8 +16,9 @@ What it holds:
   the aggregate of its workflow, as "Mutants in the diff" is of its plan and shards: it runs
   `if: always()`, needs every other job of the workflow, checks out nothing, reads every one's
   result in its one step, and passes only when they do; the jobs it needs are required jobs too.
-- Every instrument workflow decides at its first step after the checkout whether it has anything
-  to check (`.github/scripts/watch.mjs`); every later step runs unless the decision was "false",
+- Every instrument workflow decides whether it has anything to check before it builds or reads
+  anything (`.github/scripts/watch.mjs`), right after its checkout or, in a job under the gate
+  shell, after that shell's own first line; every later step runs unless the decision was "false",
   so a decision never written runs the instrument.
 - Each instrument's list in `.github/instrument-paths.txt` names `Cargo.toml`, `Cargo.lock`,
   `rust-toolchain.toml`, its workflow, every file of every crate its jobs build, every repository
@@ -61,7 +62,7 @@ compares the old `policy.test.mjs` with the modules, statement by statement.
 | `sandbox.test.mjs` | Every job that runs code of a change runs it in the sandbox, or says why it does not. |
 | `secrets-and-broker.test.mjs` | The jobs that hold the API key or the held-out token: how they start, and what they run. |
 | `mutation.test.mjs` | cargo-mutants' settings, the sources it reads, and the floor of work of "Mutants in the diff". |
-| `instruments.test.mjs` | Each instrument decides at its first step, and its path list names everything its jobs read. |
+| `instruments.test.mjs` | Each instrument decides before it builds or reads anything, and its path list names everything its jobs read. |
 | `commits.test.mjs` | The Commits check. |
 | `site.test.mjs` | The documentation site's publication. |
 | `pins-and-owners.test.mjs` | The scripts and jobs the policy pins, the gate files CODEOWNERS gives the owner, the closed list of the root's other entries, and the files the policy's runtime admits. |

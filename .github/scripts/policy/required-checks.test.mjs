@@ -671,11 +671,18 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   const RUST = "ci.yml#rust";
   const PATHS = "ci.yml#execution-paths";
   const DEBUGGERS = "ci.yml#debuggers";
+  const GENERATED = "generated.yml#paths";
+  const FUZZ = "fuzz.yml#fuzz";
+  const MIR = "mir-mutants.yml#gate";
+  const PAGES = "pages.yml#build";
   /// The step of a job by its name, and the declared lines as the plants hold them: a line of every leg by
   /// its text.
   const stepNamed = (p, name) => p.job.steps.find((s) => s.name === name) ?? assert.fail(`no step ${name}`);
   const plain = (e) => (e.runner === null ? e.line : e);
   const asEntry = (l) => (typeof l === "string" ? { runner: null, line: l } : l);
+  const watchOf = (p) => p.job.steps.find((s) => s.id === "watch") ?? assert.fail("no watch");
+  /// The step at `k` and the next one in each other's place.
+  const swapped = (p, k) => p.job.steps.splice(k, 2, p.job.steps[k + 1], p.job.steps[k]);
   const legShell = (p, os) => p.job.strategy.matrix.include.find((l) => l.os === os);
   const real = jobs.get(KEY);
   const extra = (run) => (p) => {
@@ -685,6 +692,7 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   const at = { action: 0, gateEnv: 1, commits: 2 };
   assert.ok("uses" in real.job.steps[at.action] && /gate-env\.mjs/.test(real.job.steps[at.gateEnv].run) && /commits\.mjs/.test(real.job.steps[at.commits].run), "the Commits job's steps are not where the plants change them");
   const pinned = ".github/tool-env/commits.commits.Linux-X64.env";
+  const fuzzPinned = ".github/tool-env/fuzz.fuzz.Linux-X64.env";
   const docsPinned = ".github/tool-env/ci.docs.Linux-X64.env";
   const NODE_PATH = /^PATH=.*$/m.exec(read(docsPinned))[0];
   const rustOn = (platform) => `.github/tool-env/ci.rust.${platform}.env`;
@@ -816,6 +824,38 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
       /Windows-X64\.env: its PATH starts with \/c\/Users\/runneradmin\/\.cargo\/bin, not with the node/,
       RUST,
     ],
+    // The jobs with a watch, and the upload: each step has the one role its place, its id and its
+    // condition give it, or none.
+    ["the gate-env line under a condition", (p) => (p.job.steps[at.gateEnv].if = WATCH_FORMS[0]), /^the step Hold .*: it has a condition$/, FUZZ],
+    ["the watch before the gate-env line", (p) => swapped(p, at.gateEnv), /^its first run step is "node \.github\/scripts\/watch\.mjs fuzz\.yml", not |^the step Hold .*: its second run step is "node \.github\/scripts\/gate-env\.mjs", not /, FUZZ, 2],
+    ["the watch under a condition", (p) => (watchOf(p).if = WATCH_FORMS[0]), /^the step Whether .*: it has a condition$/, FUZZ],
+    ["the watch under another id", (p) => (watchOf(p).id = "decide"), /^the step Whether .*: its id is decide$/, FUZZ],
+    ["the watch of another list", (p) => (watchOf(p).run = "node .github/scripts/watch.mjs smt.yml"), /^the step Whether .*: its second run step is .*smt\.yml", not .*fuzz\.yml"$/, FUZZ],
+    ["the watch's id on a second step", (p) => (stepNamed(p, "Fuzz").id = "watch"), /^the step Fuzz: it has an id, which the watch alone may have$/, FUZZ],
+    ["an id on a step of a watched job", (p) => (stepNamed(p, "Fuzz").id = "x"), /^the step Fuzz: it has an id, which the watch alone may have$/, FUZZ],
+    ["a line of a watched job with no condition", (p) => delete stepNamed(p, "Fuzz").if, /^the step Fuzz: its if: \(none\) is not steps\.watch/, FUZZ],
+    ["a report's condition on the fuzzer", (p) => (stepNamed(p, "Fuzz").if = REPORT_FORMS[0]), /^the step Fuzz: its if: always\(\) && .* is not steps\.watch/, FUZZ],
+    ["a report's condition on the generated programs", (p) => (stepNamed(p, "Generated programs on the three paths").if = REPORT_FORMS[1]), /^the step Generated .*: its if: failure\(\) && .* is not steps\.watch/, GENERATED],
+    ["a condition of one leg in a watched job", (p) => (stepNamed(p, "Overflow checks in this job's release build").if = "runner.os == 'Linux'"), /^the step Overflow .*: its if: runner\.os == 'Linux' is not steps\.watch/, GENERATED],
+    ["a watch's condition in a job with no watch", (p) => (stepNamed(p, "Test the site generator and its link check").if = WATCH_FORMS[0]), /^the step Test the site .* has the key if,/, PAGES],
+    ["the checkout of a watched job under a condition", (p) => (p.job.steps[at.action].if = WATCH_FORMS[0]), /^the step of actions\/checkout@\w+: it has a condition$/, FUZZ],
+    ["setup-node under a condition", (p) => (p.job.steps[1].if = WATCH_FORMS[0]), /^the step of actions\/setup-node@\w+ has the key if,/, GENERATED],
+    ["a line of the fuzzer that may fail quietly", (p) => (stepNamed(p, "Fuzz")["continue-on-error"] = true), /^the step Fuzz has the key continue-on-error,/, FUZZ],
+    ["an upload before a run step", (p) => p.job.steps.splice(at.gateEnv, 0, p.job.steps.pop()), /^the step of actions\/upload-artifact@\w+: it stands before every run step$/, FUZZ],
+    ["an upload that is not last", (p) => swapped(p, p.job.steps.length - 2), /^the step of actions\/upload-artifact@\w+: it is not the job's last step$/, FUZZ],
+    ["two uploads", (p) => p.job.steps.push(structuredClone(p.job.steps.at(-1))), /^the step of actions\/upload-artifact@\w+: it is not the job's last step$/, PAGES],
+    ["an upload with one input more", (p) => (p.job.steps.at(-1).with.overwrite = true), /^the step of actions\/upload-artifact@\w+: its inputs are .*"overwrite":true/, FUZZ],
+    ["an upload of another path", (p) => (p.job.steps.at(-1).with.path = "."), /^the step of actions\/upload-artifact@\w+: its inputs are .*"path":"\."/, MIR],
+    ["an upload at another commit", (p) => (p.job.steps.at(-1).uses = `actions/upload-artifact@${"a".repeat(40)}`), /^the step of actions\/upload-artifact@a+: it is none of the actions/, FUZZ],
+    ["another action last", (p) => p.job.steps.push(structuredClone(p.job.steps[at.action])), /^the step of actions\/checkout@\w+: it stands after a run step$|^the step of actions\/upload-artifact@\w+: it is not the job's last step$/, FUZZ, 2],
+    ["a condition on the upload of a job with no watch", (p) => (p.job.steps.at(-1).if = "always()"), /^the step of actions\/upload-artifact@\w+ has the key if,/, PAGES],
+    ["no condition on the upload of a watched job", (p) => delete p.job.steps.at(-1).if, /^the step of actions\/upload-artifact@\w+: its if: \(none\) is not always\(\) && /, FUZZ],
+    ["an upload in a job that has none", (p) => p.job.steps.push(structuredClone(jobs.get(PAGES).job.steps.at(-1))), /^the step of actions\/upload-artifact@\w+ has the key name,|^the step of actions\/upload-artifact@\w+: it is none of the actions/, DOCS, 2],
+    ["the fuzzer without its debug assertions", (p) => (p.files[fuzzPinned] = p.files[fuzzPinned].replace(/^CARGO_PROFILE.*\n/m, "")), /Linux-X64\.env: it does not pin CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true$/, FUZZ],
+    ["the fuzzer's debug assertions off", (p) => (p.files[fuzzPinned] = p.files[fuzzPinned].replace("ASSERTIONS=true", "ASSERTIONS=false")), /Linux-X64\.env: 'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false' is no value/, FUZZ],
+    ["debug assertions in another job's file", (p) => (p.files[pinned] += "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true\n"), /Linux-X64\.env: it pins CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS, which only the files of fuzz\.yml#fuzz may$/],
+    ["another count of programs", (p) => (stepNamed(p, "Enough of them compared").env.GATE_IN_PROGRAMS = 1), /^the step Enough .*: its env: maps GATE_IN_PROGRAMS to 1, not to its declared/, GENERATED],
+    ["no count of programs", (p) => delete stepNamed(p, "Generated programs on the three paths").env, /^the step Generated .*: its env: maps GATE_IN_PROGRAMS to undefined, not to its declared/, GENERATED],
     ["an undeclared step", (p) => p.job.steps.push({ run: "exit 0" }), /^its run steps are .*"exit 0".*, not its declared lines/],
     ["a declared line no step runs", (p) => p.lines.push("node a.mjs"), /^its run steps are .*, not its declared lines .*a\.mjs/],
     ["a line with a word added", (p) => p.job.steps.push({ name: "Planted", run: "node a.mjs || true" }) && p.lines.push("node a.mjs"), /^its run steps are .*\|\| true.*, not its declared lines/],

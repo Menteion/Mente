@@ -7,7 +7,7 @@ import os from "node:os";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
 import { PINNED_FILES, PINNED_JOBS } from "./pins.mjs";
 import { readingLines, regionProblems, sourcingLines, trapForm, trapLines } from "./handler-region.mjs";
-import { CHECKERS, GATE_SHELL_JOBS, INSTALL_NEXTEST, gateCommand, legOrderProblems, legScripts } from "./gate-shell.mjs";
+import { CHECKERS, GATE_SHELL_JOBS, INSTALL_NEXTEST, TEST_FORMS, gateCommand, legOrderProblems, legScripts, runsInSandbox } from "./gate-shell.mjs";
 import { isShellFile, read, tracked } from "./repo.mjs";
 import { BOUND, CHECK, GATE_ONLY, LEFT_OUTSIDE, RAN, RECORD, RUNNERS, SANDBOX_SHELLS, SANDBOX_SOURCES, SETUP, TESTING_JOBS, VERIFY, outOfSight, runnersOf, runsCode, runsCodeUnread } from "./sandbox.mjs";
 import { KEEP_STATUS, SECRET_JOBS, SHARD_ARG, SHARD_LOOP } from "./secrets.mjs";
@@ -302,6 +302,58 @@ function plantOrder() {
   }
 }
 
+/// The ways past TEST_FORMS: a form in another job, or with one part of it changed, is a line no reader
+/// takes for the change's code in the sandbox, and in its job's place the order refuses it.
+function plantForms() {
+  const [, env] = SANDBOX_SOURCES;
+  const key = "generated.yml#paths";
+  const job = workflows().find((w) => w.file === "generated.yml").doc.jobs.paths;
+  assert.deepEqual([...TEST_FORMS.keys()], [key]);
+  const forms = [...TEST_FORMS.get(key).keys()];
+  const [programs, conformance] = forms;
+  assert.equal(forms.length, 2);
+  const variables = (form) => form.slice(0, form.indexOf(" timeout "));
+  const refused = (form, line, what, k = key) => {
+    assert.ok(!runsInSandbox(line, k), `${what}: the sandbox takes ${line} in ${k}`);
+    assert.equal(gateCommand(line, k).command, line.startsWith(`${env}; `) ? line.slice(env.length + 2) : line, `${what}: part of ${line} is taken off`);
+    for (const runner of runnersOf(job)) {
+      const lines = legScripts(key, job, runner);
+      const at = lines.indexOf(`${env}; ${form}`);
+      assert.ok(at > 0, `${form} is no line on ${runner}`);
+      if (k === key) assert.ok(legOrderProblems(lines.with(at, line), false, key).length > 0, `${what}: the order on ${runner} lets through ${line}`);
+    }
+  };
+  for (const form of forms) {
+    const line = `${env}; ${form}`;
+    assert.ok(runsInSandbox(line, key), line);
+    for (const other of ["ci.yml#rust", "ci.yml#execution-paths", "fuzz.yml#fuzz"]) refused(form, line, "another job", other);
+    const file = /"\$RUNNER_TEMP\/([a-z]+\.txt)"$/.exec(form)[1];
+    for (const [what, planted] of [
+      ["no native code", form.replace("MENTE_GEN_SHOW=50", "MENTE_GEN_NATIVE=0 MENTE_GEN_SHOW=50")],
+      ["no checked run", form.replace("MENTE_GEN_SHOW=50", "MENTE_GEN_SHOW=50 MENTE_GEN_CHECKED=0")],
+      ["a misspelt name", form.replace("MENTE_GEN_SHOW=50", "MENTE_GEN_SHOWN=50")],
+      ["a variable less", form.replace(" MENTE_GEN_SHOW=50", "")],
+      ["another value", form === programs ? form.replace('"$GATE_IN_PROGRAMS"', "1") : form.replace("CALLS=64", "CALLS=1")],
+      ["the other test's variables", form.replace(variables(form), variables(form === programs ? conformance : programs))],
+      ["another test", form.replace(/_run_alike_on_the_three_paths/, "_x")],
+      ["a second pipe", `${form} | cat`],
+      ["another file", form.replace(file, "x.txt")],
+      ["a file in the checkout", form.replace(`"$RUNNER_TEMP/${file}"`, file)],
+      ["its failure passed over", `${form} || true`],
+      ["a command after it", `${form}; true`],
+      ["no standard error", form.replace(" 2>&1", "")],
+      ["a longer time", form.replace("timeout 15m", "timeout 60m")],
+    ]) {
+      assert.notEqual(planted, form, what);
+      refused(form, `${env}; ${planted}`, what);
+    }
+    // The variables before the prefix, which then takes none of them off, and the form with no prefix.
+    refused(form, form.replace(variables(form), `${variables(form)} ${env};`), "the variables before the prefix");
+    refused(form, form.replace(" timeout ", ` ${env}; timeout `), "the prefix after the variables");
+    assert.ok(!runsInSandbox(form, key), `the sandbox takes ${form} with no prefix`);
+  }
+}
+
 check("on Linux the testing jobs prove the tests' sandbox first, and every step that runs code of the change ran it there", () => {
   assert.deepEqual([...CODE_STEPS.keys()], SANDBOXED_JOBS, "CODE_STEPS holds other jobs than SANDBOXED_JOBS");
   // Each step's lines stand where the rules below read them. The planted cases: a step file, a shell
@@ -384,6 +436,7 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     assert.deepEqual(boundPlacementProblems(key, all), []);
   }
   plantOrder();
+  plantForms();
   // The planted cases: the bound missing, twice, spelled otherwise, before the `ran`, after the
   // check of the tools, or in a step before the last that runs code.
   const tests = ". .github/scripts/limits.sh\ncargo-nextest nextest run --locked --workspace --profile ci";

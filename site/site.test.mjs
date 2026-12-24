@@ -336,6 +336,17 @@ test('build.mjs runs its main through a link to the workspace as by its path, an
   }
 });
 
+test('build.mjs refuses an empty --ref, and never takes HEAD in its place', () => {
+  const script = fileURLToPath(new URL('./build.mjs', import.meta.url));
+  // The unknown option after it ends a run that let the empty value through, before it builds.
+  for (const ref of ['', ' ']) {
+    const r = spawnSync(process.execPath, [script, '--ref', ref, '--no-such-option'], { encoding: 'utf8', timeout: 120000 });
+    assert.deepEqual([r.status, r.stdout, r.stderr.trim()], [1, '', 'site/build.mjs: --ref is empty: name a commit, or leave it out for HEAD']);
+  }
+  const named = spawnSync(process.execPath, [script, '--ref', 'main', '--no-such-option'], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(named.stderr.trim(), 'site/build.mjs: unknown option --no-such-option');
+});
+
 test('the book check finds broken links, missing fragments and links outside the site', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mente-site-'));
   try {

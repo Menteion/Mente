@@ -1,5 +1,5 @@
 // The workflow policy: the instruments and their path lists (README.md in this directory). Each
-// instrument decides at its first step, and its list names everything its jobs read.
+// instrument decides before it builds or reads anything, and its list names everything its jobs read.
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -73,7 +73,7 @@ export function watchProblems(file, doc, id, job, names, sections, required) {
   return found;
 }
 
-check("every instrument workflow decides at its first step, and every later step obeys", () => {
+check("every instrument workflow decides before it builds or reads anything, and every later step obeys", () => {
   const sections = parsePaths(read(PATHS_FILE));
   const required = new Set(requiredChecks());
   for (const { file, doc, id, job, names } of allJobs()) assert.deepEqual(watchProblems(file, doc, id, job, names, sections, required), []);
@@ -102,10 +102,30 @@ check("every instrument workflow decides at its first step, and every later step
   }
   const plan = job("plan");
   for (const [what, j] of [
+    // A line of the gate shell's in a job that is not under it: the watch is then no longer the second step.
+    ["the gate shell's first line before the watch", { ...plan.job, steps: steps(plan.job).toSpliced(1, 0, { name: "Planted", run: GATE_ENV_LINE }) }],
     ["the watch after another step", { ...plan.job, steps: [steps(plan.job)[0], steps(plan.job)[2], steps(plan.job)[1], ...steps(plan.job).slice(3)] }],
     ["a step under another condition", { ...plan.job, steps: [...steps(plan.job).slice(0, 2), { ...steps(plan.job)[2], if: "true" }, ...steps(plan.job).slice(3)] }],
   ]) {
     assert.ok(verdict(doc, "plan", j, plan.names).length > 0, `a watched job with ${what} passes`);
+  }
+  // Planted, in a job under the gate shell, whose watch is the step its roles name.
+  const fuzz = allJobs().find((j) => j.file === "fuzz.yml" && j.id === "fuzz");
+  const at = steps(fuzz.job).findIndex((s) => s.id === "watch");
+  const last = steps(fuzz.job).length - 1;
+  assert.equal(at, 2);
+  for (const [what, change, message] of [
+    ["the watch before the gate shell's line", (all) => all.toSpliced(at - 1, 2, all[at], all[at - 1]), /is not the watch$/],
+    ["the watch under a condition", (all) => all.with(at, { ...all[at], if: WATCH_FORMS[0] }), /is not the watch$/],
+    ["the watch under another id", (all) => all.with(at, { ...all[at], id: "x" }), /is not the watch$/],
+    ["the watch of another list", (all) => all.with(at, { ...all[at], run: "node .github/scripts/watch.mjs smt.yml" }), /is not the watch$/],
+    ["an env: on the watch", (all) => all.with(at, { ...all[at], env: {} }), /more than its name, id and command$/],
+    ["a later line with no condition", (all) => all.with(at + 1, { name: "x", run: all[at + 1].run }), /its if: .* is not steps\.watch\.outputs\.run/],
+    ["a report's condition on a check", (all) => all.with(at + 1, { ...all[at + 1], if: REPORT_FORMS[0] }), /its if: .* is not steps\.watch\.outputs\.run/],
+    ["an upload with no condition", (all) => all.with(last, { uses: all[last].uses, with: all[last].with }), /its if: \(none\) is not always\(\) && /],
+  ]) {
+    const found = watchProblems("fuzz.yml", fuzz.doc, "fuzz", { ...fuzz.job, steps: change(steps(fuzz.job)) }, fuzz.names, sections, required);
+    assert.ok(found.some((p) => message.test(p)), `a watched job under the gate shell with ${what}: ${JSON.stringify(found)}`);
   }
   for (const file of sections.keys()) {
     assert.ok(allJobs().some((j) => j.file === file && watchStep(`${file}#${j.id}`, j.job) !== undefined), `${PATHS_FILE}: no job of ${file} reads [${file}]`);

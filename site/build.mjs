@@ -7,8 +7,9 @@
 //   node site/build.mjs [--out target/site] [--mn <mn binary>] [--mdbook <mdbook binary>]
 //                       [--tag <milestone tag>] [--ref <git ref>] [--no-mdbook]
 //
-// Environment: SITE_TAG, SITE_REF, MN and MDBOOK stand for the options of the same name, and
-// GITHUB_REPOSITORY names the repository the source links point at.
+// Environment: SITE_TAG, MN and MDBOOK stand for the options of the same name, and
+// GITHUB_REPOSITORY names the repository the source links point at. The ref has its option alone: left
+// out, it is HEAD, and an empty one is refused, since a caller that gives one meant to name a commit.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -55,7 +56,7 @@ function parseArgs(argv) {
     mn: process.env.MN || null,
     mdbook: process.env.MDBOOK || 'mdbook',
     tag: process.env.SITE_TAG || null,
-    ref: process.env.SITE_REF || null,
+    ref: null,
     runMdbook: true,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -70,7 +71,10 @@ function parseArgs(argv) {
     else if (a === '--mn') args.mn = value();
     else if (a === '--mdbook') args.mdbook = value();
     else if (a === '--tag') args.tag = value() || null;
-    else if (a === '--ref') args.ref = value() || null;
+    else if (a === '--ref') {
+      args.ref = value();
+      if (args.ref.trim() === '') throw new Error('--ref is empty: name a commit, or leave it out for HEAD');
+    }
     else if (a === '--no-mdbook') args.runMdbook = false;
     else throw new Error(`unknown option ${a}`);
   }
