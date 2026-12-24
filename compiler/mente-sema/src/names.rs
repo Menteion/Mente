@@ -10,19 +10,18 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
+use mente_syntax::diagnostics::{Diagnostic, Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
-    ArmBody, BinaryOp, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax,
-    Pattern, PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind, UnaryOp,
+    ArmBody, BlockId, Body, Bound, ContractKind, Else, ExprId, ExprKind, FnSyntax, Pattern,
+    PatternKind, Payload, StmtId, StmtKind, Tree, TypeId, TypeKind,
 };
 use mente_syntax::Span;
 
 use crate::check::Signature;
 use crate::effects;
 use crate::ends::{self, Typed};
-use crate::literals::Exact;
 use crate::structs::{unknown_type, Structs};
-use crate::types::{IntTy, INT_TYPES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingId(pub u32);
@@ -108,16 +107,60 @@ pub struct NamedBound {
     pub binding: BindingId,
 }
 
+/// An `E0218` whose value is dropped or discarded, for its fix to be written once the value is
+/// typed: what the value was checked for where it landed is then known, and lost.
+pub(crate) struct Unread {
+    /// The binding nobody reads.
+    pub(crate) binding: BindingId,
+    /// Its diagnostic, among those of the names.
+    at: usize,
+    /// The part of the statement the fix writes over: all of it, or what stands before the value.
+    span: Span,
+    /// The binding's name where the fix removes it; none where the value is discarded.
+    removes: Option<String>,
+}
+
+impl Unread {
+    /// Writes the fix into the diagnostics of the names, `found`. `unchecked` is the type whose
+    /// check may fail where the value lands: the fix drops that check, and says so.
+    pub(crate) fn propose(self, unchecked: Option<&str>, found: &mut [Diagnostic]) {
+        let loses = unchecked.map_or_else(String::new, |t| {
+            format!(", and no longer check that it fits `{}`", t)
+        });
+        let (producer, message, replacement) = match (&self.removes, unchecked) {
+            (Some(name), None) => (Producer::RemoveBinding, format!("remove `{}`", name), ""),
+            (Some(name), Some(_)) => (
+                Producer::RemoveCheckedBinding,
+                format!("remove `{}`{}", name, loses),
+                "",
+            ),
+            (None, _) => (
+                Producer::DiscardBinding,
+                format!("discard the value, which still runs{}", loses),
+                "_",
+            ),
+        };
+        found[self.at].proposals.push(Proposal {
+            message,
+            producer,
+            edits: vec![Edit {
+                span: self.span,
+                replacement: replacement.to_string(),
+            }],
+        });
+    }
+}
+
 /// Resolves the names of `f`, whose module declares `functions`, in order, and `structs`.
 /// `signatures` holds each function's signature when its body was parsed: an argument for a
 /// `mut` parameter writes the binding it names, whether the call marks it `mut` or is refused
-/// for not marking it (`E0214`).
-pub fn resolve(
+/// for not marking it (`E0214`). The fixes of the last part are written once `f` is typed.
+pub(crate) fn resolve(
     f: &FnSyntax,
     functions: &[String],
     signatures: &[Option<Signature>],
     structs: &Structs,
-) -> (Resolution, Vec<Diagnostic>) {
+) -> (Resolution, Vec<Diagnostic>, Vec<Unread>) {
     let count = f.tree.exprs.len();
     let mut r = Resolver {
         structs,
@@ -151,11 +194,12 @@ pub fn resolve(
         writes: Vec::new(),
         clause: false,
         errors: Vec::new(),
+        unread: Vec::new(),
     };
     r.function(f);
     r.unused(&f.tree);
     r.rename_duplicates(&f.tree);
-    (r.resolution, r.errors)
+    (r.resolution, r.errors, r.unread)
 }
 
 impl Resolver<'_> {
@@ -193,6 +237,7 @@ struct Resolver<'a> {
     /// (`ghost-contracts-and-totality.md`, item 2, `clauses-leave-nothing`), and not `E0208`.
     clause: bool,
     errors: Vec<Diagnostic>,
+    unread: Vec<Unread>,
 }
 
 impl<'a> Resolver<'a> {
@@ -342,7 +387,7 @@ impl<'a> Resolver<'a> {
         };
         let mut d = Diagnostic::error("E0201", span, message);
         if let Some(c) = close {
-            d = d.with_fix(Applicability::Suggestion, format!("write `{}`", c), span, c);
+            d = d.proposing(Producer::WriteCloseName, format!("write `{}`", c), span, c);
         }
         self.errors.push(d);
     }
@@ -779,7 +824,15 @@ impl<'a> Resolver<'a> {
             }
             let stmt = tree.stmts[s].span;
             let d = if self.reads[id.0 as usize] == 0 {
-                self.never_read(tree, StmtId(s as u32), b, self.writes[id.0 as usize] > 0)
+                let (d, fix) =
+                    self.never_read(tree, StmtId(s as u32), b, self.writes[id.0 as usize] > 0);
+                self.unread.extend(fix.map(|(span, removes)| Unread {
+                    binding: id,
+                    at: self.errors.len(),
+                    span,
+                    removes,
+                }));
+                d
             } else if b.kind == BindingKind::Var && self.writes[id.0 as usize] == 0 {
                 Diagnostic::error(
                     "E0219",
@@ -789,8 +842,8 @@ impl<'a> Resolver<'a> {
                         b.name
                     ),
                 )
-                .with_fix(
-                    Applicability::MachineApplicable,
+                .proposing(
+                    Producer::DeclareVal,
                     "declare it with `val`",
                     Span {
                         end: stmt.start + 3,
@@ -819,8 +872,8 @@ impl<'a> Resolver<'a> {
                     b.name
                 ),
             )
-            .with_fix(
-                Applicability::MachineApplicable,
+            .proposing(
+                Producer::BindFieldToNothing,
                 format!("bind `{}`'s field to `_`", b.name),
                 b.span,
                 "_",
@@ -832,9 +885,16 @@ impl<'a> Resolver<'a> {
     /// The `E0218` of `b`, which the statement `s` declares, `assigned` where another writes it.
     /// Its fix keeps what working out the value does: only a value that writes nothing, always
     /// ends, cannot trap and cannot leave goes with its name; any other is discarded, which
-    /// still runs it. What the fix cannot keep, the message says: a value that lands nowhere is
-    /// not checked against the type it landed in.
-    fn never_read(&self, tree: &Tree, s: StmtId, b: &Binding, assigned: bool) -> Diagnostic {
+    /// still runs it. What the fix cannot keep, its message says: a value that lands nowhere is not
+    /// checked against the type it landed in, which only its type tells ([`Unread`]). So that fix
+    /// is given beside the diagnostic, by what it writes over and the name it removes.
+    fn never_read(
+        &self,
+        tree: &Tree,
+        s: StmtId,
+        b: &Binding,
+        assigned: bool,
+    ) -> (Diagnostic, Option<(Span, Option<String>)>) {
         let stmt = tree.stmt(s);
         let error = |rest: &str| {
             Diagnostic::error(
@@ -860,10 +920,10 @@ impl<'a> Resolver<'a> {
             | StmtKind::Break
             | StmtKind::Continue
             | StmtKind::Discard(_)
-            | StmtKind::Expr(_) => return error("remove it"),
+            | StmtKind::Expr(_) => return (error("remove it"), None),
         };
         if assigned {
-            return error("remove it and every assignment to it");
+            return (error("remove it and every assignment to it"), None);
         }
         // What gives nothing, a call or a choice of branches that do, has no value to discard,
         // and stands as a statement.
@@ -873,8 +933,8 @@ impl<'a> Resolver<'a> {
             } else {
                 "call"
             };
-            return error(&format!("keep its {what} alone, which gives no value")).with_fix(
-                Applicability::Suggestion,
+            let d = error(&format!("keep its {what} alone, which gives no value")).proposing(
+                Producer::KeepStatement,
                 format!("keep the {what} alone, which gives no value"),
                 Span {
                     end: tree.expr(*init).written.start,
@@ -882,33 +942,18 @@ impl<'a> Resolver<'a> {
                 },
                 "",
             );
+            return (d, None);
         }
-        let unchecked = match ty {
-            _ if !self.may_miss(tree, *ty, *init, false) => String::new(),
-            Some(t) => format!(
-                ", and no longer check that it fits `{}`",
-                tree.render_type(*t)
-            ),
-            None => ", and no longer check that what it computes fits the type it is computed in"
-                .to_string(),
-        };
         if effects::of(tree, Body::Expr(*init), &self.resolution.targets).is_silent() {
-            return error("remove it").with_fix(
-                Applicability::Suggestion,
-                format!("remove `{}`{}", b.name, unchecked),
-                stmt.span,
-                "",
-            );
+            return (error("remove it"), Some((stmt.span, Some(b.name.clone()))));
         }
-        let named = ty.map_or(name_span.end, |t| tree.ty(t).span.end);
-        error("discard its value with `_ = ...`").with_fix(
-            Applicability::Suggestion,
-            format!("discard the value, which still runs{}", unchecked),
-            Span {
-                end: named,
-                ..stmt.span
-            },
-            "_",
+        let named = Span {
+            end: ty.map_or(name_span.end, |t| tree.ty(t).span.end),
+            ..stmt.span
+        };
+        (
+            error("discard its value with `_ = ...`"),
+            Some((named, None)),
         )
     }
 
@@ -955,109 +1000,6 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Whether a check where the value `e` lands, in a binding of the type `ty` or of none
-    /// written, may fail: one of a refinement, of an operation, whose exact value may leave its
-    /// type, or of a value that comes from elsewhere into an integer type or an array. A literal
-    /// may lie outside its type too: the checker refuses it only where it always lands, and not
-    /// in a branch or an arm. What gives no value lands nowhere. `chosen` says that `e` stands in
-    /// a branch or an arm already.
-    fn may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId, chosen: bool) -> bool {
-        let values = self.values(tree, e).unwrap_or_default();
-        let chosen = chosen || tree.expr(e).kind.is_choice();
-        values
-            .iter()
-            .any(|x| self.value_may_miss(tree, ty, *x, chosen))
-    }
-
-    /// [`Self::may_miss`], of one of the [`Self::values`] of an expression.
-    fn value_may_miss(&self, tree: &Tree, ty: Option<TypeId>, e: ExprId, chosen: bool) -> bool {
-        let kind = ty.map(|t| &tree.ty(t).kind);
-        let element = match kind {
-            Some(TypeKind::Array { elem, .. }) => Some(*elem),
-            Some(
-                TypeKind::Int { .. }
-                | TypeKind::Bool
-                | TypeKind::Named(_)
-                | TypeKind::Enum(_)
-                | TypeKind::Error,
-            )
-            | None => None,
-        };
-        // Bits of a type stay in it, so with no type written only what they are taken of may
-        // miss one.
-        let bits = |x: ExprId| ty.is_some() || self.may_miss(tree, None, x, chosen);
-        match &tree.expr(e).kind {
-            ExprKind::Int { value, suffix } => {
-                let literal = Exact::new(false, *value);
-                match kind {
-                    Some(TypeKind::Int { name, refinement }) => {
-                        refinement.is_some() || IntTy::named(name).is_some_and(|t| !literal.fits(t))
-                    }
-                    // Another branch may give a literal without a type of its own any type.
-                    None => {
-                        chosen && suffix.is_none() && !INT_TYPES.iter().all(|t| literal.fits(*t))
-                    }
-                    Some(
-                        TypeKind::Array { .. }
-                        | TypeKind::Bool
-                        | TypeKind::Named(_)
-                        | TypeKind::Enum(_)
-                        | TypeKind::Error,
-                    ) => false,
-                }
-            }
-            ExprKind::Unary { op, operand } => match op {
-                UnaryOp::Neg => true,
-                UnaryOp::BitNot => bits(*operand),
-                UnaryOp::Not => false,
-            },
-            ExprKind::Binary { op, lhs, rhs } => match op {
-                BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::BitAnd => bits(*lhs) || bits(*rhs),
-                // A shift by more than the width traps by itself, as a remainder by zero does.
-                BinaryOp::Shl
-                | BinaryOp::Shr
-                | BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Rem => true,
-                BinaryOp::Or
-                | BinaryOp::And
-                | BinaryOp::Eq
-                | BinaryOp::Ne
-                | BinaryOp::Lt
-                | BinaryOp::Le
-                | BinaryOp::Gt
-                | BinaryOp::Ge => false,
-            },
-            ExprKind::Array(items) => items
-                .iter()
-                .any(|x| self.may_miss(tree, element, *x, chosen)),
-            ExprKind::Repeat { value, .. } => self.may_miss(tree, element, *value, chosen),
-            // An element of an array written here takes its type as the array's elements do.
-            ExprKind::Index { base, .. } if ty.is_none() => {
-                self.may_miss(tree, None, *base, chosen)
-            }
-            ExprKind::Name(_)
-            | ExprKind::Index { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Call { .. }
-            | ExprKind::Construct { .. }
-            | ExprKind::Variant { .. } => match kind {
-                Some(TypeKind::Int { .. } | TypeKind::Array { .. }) => true,
-                Some(TypeKind::Bool | TypeKind::Named(_) | TypeKind::Enum(_) | TypeKind::Error)
-                | None => false,
-            },
-            // The values of an `if` or a `match` are its branches'.
-            ExprKind::If { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Bool(_)
-            | ExprKind::Todo(_)
-            | ExprKind::Unreachable(_)
-            | ExprKind::Error => false,
-        }
-    }
-
     /// A refinement's bound names a binding that cannot change, or `name.len` (`E0209`).
     fn ty(&mut self, tree: &Tree, t: TypeId) {
         let span = tree.ty(t).span;
@@ -1075,7 +1017,7 @@ impl<'a> Resolver<'a> {
                     match self.lookup(name) {
                         None => {
                             let candidates = self.visible();
-                            self.unknown(name, span, "binding", candidates);
+                            self.unknown(name, at, "binding", candidates);
                         }
                         Some(id) => {
                             self.reads[id.0 as usize] += 1;
@@ -1140,9 +1082,9 @@ impl<'a> Resolver<'a> {
                     });
                 }
             }
-            self.errors[at].fixes.push(Fix {
+            self.errors[at].proposals.push(Proposal {
                 message: format!("rename this `{}` and its uses to `{}`", b.name, fresh),
-                applicability: Applicability::Suggestion,
+                producer: Producer::RenameBinding,
                 edits,
             });
         }
@@ -1152,9 +1094,13 @@ impl<'a> Resolver<'a> {
 /// The candidate closest to `name`, within two edits and not more than a third of its length.
 pub(crate) fn closest(name: &str, candidates: &[String]) -> Option<String> {
     let limit = (name.len() / 3).clamp(1, 2);
+    let long = name.chars().count();
     candidates
         .iter()
         .filter(|c| c.as_str() != name)
+        // An edit changes the length by one at most, and to count is cheap where to compare is
+        // not: every unknown name asks of every visible one, each time a function is read.
+        .filter(|c| c.chars().count().abs_diff(long) <= limit)
         .map(|c| (distance(name, c), c))
         .filter(|(d, _)| *d <= limit)
         .min_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)))
@@ -1190,10 +1136,11 @@ fn distance(a: &str, b: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::Diagnostic;
+    use mente_syntax::diagnostics::Applicability;
 
     use super::*;
     use crate::check_source;
+    use crate::gate::Shown;
 
     const NONE: [&str; 0] = [];
 
@@ -1202,14 +1149,14 @@ mod tests {
     }
 
     /// Every diagnostic of the module.
-    fn all_diagnostics(src: &str) -> Vec<Diagnostic> {
+    fn all_diagnostics(src: &str) -> Vec<Shown> {
         check_source(&module(src)).err().unwrap_or_default()
     }
 
     /// The diagnostics of the module but unused values and bindings (`E0217`, `E0218`): these
     /// programs bind and compute values only to check them, and those codes have tests of
     /// their own.
-    fn diagnostics(src: &str) -> Vec<Diagnostic> {
+    fn diagnostics(src: &str) -> Vec<Shown> {
         all_diagnostics(src)
             .into_iter()
             .filter(|d| !matches!(d.code, "E0217" | "E0218"))
@@ -1221,12 +1168,133 @@ mod tests {
     }
 
     fn messages(src: &str) -> Vec<String> {
-        diagnostics(src).into_iter().map(|d| d.message).collect()
+        diagnostics(src)
+            .into_iter()
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    /// Every place a name is looked up in, each with one name misspelled: the fix writes the
+    /// closest name over the misspelled one, and over nothing beside it.
+    #[test]
+    fn test_the_fix_of_an_unknown_name_replaces_the_name_alone() {
+        const TYPES: &str =
+            "pub struct Pair {\n  i: u8\n}\npub enum Light {\n  Green\n  Wait(a: u8)\n}\n";
+        for (src, wrong, right) in [
+            // A value, a place that is assigned, one that is indexed, and one a call changes.
+            ("pub fn f(count: u8) -> u8 = 1 + cuont", "cuont", "count"),
+            (
+                "pub fn f(mut count: u8) {\n  cuont = 1\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(mut count: u8) {\n  cuont += 1\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(mut items: [2]u8) {\n  itmes[0] = 1\n}",
+                "itmes",
+                "items",
+            ),
+            (
+                "pub fn f(mut pair: Pair) {\n  piar.i = 1\n}",
+                "piar",
+                "pair",
+            ),
+            (
+                "pub fn g(mut x: u8) {\n  x = 1\n}\npub fn f(mut count: u8) {\n  g(mut cuont)\n}",
+                "cuont",
+                "count",
+            ),
+            // What is called, built, and named in a pattern.
+            (
+                "pub fn count(x: u8) -> u8 = x\npub fn f() -> u8 = cuont(1)",
+                "cuont",
+                "count",
+            ),
+            ("pub fn f() -> Pair = Piar(i: 0)", "Piar", "Pair"),
+            ("pub fn f() -> Light = Lihgt.Wait(a: 1)", "Lihgt", "Light"),
+            (
+                "pub fn f(l: Light) -> u8 = match l {\n  Lihgt.Green => 1\n  _ => 2\n}",
+                "Lihgt",
+                "Light",
+            ),
+            // A bound of a refinement: each end, the length of an array, in every place a type
+            // is written.
+            (
+                "pub fn f(count: u8, i: u8[0..cuont]) {\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(count: u8, i: u8[0..=cuont]) {\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(count: u8, i: u8[cuont..=9]) {\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(items: [2]u8, i: usize[0..itmes.len]) {\n}",
+                "itmes",
+                "items",
+            ),
+            ("pub fn f(count: u8) -> u8[0..=cuont] = 0", "cuont", "count"),
+            (
+                "pub fn f(count: u8) -> [2]u8[0..=cuont] = [0, 0]",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(count: u8) -> u8 {\n  val z: u8[0..=cuont] = 0\n  z\n}",
+                "cuont",
+                "count",
+            ),
+            (
+                "pub fn f(count: u8) -> u8 {\n  val z: [1]u8[0..=cuont] = [0]\n  z[0]\n}",
+                "cuont",
+                "count",
+            ),
+            // A clause.
+            (
+                "pub fn f(count: u8) -> u8 requires cuont > 1 = count",
+                "cuont",
+                "count",
+            ),
+        ] {
+            let src = module(&format!("{TYPES}{src}"));
+            let at = src.find(wrong).unwrap();
+            let found = check_source(&src).err().unwrap_or_default();
+            let fixes: Vec<_> = found
+                .iter()
+                .filter(|d| d.code == "E0201")
+                .flat_map(|d| &d.fixes)
+                .collect();
+            let [fix] = fixes[..] else {
+                panic!("{found:?}, in\n{src}")
+            };
+            let edits: Vec<_> = fix
+                .edits
+                .iter()
+                .map(|e| {
+                    (
+                        e.span.start,
+                        &src[e.span.start..e.span.end],
+                        &*e.replacement,
+                    )
+                })
+                .collect();
+            assert_eq!(edits, [(at, wrong, right)], "in\n{src}");
+        }
     }
 
     #[test]
     fn test_an_unknown_name_suggests_the_closest_visible_one() {
-        let d = diagnostics("pub fn f(count: u8) = cuont");
+        let d = diagnostics("pub fn f(count: u8) -> u8 = cuont");
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, "E0201");
         assert_eq!(
@@ -1390,7 +1458,7 @@ mod tests {
         let Some(g) = parsed[1].syntax.as_ref() else {
             panic!("g has a body");
         };
-        let (r, errors) = resolve(g, &names, &[], &Structs::default());
+        let (r, errors, _) = resolve(g, &names, &[], &Structs::default());
         assert_eq!(errors, Vec::new());
         assert_eq!(r.bindings.len(), 1);
         assert_eq!(r.bindings[0].name, "y");
@@ -1417,6 +1485,16 @@ mod tests {
             Some("abcdeg".to_string())
         );
         assert_eq!(closest("ab", &list(&["ab"])), None);
+        // As much longer or shorter as the edits allow, and one more.
+        assert_eq!(
+            closest("abcdef", &list(&["abcdefgh"])),
+            Some("abcdefgh".to_string())
+        );
+        assert_eq!(
+            closest("abcdef", &list(&["abcd"])),
+            Some("abcd".to_string())
+        );
+        assert_eq!(closest("abcdef", &list(&["abcdefghi", "abc"])), None);
         assert_eq!(closest("abc", &list(&["abd"])), Some("abd".to_string()));
         assert_eq!(closest("abc", &list(&["axy"])), None);
         assert_eq!(
@@ -1564,13 +1642,13 @@ mod tests {
         }
         // A binding nobody reads is `_`, and the fix binds its field to `_`.
         let src = module(&arm("Shape.Rect(w: a, h: b)", "a"));
-        let d: Vec<Diagnostic> = check_source(&src).err().unwrap_or_default();
+        let d: Vec<Shown> = check_source(&src).err().unwrap_or_default();
         assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0218"]);
         assert_eq!(
             d[0].message,
             "`b` is never read; a field the arm does not need is bound to `_`"
         );
-        let fixed = mente_syntax::diagnostics::apply_fix(&src, &d[0].fixes[0]).unwrap();
+        let fixed = crate::gate::apply_fix(&src, &d[0].fixes[0]).unwrap();
         assert!(fixed.contains("Shape.Rect(w: a, h: _) => a"), "{}", fixed);
         assert_eq!(check_source(&fixed).err(), None);
         // An enum is no value, and is called or built as a struct is not.

@@ -20,7 +20,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use mente_syntax::diagnostics::{Applicability, Diagnostic, Edit, Fix};
+use mente_syntax::diagnostics::{Diagnostic, Edit, Proposal};
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{
     Arg, Arm, ArmBody, AssignOp, BinaryOp, BlockId, Body, Bound, Contract, ContractKind, Else,
     ExprId, ExprKind, FnSyntax, Holder, Param, PatternKind, Payload, Refinement, Site as Node,
@@ -29,7 +30,7 @@ use mente_syntax::tree::{
 use mente_syntax::{Attr, Span};
 
 use crate::always_traps::Rule;
-use crate::asked::Proposal;
+use crate::asked::Asked;
 use crate::bounds;
 use crate::check::Typing;
 use crate::checked::{self, AtOperator, Operands};
@@ -43,9 +44,11 @@ use crate::types::{Int, IntTy, Ty, I64, INT_TYPES, USIZE};
 use mente_syntax::checks::{CheckId, Performer, Point, Role};
 
 pub mod smt;
+mod stated;
 pub mod states;
 
 use smt::{Goal, Path};
+use stated::{Offer, Read, Sources, Stated};
 
 /// How a function routes its clauses outside the Tier-1 fragment: `@checked` makes them
 /// run-time checks, `@prove` trusted axioms until `mn prove` runs.
@@ -248,7 +251,7 @@ pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     /// The fixes of `diagnostics` the checker is asked about before they are offered
     /// (`crate::asked`), which leaves none here.
-    pub proposals: Vec<Proposal>,
+    pub proposals: Vec<Asked>,
     pub axioms: Vec<(Span, String)>,
     /// How many variables the function has: Tier 1 relates their values up to
     /// [`RELATIONAL_LIMIT`], and holds each one's bounds alone in a function of more.
@@ -256,6 +259,8 @@ pub struct Report {
     /// The work Tier 1 did on its states for the function, in the octagon's entries visited
     /// ([`Steps`]), the same on every machine.
     pub steps: u64,
+    /// Those of `steps` the first pass took: what each fix that is tried took is beside it.
+    pub first: u64,
 }
 
 /// What a walk writes of its [`Report`] as it goes: the obligations and the trusted clauses. It
@@ -749,12 +754,13 @@ struct Trap {
 /// [`typed-operations-that-always-trap`]: ../../docs/design-review.md#typed-operations-that-always-trap
 /// [`review-round-limit`]: ../../docs/design-review.md#review-round-limit
 mod refusal {
-    use mente_syntax::diagnostics::{Diagnostic, Fix, Label};
+    use mente_syntax::diagnostics::{Diagnostic, Label, Proposal};
+    use mente_syntax::tree::ExprId;
     use mente_syntax::Span;
 
     use super::{Check, Fx, Needs, Octagon, Outside};
     use crate::always_traps::{Refusal, Rule, Said};
-    use crate::asked::Proposal;
+    use crate::asked::Asked;
 
     /// What one state shows of a run-time check (`verdict`): no path reaches it there; it may
     /// pass; or it traps for every value the state allows, with what Tier 1 proves of the value.
@@ -824,7 +830,7 @@ mod refusal {
     #[derive(Debug, Default)]
     pub(super) struct Told {
         list: Vec<Diagnostic>,
-        proposals: Vec<Proposal>,
+        proposals: Vec<Asked>,
     }
 
     impl Told {
@@ -842,21 +848,42 @@ mod refusal {
         }
 
         /// Adds `fix` to diagnostic `k`.
-        pub(super) fn fix(&mut self, k: usize, fix: Fix) {
+        pub(super) fn fix(&mut self, k: usize, fix: Proposal) {
             if let Some(d) = self.list.get_mut(k) {
-                d.fixes.push(fix);
+                d.proposals.push(fix);
             }
         }
 
-        /// Hands over, for diagnostic `k`, whose operand is written `operand`, the fix that writes
-        /// `unreachable` in place of the operation, to be asked about (`crate::asked`).
-        fn propose(&mut self, k: usize, fix: Fix, operand: &str) {
-            self.proposals.push(Proposal::traps(k, fix, operand));
+        /// Hands over the fix of diagnostic `k`, to be asked about (`crate::asked`).
+        fn propose(&mut self, k: usize, fix: Remedy) {
+            self.proposals.push(match fix {
+                Remedy::Unreachable { fix, operand } => Asked::traps(k, fix, &operand),
+                Remedy::Suffix {
+                    fix,
+                    value,
+                    whole,
+                    computed,
+                } => Asked::lands(k, fix, (value, whole), computed),
+            });
         }
 
-        pub(super) fn into_lists(self) -> (Vec<Diagnostic>, Vec<Proposal>) {
+        pub(super) fn into_lists(self) -> (Vec<Diagnostic>, Vec<Asked>) {
             (self.list, self.proposals)
         }
+    }
+
+    /// The fix of an `E0508`, which the checker is asked about before it is offered.
+    pub(super) enum Remedy {
+        /// `unreachable` in place of the operation, whose operand's text is `operand`.
+        Unreachable { fix: Proposal, operand: String },
+        /// The type stated of the literal that `value` complements, which makes it `computed`.
+        /// `whole` is the value that lands, `value` or what holds it.
+        Suffix {
+            fix: Proposal,
+            value: ExprId,
+            whole: ExprId,
+            computed: u128,
+        },
     }
 
     /// How an `E0508` reads but for what Tier 1 proves of the value: where it points, its
@@ -867,9 +894,7 @@ mod refusal {
         /// The value's text, none for a value no text names.
         pub(super) what: Option<String>,
         pub(super) rule: Rule,
-        pub(super) fix: Option<Fix>,
-        /// The fix that writes `unreachable` in place of the operation, and its operand's text.
-        pub(super) unreachable: Option<(Fix, String)>,
+        pub(super) fix: Option<Remedy>,
     }
 
     /// What the states where one check traps prove of its value together: where each lies below
@@ -1062,10 +1087,7 @@ mod refusal {
                     self.told.relate(k, span, note);
                 }
                 if let Some(fix) = wording.fix {
-                    self.told.fix(k, fix);
-                }
-                if let Some((fix, operand)) = wording.unreachable {
-                    self.told.propose(k, fix, &operand);
+                    self.told.propose(k, fix);
                 }
             }
         }
@@ -1073,7 +1095,7 @@ mod refusal {
 }
 
 use refusal::{
-    verdict, Code, Seen, Told, Verdict, Wording, E0502, E0503, E0504, E0505, E0506, E0507,
+    verdict, Code, Remedy, Seen, Told, Verdict, Wording, E0502, E0503, E0504, E0505, E0506, E0507,
 };
 
 /// What a run-time check needs of its value: to lie within `a` to `b`, as an index, a shift's
@@ -1926,24 +1948,9 @@ struct Guarded {
     when: Moment,
 }
 
-/// What a failed obligation offers: a `guard` that states it, or the reason there is none,
-/// which its message then gives (Guardrail #1).
-enum Offer {
-    Guard(Stated),
-    Not(String),
-}
-
-/// A condition that states a failed check in this function's terms.
-struct Stated {
-    cond: String,
-    /// The expressions of this function `cond` repeats whole, whose values the check takes from
-    /// where each is evaluated.
-    repeats: Vec<ExprId>,
-    /// The bindings of this function `cond` names beside them, which the check reads itself.
-    reads: Vec<usize>,
-    /// When the check runs, among the steps after the `guard`.
-    when: Moment,
-}
+/// Why no `guard` states a check of a value Tier 1 does not follow.
+const IT_READS: &str =
+    "it reads a value Tier 1 does not follow, so no `guard` it can use states it";
 
 /// What a clause reads of a value of this function, as a `guard` there writes it.
 struct Reading {
@@ -1952,14 +1959,6 @@ struct Reading {
     followed: bool,
     /// The expression `text` repeats: none where it is a number.
     repeats: Option<ExprId>,
-}
-
-/// What a `guard` repeats and what it reads itself, gathered as its clause is written
-/// ([`Stated`]).
-#[derive(Default)]
-struct Sources {
-    repeats: Vec<ExprId>,
-    reads: Vec<usize>,
 }
 
 /// `v`, the value of literals alone, as a `guard` writes it beside operands of any types: as it
@@ -2567,34 +2566,6 @@ fn chain_of(tree: &Tree, e: ExprId) -> Option<(String, Vec<String>)> {
     }
 }
 
-/// Whether Tier 1 follows every value `e`, a clause in the Tier-1 fragment, reads: `read`
-/// tells it for a name, or a chain of fields of one, and a literal reads nothing.
-fn fragment_followed(tree: &Tree, e: ExprId, read: &dyn Fn(ExprId) -> Option<bool>) -> bool {
-    if let Some(followed) = read(e) {
-        return followed;
-    }
-    match &tree.expr(e).kind {
-        ExprKind::Unary { operand, .. } => fragment_followed(tree, *operand, read),
-        ExprKind::Binary { lhs, rhs, .. } => {
-            fragment_followed(tree, *lhs, read) && fragment_followed(tree, *rhs, read)
-        }
-        ExprKind::Int { .. } | ExprKind::Bool(_) => true,
-        ExprKind::Name(_)
-        | ExprKind::Todo(_)
-        | ExprKind::Unreachable(_)
-        | ExprKind::Index { .. }
-        | ExprKind::Field { .. }
-        | ExprKind::Call { .. }
-        | ExprKind::Construct { .. }
-        | ExprKind::Variant { .. }
-        | ExprKind::Match { .. }
-        | ExprKind::Array(_)
-        | ExprKind::Repeat { .. }
-        | ExprKind::If { .. }
-        | ExprKind::Error => false,
-    }
-}
-
 /// The field paths of parameter `param` that `e`, a clause of its function, reads.
 fn clause_paths(tree: &Tree, e: ExprId, param: &str, out: &mut Vec<Vec<String>>) {
     let mut names = Vec::new();
@@ -2920,7 +2891,7 @@ struct Track {
 /// without a body). `src` is the text its spans point into, for the fixes.
 #[cfg(test)]
 fn check(f: &Function, callees: &[Option<Callee>], src: &str) -> Report {
-    checked(f, callees, src, Ask::default()).0
+    checked(f, callees, src, (Ask::default(), true)).0
 }
 
 /// What a run of Tier 1 writes besides its report, which only the instruments ask for, and
@@ -2958,17 +2929,32 @@ pub fn check_with(
     src: &str,
     ask: Ask,
 ) -> (Report, Extras) {
-    checked(f, callees, src, ask)
+    checked(f, callees, src, (ask, true))
 }
 
-fn checked(f: &Function, callees: &[Option<Callee>], src: &str, ask: Ask) -> (Report, Extras) {
+/// The errors Tier 1 reports of `f`, an edited function, and the steps the one pass took: with no
+/// fix tried, since the gate asks only what is left.
+pub(crate) fn left(f: &Function, callees: &[Option<Callee>], src: &str) -> (Vec<Diagnostic>, u64) {
+    let (report, _) = checked(f, callees, src, (Ask::default(), false));
+    (report.diagnostics, report.steps)
+}
+
+/// The check of `f`, with what `ask` asks for, and with the fixes that take a pass of their own
+/// where `retry` says so.
+fn checked(
+    f: &Function,
+    callees: &[Option<Callee>],
+    src: &str,
+    (ask, retry): (Ask, bool),
+) -> (Report, Extras) {
     // One meter for every pass of this function's check: the first, and each a retry runs. A
     // pass is run only with a meter, so none goes uncounted.
     let mut steps = Steps::of_a_check();
     let (mut report, retries, extras) = run(f, callees, src, ask, &mut steps);
-    for r in &retries {
+    report.first = steps.count();
+    for r in retries.iter().filter(|_| retry) {
         if let Some(fix) = refined_var_fix(f, callees, src, &report.diagnostics, r, &mut steps) {
-            report.diagnostics[r.diagnostic].fixes.insert(0, fix);
+            report.diagnostics[r.diagnostic].proposals.insert(0, fix);
         }
     }
     report.steps = steps.count();
@@ -3033,6 +3019,7 @@ fn walk(
         axioms: fx.report.axioms,
         variables: fx.count,
         steps: 0,
+        first: 0,
     };
     let (replays_compared, replays_differing) = fx
         .replays
@@ -3062,7 +3049,7 @@ fn refined_var_fix(
     before: &[Diagnostic],
     r: &Retry,
     steps: &mut Steps,
-) -> Option<Fix> {
+) -> Option<Proposal> {
     let (name, refinement) = &r.declared;
     let key = |d: &Diagnostic| (d.code, d.primary.start, d.primary.end);
     let failed = key(&before[r.diagnostic]);
@@ -3101,9 +3088,9 @@ fn refined_var_fix(
             .all(|d| before.iter().any(|o| key(o) == key(d)));
         if fixed && nothing_new {
             let text = refined_type_text(name, refinement);
-            return Some(Fix {
+            return Some(Proposal {
                 message: format!("declare `{}` as `{}`", bindings[b].name, text),
-                applicability: Applicability::MachineApplicable,
+                producer: Producer::DeclareRefined,
                 edits: vec![Edit {
                     span: tree.ty(t).span,
                     replacement: text,
@@ -3812,14 +3799,14 @@ impl<'a> Fx<'a> {
     /// Whether Tier 1 follows every value `e`, a clause of `callee` in the Tier-1 fragment,
     /// reads at a call with `args`, so that a `guard` written in the caller's terms narrows
     /// what the clause reads.
-    fn clause_followed(&self, callee: Callee<'_>, args: &[Arg], e: ExprId) -> bool {
+    fn clause_followed(&self, callee: Callee<'_>, args: &[Arg], e: ExprId) -> Read {
         let tree = callee.tree();
         let read = |e: ExprId| {
             let (root, names) = chain_of(tree, e)?;
             let k = callee.params().iter().position(|p| p.name == *root)?;
             Some(self.reading(args.get(k)?.value, &names).followed)
         };
-        fragment_followed(tree, e, &read)
+        Read::of(tree, e, &read)
     }
 
     /// What [`Self::arg_text`] reads.
@@ -4290,24 +4277,13 @@ impl<'a> Fx<'a> {
 
     /// A `guard` stating clause `cond`, checked at `when`, where Tier 1 follows every value it
     /// reads, so that the guard narrows what the clause reads; otherwise none, and why.
-    fn clause_guard(
-        cond: String,
-        followed: bool,
-        at: &str,
-        (when, from): (Moment, Sources),
-    ) -> Offer {
-        if followed {
-            return Offer::Guard(Stated {
-                cond,
-                repeats: from.repeats,
-                reads: from.reads,
-                when,
-            });
-        }
-        Offer::Not(format!(
-            "{} the clause is `{}`, which reads a value Tier 1 does not follow, so no `guard` it can use states it",
-            at, cond
-        ))
+    fn clause_guard(cond: String, read: Read, at: &str, from: (Moment, Sources)) -> Offer {
+        Offer::stated(read, cond, from, |cond| {
+            format!(
+                "{} the clause is `{}`, which reads a value Tier 1 does not follow, so no `guard` it can use states it",
+                at, cond
+            )
+        })
     }
 
     /// `Tier 1 cannot rule out ...`: `with` follows a valuation, `without` stands for one.
@@ -4319,13 +4295,15 @@ impl<'a> Fx<'a> {
         }
     }
 
-    /// The edit that inserts `line`, a `guard`, at `anchor`.
-    fn guard_edit(&self, anchor: Anchor, line: &str) -> Option<Edit> {
+    /// The edits that insert `line`, a `guard`, at `anchor`.
+    fn guard_edit(&self, anchor: Anchor, line: &str) -> Option<Vec<Edit>> {
         match anchor {
-            Anchor::Before(s) => line_before(self.src, self.tree.stmt(s).span.start, line),
+            Anchor::Before(s) => {
+                line_before(self.src, self.tree.stmt(s).span.start, line).map(|e| vec![e])
+            }
             Anchor::After(b) => {
                 let block = self.tree.block(b);
-                Some(match block.stmts.last() {
+                Some(vec![match block.stmts.last() {
                     Some(&s) => {
                         let span = self.tree.stmt(s).span;
                         Edit {
@@ -4337,17 +4315,10 @@ impl<'a> Fx<'a> {
                         span: point(self.src, block.span.start + 1),
                         replacement: format!("\n{}  {}", indent(self.src, block.span.start), line),
                     },
-                })
+                }])
             }
-            Anchor::Body(e) => {
-                let at = self.tree.expr(e).written;
-                body_block(self.syntax, self.src, line, self.src.get(at.start..at.end)?)
-            }
-            Anchor::Arm(x) => {
-                let at = self.tree.expr(x).written;
-                let value = self.src.get(at.start..at.end)?;
-                Some(arm_block(self.tree, self.src, x, line, value))
-            }
+            Anchor::Body(_) => body_block(self.syntax, self.src, line),
+            Anchor::Arm(x) => Some(arm_block(self.tree, self.src, x, line)),
             Anchor::Operand(_) | Anchor::Nowhere => None,
         }
     }
@@ -4373,9 +4344,9 @@ impl<'a> Fx<'a> {
             Offer::Guard(stated) => match self.misplaced(&stated, anchor) {
                 Some(why) => Err(why),
                 None => {
-                    let line = guard_line(&stated.cond);
+                    let line = guard_line(stated.cond());
                     self.guard_edit(anchor, &line)
-                        .map(|edit| (line, edit))
+                        .map(|edits| (line, edits))
                         .ok_or_else(|| IN_A_CLAUSE.to_string())
                 }
             },
@@ -4389,13 +4360,13 @@ impl<'a> Fx<'a> {
         if let Some((at, note)) = self.head_note() {
             self.told.relate(k, at, note);
         }
-        if let Ok((line, edit)) = placed {
+        if let Ok((line, edits)) = placed {
             self.told.fix(
                 k,
-                Fix {
+                Proposal {
                     message: format!("insert `{}`", line),
-                    applicability: Applicability::Suggestion,
-                    edits: vec![edit],
+                    producer: Producer::InsertGuard,
+                    edits,
                 },
             );
         }
@@ -4412,7 +4383,7 @@ impl<'a> Fx<'a> {
             return Some(IN_A_CLAUSE.to_string());
         }
         let targets = &self.resolution.targets;
-        for &e in &stated.repeats {
+        for &e in &stated.from().repeats {
             if self.typing.exprs[e.0 as usize] == Ty::Int(Int::LITERAL) {
                 return Some(
                     "its literals would take the other side's type in a `guard`, so none is offered: bind its value to a `val`, and `guard` that"
@@ -4456,7 +4427,7 @@ impl<'a> Fx<'a> {
                 Apart::Clause => IN_A_CLAUSE.to_string(),
             })
         };
-        let between = match way(stated.when) {
+        let between = match way(stated.when()) {
             Ok(between) => between,
             Err(why) => return Some(why),
         };
@@ -4473,8 +4444,8 @@ impl<'a> Fx<'a> {
                     .is_some_and(|b| read.contains(&(b.0 as usize)))
             })
         };
-        let mut early = changed(&stated.reads, &between.writes);
-        for &e in &stated.repeats {
+        let mut early = changed(&stated.from().reads, &between.writes);
+        for &e in &stated.from().repeats {
             let before = match way(Moment::Has(e)) {
                 Ok(before) => before,
                 Err(why) => return Some(why),
@@ -4496,7 +4467,7 @@ impl<'a> Fx<'a> {
             Anchor::Before(s) if self.head_of == Some(s) => {
                 let mut changed = Vec::new();
                 self.changed_stmt(s, &mut changed);
-                self.names_of(&stated.cond).iter().any(|b| changed.contains(b)).then(|| {
+                self.names_of(stated.cond()).iter().any(|b| changed.contains(b)).then(|| {
                     "this loop changes what it reads, so a `guard` before the loop would not hold at a later round, and none is offered"
                         .to_string()
                 })
@@ -4619,9 +4590,9 @@ impl<'a> Fx<'a> {
             if self.routing.checked {
                 continue;
             }
-            let fix = |attr: &str, effect: &str| Fix {
+            let fix = |attr: &str, effect: &str| Proposal {
                 message: format!("mark `{}` `@{}`: {}", name, attr, effect),
-                applicability: Applicability::Suggestion,
+                producer: Producer::MarkClauses,
                 edits: vec![Edit {
                     span: point(self.src, line_start(self.src, named)),
                     replacement: format!("{}@{}\n", indent(self.src, named), attr),
@@ -4904,7 +4875,6 @@ impl<'a> Fx<'a> {
             what,
             rule: Rule::Narrowing(t),
             fix: self.suffix_fix(span, t, refine),
-            unreachable: None,
         }
     }
 
@@ -4936,12 +4906,12 @@ impl<'a> Fx<'a> {
         } else {
             format!("in the {}'s place", trap.rule.operation())
         };
-        let fix = Fix {
+        let fix = Proposal {
             message: format!(
                 "where the trap is meant, write `unreachable` {}; otherwise change `{}`",
                 place, text
             ),
-            applicability: Applicability::Suggestion,
+            producer: Producer::WriteUnreachable,
             edits: vec![Edit {
                 span: whole,
                 replacement: format!("unreachable(\"{}\")", trap.reason),
@@ -4951,8 +4921,10 @@ impl<'a> Fx<'a> {
             span: trap.operand,
             what: Some(text.to_string()),
             rule: trap.rule,
-            fix: None,
-            unreachable: reaches.then(|| (fix, text.to_string())),
+            fix: reaches.then(|| Remedy::Unreachable {
+                fix,
+                operand: text.to_string(),
+            }),
         }
     }
 
@@ -4986,7 +4958,12 @@ impl<'a> Fx<'a> {
     /// a refinement whose bounds are names, get none: a suggestion Tier 1 cannot show checks,
     /// such as `~(1_u8 << 1) - 1` into `u8[0..=252]`, which it cannot rule out at -1 and 253,
     /// is not offered (Norman's decision on self-verifying fixes, 2026-11-15).
-    fn suffix_fix(&self, span: Span, t: IntTy, refine: Option<&Refine>) -> Option<Fix> {
+    ///
+    /// The suffix gives its type to every literal beside this one, so the checker is asked first
+    /// whether another expression changes with it, as `~9 % 7` does in `[~3, ~9 % 7 + 5]`. The
+    /// literals it may reach lie in the value that lands: the least that holds this one and is
+    /// narrowed into a place.
+    fn suffix_fix(&self, span: Span, t: IntTy, refine: Option<&Refine>) -> Option<Remedy> {
         let tree = self.tree;
         let e = (0..tree.exprs.len())
             .map(|i| ExprId(i as u32))
@@ -5031,16 +5008,32 @@ impl<'a> Fx<'a> {
         if !complemented || held != Some(true) {
             return None;
         }
-        Some(Fix {
-            message: format!(
-                "write the literal as `{}`, `{}`, so that `~` works in it",
-                t.name, replacement
-            ),
-            applicability: Applicability::MachineApplicable,
-            edits: vec![Edit {
-                span: at,
-                replacement,
-            }],
+        let holds = |x: ExprId| {
+            let s = tree.expr(x).span;
+            s.start <= span.start && span.end <= s.end
+        };
+        let whole = (0..tree.exprs.len())
+            .map(|i| ExprId(i as u32))
+            .filter(|&x| self.typing.places[x.0 as usize].is_some() && holds(x))
+            .min_by_key(|&x| {
+                let s = tree.expr(x).span;
+                (std::cmp::Reverse(s.start), s.end)
+            })?;
+        Some(Remedy::Suffix {
+            fix: Proposal {
+                message: format!(
+                    "write the literal as `{}`, `{}`, so that `~` works in it",
+                    t.name, replacement
+                ),
+                producer: Producer::StateComplementType,
+                edits: vec![Edit {
+                    span: at,
+                    replacement,
+                }],
+            },
+            value: e,
+            whole,
+            computed: v.magnitude,
         })
     }
 
@@ -5274,12 +5267,9 @@ impl<'a> Fx<'a> {
                     bound(r.hi_lit, &r.hi_text, r.hi_of)
                 ));
             }
-            Offer::Guard(Stated {
-                cond: parts.join(" and "),
-                repeats,
-                reads,
-                when: w.when,
-            })
+            let from = (w.when, Sources { repeats, reads });
+            let read = Read::told_by_the_proof();
+            Offer::stated(read, parts.join(" and "), from, |_| IT_READS.into())
         });
         let offer = offer.unwrap_or_else(Offer::Not);
         let anchor = self.anchor();
@@ -5495,7 +5485,7 @@ impl<'a> Fx<'a> {
                 })
             };
             let here = print(self.tree, c.expr, &mut subst).0;
-            let followed = fragment_followed(self.tree, c.expr, &|id| {
+            let followed = Read::of(self.tree, c.expr, &|id| {
                 read(id)
                     .map(|r| r.followed)
                     .or_else(|| chain_of(self.tree, id).map(|_| self.followed(id)))
@@ -8120,18 +8110,12 @@ impl<'a> Fx<'a> {
                 text.0
             ),
         );
-        let offer = if !self.followed(e) {
-            Offer::Not(
-                "it reads a value Tier 1 does not follow, so no `guard` it can use states it"
-                    .to_string(),
-            )
-        } else if ends_right && quiet && !leaves {
-            Offer::Guard(Stated {
-                cond: format!("{} >= 0", paren(text, OPERAND)),
-                repeats: Vec::new(),
-                reads: Vec::new(),
-                when: Moment::Now,
-            })
+        let followed = self.followed(e);
+        let offer = if !followed || ends_right && quiet && !leaves {
+            let read = Read::of(self.tree, e, &|_| Some(followed));
+            let from = (Moment::Now, Sources::default());
+            let cond = format!("{} >= 0", paren(text, OPERAND));
+            Offer::stated(read, cond, from, |_| IT_READS.into())
         } else {
             Offer::Not(
                 "a measure is read only where the loop runs a round, and the loop may end where this one is negative or traps, so a `guard` would stop a run that is right, and none is offered"
@@ -8392,19 +8376,14 @@ impl<'a> Fx<'a> {
                 let mut from = Sources::default();
                 let mut subst = |id: ExprId, _: &str| self.arg_text(callee, args, id, &mut from);
                 let at_call = print(callee.tree(), clause.expr, &mut subst);
-                let offer = if self.clause_followed(callee, args, clause.expr) {
-                    Offer::Guard(Stated {
-                        cond: format!("{} >= 0", paren(at_call, OPERAND)),
-                        repeats: from.repeats,
-                        reads: Vec::new(),
-                        when: Moment::Acts(Node::Expr(e)),
-                    })
-                } else {
-                    Offer::Not(format!(
-                        "at this call it is `{}`, which reads a value Tier 1 does not follow, so no `guard` it can use states it",
-                        at_call.0
-                    ))
-                };
+                let read = self.clause_followed(callee, args, clause.expr);
+                let why = format!(
+                    "at this call it is `{}`, which reads a value Tier 1 does not follow, so no `guard` it can use states it",
+                    at_call.0
+                );
+                let from = (Moment::Acts(Node::Expr(e)), from);
+                let cond = format!("{} >= 0", paren(at_call, OPERAND));
+                let offer = Offer::stated(read, cond, from, |_| why);
                 let anchor = self.anchor();
                 self.emit(st, E0507, span, message, offer, anchor);
             }
@@ -8761,12 +8740,10 @@ impl<'a> Fx<'a> {
                 )
             };
             let message = Fx::cannot_rule_out(&valuation, &with, &without);
-            let offer = Offer::Guard(Stated {
-                cond: text,
-                repeats: Vec::new(),
-                reads: Vec::new(),
-                when: Moment::Now,
-            });
+            let (Cand::Expr(e) | Cand::Weak(e)) = c;
+            let read = Read::of(tree, e, &|id| chain_of(tree, id).map(|_| self.followed(id)));
+            let from = (Moment::Now, Sources::default());
+            let offer = Offer::stated(read, text, from, |_| IT_READS.into());
             self.emit(&state, E0506, span, message, offer, anchor);
         }
         let head = self.head(st, &changed, &cands, &alive, &axioms);
@@ -8807,12 +8784,13 @@ impl<'a> Fx<'a> {
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::apply_fix;
+    use crate::gate::{apply_fix, Shown};
     use mente_syntax::ItemDecl;
 
     use super::*;
     use crate::check::Signature;
     use crate::check_source;
+    use mente_syntax::diagnostics::Applicability;
 
     fn module(src: &str) -> String {
         format!("module t\n{}\n", src)
@@ -8875,7 +8853,8 @@ mod tests {
                 continue;
             };
             assert!(p.errors.is_empty(), "{:?}", p.errors);
-            let (resolution, errors) = crate::names::resolve(syntax, &names, &signatures, &structs);
+            let (resolution, errors, _) =
+                crate::names::resolve(syntax, &names, &signatures, &structs);
             assert!(errors.is_empty(), "{:?}", errors);
             let (typing, errors, _) =
                 crate::check::check(syntax, &resolution, &signatures, &structs, &text);
@@ -8931,7 +8910,7 @@ mod tests {
             headers.iter().map(|h| h.as_ref().map(Callee::of)).collect();
         let syntax = parsed.last().and_then(|p| p.syntax.as_ref()).unwrap();
         let structs = crate::structs::Structs::default();
-        let (resolution, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
+        let (resolution, _, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
         let (typing, ..) = crate::check::check(syntax, &resolution, &signatures, &structs, &text);
         let f = Function {
             syntax,
@@ -9032,7 +9011,7 @@ mod tests {
         reports(src).pop().unwrap_or_default()
     }
 
-    fn diagnostics(src: &str) -> Vec<Diagnostic> {
+    fn diagnostics(src: &str) -> Vec<Shown> {
         check_source(&module(src)).err().unwrap_or_default()
     }
 
@@ -9041,7 +9020,10 @@ mod tests {
     }
 
     fn messages(src: &str) -> Vec<String> {
-        diagnostics(src).into_iter().map(|d| d.message).collect()
+        diagnostics(src)
+            .into_iter()
+            .map(|d| d.message.clone())
+            .collect()
     }
 
     /// The kind, `must` and `proven` of each obligation of the last function.
@@ -9073,27 +9055,27 @@ mod tests {
     /// arm keeps the value's parentheses: a comment there may hold an `=` too, and is kept.
     #[test]
     fn test_a_guard_opens_a_body_at_its_equals_sign_and_keeps_its_value_whole() {
-        let guard = "guard a / b < 5 else { todo(\"a / b < 5 is false here\") }";
+        let guard = "guard a + b < 5 else { todo(\"a + b < 5 is false here\") }";
         for (body, after) in [
-            ("= a / b", format!("{{\n  {guard}\n  a / b\n}}")),
-            ("= (a\n  / b)", format!("{{\n  {guard}\n  (a\n  / b)\n}}")),
+            ("= a + b", format!("{{\n  {guard}\n  a + b\n}}")),
+            ("= (a\n  + b)", format!("{{\n  {guard}\n  (a\n  + b)\n}}")),
             (
-                "= // the quotient =\n  a / b",
-                format!("{{\n  {guard}\n  // the quotient =\n  a / b\n}}"),
+                "= // the sum =\n  a + b",
+                format!("{{\n  {guard}\n  // the sum =\n  a + b\n}}"),
             ),
             (
-                "= // one\n\n  // two\n  (a / b)",
-                format!("{{\n  {guard}\n  // one\n  // two\n  (a / b)\n}}"),
+                "= // one\n\n  // two\n  (a + b)",
+                format!("{{\n  {guard}\n  // one\n  // two\n  (a + b)\n}}"),
             ),
             (
-                "= match a {\n  0 => 0\n  _ => (low(a\n    / b))\n}",
+                "= match a {\n  0 => 0\n  _ => (low(a\n    + b))\n}",
                 format!(
-                    "= match a {{\n  0 => 0\n  _ => {{\n    {guard}\n    (low(a\n    / b))\n  }}\n}}"
+                    "= match a {{\n  0 => 0\n  _ => {{\n    {guard}\n    (low(a\n    + b))\n  }}\n}}"
                 ),
             ),
         ] {
             let head =
-                "fn low(x: u8[0..5]) -> u8[0..5] = x\npub fn f(a: u8, b: u8[1..=9]) -> u8[0..5] ";
+                "fn low(x: u8[0..5]) -> u8[0..5] = x\npub fn f(a: u8, b: u8) -> u8[0..5] ";
             assert_eq!(
                 fixed(&format!("{head}{body}")),
                 module(&format!("{head}{after}")),
@@ -9453,16 +9435,34 @@ mod tests {
         // A binding's initializer, an assignment, an element store, a returned value, an
         // expression body, an argument, an element of an array literal, a compound assignment.
         let cases = [
-            ("pub fn f(x: u8) -> u8 {\n  val y: u8[0..10] = x\n  y\n}", "x < 10"),
-            ("pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 0\n  y = x\n  y\n}", "x < 10"),
-            ("pub fn f(x: u8) -> [2]u8 {\n  var xs: [2]u8[0..5] = [0, 0]\n  xs[1] = x\n  xs\n}", "x < 5"),
+            (
+                "pub fn f(x: u8) -> u8 {\n  val y: u8[0..10] = x\n  y\n}",
+                "x < 10",
+            ),
+            (
+                "pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 0\n  y = x\n  y\n}",
+                "x < 10",
+            ),
+            (
+                "pub fn f(x: u8) -> [2]u8 {\n  var xs: [2]u8[0..5] = [0, 0]\n  xs[1] = x\n  xs\n}",
+                "x < 5",
+            ),
             ("pub fn f(x: u8) -> u8[0..10] {\n  return x\n}", "x < 10"),
             ("pub fn f(x: u8) -> u8[0..10] = x", "x < 10"),
-            ("pub fn g(i: u8[2..=9]) -> u8 = i\npub fn f(x: u8) -> u8 = g(x)", "x >= 2 and x <= 9"),
+            (
+                "pub fn g(i: u8[2..=9]) -> u8 = i\npub fn f(x: u8) -> u8 = g(x)",
+                "x >= 2 and x <= 9",
+            ),
             ("pub fn f(x: u8) -> [2]u8[0..5] = [x, 0]", "x < 5"),
             ("pub fn f(x: u8) -> [2]u8[0..5] = [x; 2]", "x < 5"),
-            ("pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 0\n  y += x\n  y\n}", "y + x < 10"),
-            ("pub fn f(x: u8, z: u8[1..3]) -> u8 {\n  var y: u8[0..10] = z\n  y *= x + 1\n  y\n}", "y * (x + 1) < 10"),
+            (
+                "pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 0\n  y += x\n  y\n}",
+                "y + x < 10",
+            ),
+            (
+                "pub fn f(x: u8) -> u8 {\n  var y: u8[0..10] = 5\n  y -= x - 1\n  y\n}",
+                "y - (x - 1) >= 0",
+            ),
         ];
         for (src, guard) in cases {
             let d = diagnostics(src);
@@ -9554,7 +9554,7 @@ mod tests {
         );
         // Its guard is one Tier 1 can use: applied, the function checks.
         let src = format!("module m\n{}", with("pub fn f(y: u128) -> u128 = take(y)"));
-        let fixed = mente_syntax::diagnostics::apply_fix(&src, &d[0].fixes[0]).unwrap();
+        let fixed = crate::gate::apply_fix(&src, &d[0].fixes[0]).unwrap();
         assert!(
             fixed.contains(&format!("guard y < {} else", u)),
             "{}",
@@ -9599,7 +9599,7 @@ mod tests {
         );
         assert_eq!(
             messages("pub fn f(y: u128, z: u128) -> i128[-170141183460469231731687303715884105727..=0] = -y - z"),
-            ["Tier 1 cannot rule out that `-y - z` is -170141183460469231731687303715884105728, outside `i128[-170141183460469231731687303715884105727..=0]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `-y - z` is -170141183460469231731687303715884105728, outside `i128[-170141183460469231731687303715884105727..=0]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         // A negative literal in a guard is exact too.
         assert_eq!(
@@ -9742,7 +9742,7 @@ mod tests {
         );
         assert_eq!(
             messages("pub fn f(a: u8, b: u8) -> u16[0..100] = a * b"),
-            ["Tier 1 cannot rule out that `a * b` is 100, outside `u16[0..100]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `a * b` is 100, outside `u16[0..100]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: i8) -> i8[-5..5] = x"),
@@ -9778,11 +9778,17 @@ mod tests {
             codes("pub fn f(x: u8, c: bool) -> u8[0..5] {\n  guard (if c { x } else { 4 }) < 5 else { todo(\"v\") }\n  if c { x } else { 4 }\n}"),
             ["E0502"]
         );
-        assert!(
-            diagnostics("pub fn f(x: u8, y: u8) -> u8[0..5] = x & y")[0].fixes[0]
-                .message
-                .contains("guard x & y < 5 else")
-        );
+        // Nor does one that repeats a value Tier 1 has no relation for: the gate withholds it, and
+        // the message says how to write one that works.
+        for value in ["x & y", "x * y", "x / (y + 1)", "[x, y][y % 2]"] {
+            let head = "pub fn f(x: u8, y: u8) -> u8[0..5]";
+            let d = &diagnostics(&format!("{head} = {value}"))[0];
+            assert!(d.fixes.is_empty(), "{:?}", d.fixes);
+            assert!(d.message.ends_with(crate::asked::BIND_IT), "{}", d.message);
+            let bound =
+                format!("{head} {{\n  val v = {value}\n  guard v < 5 else {{ return 0 }}\n  v\n}}");
+            assert_eq!(codes(&bound), NONE, "{}", bound);
+        }
     }
 
     #[test]
@@ -9969,6 +9975,30 @@ mod tests {
         );
         let every = "pub fn f() {\n  var i: u8 = 0\n  var j: u8 = 0\n  while i < 9 invariant j == 0 {\n    i += 1\n    j = 1\n  }\n}";
         assert!(messages(every)[0].contains("after a round"));
+    }
+
+    /// A field nested past the depth Tier 1 follows is a value it knows nothing of, so a `guard`
+    /// on it would leave the invariant as it is, and the message says so.
+    #[test]
+    fn test_an_invariant_on_a_value_not_followed_offers_no_guard() {
+        let mut structs = "struct S0 {\n  a: u8\n  b: u8\n}\n".to_string();
+        for k in 1..9 {
+            structs += &format!("struct S{} {{\n  a: S{}\n  b: S{}\n}}\n", k, k - 1, k - 1);
+        }
+        for (path, offered) in [("s.a.a.a.a.a.a.a.a.a", false), ("t.a", true)] {
+            let src = format!(
+                "{}pub fn f(s: S8, t: S0, n: u8) -> u8 {{\n  var i: u8 = 0\n  while i < n invariant {} <= 5 {{\n    i += 1\n  }}\n  i\n}}\n",
+                structs, path
+            );
+            let found = diagnostics(&src);
+            let [only] = found.as_slice() else {
+                panic!("{:?}", found);
+            };
+            assert_eq!(only.code, "E0506");
+            assert_eq!(!only.fixes.is_empty(), offered, "{}", only.message);
+            let why = "it reads a value Tier 1 does not follow, so no `guard` it can use states it";
+            assert_eq!(only.message.contains(why), !offered, "{}", only.message);
+        }
     }
 
     #[test]
@@ -11215,7 +11245,7 @@ mod tests {
         assert_eq!(d.code, "E0502");
         assert_eq!(
             d.message,
-            "Tier 1 cannot rule out that `a[i]` is 100, outside `u8[0..100]`, the type of `t`"
+            "Tier 1 cannot rule out that `a[i]` is 100, outside `u8[0..100]`, the type of `t`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"
         );
         assert_eq!(d.related.len(), 1);
         assert_eq!(d.related[0].span.line, 5);
@@ -11327,12 +11357,11 @@ mod tests {
         let pure = diagnostics(&with(
             "fn same(x: u8) -> u8 = x\npub fn f(y: u8) -> u8[9..=9] {\n  y * 1 + same(y)\n}",
         ));
+        // What it repeats changes nothing, but Tier 1 has two values of the two calls.
         assert!(
-            pure[0].fixes[0]
-                .message
-                .contains("guard y * 1 + same(y) >= 9"),
-            "{:?}",
-            pure[0].fixes
+            pure[0].message.ends_with(crate::asked::BIND_IT),
+            "{}",
+            pure[0].message
         );
         // What the later operand leaves alone keeps its relations.
         for f in [
@@ -11362,11 +11391,11 @@ mod tests {
         }
         assert_eq!(
             messages("pub fn f(x: u16[0..=255], y: u16[255..=400]) -> u16[0..=0] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is 1, outside `u16[0..=0]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is 1, outside `u16[0..=0]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: i16[-255..=0], y: i16[255..=400]) -> i16[0..=0] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is -1, outside `i16[0..=0]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is -1, outside `i16[0..=0]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         // A dividend of no bound may reach any divisor.
         assert_eq!(
@@ -11459,15 +11488,15 @@ mod tests {
         }
         assert_eq!(
             messages("pub fn f(x: u8[0..=9], y: usize) -> usize[0..=8] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is 9, outside `usize[0..=8]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is 9, outside `usize[0..=8]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: u8[0..=9], y: i16[-400..=0]) -> i16[-8..=0] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is -9, outside `i16[-8..=0]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is -9, outside `i16[-8..=0]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: u8[0..=9], y: i8) -> i16[0..=9] = x / y"),
-            ["Tier 1 cannot rule out that `x / y` is -1, outside `i16[0..=9]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `x / y` is -1, outside `i16[0..=9]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
     }
 
@@ -11622,84 +11651,76 @@ pub fn f(x: u8, y: u16) -> u16 = needs(P(a: x, b: y))",
         );
     }
 
-    /// An `E0508` of `~` of a literal offers, machine-applicable, the literal written with
-    /// the place's type, and once applied the module checks: `~3` into a `u8` becomes `~3_u8`,
+    /// An `E0508` of `~` of a literal offers, as a suggestion, since it changes the
+    /// value (Norman, 2026-12-22), the literal written with the place's type, and once applied the
+    /// module checks: `~3` into a `u8` becomes `~3_u8`,
     /// at a binding, an argument, a field, an element, a result and an assignment, in a hex
     /// literal too. No such fix is offered where the literal does not lie in the type, nor
     /// for a value of another form, whose suffix would not keep it within the type.
     #[test]
     fn test_a_narrowing_of_literals_alone_is_fixed_by_their_suffix() {
         let decls = "struct P {\n  m: u8\n}\nfn mask(m: u8) -> u8 = m\n";
-        // Each case, the text its fix writes, none where it has no fix, and whether the fix is
-        // machine-applicable. Only a fix known to check is offered, a machine-applicable one; a
-        // suggestion Tier 1 could not show checks is not (Norman's decision on self-verifying
-        // fixes, 2026-11-15).
-        for (f, fixed, machine) in [
+        // Each case, and the text its fix writes, none where it has no fix. Only a fix known to
+        // check is offered (Norman's decision on self-verifying fixes, 2026-11-15).
+        for (f, fixed) in [
             (
                 "pub fn f() -> u8 {\n  val m: u8 = ~3\n  m\n}",
                 "val m: u8 = ~3_u8",
-                true,
             ),
-            ("pub fn f() -> u8 = mask(~3)", "mask(~3_u8)", true),
-            ("pub fn f() -> u8 = P(m: ~3).m", "P(m: ~3_u8)", true),
-            ("pub fn f() -> [2]u8 = [~3, 1]", "[~3_u8, 1]", true),
-            ("pub fn f() -> u8 = ~0", "~0_u8", true),
+            ("pub fn f() -> u8 = mask(~3)", "mask(~3_u8)"),
+            ("pub fn f() -> u8 = P(m: ~3).m", "P(m: ~3_u8)"),
+            ("pub fn f() -> [2]u8 = [~3, 1]", "[~3_u8, 1]"),
+            ("pub fn f() -> u8 = ~0", "~0_u8"),
             (
                 "pub fn f() -> u16 {\n  var m: u16 = 0\n  m = ~0x0F\n  m\n}",
                 "m = ~0x0F_u16",
-                true,
             ),
-            ("pub fn f() -> u8 = ~255", "~255_u8", true),
-            ("pub fn f() -> i8 = ~127 - 1", "", false),
-            ("pub fn f() -> u8 = ~256", "", false),
-            ("pub fn f() -> i8 = ~-129", "", false),
-            ("pub fn f() -> u8 = ~3_i8", "", false),
+            ("pub fn f() -> u8 = ~255", "~255_u8"),
+            ("pub fn f() -> i8 = ~127 - 1", ""),
+            ("pub fn f() -> u8 = ~256", ""),
+            ("pub fn f() -> i8 = ~-129", ""),
+            ("pub fn f() -> u8 = ~3_i8", ""),
             // Any other expression of literals alone gets none, at a result, a binding and an
             // argument alike: `~(1_u8 << 1) - 1` is 252 and still fails in `u8[0..=252]`.
-            ("pub fn f() -> u8 = ~3 + 1", "", false),
-            ("pub fn f() -> u8 = ~3 | 1", "", false),
-            ("pub fn f() -> u8 = -1 + 0", "", false),
-            ("pub fn f() -> u8[0..=252] = ~(1 << 1) - 1", "", false),
+            ("pub fn f() -> u8 = ~3 + 1", ""),
+            ("pub fn f() -> u8 = ~3 | 1", ""),
+            ("pub fn f() -> u8 = -1 + 0", ""),
+            ("pub fn f() -> u8[0..=252] = ~(1 << 1) - 1", ""),
             (
                 "pub fn f() -> u8 {
   val m: u8[0..=252] = ~(1 << 1) - 1
   m
 }",
                 "",
-                false,
             ),
             // A refinement the suffix's value leaves gets no fix, nor one whose bound is a name;
             // one it lies in does.
-            ("pub fn f() -> u8[0..10] = ~3", "", false),
-            ("pub fn f() -> u8[200..=255] = ~3", "~3_u8", true),
-            ("pub fn f() -> u8[0..252] = ~3", "", false),
-            ("pub fn f() -> u8[0..253] = ~3", "~3_u8", true),
-            ("pub fn f(n: u8) -> u8[0..n] = ~3", "", false),
+            ("pub fn f() -> u8[0..10] = ~3", ""),
+            ("pub fn f() -> u8[200..=255] = ~3", "~3_u8"),
+            ("pub fn f() -> u8[0..252] = ~3", ""),
+            ("pub fn f() -> u8[0..253] = ~3", "~3_u8"),
+            ("pub fn f(n: u8) -> u8[0..n] = ~3", ""),
             // An argument keeps its parameter's refinement in view, as a result does.
             (
                 "fn take(x: u8[0..10]) -> u8 = x
 pub fn f() -> u8 = take(~3)",
                 "",
-                false,
             ),
             (
                 "fn take(x: u8[200..=255]) -> u8 = x
 pub fn f() -> u8 = take(~3)",
                 "take(~3_u8)",
-                true,
             ),
-            // An argument gets only a fix known to check, a machine-applicable one.
+            // An argument gets only a fix known to check.
             (
                 "fn take(n: u8, x: u8[0..n]) -> u8 = x
 pub fn f(n: u8) -> u8 = take(n, ~3)",
                 "",
-                false,
             ),
             (
                 "fn take(x: u8[0..=252]) -> u8 = x
 pub fn f() -> u8 = take(~(1 << 1) - 1)",
                 "",
-                false,
             ),
         ] {
             let src = format!("{}{}", decls, f);
@@ -11712,21 +11733,11 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
                 continue;
             }
             let fix = &d[0].fixes[0];
-            let expected = if machine {
-                Applicability::MachineApplicable
-            } else {
-                Applicability::Suggestion
-            };
-            assert_eq!(fix.applicability, expected, "{}", f);
+            assert_eq!(fix.applicability, Applicability::Suggestion, "{}", f);
             let applied = apply_fix(&text, fix).unwrap();
             assert!(applied.contains(fixed), "{}: {}", f, applied);
             let left = crate::check_program(&applied).err().unwrap_or_default();
-            assert!(
-                left.iter().all(|d| d.code != "E0508") && (left.is_empty() || !machine),
-                "{}: {:?}",
-                applied,
-                left
-            );
+            assert!(left.is_empty(), "{}: {:?}", applied, left);
         }
         assert_eq!(
             messages("pub fn f() -> u8 = ~3")[0],
@@ -11803,8 +11814,8 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
             assert_eq!(
                 messages(f),
                 [format!(
-                    "Tier 1 cannot rule out that `{}` is {}, outside `{}`, the type of the result of `f`",
-                    e, v, t
+                    "Tier 1 cannot rule out that `{}` is {}, outside `{}`, the type of the result of `f`{}",
+                    e, v, t, crate::asked::BIND_IT
                 )],
                 "{}",
                 f
@@ -11837,11 +11848,11 @@ pub fn f() -> u8 = take(~(1 << 1) - 1)",
         }
         assert_eq!(
             messages("pub fn f(x: u8, k: u8) -> u16[0..=254] = ~(x >> k)"),
-            ["Tier 1 cannot rule out that `~(x >> k)` is 255, outside `u16[0..=254]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `~(x >> k)` is 255, outside `u16[0..=254]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         assert_eq!(
             messages("pub fn f(x: i8, k: u8) -> i16[-127..=127] = ~(x >> k)"),
-            ["Tier 1 cannot rule out that `~(x >> k)` is -128, outside `i16[-127..=127]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `~(x >> k)` is -128, outside `i16[-127..=127]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
     }
 
@@ -13768,7 +13779,7 @@ pub fn k(x: i8) -> u8 = take(x, P(a: x))";
         );
         assert_eq!(
             messages(&with("pub fn f(mut ps: [2]P, q: P) -> u8[0..1] {\n  ps[0].a = 0\n  ps[0].a\n}")),
-            ["Tier 1 cannot rule out that `ps[0].a` is 1, outside `u8[0..1]`, the type of the result of `f`"]
+            ["Tier 1 cannot rule out that `ps[0].a` is 1, outside `u8[0..1]`, the type of the result of `f`; a `guard` that repeats it does not prove it, so none is offered: bind its value to a `val`, and `guard` that"]
         );
         // A binding's paths are followed only where, with them, the function stays within the
         // cap: here the result, `x`, `y`, the two field reads, the temporaries, the scratch and
@@ -13898,8 +13909,9 @@ pub fn f(mut p: V, mut q: W) -> u8[0..1] {
         assert_eq!(
             messages(&deep),
             [format!(
-                "Tier 1 cannot rule out that `{}` is 1, outside `u8[0..1]`, the type of the result of `f`",
-                path
+                "Tier 1 cannot rule out that `{}` is 1, outside `u8[0..1]`, the type of the result of `f`{}",
+                path,
+                crate::asked::BIND_IT
             )]
         );
     }
@@ -14012,7 +14024,7 @@ pub struct S0 {{
         );
         // Applied, the guard proves it.
         let src = module(&negative);
-        let fixed = mente_syntax::diagnostics::apply_fix(&src, &d[0].fixes[0]).unwrap();
+        let fixed = crate::gate::apply_fix(&src, &d[0].fixes[0]).unwrap();
         assert!(crate::check_source(&fixed).is_ok(), "{}", fixed);
         // Of a call's result, which Tier 1 does not follow: no guard, and the message says so.
         let opaque = with("pub fn f(c: C) -> u32\n  decreases c.s\n{\n  if c.s == 0 {\n    return 0\n  }\n  f(next(c))\n}");
@@ -14080,8 +14092,7 @@ pub struct S0 {{
                 f,
                 d[0].fixes[0].message
             );
-            let fixed =
-                mente_syntax::diagnostics::apply_fix(&module(&src), &d[0].fixes[0]).unwrap();
+            let fixed = crate::gate::apply_fix(&module(&src), &d[0].fixes[0]).unwrap();
             assert!(crate::check_source(&fixed).is_ok(), "{}", fixed);
         }
         for (f, there) in [
@@ -14426,7 +14437,7 @@ mod timing {
             headers.iter().map(|h| h.as_ref().map(Callee::of)).collect();
         let syntax = parsed[1].syntax.as_ref().unwrap();
         let structs = crate::structs::Structs::default();
-        let (resolution, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
+        let (resolution, _, _) = crate::names::resolve(syntax, &names, &signatures, &structs);
         let (typing, ..) = crate::check::check(syntax, &resolution, &signatures, &structs, text);
         let f = Function {
             syntax,

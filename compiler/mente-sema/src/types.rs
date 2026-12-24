@@ -6,7 +6,8 @@
 //! type matter: an unannotated binding, the operands of `&`, `|` and `^`, and a `mut` argument.
 //! Refinements are Tier 1's to prove and are not part of a [`Ty`].
 
-use mente_syntax::diagnostics::{Applicability, Diagnostic};
+use mente_syntax::diagnostics::Diagnostic;
+use mente_syntax::producer::Producer;
 use mente_syntax::tree::{Bound, Tree, TypeId, TypeKind};
 
 pub mod checked;
@@ -105,8 +106,8 @@ pub fn bound_beyond_128_bits(tree: &Tree, t: TypeId) -> Option<Diagnostic> {
             } else {
                 "0".to_string()
             };
-            d.with_fix(
-                Applicability::MachineApplicable,
+            d.proposing(
+                Producer::WriteLeastBound,
                 format!("write `{}`, the least value of `{}`", least, name),
                 node.span,
                 format!("{}[{}{}{}]", name, least, dots, text(&r.hi)),
@@ -344,6 +345,16 @@ impl Ty {
     /// and none for a value of any other type.
     pub fn operand_type(&self) -> Option<IntTy> {
         self.as_int().and_then(Int::operand_type)
+    }
+
+    /// The integer type of the integers a value of this type holds, an array's through its
+    /// elements; none where it holds none, a struct's fields aside.
+    pub fn integers(&self) -> Option<IntTy> {
+        match self {
+            Ty::Int(i) => i.operand_type(),
+            Ty::Array(_, elem) => elem.integers(),
+            Ty::Bool | Ty::Struct(_) | Ty::Enum(_) | Ty::Unit | Ty::Any => None,
+        }
     }
 
     /// The type a type expression names, its refinement aside.

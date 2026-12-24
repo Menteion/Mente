@@ -1112,9 +1112,9 @@ fn test_calls_and_values_read_and_print_canonically() {
     }
 }
 
-/// A panic of the interpreter is no outcome of the program but a failure around it, whichever way the run was started and
-/// whichever segment of the host stack it panics on: here a checked function has lost its
-/// bindings by hand, and the interpreter looks its parameter's up.
+/// A panic of the interpreter is no outcome of the program but a failure around it, whichever way
+/// the run was started and whichever segment of the host stack it panics on: here a checked
+/// function has lost its bindings by hand, and the interpreter looks its parameter's up.
 #[test]
 fn test_a_panic_is_a_failure_of_its_own_on_every_way_in() {
     let limits = Limits::default();
