@@ -7,12 +7,12 @@ import { join } from "node:path";
 
 const dir = join(process.env.RUNNER_TEMP, "plant");
 cpSync("benchmark/harness", dir, { recursive: true });
-cpSync("spikes/tier1-latency/hold.pl", join(dir, "hold.pl"));
+for (const f of ["hold.pl", "shards-fan.sh", "shards-work.sh"]) cpSync(join("spikes/tier1-latency", f), join(dir, f));
 const lock = readFileSync("benchmark/harness/lock-sudo.sh", "utf8");
 const end = lock.indexOf("  # The installed root half closes every descriptor it holds above 2");
 if (end < 0) throw new Error("no end of the setup");
 const setup = lock.slice(0, end);
-const plant = readFileSync("spikes/tier1-latency/shards-plant.sh", "utf8");
+let plant = readFileSync("spikes/tier1-latency/shards-plant.sh", "utf8");
 const step = readFileSync("benchmark/harness/step-root.sh", "utf8");
 const FIND = 'find -P "$g" -xdev -mindepth 1 \\(';
 if (step.split(FIND).length !== 2) throw new Error("not once: the find");
@@ -43,4 +43,19 @@ runs("one shared grant, A's find held and B removes nothing", step, "keep shared
 runs("each its own grant, B removes its entries while A's find is held", step, "remove own", 10, passed);
 runs("one shared grant, B removes, find with -ignore_readdir_race", ignoring, "remove shared", 5, failed);
 runs("one shared grant, B removes, find's own messages let through", loud, "remove shared", 2, failed);
+// The walk told from the chown: find's status is the walk's alone, and what the shell under
+// -execdir prints is the chown's failure alone. And how many ranges the walk takes.
+const split = step
+  .replace(LOUD, () => "-execdir /bin/bash --noprofile --norc -c '/bin/chown -h -- \"$0\" \"$@\" || echo x' \"$uid:$gid\" {} + > /run/mente-said || { given=false; echo WALK >&3; }; [ ! -s /run/mente-said ] || { given=false; echo CHOWN >&3; }")
+  .replace('  if [ "${#ranges[@]}" -gt 0 ]; then\n', (m) => `  echo "ranges $((${#ranges[@]} / 5))" >&3\n${m}`);
+if (split.split("WALK").length !== 2 || split.split("echo \"ranges").length !== 2) throw new Error("not once: the split");
+runs("one shared grant, B removes, the walk told from the chown", split, "remove shared", 3, (l) => l.startsWith("ONE a=2 ") && l.includes(" WALK ") && !l.includes("CHOWN"));
+runs("one shared grant, B keeps, the walk told from the chown", split, "keep shared", 3, (l) => l.startsWith("ONE a=0 ") && !l.includes("WALK") && !l.includes("CHOWN"));
+const noChown = split.replace("'/bin/chown -h", "'/bin/false -h");
+if (noChown === split) throw new Error("not once: the chown that fails");
+runs("one shared grant, B keeps, a chown that fails", noChown, "keep shared", 3, (l) => l.startsWith("ONE a=2 ") && l.includes(" CHOWN ") && !l.includes("WALK"));
+plant = readFileSync("spikes/tier1-latency/shards-one.sh", "utf8");
+runs("eight shards in one step", split, "one none", 5, (l) => l.startsWith("ONE one status=0 not-given=0 ledgers=0 kept=8; ") && l.includes(" 1 ranges 1 "));
+runs("eight shards in one step, 5 and 3 fail", split, "one 5,3", 3, (l) => l.startsWith("ONE one status=43 not-given=0 ledgers=0 kept=8; "));
+runs("a step each, as today, for its ranges", split, "each none", 3, (l) => l.startsWith("ONE each "));
 process.exitCode = bad === 0 ? 0 : 1;
