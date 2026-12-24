@@ -5015,7 +5015,10 @@ impl<'a> Fx<'a> {
         let whole = (0..tree.exprs.len())
             .map(|i| ExprId(i as u32))
             .filter(|&x| self.typing.places[x.0 as usize].is_some() && holds(x))
-            .min_by_key(|&x| tree.expr(x).span.end - tree.expr(x).span.start)?;
+            .min_by_key(|&x| {
+                let s = tree.expr(x).span;
+                (std::cmp::Reverse(s.start), s.end)
+            })?;
         Some(Remedy::Suffix {
             fix: Proposal {
                 message: format!(

@@ -456,3 +456,43 @@ fn test_guards_past_a_limit_are_not_proven() {
     let many = (0..20).map(|k| format!("  val p{k} = b\n  _ = p{k}\n"));
     assert_eq!(proven(&many.collect::<String>(), 5, 0), 3);
 }
+
+/// The value whose landing a stated type is read with is the innermost that lands, in a place of
+/// its own, of those the error stands in.
+#[test]
+fn test_a_stated_type_is_read_with_the_innermost_value_that_lands() {
+    for (src, lands) in [
+        ("fn f(a: u8) -> u8 = f(~3) & 1", "~3"),
+        ("fn f(a: u8) -> u8 = 1 & f(~3)", "~3"),
+        ("fn f(a: u8) -> u8 = 1 & f(f(~3))", "~3"),
+        ("fn f(a: u8) -> u8 = ~3", "~3"),
+    ] {
+        let f = mente_syntax::parse_text(src).expect(src);
+        let structs = Structs::default();
+        let (names, signatures) = ([f.name.clone()], [Some(Signature::of(&f))]);
+        let typed = Module::of(&names, &signatures, &structs).types(&f, src);
+        assert!(typed.found.is_empty(), "{src}: {:?}", typed.found);
+        let function = tier1::Function {
+            syntax: &f,
+            resolution: &typed.resolution,
+            typing: &typed.typing,
+            routing: tier1::Routing::of(&[]),
+            structs: &structs,
+        };
+        let header = tier1::Header::of(&f);
+        let callees = [Some(tier1::Callee::of(&header))];
+        let (report, _) = tier1::check_with(&function, &callees, src, tier1::Ask::default());
+        let whole = report.proposals.iter().filter_map(|p| match &p.kind {
+            Kind::Lands { whole, .. } => {
+                let s = f.tree.expr(*whole).span;
+                Some(&src[s.start..s.end])
+            }
+            Kind::RemovesArm
+            | Kind::Traps
+            | Kind::Moves { .. }
+            | Kind::States(_)
+            | Kind::MovesBound => None,
+        });
+        assert_eq!(whole.collect::<Vec<_>>(), [lands], "{src}");
+    }
+}
