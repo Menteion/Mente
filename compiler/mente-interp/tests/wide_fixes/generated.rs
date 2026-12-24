@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mente_sema::check_program_without_proofs;
-use mente_syntax::diagnostics::apply_fix;
+use mente_sema::gate::apply_fix;
 
 use super::{compare, declared, follow, most_fixes, Check, AT_THE_OPERATOR};
 

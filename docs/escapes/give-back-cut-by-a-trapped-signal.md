@@ -3,7 +3,7 @@ date: 2026-12-22
 fixed-by: https://github.com/Menteion/Mente/pull/283
 area: harness
 missed-by: the harness test of a sandboxed program that outlives its time limit, which stops one run with one signal and looks at its working directory; step-check.sh's 13z, which runs the step's root half and not the sandbox's; and the reviews of the two root halves, which read what a signal's handler does and not where bash runs it. It was found by a trace of the control's one odd round, in the runs that measured the fix of the lost child's exit.
-guard: node test "sandbox-root.sh gives the working directory back under a storm of trapped signals, where the same function with its handler left set breaks"
+guard: node test "sandbox-root.sh gives the working directory back though a trapped signal comes as it expands, or a storm of them, where the same function with its handler left set breaks"
 ---
 
 A stopped run of the sandbox sometimes kept its working directory: `sandbox-root.sh` ended with the

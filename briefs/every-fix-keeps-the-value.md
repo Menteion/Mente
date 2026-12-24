@@ -3,7 +3,7 @@ id: every-fix-keeps-the-value
 status: active
 type: defect
 awaits: [docs/design-review.md#self-verifying-fixes, docs/design-review.md#every-fix-keeps-the-value]
-affectedFiles: [compiler/mente-sema/src/**, compiler/mente-sema/tests/**, compiler/mente-syntax/src/body.rs, compiler/mente-syntax/src/tree.rs, compiler/mente-syntax/src/diagnostics.rs, compiler/mente-interp/tests/**, compiler/mente-cli/src/catalogue.rs, compiler/mente-cli/src/mir_run.rs, compiler/mente-cli/src/mir_run/**, compiler/mente-cli/tests/lints.rs, compiler/mente-cli/tests/golden/**, conformance/**, spec/diagnostics.md, spec/core-calculus.md, spec/ghost-contracts-and-totality.md, spec/philosophy.md, docs/design-brief.md, docs/design-review.md, docs/escapes/**, briefs/every-fix-keeps-the-value.md, briefs/archive/every-fix-keeps-the-value.md]
+affectedFiles: [compiler/mente-sema/src/**, compiler/mente-sema/tests/**, compiler/mente-syntax/src/body.rs, compiler/mente-syntax/src/tree.rs, compiler/mente-syntax/src/diagnostics.rs, compiler/mente-syntax/src/lib.rs, compiler/mente-syntax/src/producer.rs, compiler/mente-interp/tests/**, compiler/mente-cli/src/catalogue.rs, compiler/mente-cli/src/fuzz.rs, compiler/mente-cli/src/main.rs, compiler/mente-cli/src/mir_run.rs, compiler/mente-cli/src/mir_run/**, compiler/mente-cli/tests/lints.rs, compiler/mente-cli/tests/golden/**, conformance/**, spec/diagnostics.md, spec/core-calculus.md, spec/ghost-contracts-and-totality.md, spec/philosophy.md, docs/design-brief.md, docs/design-review.md, docs/escapes/**, briefs/every-fix-keeps-the-value.md, briefs/archive/every-fix-keeps-the-value.md]
 protectedFiles: [CLAUDE.md, .github/**]
 ---
 
@@ -55,6 +55,8 @@ The design page is approved and its decisions are in [`every-fix-keeps-the-value
    Two things are left for its instrument, both from the last review of the first pull request. No generated program of `kept_values` turns on a shift: with `<<` planted among the exact operators of `asked.rs`, only the row written by hand fails. And a `match` with an `E0230` and an `E0232` offers both fixes, each of which withholds the other once it is taken; an author who works both in by hand from the one old output can still change a value, so the comparison is to ask of the two together, or the message of each is to say that they do not go together.
 
 The guard's place follows from the first answer: where the check is reached only under a condition, or after an effect, the guard is offered where it holds, or not at all.
+
+Found on the way, for a change of its own, since this round changes no program the checker accepts: `mn check` passes `pub trait g {}` beside `pub fn g(b: u8) -> u8 = b`, and `pub trait P {}` beside `pub struct P { a: u8 }`. Item 13 of [`core-calculus.md`](../spec/core-calculus.md) has a module declare a name once, and names functions, structs and enums; it says nothing of a trait, so whether a trait is one more is to be written there first, and then `E0228` reports it.
 
 ## Negative Scope
 
