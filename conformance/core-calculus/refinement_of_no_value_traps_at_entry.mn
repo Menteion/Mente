@@ -1,0 +1,17 @@
+// expect: pass
+module conformance
+// A refinement may hold no value of its type: its ends equal and exclusive, its ends reversed, or
+// both beyond the type. Every call of a function that takes one traps at its entry, and its body
+// is checked and lowered as on the bare type (`core-calculus.md`, item 4).
+pub fn reversed(x: u64, w: i8[0..-1]) -> i128 = x + w
+
+pub fn equal(x: i64, w: u32[7..7]) -> i128 = x - w
+
+pub fn above(x: u64, w: i8[300..=400]) -> i128 = if x == 0 { x } else { w }
+
+pub fn below(x: i64, w: u64[-5..=-1]) -> i128 = [x, w][0]
+
+pub fn assigned(mut w: i8[300..=400], x: u32) -> i64 {
+  w *= x
+  w
+}

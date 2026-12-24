@@ -5293,16 +5293,27 @@ pub fn passes(mut r: R) -> u8 = set(mut r)
         assert_eq!(checks("passes"), 0);
     }
 
-    /// A refinement no value lies in gives a name no static range of its own: each operation on
-    /// one, and each place it meets another value, is refused or lowered as on its bare type
-    /// (the assertion below), for every pair of types and every way to write such a refinement.
-    /// A range of its two bounds as they stand, the greater first, once chose a machine type that
-    /// holds one end alone, and lowering refused the program the checker had passed
-    /// (`core-calculus.md`, item 4).
+    /// A refinement no value of its type lies in gives a name no static range of its own: each
+    /// operation on one, and each place it meets another value, is refused or lowered as on its
+    /// bare type (the assertion below), for every pair of types and every way to write such a
+    /// refinement: its bounds in the wrong order, or both beyond the type. A range of its two
+    /// bounds as they stand, the greater first, once chose a machine type that holds one end
+    /// alone, and lowering refused the program the checker had passed (`core-calculus.md`,
+    /// item 4).
     #[test]
     fn test_a_refinement_of_no_value_lowers_as_its_bare_type() {
         let least = "-170141183460469231731687303715884105728";
         let empty = ["0..0", "5..2", "1..=0", "0..-1", &format!("0..{least}")].map(String::from);
+        // Bounds in order: no value of a type that ends below 300, or of an unsigned one.
+        let beyond = |w: mente_sema::types::IntTy| {
+            [
+                ("300..=400", ["u8", "i8"].contains(&w.name)),
+                ("-5..=-1", !w.signed),
+            ]
+            .into_iter()
+            .filter(|(_, none)| *none)
+            .map(|(r, _)| r.to_string())
+        };
         let bodies = [
             "x + w",
             "w - x",
@@ -5323,7 +5334,7 @@ pub fn passes(mut r: R) -> u8 = set(mut r)
             for x in mente_sema::types::INT_TYPES {
                 for w in mente_sema::types::INT_TYPES {
                     let bare = checked(x.name, w.name, body).is_ok();
-                    for r in &empty {
+                    for r in empty.iter().cloned().chain(beyond(w)) {
                         let w = format!("{}[{}]", w.name, r);
                         let m = checked(x.name, &w, body);
                         assert_eq!(m.is_ok(), bare, "`{body}` of {} and {w}", x.name);

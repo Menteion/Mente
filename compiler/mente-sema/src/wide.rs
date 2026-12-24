@@ -109,9 +109,9 @@ impl Range {
         Range { lo: n, hi: n }
     }
 
-    /// The values from `lo` to `hi`, two bounds a program writes; none where no value lies
-    /// between them. A range whose ends stand the wrong way round is no range: the machine type
-    /// chosen for it holds one end and not the other, and its hull with another drops values.
+    /// The values from `lo` to `hi`, none where no value lies between them. A range whose ends
+    /// stand the wrong way round is no range: the machine type chosen for it holds one end and not
+    /// the other, and its hull with another drops values.
     fn between(lo: Num, hi: Num) -> Option<Range> {
         (lo <= hi).then_some(Range { lo, hi })
     }
@@ -393,7 +393,7 @@ impl Wide<'_> {
         let span = self.tree.expr(e).span;
         match &self.tree.expr(e).kind {
             ExprKind::Int { value, .. } => Some(Range::point(Num::new(false, *value))),
-            ExprKind::Name(_) => self.declared(e).or(typed),
+            ExprKind::Name(_) => typed.map(|t| self.declared(e, t).unwrap_or(t)),
             // M1's only field is `.len`.
             ExprKind::Field { base, .. } => match &self.typing.exprs[base.0 as usize] {
                 Ty::Array(n, _) => Some(Range::point(Num::new(false, *n))),
@@ -672,11 +672,12 @@ impl Wide<'_> {
         true
     }
 
-    /// A name's declared refinement, when both its bounds are literals and a value lies between
-    /// them. A refinement of no value, as `i8[0..-1]` writes, gives none, and the name its type's
-    /// range (`core-calculus.md`, item 4): no run reaches a use of the name, whose check always
-    /// traps, and yet the use is lowered.
-    fn declared(&self, e: ExprId) -> Option<Range> {
+    /// The values of the type of the name `e` that its declared refinement holds, when both its
+    /// bounds are literals. A refinement no value of its type lies in, as `i8[0..-1]` and
+    /// `u8[300..=400]` write, gives none, and the name its type's range (`core-calculus.md`,
+    /// item 4): no run reaches a use of the name, whose check always traps, and yet the use is
+    /// lowered.
+    fn declared(&self, e: ExprId, typed: Range) -> Option<Range> {
         let b = self.resolution.names[e.0 as usize]?;
         let t = self.resolution.bindings[b.0 as usize].ty?;
         let TypeKind::Int {
@@ -696,7 +697,7 @@ impl Wide<'_> {
         } else {
             hi.add(Num::new(true, 1))?
         };
-        Range::between(literal(&r.lo)?, hi)
+        Range::between(literal(&r.lo)?.max(typed.lo), hi.min(typed.hi))
     }
 
     /// The range of the operation `by`, at `at`, on `a` and `b`, or of `-a` when `op` is `None`;
@@ -1484,6 +1485,10 @@ mod tests {
             // Bounds one value lies between.
             "pub fn f(a: u64[1..=1], b: u64) -> u128 = b * b * a",
             "pub fn f(a: u64[1..2], b: u64) -> u128 = b * b * a",
+            // Bounds only partly within the type, which leave the name the values it can take.
+            "pub fn f(a: u64[-5..=1], b: u64) -> u128 = b * b * a",
+            "pub fn f(a: i8[0..=400], b: u64) -> u128 = b * 2 + a",
+            "pub fn f(a: u8[-5..=-1], b: u64) -> u128 = b * b + a",
             "pub fn f(a: u64, b: u64) -> u128 = a * b * 1",
             "pub fn f(xs: [1]u8, a: u64, b: u64) -> u128 = xs.len * a * b",
             "pub fn f(a: u64, b: u64) -> u128 = a * b + a",
@@ -1500,6 +1505,9 @@ mod tests {
             // Bounds no value lies between, which give the name its type's range.
             "pub fn f(a: u64[1..=0], b: u64) -> u128 = b * b * a",
             "pub fn f(a: u64[1..1], b: u64) -> u128 = b * b * a",
+            // Or no value of the type.
+            "pub fn f(a: i64[-9223372036854775810..=-9223372036854775809], b: u64) -> u128 = b * b * a",
+            "pub fn f(a: u64[18446744073709551616..=18446744073709551617], b: u64) -> u128 = b * b * a",
             "pub fn f(xs: [4]u64, b: u64) -> u128 = xs[0] * b * b",
             "pub fn f(c: bool, a: u64, b: u64) -> u128 = (if c { a * b } else { 0 }) * a",
             "pub fn f(c: bool, a: u64, b: u64) -> u128 = (if c { 0 } else { a * b }) * a",

@@ -233,6 +233,7 @@ core-calculus/refinement_at_the_u128_limit_inclusive.mn 7950 5 119 0
 core-calculus/refinement_at_the_u128_limit_literal_outside.mn 3167 1 - -
 core-calculus/refinement_at_the_u128_limit_not_proven.mn 4085 0 - -
 core-calculus/refinement_not_proven.mn 2936 0 - -
+core-calculus/refinement_of_no_value_traps_at_entry.mn 6116 5 149 0
 core-calculus/refinement_over_a_var.mn 0 0 - -
 core-calculus/refinement_past_a_division_a_return_lets_through.mn 17526 4 - -
 core-calculus/refinement_proven_by_a_guard.mn 9233 9 59 9
