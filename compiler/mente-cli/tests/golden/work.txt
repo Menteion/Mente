@@ -61,6 +61,7 @@ core-calculus/compound_assignment_by_a_mixed_right_side.mn 12128 17 118 21
 core-calculus/compound_assignment_by_a_right_side_no_type_holds.mn 0 0 - -
 core-calculus/compound_assignment_joins_its_value.mn 68006 53 429 76
 core-calculus/compound_assignment_reads_its_place_first.mn 17110 8 - -
+core-calculus/compound_assignment_reads_its_places_refinement.mn 16434 10 54 13
 core-calculus/condition_computed_before_its_statement.mn 101238 24 132 150
 core-calculus/condition_that_leaves_by_break.mn 32202 5 66 28
 core-calculus/condition_that_passes_mut_after_an_or.mn 1406 2 - -
@@ -233,6 +234,7 @@ core-calculus/refinement_at_the_u128_limit_inclusive.mn 7950 5 119 0
 core-calculus/refinement_at_the_u128_limit_literal_outside.mn 3167 1 - -
 core-calculus/refinement_at_the_u128_limit_not_proven.mn 4085 0 - -
 core-calculus/refinement_not_proven.mn 2936 0 - -
+core-calculus/refinement_of_no_value_traps_at_entry.mn 6116 5 149 0
 core-calculus/refinement_over_a_var.mn 0 0 - -
 core-calculus/refinement_past_a_division_a_return_lets_through.mn 17526 4 - -
 core-calculus/refinement_proven_by_a_guard.mn 9233 9 59 9
