@@ -357,11 +357,6 @@ pub(crate) fn fits(edits: &[Edit], more: &[Edit]) -> bool {
     })
 }
 
-/// Whether anything in `found` proposes a fix.
-fn proposes(found: &[Diagnostic]) -> bool {
-    found.iter().any(|d| !d.proposals.is_empty())
-}
-
 /// The module `src` holds, or the first error its parser finds, as a user sees it.
 pub fn parsed(src: &str) -> Result<ModuleFile, Box<Shown>> {
     parse_module(src).map_err(|d| Box::new(refused(src, vec![d], false).remove(0)))
@@ -428,8 +423,8 @@ fn by_item(
     stage: Stage,
     again: impl Fn(&str) -> Option<Vec<Diagnostic>>,
 ) -> Vec<Shown> {
-    if !proposes(&found) {
-        return found.into_iter().map(Shown::without_fixes).collect();
+    if found.is_empty() {
+        return Vec::new();
     }
     let items = split_items(src);
     let mut parts: Vec<(Range<usize>, Vec<usize>)> = Vec::new();
@@ -502,10 +497,6 @@ pub(crate) fn declarations(
         let borrows = |p: &Proposal| p.producer == Producer::BorrowFromOnly;
         d.proposals.iter().any(borrows)
     };
-    if !proposes(&declared) && !verified.iter().any(|d| proposes(std::slice::from_ref(d))) {
-        let plain = |found: Vec<Diagnostic>| found.into_iter().map(Shown::without_fixes).collect();
-        return (plain(declared), plain(verified));
-    }
     // What the parser refuses in the structs and enums, which stays as it is.
     let unparsed = |text: &str, module: &ModuleFile| -> usize {
         let structs = parse_structs(text, module)
@@ -516,23 +507,23 @@ pub(crate) fn declarations(
             .map(|p| p.errors.len());
         structs.chain(enums).sum()
     };
-    let before = unparsed(src, module);
+    let mut before: Option<usize> = None;
     let mut seen: Seen<Reading> = Seen::default();
     let mut read = |edits: &[Edit], together: bool| {
         seen.read(edits, together, || {
             let edited = Edited::of(src, 0..src.len(), edits)?;
             let text = &edited.text;
-            let module = parse_module(text).ok()?;
-            if unparsed(text, &module) > before {
+            let read = parse_module(text).ok()?;
+            if unparsed(text, &read) > *before.get_or_insert_with(|| unparsed(src, module)) {
                 return None;
             }
             let (structs, mut left) = structs::declare(
-                &module,
-                &parse_structs(text, &module),
-                &parse_enums(text, &module),
+                &read,
+                &parse_structs(text, &read),
+                &parse_enums(text, &read),
             );
             left.extend(
-                verify_module_with(&module, &structs)
+                verify_module_with(&read, &structs)
                     .err()
                     .unwrap_or_default(),
             );
@@ -649,6 +640,29 @@ mod tests {
             .into_iter()
             .next()
             .map(|f| (f.applicability, f.message))
+    }
+
+    /// The parser stops at the first error of a module's declarations, so a fix of it may leave
+    /// the next one, which it names.
+    #[test]
+    fn test_a_fix_of_a_declaration_leaves_the_next_error_of_it() {
+        for (item, code, fix) in [
+            (
+                "pub async fn f<'a>(x: u8) -> u8 = x",
+                "E0120",
+                "remove the lifetime list; it leaves `E0121` to mend",
+            ),
+            (
+                "pub async fn f(x: u8) -> u8 from 3",
+                "E0121",
+                "remove `async`; it leaves `E0104` to mend",
+            ),
+            ("pub async fn f(x: u8) -> u8 = x", "E0121", "remove `async`"),
+        ] {
+            let d = parsed(&format!("module m\n{item}\n")).expect_err(item);
+            let fixes: Vec<&str> = d.fixes.iter().map(|f| f.message.as_str()).collect();
+            assert_eq!((d.code, fixes), (code, vec![fix]), "{item}");
+        }
     }
 
     /// The parser reports one error for some programs that hold more, so an error it leaves is
