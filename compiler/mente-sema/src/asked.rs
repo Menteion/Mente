@@ -1013,6 +1013,125 @@ mod tests {
         }
     }
 
+    /// What the names and the types of the last function of `src` report, before the gate.
+    fn typed(src: &str) -> Vec<Diagnostic> {
+        let module = mente_syntax::parse_module(src).expect(src);
+        let structs = mente_syntax::parse_structs(src, &module);
+        let enums = mente_syntax::parse_enums(src, &module);
+        let (structs, errors) = structs::declare(&module, &structs, &enums);
+        assert!(errors.is_empty(), "{src}: {errors:?}");
+        let mut functions: Vec<FnSyntax> = mente_syntax::parse_bodies(src, &module)
+            .into_iter()
+            .map(|p| p.syntax.expect(src))
+            .collect();
+        let enums: HashSet<String> = structs.enums.iter().map(|e| e.name.clone()).collect();
+        for f in &mut functions {
+            structs::qualify(&mut f.tree, &enums);
+        }
+        let names: Vec<String> = functions.iter().map(|f| f.name.clone()).collect();
+        let signatures: Vec<_> = functions.iter().map(|f| Some(Signature::of(f))).collect();
+        let module = Module::of(&names, &signatures, &structs);
+        let last = functions.last().expect("a function");
+        module.types(last, src).found
+    }
+
+    /// A producer proposes only what is right as far as it can know, and leaves none of it to the
+    /// gate, which would hide a fix it should never have made.
+    #[test]
+    fn test_a_producer_makes_no_fix_it_can_know_is_wrong() {
+        let declared = "module m
+struct Pair {
+  i: u64
+  j: u64
+}
+enum Shape {
+  Empty
+  Box(w: u64, h: u64)
+}
+fn g(mut a: u64) -> u64 = a
+";
+        for (code, producer, body, proposed) in [
+            ("E0226", Producer::NameFields, "Pair(x, x)", true),
+            ("E0226", Producer::NameFields, "Pair(x)", false),
+            ("E0226", Producer::NameFields, "Pair(x, x, x)", false),
+            ("E0226", Producer::NameFields, "Pair(mut v, x)", false),
+            ("E0226", Producer::NameFields, "Shape.Box(x, x)", true),
+            ("E0226", Producer::NameFields, "Shape.Box(x)", false),
+            ("E0226", Producer::NameFields, "Shape.Box(mut v, x)", false),
+            (
+                "E0226",
+                Producer::NameFields,
+                "match s {\n    Shape.Empty => x\n    Shape.Box(a, b) => x\n  }",
+                true,
+            ),
+            (
+                "E0226",
+                Producer::NameFields,
+                "match s {\n    Shape.Empty => x\n    Shape.Box(a) => x\n  }",
+                false,
+            ),
+            (
+                "E0226",
+                Producer::NameFields,
+                "match s {\n    Shape.Empty => x\n    Shape.Box(w: a, b) => x\n  }",
+                false,
+            ),
+            ("E0203", Producer::DeclareType, "g(mut free)", true),
+            ("E0203", Producer::DeclareType, "g(mut stated)", false),
+            ("E0203", Producer::DeclareType, "g(mut fixed)", false),
+        ] {
+            let src = format!(
+                "{declared}fn f(x: u64, s: Shape) -> u64 {{
+  var v = x
+  var free = 1_u8
+  var stated: u8 = 1
+  val fixed = 1_u8
+  _ = {body}
+  x
+}}
+"
+            );
+            let found = typed(&src);
+            let of_code: Vec<&Diagnostic> = found.iter().filter(|d| d.code == code).collect();
+            assert!(!of_code.is_empty(), "{body}: {found:?}");
+            let mut proposals = of_code.iter().flat_map(|d| &d.proposals);
+            let made = proposals.any(|p| p.producer == producer);
+            assert_eq!(made, proposed, "{body}: {of_code:?}");
+        }
+    }
+
+    /// A fix that changes a function's header is read with the header it leaves: its call in its
+    /// own body is a call of that one, and another function's header stays, wherever it stands.
+    #[test]
+    fn test_a_call_in_its_own_body_reads_the_header_a_fix_leaves() {
+        let other = "pub fn g(a: u64) -> u64 = a\n";
+        let more = "; its calls change with it";
+        for (body, leaves) in [
+            // The call no longer fits.
+            (
+                "  x = 3\n  if n == 0 { x } else { f(x, 0) }",
+                "; it leaves `E0214` to mend",
+            ),
+            // It fits only then.
+            (
+                "  var y = g(1)\n  x = 3\n  if n == 0 { x } else { f(mut y, 0) }",
+                "",
+            ),
+        ] {
+            let f = format!("pub fn f(x: u64, n: u64) -> u64 {{\n{body}\n}}\n");
+            for src in [
+                format!("module m\n{other}{f}"),
+                format!("module m\n{f}{other}"),
+            ] {
+                let found = check_program(&src).expect_err(&src);
+                let d = found.iter().find(|d| d.code == "E0205").expect(&src);
+                let fixes: Vec<&str> = d.fixes.iter().map(|f| f.message.as_str()).collect();
+                let wanted = format!("make `x` a `mut` parameter{leaves}{more}");
+                assert_eq!(fixes, [wanted], "{src}");
+            }
+        }
+    }
+
     /// The suffix that `E0508` gives a complemented literal reaches the literals beside it, so it
     /// is offered only where each of them stays the value it was.
     #[test]
