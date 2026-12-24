@@ -1,7 +1,7 @@
 // Throwaway, never for main: the plant of a reused pid of benchmark/harness/lock-sudo.sh, run again and
 // again: alone, beside two busy loops for each CPU, with root held up at each gap between its steps, and
 // against two root halves whose watcher knows its caller by the pid alone, which the plant must find,
-// held up at each gap too. old-plant.txt is main's plant, prev-plant.txt dae21436's.
+// held up at each gap too. prev-plant.txt is dae21436's plant.
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
@@ -22,7 +22,6 @@ const swap = (text, a, b) => {
 };
 const setup = lock.slice(0, lock.indexOf("  # The installed root half closes every descriptor it holds above 2"));
 const now = cut("  # And a caller's pid that names another process at once", "  # The least the kernel takes");
-const old = readFileSync("spikes/tier1-latency/old-plant.txt", "utf8");
 const prev = readFileSync("spikes/tier1-latency/prev-plant.txt", "utf8");
 const held = (text, at) => swap(text, at, `select(undef, undef, undef, 3); ${at}`);
 // Each gap between two of root's steps, by the text of the step after it.
@@ -70,6 +69,9 @@ lock
   for (const l of said.slice(0, 8)) console.log(`   ${l.slice(0, 400).replaceAll("::", ": :")}`);
 };
 console.log(process.arch, `${cpus().length} CPUs`, spawnSync("uname", ["-r"], { encoding: "utf8" }).stdout.trim());
+runs("the plant, its process gone at once", swap(now, '"/usr/bin/sleep", "900"', '"/usr/bin/sleep", "0.01"'), step, 3, 0, "(taken-and-lost ended)");
+runs("the plant, failing with the caller and the watcher stopped", swap(now, GAPS[1][1], `die "planted\\n"; ${GAPS[1][1]}`), step, 3, 0, "(not-taken ended)");
+runs("the plant, failing with the watcher stopped", swap(now, GAPS[4][1], `die "planted\\n"; ${GAPS[4][1]}`), step, 3, 0, "(not-taken ended)");
 runs("the plant, alone", now, step, 100, 100);
 const hogs = cpus().flatMap(() => [0, 1].map(() => spawn("/usr/bin/perl", ["-e", "alarm 2400; 1 while 1"], { stdio: "ignore" })));
 runs("the plant, beside the busy loops", now, step, 100, 100);
@@ -80,8 +82,4 @@ for (const [every, root] of FAULTS) {
   for (const [where, at] of GAPS) runs(`the plant, against the pid alone ${every}, root held up 3 s ${where}`, held(now, at), root, at === TAKE ? 5 : 2, 0, "(taken alive)");
   runs(`dae21436's plant, against the pid alone ${every}, root held up 3 s before it takes the pid`, held(prev, TAKE), root, 3, 3);
 }
-runs("main's plant, root held up before it takes the pid", oldHeld, step, 3, 0);
-runs("the plant, its process gone at once", swap(now, '"/usr/bin/sleep", "900"', '"/usr/bin/sleep", "0.01"'), step, 3, 0, "(taken-and-lost ended)");
-runs("the plant, failing with the caller and the watcher stopped", swap(now, GAPS[1][1], `die "planted\\n"; ${GAPS[1][1]}`), step, 3, 0, "(not-taken ended)");
-runs("the plant, failing with the watcher stopped", swap(now, GAPS[4][1], `die "planted\\n"; ${GAPS[4][1]}`), step, 3, 0, "(not-taken ended)");
 process.exitCode = bad === 0 ? 0 : 1;
