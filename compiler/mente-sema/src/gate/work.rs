@@ -2,11 +2,13 @@
 //!
 //! An answer that holds for a whole reading or a whole proof is worked out once, however many
 //! fixes ask for it: worked out again for each, a long function with one mistake in every line
-//! would cost the cube of its length. So the lists that grow with the errors of an item are each a
-//! [`List`] where they are made: the errors known before a fix, those a reading or a proof leaves,
-//! and the guards proven together. What reads one is counted, however it goes through it, and
-//! `growth.rs` holds how the count grows. That a new list which grows with the errors is a `List`
-//! too is held by review only: a loop over a plain `Vec` is not counted.
+//! would cost the cube of its length. So these lists, which grow with the errors of an item and which
+//! a fix asks of, are each a [`List`] where they are made: the code and place of each error known
+//! before a fix, what a reading or a proof leaves, the edits of a fix, and the guards proven
+//! together. What reads one is counted, however it goes through it, and `growth.rs` holds how the
+//! count grows. Held by review only: every other list of the gate is a plain `Vec`, which no loop
+//! over it counts, such as those of whole errors, of the fixes that may stand together and of the
+//! parts of a module; and that a new list which each fix asks of is a `List`.
 
 /// A list that counts each element read from it.
 pub(crate) struct List<T>(Vec<T>);
@@ -42,6 +44,8 @@ impl<T> IntoIterator for List<T> {
     type Item = T;
     type IntoIter = std::vec::IntoIter<T>;
     fn into_iter(self) -> Self::IntoIter {
+        // As a whole: what is taken out is read uncounted, by whatever goes through it.
+        went(self.0.len());
         self.0.into_iter()
     }
 }
@@ -85,5 +89,17 @@ mod counted {
         let before = WORK.with(|w| w.load(Ordering::Relaxed));
         let given = f();
         (WORK.with(|w| w.load(Ordering::Relaxed)) - before, given)
+    }
+
+    #[test]
+    fn test_a_list_counts_what_is_read_whichever_way_it_is() {
+        let list = || (0..100).collect::<super::List<usize>>();
+        assert_eq!(during(|| list().iter().take(7).count()), (7, 7));
+        assert_eq!(during(|| list().retain(|n| *n < 7)).0, 100);
+        assert_eq!(
+            during(|| list().into_iter().filter(|n| *n < 7).count()),
+            (100, 7)
+        );
+        assert_eq!(during(|| list().into_iter().as_slice().len()), (100, 100));
     }
 }

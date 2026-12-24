@@ -360,17 +360,18 @@ pub(crate) fn fits(edits: &[Edit], more: &[Edit]) -> bool {
 
 /// The module `src` holds, or the first error its parser finds, as a user sees it.
 pub fn parsed(src: &str) -> Result<ModuleFile, Box<Shown>> {
-    parse_module(src).map_err(|d| Box::new(refused(src, vec![d], false).remove(0)))
+    parse_module(src).map_err(|d| Box::new(refused(src, [vec![d]], false).remove(0)))
 }
 
 /// The errors `found` that the parser reported in the bodies, structs or enums of `src`, a module
-/// it otherwise reads, as a user sees them.
-pub(crate) fn unparsed(src: &str, found: Vec<Diagnostic>) -> Vec<Shown> {
+/// it otherwise reads, as a user sees them: `found` holds those of each function apart, and
+/// those of the structs and enums together.
+pub(crate) fn unparsed(src: &str, found: impl IntoIterator<Item = Vec<Diagnostic>>) -> Vec<Shown> {
     refused(src, found, true)
 }
 
 /// The parser's errors `found` in `src`; `reads` tells whether [`parse_module`] takes it.
-fn refused(src: &str, found: Vec<Diagnostic>, reads: bool) -> Vec<Shown> {
+fn refused(src: &str, found: impl IntoIterator<Item = Vec<Diagnostic>>, reads: bool) -> Vec<Shown> {
     by_item(src, found, Stage::Parser, |text| match parse_module(text) {
         Ok(module) => Some(
             parse_bodies(text, &module)
@@ -396,7 +397,7 @@ fn refused(src: &str, found: Vec<Diagnostic>, reads: bool) -> Vec<Shown> {
 /// The errors `found` that [`verify_function_contracts`] reports of the functions of `src`, as a
 /// user sees them.
 pub(crate) fn contracts(src: &str, found: Vec<Diagnostic>) -> Vec<Shown> {
-    by_item(src, found, Stage::Declarations, |text| {
+    by_item(src, [found], Stage::Declarations, |text| {
         let module = parse_module(text).ok()?;
         let functions = module.items.iter().filter_map(|i| match i {
             ItemDecl::Fn(f) => Some(f),
@@ -415,22 +416,38 @@ pub(crate) fn contracts(src: &str, found: Vec<Diagnostic>) -> Vec<Shown> {
     })
 }
 
-/// The errors `found`, each of which is of one item, or of some that stand together, as a user
-/// sees them: `again` gives those of the text of those items, or nothing where it cannot be read.
-/// An item is read alone, so that a session, which holds each alone, says the same.
+/// The errors of each list of `found`, as a user sees them: `again` gives those of the text of
+/// the items they stand in, or nothing where it cannot be read. The module is split once, and only
+/// where there is an error; all else is of one list alone, its readings (`MOST`) and the errors
+/// known before a fix, since functions on one line or behind an open bracket share an item.
 fn by_item(
     src: &str,
+    found: impl IntoIterator<Item = Vec<Diagnostic>>,
+    stage: Stage,
+    again: impl Fn(&str) -> Option<Vec<Diagnostic>>,
+) -> Vec<Shown> {
+    let mut found = found.into_iter().filter(|of| !of.is_empty()).peekable();
+    if found.peek().is_none() {
+        return Vec::new();
+    }
+    let items = split_items(whole(src));
+    found
+        .flat_map(|of| in_items(src, &items, of, stage, &again))
+        .collect()
+}
+
+/// The errors `found`, each of which is of one of `items`, or of some that stand together. An
+/// item is read alone, so that a session, which holds each alone, says the same.
+fn in_items(
+    src: &str,
+    items: &[ItemStart],
     found: Vec<Diagnostic>,
     stage: Stage,
     again: impl Fn(&str) -> Option<Vec<Diagnostic>>,
 ) -> Vec<Shown> {
-    if found.is_empty() {
-        return Vec::new();
-    }
-    let items = split_items(whole(src));
     let mut parts: Vec<(Range<usize>, Vec<usize>)> = Vec::new();
     for (k, d) in found.iter().enumerate() {
-        let part = items_of(&items, src.len(), d);
+        let part = items_of(items, src.len(), d);
         match parts.iter_mut().find(|(p, _)| *p == part) {
             Some((_, of)) => of.push(k),
             None => parts.push((part, vec![k])),
@@ -727,7 +744,7 @@ mod tests {
             );
             let d = by_hand(&src, own, Producer::WriteWordOperator, edit);
             assert_eq!(
-                left(unparsed(&src, vec![d])),
+                left(unparsed(&src, [vec![d]])),
                 *expected,
                 "{edit:?} in {body}"
             );
@@ -744,7 +761,7 @@ mod tests {
                 |new: &str| by_hand(src, ("E0124", "!"), Producer::WriteWordOperator, ("!", new));
             let mut d = writes("a or +");
             d.proposals.append(&mut writes(second).proposals);
-            let shown = unparsed(src, vec![d]);
+            let shown = unparsed(src, [vec![d]]);
             assert_eq!((shown.len(), shown[0].fixes.len()), (1, 0));
             shown[0].message.clone()
         };
@@ -817,14 +834,14 @@ mod tests {
         let shown = Some((Applicability::MachineApplicable, "fix".into()));
         let word = Producer::WriteWordOperator;
         let alone = by_hand(src, ("E0124", "!"), word, ("!", "not "));
-        assert_eq!(left(unparsed(src, vec![alone])), shown);
+        assert_eq!(left(unparsed(src, [vec![alone]])), shown);
         let both = by_hand(
             src,
             ("E0124", "!"),
             word,
             ("!a\npub fn g(a: u8)", "a\npub fn g(a: )"),
         );
-        assert_eq!(left(unparsed(src, vec![both])), None);
+        assert_eq!(left(unparsed(src, [vec![both]])), None);
         let src = "module m\npub fn f(a: bool) -> bool = !a\npub fn g(a: u8) -> u8 = a\n";
         let both = by_hand(
             src,
@@ -832,10 +849,55 @@ mod tests {
             word,
             ("!a\npub fn g(a: u8)", "a\npub fn g(a: i8)"),
         );
-        assert_eq!(left(unparsed(src, vec![both])), shown);
+        assert_eq!(left(unparsed(src, [vec![both]])), shown);
         // The text after the edit is no module.
         let broken = by_hand(src, ("E0124", "!"), word, ("!a\n", "a\n}\n"));
-        assert_eq!(left(unparsed(src, vec![broken])), None);
+        assert_eq!(left(unparsed(src, [vec![broken]])), None);
+    }
+
+    /// The errors of one function are asked by themselves, whatever stands in its item: functions
+    /// that share one, behind an open bracket, indented or on one line, share neither the limit
+    /// of its readings nor the errors known before a fix.
+    #[test]
+    fn test_the_fixes_of_a_function_are_asked_without_those_of_another() {
+        let function = |k: usize, body: &str| format!("pub fn f{k}(a: bool) -> bool {body}");
+        let not = |k: usize| function(k, "{\n!a\n}\n");
+        // Past the readings of one item.
+        let many = |line: &dyn Fn(usize) -> String| (1..=MOST + 4).map(line).collect::<String>();
+        let open = |bracket: &str| function(0, &format!("{{\n{bracket}a\n}}\n"));
+        for (what, body, fixes, own) in [
+            (
+                "open parenthesis",
+                open("(") + &many(&not),
+                MOST + 4,
+                "write `not`",
+            ),
+            (
+                "open bracket",
+                open("[") + &many(&not),
+                MOST + 4,
+                "write `not`",
+            ),
+            (
+                "indented",
+                many(&|k| format!("  {}", not(k))),
+                MOST + 4,
+                "write `not`",
+            ),
+            (
+                "one line",
+                function(0, "{ !a } ") + &function(1, "{ !a }\n"),
+                2,
+                "write `not`; it leaves `E0124` to mend",
+            ),
+        ] {
+            let src = format!("module m\n{body}");
+            let found = check_program(&src).err().unwrap_or_default();
+            let shown: Vec<&str> = (found.iter().flat_map(|d| &d.fixes))
+                .map(|f| f.message.as_str())
+                .collect();
+            assert_eq!(shown, vec![own; fixes], "{what}");
+        }
     }
 
     #[test]

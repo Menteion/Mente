@@ -323,7 +323,7 @@ fn parse_item(text: &str) -> Parsed {
         [ItemDecl::Fn(f)] => {
             let parsed = parse_bodies(text, &module).into_iter().next();
             let (syntax, body) = parsed.map_or((None, Vec::new()), |p| {
-                (p.syntax, gate::unparsed(text, p.errors))
+                (p.syntax, gate::unparsed(text, [p.errors]))
             });
             Parsed {
                 function: Some(Function {
