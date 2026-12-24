@@ -9,8 +9,8 @@
 # Each failure, minimized, is uploaded as the artifact `fuzz-failures` and fails the job.
 # Heavy runs belong here, never on a developer's machine.
 #
-# A required check of `main`: it runs on every pull request, and its first step after the checkout
-# ends the job at once when no path .github/instrument-paths.txt lists for it changed, the seed
+# A required check of `main`: it runs on every pull request, and its watch, the step after the
+# environment's check, ends the work at once when no path .github/instrument-paths.txt lists for it changed, the seed
 # corpus included. In the merge queue it does not run again, since it ran on the pull request's
 # head.
 name: Fuzz
@@ -26,58 +26,60 @@ concurrency:
   group: fuzz-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
-
 jobs:
   fuzz:
     name: Fuzz
     runs-on: ubuntu-24.04
     # The fuzzing budget, then up to 90 s of minimizing for each new failure.
     timeout-minutes: 30
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env (.github/scripts/policy/gate-shell.mjs).
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
       - name: Whether this change touches what the instrument watches
         id: watch
         run: node .github/scripts/watch.mjs fuzz.yml
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
         if: steps.watch.outputs.run != 'false'
-        # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
-        # alone and no cargo configuration file is there; then cargo reads the manifests and the
-        # lock, and a package with code that runs at build time, or a crate not approved, fails the
-        # job before anything is built (.github/scripts/build-time-code.mjs).
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
+        if: steps.watch.outputs.run != 'false'
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        if: steps.watch.outputs.run != 'false'
+        run: node .github/scripts/build-time-code.mjs
       - name: Build mn
         if: steps.watch.outputs.run != 'false'
+        # With debug assertions, which the job's pinned file turns on.
         run: cargo build --locked --release --bin mn
       - name: Overflow checks in this job's release build
         if: steps.watch.outputs.run != 'false'
         run: bash .github/scripts/overflow-proof.sh
       - name: Fuzz
         if: steps.watch.outputs.run != 'false'
-        run: |
-          seed=1
-          seconds=120
-          status=0
-          target/release/mn fuzz --seed "$seed" --seconds "$seconds" --jobs "$(nproc)" --out fuzz-out || status=$?
-          # Every part capped by lines and by bytes, the whole by bytes, each cut said: GitHub refuses a
-          # step summary past 1024k (.github/scripts/fuzz-summary.mjs).
-          node .github/scripts/fuzz-summary.mjs fuzz-out "mn fuzz --seed $seed --seconds $seconds --jobs $(nproc)" "$status" >> "$GITHUB_STEP_SUMMARY"
-          # The floor of work done: a campaign that ran no case found nothing because it looked
-          # at nothing.
-          runs=$(sed -n -E 's/^runs: ([0-9]+)$/\1/p' fuzz-out/summary.txt 2>/dev/null || true)
-          if [ "$status" -eq 0 ] && { [ -z "$runs" ] || [ "$runs" -eq 0 ]; }; then
-            echo "::error::mn fuzz ran ${runs:-no} cases"
-            exit 1
-          fi
-          exit "$status"
+        run: target/release/mn fuzz --seed 1 --seconds 120 --jobs "$(nproc)" --out fuzz-out
+      - name: The campaign ran cases
+        if: steps.watch.outputs.run != 'false'
+        # The floor of work done: a campaign that ran no case found nothing because it looked at
+        # nothing.
+        run: node .github/scripts/fuzz-floor.mjs fuzz-out/summary.txt
+      - name: Summary
+        if: ${{ !cancelled() && steps.watch.outputs.run != 'false' }}
+        # Every part capped by lines and by bytes, the whole by bytes, each cut said: GitHub refuses a
+        # step summary past 1024k (.github/scripts/fuzz-summary.mjs).
+        run: node .github/scripts/fuzz-summary.mjs fuzz-out "mn fuzz --seed 1 --seconds 120" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.watch.outputs.run != 'false'
         with:

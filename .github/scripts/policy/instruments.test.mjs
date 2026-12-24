@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ALWAYS, PATHS_FILE, decide, globToRegExp, matches, parsePaths } from "../lib/watch.mjs";
 import { SANDBOX_PROGRAM, deletedRegexes, evidence, exactRegex, expected, missing, parseDiff, readList, touched } from "../lib/mutants-floor.mjs";
+import { GATE_SHELL_JOBS, stepRoles } from "./gate-shell.mjs";
 import { isReference, nodes, readModule } from "./js.mjs";
 import { ROOT, filesUnder, moduleSource, read, tracked, workspace } from "./repo.mjs";
 import { REPORT_FORMS, WATCH_FORMS, WORKFLOWS, allJobs, hasWatch, isReport, logicalLines, needsOf, nodeStarts, normalize, refusedWherever, repoPaths, requiredChecks, requiredJobs, scriptTexts, shellWords, steps } from "./workflows.mjs";
@@ -31,6 +32,10 @@ const isDir = (dir) => [...tracked()].some((f) => f.startsWith(`${dir}/`));
 
 // ------------------------------------------------------------------ the watch and its path lists
 
+/// The watch step of the job `key`: the step a gate job's roles give, and in any other the one after the
+/// checkout, by its id.
+const watchStep = (key, job) => (GATE_SHELL_JOBS.has(key) ? stepRoles(key, job).find((r) => r.role === "watch")?.s : steps(job).slice(1, 2).find((s) => s.id === "watch"));
+
 /// Why a job of a workflow decides otherwise than an instrument must: a job with a watch step
 /// checks out first with the whole history, then runs the watch over its workflow's list, alone,
 /// and every later step obeys the decision; a required job of an instrument workflow with no watch
@@ -47,16 +52,20 @@ export function watchProblems(file, doc, id, job, names, sections, required) {
     if (sections.has(file) && names.some((n) => required.has(n)) && !planned) found.push(`${where}: a required job of an instrument workflow with no watch step, and no job it needs holds one`);
     return found;
   }
+  const key = `${file}#${id}`;
   if (!sections.has(file)) found.push(`${where}: a watch step, but ${PATHS_FILE} has no [${file}]`);
   if (!/^actions\/checkout@/.test(String(all[0]?.uses ?? ""))) found.push(`${where}: the first step is not the checkout`);
   if (all[0]?.with?.["fetch-depth"] !== 0) found.push(`${where}: the checkout needs fetch-depth: 0 for the diff`);
-  const watch = all[1];
-  if (watch?.id !== "watch") found.push(`${where}: the step after the checkout is not the watch`);
+  // A job under GATE_SHELL runs GATE_ENV_LINE before it, and its steps' roles say which obeys (stepRoles).
+  const roles = GATE_SHELL_JOBS.has(key) ? stepRoles(key, job) : null;
+  const watch = watchStep(key, job);
+  if (watch === undefined) found.push(`${where}: the step after the ${roles === null ? "checkout" : "job's first line"} is not the watch`);
   else {
     if (String(watch.run).trim() !== `node .github/scripts/watch.mjs ${file}`) found.push(`${where}: the watch step reads another list`);
     if (Object.keys(watch).sort().join(",") !== "id,name,run") found.push(`${where}: the watch step carries more than its name, id and command`);
   }
-  for (const s of all.slice(2)) {
+  for (const { s, role, why } of roles ?? []) if (role === null) found.push(`${where}, step "${s.name ?? s.uses ?? s.run}": ${why}`);
+  for (const s of roles === null ? all.slice(2) : []) {
     const condition = normalize(s.if ?? "");
     if (!(WATCH_FORMS.includes(condition) || (REPORT_FORMS.includes(condition) && isReport(file, id, s)))) found.push(`${where}, step "${s.name ?? s.uses ?? s.run}": its if: is not one of the watch's forms`);
   }
@@ -98,7 +107,7 @@ check("every instrument workflow decides at its first step, and every later step
     assert.ok(verdict(doc, "plan", j, plan.names).length > 0, `a watched job with ${what} passes`);
   }
   for (const file of sections.keys()) {
-    assert.ok(allJobs().some((j) => j.file === file && steps(j.job)[1]?.id === "watch"), `${PATHS_FILE}: no job of ${file} reads [${file}]`);
+    assert.ok(allJobs().some((j) => j.file === file && watchStep(`${file}#${j.id}`, j.job) !== undefined), `${PATHS_FILE}: no job of ${file} reads [${file}]`);
   }
 });
 

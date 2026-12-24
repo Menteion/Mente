@@ -6,7 +6,7 @@
 # never fail the job; a survivor of the gated corpus without a written reason does.
 #
 # A required check of `main`: it runs on every pull request and again in the merge queue, and its
-# first step after the checkout ends the job at once when no path .github/instrument-paths.txt
+# watch, the step after the environment's check, ends the work at once when no path .github/instrument-paths.txt
 # lists for it changed: every crate `mn` is built from, and the corpora the gate reads.
 name: MIR mutants
 
@@ -21,54 +21,54 @@ concurrency:
   group: mir-mutants-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   gate:
     name: MIR mutation gate with the agent programs
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Every run step is its declared line of .github/gate-commands.txt, in the environment built from
+    # the job's file of .github/tool-env (.github/scripts/policy/gate-shell.mjs).
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -p .github/scripts/gate-shell.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Hold the environment and the processes the shell built
+        run: node .github/scripts/gate-env.mjs
       - name: Whether this change touches what the instrument watches
         id: watch
         run: node .github/scripts/watch.mjs mir-mutants.yml
-      - name: The toolchain rust-toolchain.toml pins, once nothing of the change can run where cargo builds
+      # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
+      # alone and no cargo configuration file is there; then cargo reads the manifests and the
+      # lock, and a package with code that runs at build time, or a crate not approved, fails the
+      # job before anything is built (.github/scripts/build-time-code.mjs).
+      - name: Nothing of the change can choose what rustup or cargo does
         if: steps.watch.outputs.run != 'false'
-        # Before rustup or cargo reads anything of the workspace: rust-toolchain.toml names a release
-        # alone and no cargo configuration file is there; then cargo reads the manifests and the
-        # lock, and a package with code that runs at build time, or a crate not approved, fails the
-        # job before anything is built (.github/scripts/build-time-code.mjs).
-        run: |
-          node .github/scripts/build-time-code.mjs --before-toolchain
-          rustup toolchain install
-          node .github/scripts/build-time-code.mjs
-      - name: Overflow checks in this job's release build
+        run: node .github/scripts/build-time-code.mjs --before-toolchain
+      - name: The toolchain rust-toolchain.toml pins
         if: steps.watch.outputs.run != 'false'
-        run: bash .github/scripts/overflow-proof.sh
+        run: rustup toolchain install
+      - name: Nothing of the change can run where cargo builds
+        if: steps.watch.outputs.run != 'false'
+        run: node .github/scripts/build-time-code.mjs
       - name: Build mn
         if: steps.watch.outputs.run != 'false'
         run: cargo build --release --locked --bin mn
+      - name: Overflow checks in this job's release build
+        if: steps.watch.outputs.run != 'false'
+        run: bash .github/scripts/overflow-proof.sh
       - name: Run the gate
         if: steps.watch.outputs.run != 'false'
-        run: |
-          status=0
-          ./target/release/mn test --mutate --reported examples > gate.txt || status=$?
-          {
-            echo '## MIR mutation gate on lowered code'
-            echo '```text'
-            sed -n '/^MIR mutation gate/,$p' gate.txt | grep -v '^  survives: '
-            echo '```'
-            echo "Survivors of the agent programs, reported: $(grep -c '^  survives: ' gate.txt || true) (in the uploaded log)"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
+        run: target/release/mn test --mutate --reported examples > "$RUNNER_TEMP/gate.txt"
+      - name: Summary
+        if: ${{ !cancelled() && steps.watch.outputs.run != 'false' }}
+        run: node .github/scripts/mir-mutants-summary.mjs "$RUNNER_TEMP/gate.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.watch.outputs.run != 'false'
         with:
           name: mir-mutants
-          path: gate.txt
+          path: ${{ runner.temp }}/gate.txt
           if-no-files-found: ignore

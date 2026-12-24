@@ -21,6 +21,8 @@ Linux-X64 CI=true
 Linux-X64 CARGO_TERM_COLOR=always
 # a warning of rustc fails the tests' build
 Linux-X64 RUSTFLAGS=-D warnings
+# the fuzzed mn checks its own assertions, in release
+Linux-X64 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 
 # on the ARM64 runner: the node setup-node installs, then cargo, then the image's own programs
 Linux-ARM64 PATH=/opt/hostedtoolcache/node/24.22.1/arm64/bin:/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin

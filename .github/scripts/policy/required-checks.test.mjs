@@ -28,6 +28,7 @@ import {
   gateShellScriptProblems,
   jobEnvFiles,
   runsInSandbox,
+  stepRoles,
   stepShell,
   unpinnable,
 } from "./gate-shell.mjs";
@@ -247,12 +248,12 @@ export function gateLineProblems(script, command, pipefail, nested = false) {
 
 /// Why the step `s`, whose shell is `shell` (stepShell), could pass though its declared `line` failed:
 /// what gateLineProblems says of its script. In the gate shell, whose script is the line alone, a prefix
-/// (gateCommand) is taken off both first, and the rest is judged as a command; in any other shell a line
-/// with a prefix is a list.
-export function gateStepProblems(s, line, shell, nested = false) {
+/// (gateCommand, for the job `key`) is taken off both first, and the rest is judged as a command; in any
+/// other shell a line with a prefix is a list.
+export function gateStepProblems(s, line, shell, nested = false, key = null) {
   // GATE_SHELL runs the script under -euo pipefail.
   if (shell !== "gate") return gateLineProblems(s.run, line, shell !== "default", nested);
-  return gateLineProblems(gateCommand(String(s.run).replace(/\n$/, "")).command, gateCommand(line).command, true, nested);
+  return gateLineProblems(gateCommand(String(s.run).replace(/\n$/, ""), key).command, gateCommand(line, key).command, true, nested);
 }
 
 check("every required job runs the commands it exists for, in steps that cannot be skipped", () => {
@@ -278,7 +279,8 @@ check("every required job runs the commands it exists for, in steps that cannot 
     const commands = declared.get(key) ?? [];
     assert.ok(commands.length > 0, `${key} is a required job with no command in .github/gate-commands.txt`);
     const releases = scriptTexts(doc, job).some((t) => /\bcargo\s+(build|test|run)\b[^\n]*--release/.test(t));
-    if (releases) assert.ok(commands.some((c) => c.runner === null && gateCommand(c.line).command === "bash .github/scripts/overflow-proof.sh"), `${key} builds in release without proving its overflow checks`);
+    if (releases) assert.ok(commands.some((c) => c.runner === null && gateCommand(c.line, key).command === "bash .github/scripts/overflow-proof.sh"), `${key} builds in release without proving its overflow checks`);
+    const roles = new Map(GATE_SHELL_JOBS.has(key) ? stepRoles(key, job).map((r) => [r.s, r]) : []);
     for (const { runner, line: command } of commands) {
       const runs = steps(job).filter((s) => typeof s.run === "string" && logicalLines(s.run).some((l) => l.trim() === command || l.trim() === `${command} || status=$?` || l.trim() === `${command}${SHARD_LOOP.suffix}`));
       assert.ok(runs.length > 0, `${key}: no step runs exactly ${command}`);
@@ -290,10 +292,13 @@ check("every required job runs the commands it exists for, in steps that cannot 
         // after the gate command could decide the step (the fourth review).
         const shell = stepShell(key, doc, job, s);
         assert.notEqual(shell, "other", `${where}, runs in another shell than bash`);
-        assert.deepEqual(gateStepProblems(s, command, shell, NESTED_GATES.has(`${key}: ${command}`)), [], `${where}: its failure could pass the step`);
+        assert.deepEqual(gateStepProblems(s, command, shell, NESTED_GATES.has(`${key}: ${command}`), key), [], `${where}: its failure could pass the step`);
         const condition = normalize(s.if ?? "");
-        // A line declared for one runner stands in a step whose condition the policy holds, and holds there.
-        const allowed = hasWatch(job) ? WATCH_FORMS.includes(condition) : runner === null ? !("if" in s) : STEP_CONDITIONS.has(stepKey(file, id, s)) && conditionHolds(s.if, runner) === true;
+        // In a job under GATE_SHELL the step's role says when it runs, and a line declared for one
+        // runner stands in a step whose condition the policy holds, and holds there.
+        const { role, on } = roles.get(s) ?? {};
+        const placed = role === "os-line" ? runner !== null && STEP_CONDITIONS.has(stepKey(file, id, s)) && on.includes(runner) : role !== null && runner === null;
+        const allowed = roles.has(s) ? placed : hasWatch(job) ? WATCH_FORMS.includes(condition) : !("if" in s);
         assert.ok(allowed, `${where}, runs only if ${s.if}`);
       }
     }
@@ -942,7 +947,7 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
   // is refused on each of the two Linux legs; and on Windows every line after the first has its entry.
   const [limits, env] = SANDBOX_SOURCES;
   const taken = ["cargo test --locked", "cargo run --locked --bin mn -- spec", "timeout 15m cargo test -- --ignored x", "bash .github/scripts/overflow-proof.sh"].flatMap((c) => [`${limits}; ${c}`, `${env}; ${c}`]);
-  for (const line of [...taken, `${limits}; cargo-nextest nextest run --locked`]) assert.ok(runsInSandbox(line), `the sandbox does not take ${line}`);
+  for (const line of [...taken, `${limits}; cargo-nextest nextest run --locked`]) assert.ok(runsInSandbox(line, PATHS), `the sandbox does not take ${line}`);
   const refused = [
     ...["cargo test", "node tools/x.mjs", "true", `${env}; cargo-nextest nextest run --locked`, `${limits}; ${env}; cargo test`],
     ...[
@@ -951,7 +956,7 @@ check("every run step of a job under GATE_SHELL is its declared line, run in the
     ].map((c) => `${limits}; ${c}`),
   ];
   for (const line of refused) {
-    assert.ok(!runsInSandbox(line), `the sandbox takes ${line}`);
+    assert.ok(!runsInSandbox(line, PATHS), `the sandbox takes ${line}`);
     const at = (place) => afterCodeProblems(planted(PATHS, (l) => l.toSpliced(place(l), 0, line)));
     const linux = (what) => new RegExp(`^ci\\.yml#execution-paths@ubuntu-24\\.04(-arm)?: .* is ${what}, and NO_CHANGE_CODE does not name it$`);
     assert.equal(at((l) => l.length).filter((p) => linux("no line the sandbox takes").test(p)).length, 2, line);
@@ -1051,9 +1056,13 @@ check("every required check is one job that runs on every pull request and in th
 check("no step of a required job can let it pass without checking", () => {
   const conditions = new Set();
   for (const { file, id, job } of requiredJobs()) {
-    const watched = hasWatch(job);
+    // In a job under GATE_SHELL each step's role says when it runs, whatever the job's kind.
+    const roles = GATE_SHELL_JOBS.has(`${file}#${id}`) ? stepRoles(`${file}#${id}`, job) : null;
+    const watched = roles === null && hasWatch(job);
     for (const [k, s] of steps(job).entries()) {
       const key = stepKey(file, id, s);
+      if (roles !== null) assert.notEqual(roles[k].role, null, `${key}: ${roles[k].why}`);
+      if (roles !== null && roles[k].role !== "os-line") continue;
       if ("continue-on-error" in s) assert.ok(CONTINUE_ON_ERROR.has(key), `${key}: continue-on-error on a step of a required job`);
       if (String(s.uses ?? "").startsWith("./") || String(s.uses ?? "").startsWith("docker://")) {
         assert.fail(`${key}: a required job runs ${s.uses}, whose steps the policy cannot read`);

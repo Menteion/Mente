@@ -247,22 +247,27 @@ const MUTANTS_CAP = /\s--cap-lints\b/;
 /// JSON messages, rustc's diagnostics among them, into each mutant's build log, where the floor reads
 /// them (the review of 75e5eeb: rustc's rendering for people placed an error where it was not).
 const MUTANTS_JSON = " --cargo-arg=--cargo-message-format=json ";
-/// The ways past the order of a gate job's lines, over the legs of the two jobs under it as they are.
+/// The ways past the order of a gate job's lines, over the legs of the jobs under it as they are.
 function plantOrder() {
-  const ci = workflows().find((w) => w.file === "ci.yml").doc.jobs;
   const [limits, env] = SANDBOX_SOURCES;
-  for (const [id, records] of [["rust", true], ["execution-paths", false]]) {
-    for (const runner of runnersOf(ci[id])) {
-      const lines = legScripts(ci[id], runner);
-      const refused = (planted, what) => assert.ok(legOrderProblems(planted, records).length > 0, `${id} on ${runner}: the order lets through ${what}`);
+  for (const [key, records] of [["ci.yml#rust", true], ["ci.yml#execution-paths", false], ["generated.yml#paths", false]]) {
+    const [file, id] = key.split("#");
+    const job = workflows().find((w) => w.file === file).doc.jobs[id];
+    const code = (l) => runsCode(gateCommand(l, key).command);
+    // What the order holds in place: every line of a job that records its tools, and in another the
+    // order's own and the code's; the declared lines hold that a build or a report stands.
+    const placed = (l) => records || code(l) || [SETUP, CHECK, RAN, BOUND, ...CHECKERS.values()].includes(l);
+    for (const runner of runnersOf(job)) {
+      const lines = legScripts(key, job, runner);
+      const refused = (planted, what) => assert.ok(legOrderProblems(planted, records, key).length > 0, `${key} on ${runner}: the order lets through ${what}`);
       const from = lines.indexOf(records ? INSTALL_NEXTEST : SETUP);
       assert.ok(from > 0);
       // From the sandbox's setup on, in rust from nextest's install: no line can go, stand twice, change
       // places with the next, or, in rust, have another before or after it. A run with no record holds a
       // group of lines together, and between two groups afterCodeProblems refuses a line.
-      const groups = (k) => records || (lines[k] !== RAN && lines[k] !== CHECK) || lines[k + 1] === BOUND;
+      const groups = (k) => records || ![RAN, CHECK, BOUND].includes(lines[k]) || lines[k + 1] === BOUND;
       for (let k = from; k < lines.length; k++) {
-        // A build of the tests can go as a group: the declared lines hold that it stands.
+        if (!placed(lines[k])) continue;
         refused(lines.toSpliced(k, 1), `no ${lines[k]} at ${k}`);
         refused(lines.toSpliced(k, 0, lines[k]), `${lines[k]} twice at ${k}`);
         if (k + 1 < lines.length) refused(lines.toSpliced(k, 2, lines[k + 1], lines[k]), `${lines[k + 1]} before ${lines[k]} at ${k}`);
@@ -273,7 +278,7 @@ function plantOrder() {
       for (const l of ["cargo test --locked", `${limits}; cargo test --locked`, `${env}; cargo run --bin mn`, RAN, VERIFY, BOUND, CHECK]) refused(lines.toSpliced(1, 0, l), `${l} before the sandbox`);
       // A code line whose prefix goes, or, for nextest's, is the sandbox's alone; and one with an own ran.
       for (const [k, l] of lines.entries()) {
-        const { prefix, command } = gateCommand(l);
+        const { prefix, command } = gateCommand(l, key);
         if (prefix === null || !runsCode(command)) continue;
         refused(lines.with(k, command), `${command} with no prefix`);
         refused(lines.with(k, `${prefix}; ${l}`), `${command} with two`);
@@ -282,10 +287,17 @@ function plantOrder() {
       for (const [l, spelled] of [[RAN, `${RAN} 0`], [BOUND, `${BOUND} 0`], [SETUP, SETUP.replace("/usr/bin/", "")], [CHECK, `${CHECK} || true`], ...(records ? [[VERIFY, VERIFY.replace("/usr/bin/", "")], [RECORD, `${RECORD} x`]] : [])]) {
         refused(lines.with(lines.lastIndexOf(l), spelled), spelled);
       }
-      refused(lines.filter((l) => !runsCode(gateCommand(l).command) && l !== RAN && l !== BOUND), "no code of the change at all");
-      // The three legs' own: a checker of the other list, and the job held as the other kind.
-      if (records) for (const [list, checker] of CHECKERS) refused(lines.with(lines.indexOf(checker), [...CHECKERS.values()].find((c) => c !== checker)), `the other checker after ${list}`);
-      assert.ok(legOrderProblems(lines, !records).length > 0, `${id} passes as a job of the other kind`);
+      refused(lines.filter((l) => !code(l) && l !== RAN && l !== BOUND), "no code of the change at all");
+      // The three legs' own: a checker of another list, or one given other words, and the job held as
+      // the other kind.
+      for (const [list, checker] of CHECKERS) {
+        const k = lines.indexOf(checker);
+        assert.equal(k >= 0, lines.includes(list), `${key} on ${runner}: ${checker}`);
+        if (k < 0) continue;
+        refused(lines.with(k, [...CHECKERS.values()].find((c) => c !== checker)), `another checker after ${list}`);
+        refused(lines.with(k, `${checker} x`), `${checker} with another word`);
+      }
+      assert.ok(legOrderProblems(lines, !records, key).length > 0, `${key} passes as a job of the other kind`);
     }
   }
 }
@@ -311,9 +323,9 @@ check("on Linux the testing jobs prove the tests' sandbox first, and every step 
     // Under GATE_SHELL each of these lines is a step, held to its order on each leg.
     if (GATE_SHELL_JOBS.has(key)) {
       for (const runner of runnersOf(job)) {
-        const lines = legScripts(job, runner);
-        assert.deepEqual(legOrderProblems(lines, TESTING_JOBS.includes(key)), [], `${key} on ${runner}`);
-        const running = lines.filter((l) => runsCode(gateCommand(l).command)).length;
+        const lines = legScripts(key, job, runner);
+        assert.deepEqual(legOrderProblems(lines, TESTING_JOBS.includes(key), key), [], `${key} on ${runner}`);
+        const running = lines.filter((l) => runsCode(gateCommand(l, key).command)).length;
         assert.ok(running >= CODE_STEPS.get(key), `${key} on ${runner}: the policy reads ${running} lines that run code of the change, fewer than CODE_STEPS holds`);
       }
       continue;

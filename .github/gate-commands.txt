@@ -138,15 +138,23 @@ mutants.yml#shard: cargo mutants "${shard[@]}" --in-place --no-shuffle --baselin
 mutants.yml#shard: node .github/scripts/mutants-floor.mjs evidence "$out" > evidence.txt
 mutants.yml#shard: node .github/scripts/mutants-floor.mjs assigned "$RUNNER_TEMP/mutants-plan/plan/shard-$SHARD.json" "$out" > unrun.txt
 
+generated.yml#paths: node .github/scripts/gate-env.mjs
+generated.yml#paths: node .github/scripts/watch.mjs generated.yml
 generated.yml#paths: node .github/scripts/build-time-code.mjs --before-toolchain
+generated.yml#paths: rustup toolchain install
 generated.yml#paths: node .github/scripts/build-time-code.mjs
 generated.yml#paths: /usr/bin/bash .github/scripts/test-sandbox.sh setup
 generated.yml#paths: /usr/bin/bash .github/scripts/test-sandbox.sh check
+generated.yml#paths: . .github/scripts/test-sandbox-env.sh; cargo test --release --locked -p mente-cli --no-run
+generated.yml#paths: . .github/scripts/test-sandbox-env.sh; bash .github/scripts/overflow-proof.sh
+generated.yml#paths: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+generated.yml#paths: . .github/scripts/test-sandbox-env.sh; MENTE_GEN_FIRST_SEED=0 MENTE_GEN_PROGRAMS="$GATE_IN_PROGRAMS" MENTE_GEN_SHOW=50 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture --exact mir_run::differential::tests::generated_programs_run_alike_on_the_three_paths 2>&1 | tee "$RUNNER_TEMP/generated.txt"
+generated.yml#paths: node .github/scripts/generated-floor.mjs "$RUNNER_TEMP/generated.txt"
+generated.yml#paths: /usr/bin/bash .github/scripts/test-sandbox.sh ran
+generated.yml#paths: . .github/scripts/test-sandbox-env.sh; MENTE_GEN_CALLS=64 MENTE_GEN_EXHAUSTIVE=4096 MENTE_GEN_SHOW=50 timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture --exact mir_run::differential::tests::conformance_programs_run_alike_on_the_three_paths 2>&1 | tee "$RUNNER_TEMP/conformance.txt"
 generated.yml#paths: /usr/bin/bash .github/scripts/test-sandbox.sh ran
 generated.yml#paths: /usr/bin/bash .github/scripts/test-sandbox.sh bound
-generated.yml#paths: bash .github/scripts/overflow-proof.sh
-generated.yml#paths: timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture --exact mir_run::differential::tests::generated_programs_run_alike_on_the_three_paths 2>&1 | tee "$RUNNER_TEMP/generated.txt"
-generated.yml#paths: timeout 15m cargo test --release --locked -p mente-cli -- --ignored --nocapture --exact mir_run::differential::tests::conformance_programs_run_alike_on_the_three_paths 2>&1 | tee "$RUNNER_TEMP/conformance.txt"
+generated.yml#paths: node .github/scripts/generated-summary.mjs "$RUNNER_TEMP/generated.txt" "$RUNNER_TEMP/conformance.txt" >> "$GITHUB_STEP_SUMMARY"
 
 smt.yml#z3: node .github/scripts/build-time-code.mjs --before-toolchain
 smt.yml#z3: node .github/scripts/build-time-code.mjs
@@ -158,15 +166,26 @@ smt.yml#z3: xargs -a "$RUNNER_TEMP/independent-queries.txt" -d '\n' -P "$(nproc)
 smt.yml#z3: ./target/release/mn smt --confirm "$RUNNER_TEMP/independent-answers.txt" --queries "$RUNNER_TEMP/independent-queries.txt" --expect compiler/mente-cli/tests/smt-known > "$RUNNER_TEMP/confirm.txt"
 smt.yml#z3: ./target/release/mn smt --compare --base-tree ../base --base "$RUNNER_TEMP/base-keys.txt" "$RUNNER_TEMP/base-answers.txt" --head "$RUNNER_TEMP/independent-keys.txt" "$RUNNER_TEMP/independent-answers.txt" --waivers "$RUNNER_TEMP/waivers.txt" > "$RUNNER_TEMP/compare.txt"
 
+fuzz.yml#fuzz: node .github/scripts/gate-env.mjs
+fuzz.yml#fuzz: node .github/scripts/watch.mjs fuzz.yml
 fuzz.yml#fuzz: node .github/scripts/build-time-code.mjs --before-toolchain
+fuzz.yml#fuzz: rustup toolchain install
 fuzz.yml#fuzz: node .github/scripts/build-time-code.mjs
+fuzz.yml#fuzz: cargo build --locked --release --bin mn
 fuzz.yml#fuzz: bash .github/scripts/overflow-proof.sh
-fuzz.yml#fuzz: target/release/mn fuzz --seed "$seed" --seconds "$seconds" --jobs "$(nproc)" --out fuzz-out
+fuzz.yml#fuzz: target/release/mn fuzz --seed 1 --seconds 120 --jobs "$(nproc)" --out fuzz-out
+fuzz.yml#fuzz: node .github/scripts/fuzz-floor.mjs fuzz-out/summary.txt
+fuzz.yml#fuzz: node .github/scripts/fuzz-summary.mjs fuzz-out "mn fuzz --seed 1 --seconds 120" >> "$GITHUB_STEP_SUMMARY"
 
+mir-mutants.yml#gate: node .github/scripts/gate-env.mjs
+mir-mutants.yml#gate: node .github/scripts/watch.mjs mir-mutants.yml
 mir-mutants.yml#gate: node .github/scripts/build-time-code.mjs --before-toolchain
+mir-mutants.yml#gate: rustup toolchain install
 mir-mutants.yml#gate: node .github/scripts/build-time-code.mjs
+mir-mutants.yml#gate: cargo build --release --locked --bin mn
 mir-mutants.yml#gate: bash .github/scripts/overflow-proof.sh
-mir-mutants.yml#gate: ./target/release/mn test --mutate --reported examples > gate.txt
+mir-mutants.yml#gate: target/release/mn test --mutate --reported examples > "$RUNNER_TEMP/gate.txt"
+mir-mutants.yml#gate: node .github/scripts/mir-mutants-summary.mjs "$RUNNER_TEMP/gate.txt" >> "$GITHUB_STEP_SUMMARY"
 
 perf.yml#kernels: node .github/scripts/build-time-code.mjs --before-toolchain
 perf.yml#kernels: node .github/scripts/build-time-code.mjs
@@ -192,9 +211,11 @@ harness.yml#fixtures: < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --
 harness.yml#fixtures: < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --keep-sudo --write "$RUNNER_TEMP/runs/prelim" -- /usr/bin/env -i PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/runner CARGO_HOME=/home/runner/.cargo RUSTUP_HOME=/home/runner/work/_temp/rustup CI=true GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=prelim "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/*" --allow-fs-read="/etc/mente-sandbox.conf" --allow-fs-write="$RUNNER_TEMP/runs/prelim/*" --allow-child-process --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs benchmark/harness/prelim.ts --sandbox "$SANDBOX" --mn "$RUNNER_TEMP/bin/mn" --tasks "$TASKS" --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/prelim" --broker "$RUNNER_TEMP/broker/socket"
 harness.yml#fixtures: < /dev/null /usr/bin/sudo -n /usr/local/sbin/mente-step --caller "$$" --write "$RUNNER_TEMP/runs/probe" -- /usr/bin/env -i PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/runner RUSTUP_HOME=/home/runner/work/_temp/rustup GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" MENTE_HOST_NS="$host_ns" MENTE_RUNTIME=benchmark/harness/permission.json MENTE_RUNTIME_ENTRY=probe "$RUNNER_TOOL_CACHE/node/24.22.1/x64/bin/node" --disallow-code-generation-from-strings --permission --allow-worker --disable-warning=PERM0006 --frozen-intrinsics --allow-fs-read="/proc/self/ns/pid" --allow-fs-read="/proc/self/ns/mnt" --allow-fs-read="/proc/self/ns/net" --allow-fs-read="/proc/self/ns/ipc" --allow-fs-read="/proc/self/net/dev" --allow-fs-read="/proc/self/mountinfo" --allow-fs-read="/proc/self/limits" --allow-fs-read="/proc/sys/kernel/core_pattern" --allow-fs-read="$GITHUB_WORKSPACE/*" --allow-fs-read="$RUNNER_TEMP/runs/probe/*" --allow-fs-write="$RUNNER_TEMP/runs/probe/*" --allow-child-process --disable-warning=PERM0002 --import ./.github/scripts/policy-preload.mjs benchmark/harness/probe.ts --runs "$RUNS" --budget "$BUDGET" --out "$RUNNER_TEMP/runs/probe" --broker "$RUNNER_TEMP/broker/socket"
 harness.yml#fixtures: npm run test:harness
+pages.yml#build: node .github/scripts/gate-env.mjs
 pages.yml#build: node .github/scripts/build-time-code.mjs --before-toolchain
+pages.yml#build: rustup toolchain install
 pages.yml#build: node .github/scripts/build-time-code.mjs
-pages.yml#build: npm run test:site
 pages.yml#build: bash .github/scripts/install-mdbook.sh
 pages.yml#build: cargo build --locked --bin mn
-pages.yml#build: node site/build.mjs --mn target/debug/mn --mdbook "$HOME/.local/mdbook/mdbook"
+pages.yml#build: npm run test:site
+pages.yml#build: node site/build.mjs --mn target/debug/mn --mdbook "$HOME/.local/mdbook/mdbook" --ref "$GATE_IN_SITE_REF"
