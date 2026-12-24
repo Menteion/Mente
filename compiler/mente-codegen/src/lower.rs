@@ -1504,7 +1504,7 @@ impl<'a> Lower<'a> {
                 let (Some(l), Some(r)) = (current, self.given(value, &what)?) else {
                     return Ok(V::Never);
                 };
-                let iv = Self::place_interval(&shape);
+                let iv = self.interval(place);
                 let viv = self.interval(value);
                 let combined = match (iv, viv) {
                     (Some(a), Some(b)) => wide::combine(op, a, b),
@@ -2597,21 +2597,6 @@ impl<'a> Lower<'a> {
 
     fn interval(&self, e: ExprId) -> Option<Interval> {
         self.s.iv.get(e.0 as usize).copied().flatten()
-    }
-
-    /// The range of a place of `shape`: its type's, which holds every value it can take.
-    fn place_interval(shape: &Shape) -> Option<Interval> {
-        let t = match shape {
-            Shape::Int(t) => mir(*t),
-            Shape::Bool | Shape::Array(..) | Shape::Struct(_) | Shape::Enum(_) | Shape::Unit => {
-                return None
-            }
-        };
-        let (lo, hi) = (t.min(), t.max());
-        Some(Interval {
-            lo: (lo.neg, lo.mag),
-            hi: (hi.neg, hi.mag),
-        })
     }
 
     /// The value of `e`, checked against the checker's verdict on whether control reaches its
@@ -5308,6 +5293,94 @@ pub fn passes(mut r: R) -> u8 = set(mut r)
         // `set` gives `r` back, checks nothing.
         assert!(checks("enter passes") > 0);
         assert_eq!(checks("passes"), 0);
+    }
+
+    /// A refinement no value of its type lies in gives a name no static range of its own: each
+    /// operation on one, and each place it meets another value, is refused or lowered as on its
+    /// bare type (the assertion below), for every pair of types and every way to write such a
+    /// refinement: its bounds in the wrong order, or both beyond the type. A range of its two
+    /// bounds as they stand, the greater first, once chose a machine type that holds one end
+    /// alone, and lowering refused the program the checker had passed (`core-calculus.md`,
+    /// item 4).
+    #[test]
+    fn test_a_refinement_of_no_value_lowers_as_its_bare_type() {
+        let least = "-170141183460469231731687303715884105728";
+        let empty = ["0..0", "5..2", "1..=0", "0..-1", &format!("0..{least}")].map(String::from);
+        // Bounds in order: no value of a type that ends below 300, or of an unsigned one.
+        let beyond = |w: mente_sema::types::IntTy| {
+            [
+                ("300..=400", ["u8", "i8"].contains(&w.name)),
+                ("-5..=-1", !w.signed),
+            ]
+            .into_iter()
+            .filter(|(_, none)| *none)
+            .map(|(r, _)| r.to_string())
+        };
+        let bodies = [
+            "x + w",
+            "w - x",
+            "x * w",
+            "w / x",
+            "x % w",
+            "-w",
+            "if x == 0 { x } else { w }",
+            "[x, w][0]",
+        ];
+        let checked = |x: &str, w: &str, body: &str| {
+            mente_sema::check_program_without_proofs(&format!(
+                "module m\nfn f(x: {x}, w: {w}) -> i128 = {body}\n"
+            ))
+        };
+        for body in bodies {
+            let mut lowered = 0;
+            for x in mente_sema::types::INT_TYPES {
+                for w in mente_sema::types::INT_TYPES {
+                    let bare = checked(x.name, w.name, body).is_ok();
+                    for r in empty.iter().cloned().chain(beyond(w)) {
+                        let w = format!("{}[{}]", w.name, r);
+                        let m = checked(x.name, &w, body);
+                        assert_eq!(m.is_ok(), bare, "`{body}` of {} and {w}", x.name);
+                        if let Ok(m) = m {
+                            let l = lower(&m).map(|_| ());
+                            assert_eq!(l, Ok(()), "`{body}` of {} and {w}", x.name);
+                            lowered += 1;
+                        }
+                    }
+                }
+            }
+            assert!(lowered > 0, "`{body}` checks for some pair of types");
+        }
+    }
+
+    /// A compound assignment's place has the static range the checker gave it, a name's declared
+    /// refinement's and an element's its type's: what the checker passes is lowered, for every
+    /// pair of types. Lowering once gave a refined name its type's range, and refused
+    /// `y *= c * d` for a `y: u64[0..=1]`, which the checker had passed
+    /// (`core-calculus.md`, item 4).
+    #[test]
+    fn test_a_compound_assignment_reads_its_place_in_the_checkers_range() {
+        let checked = |w: &str, x: &str, statement: &str| {
+            mente_sema::check_program_without_proofs(&format!(
+                "module m\nfn f(mut w: {w}, mut a: [1]{w}, x: {x}, y: {x}) {{ {statement} }}\n"
+            ))
+        };
+        let mut narrower = 0;
+        for statement in ["w += x * y", "w -= x * y", "w *= x * y", "a[0] *= x * y"] {
+            for x in mente_sema::types::INT_TYPES {
+                for w in mente_sema::types::INT_TYPES {
+                    let bare = checked(w.name, x.name, statement).is_ok();
+                    for r in ["0..2", "5..2", "300..=400"] {
+                        let w = format!("{}[{}]", w.name, r);
+                        if let Ok(m) = checked(&w, x.name, statement) {
+                            let l = lower(&m).map(|_| ());
+                            assert_eq!(l, Ok(()), "`{statement}` of {w} and {}", x.name);
+                            narrower += usize::from(!bare);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(narrower > 0, "a refinement lets some statement check");
     }
 
     #[test]

@@ -1,0 +1,11 @@
+mn fuzz found
+phase: lower
+kind: lowering-error
+edit seed: 6325235157112665234
+found by: mn fuzz --seed 41 --jobs 4 --phase-seconds 10, job 0, run 2178
+checkout HEAD at run time: 64fc42dd87699d5fad7de9741804992918cd055b
+checkout dirty at run time: no
+input: 1526 bytes, minimized to 35 bytes
+replay: mn fuzz --replay lower-refinement-of-no-value.mn
+key: lowering-error in lower: a cast from `_` into `_` whose support, Hull(Some(Interval { lo: (false, #), hi: (true, #) })), does not hold that the value fits
+message: fn narrow_signed_beyond: a cast from `i8` into `u128` whose support, Hull(Some(Interval { lo: (false, 0), hi: (true, 170141183460469231731687303715884105728) })), does not hold that the value fits

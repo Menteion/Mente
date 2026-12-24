@@ -126,6 +126,8 @@
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/compound_assignment_reads_its_place_first.mn ==
 {"version":1,"diagnostics":[{"code":"E0502","severity":"error","message":"Tier 1 cannot rule out `x = 0`, outside `u8[9..=9]`, the type of the result of `f`","primary":{"file":"compound_assignment_reads_its_place_first.mn","start":268,"end":269,"line":15,"column":3},"related":[],"fixes":[{"message":"insert `guard x >= 9 else { todo(\"x >= 9 is false here\") }`","applicability":"suggestion","edits":[{"span":{"file":"compound_assignment_reads_its_place_first.mn","start":266,"end":266,"line":15,"column":1},"replacement":"  guard x >= 9 else { todo(\"x >= 9 is false here\") }\n"}]}]}],"todos":[],"trusted":[]}
+== core-calculus/compound_assignment_reads_its_places_refinement.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/condition_computed_before_its_statement.mn ==
 {"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/condition_that_leaves_by_break.mn ==
@@ -470,6 +472,8 @@
 {"version":1,"diagnostics":[{"code":"E0502","severity":"error","message":"Tier 1 cannot rule out that `y` is 340282366920938463463374607431768211455, outside `u128[0..340282366920938463463374607431768211455]`, the type of parameter `x` of `take`","primary":{"file":"refinement_at_the_u128_limit_not_proven.mn","start":236,"end":237,"line":6,"column":36},"related":[],"fixes":[{"message":"insert `guard y < 340282366920938463463374607431768211455 else { todo(\"y < 340282366920938463463374607431768211455 is false here\") }`","applicability":"suggestion","edits":[{"span":{"file":"refinement_at_the_u128_limit_not_proven.mn","start":229,"end":231,"line":6,"column":29},"replacement":"{\n  guard y < 340282366920938463463374607431768211455 else { todo(\"y < 340282366920938463463374607431768211455 is false here\") }\n  "},{"span":{"file":"refinement_at_the_u128_limit_not_proven.mn","start":238,"end":238,"line":6,"column":38},"replacement":"\n}"}]}]}],"todos":[],"trusted":[]}
 == core-calculus/refinement_not_proven.mn ==
 {"version":1,"diagnostics":[{"code":"E0502","severity":"error","message":"Tier 1 cannot rule out `x = 255`, where `x + 1` is 256, outside `u8[1..=255]`, the type of the result of `next`","primary":{"file":"refinement_not_proven.mn","start":81,"end":86,"line":4,"column":10},"related":[],"fixes":[{"message":"insert `guard x + 1 <= 255 else { todo(\"x + 1 <= 255 is false here\") }`","applicability":"suggestion","edits":[{"span":{"file":"refinement_not_proven.mn","start":72,"end":72,"line":4,"column":1},"replacement":"  guard x + 1 <= 255 else { todo(\"x + 1 <= 255 is false here\") }\n"}]}]}],"todos":[],"trusted":[]}
+== core-calculus/refinement_of_no_value_traps_at_entry.mn ==
+{"version":1,"diagnostics":[],"todos":[],"trusted":[]}
 == core-calculus/refinement_over_a_var.mn ==
 {"version":1,"diagnostics":[{"code":"E0209","severity":"error","message":"a refinement's bound names `m`, which can change; a bound is a literal, a `val`, a read-only parameter, or `name.len`","primary":{"file":"refinement_over_a_var.mn","start":94,"end":103,"line":6,"column":10},"related":[],"fixes":[]}],"todos":[],"trusted":[]}
 == core-calculus/refinement_past_a_division_a_return_lets_through.mn ==

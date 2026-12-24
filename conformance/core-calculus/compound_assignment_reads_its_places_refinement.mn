@@ -1,0 +1,16 @@
+// expect: pass
+module conformance
+// A compound assignment to a refined name has the static range of the name's refinement, not of
+// its type: `y * (c * d)` with `y` within `0..=1` fits `u128`, where any `u64` times the
+// exact product would not (`core-calculus.md`, item 4).
+pub fn scaled(c: u64, d: u64) -> u64 {
+  var y: u64[0..=1] = 0
+  y *= c * d
+  y
+}
+
+pub fn added(c: u64, d: u64) -> i64 {
+  var y: i64[0..=9] = 4
+  if c == 0 { y += c * d }
+  y
+}
