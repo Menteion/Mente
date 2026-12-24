@@ -29,7 +29,7 @@ pub use shown::{
     apply_fix, render_json, render_text, FileDiagnostics, Fix, Parts, Shown, JSON_VERSION,
 };
 pub(crate) use shown::{in_source_order, moved_to};
-use work::List;
+use work::{whole, List};
 
 /// The most fixes the check of one item reads the item again for: a function, whatever its fixes
 /// are for, the declarations of a module together, or the part of a text the parser refused.
@@ -84,7 +84,7 @@ impl Told {
 /// An item read again with edits applied.
 pub(crate) struct Reading {
     pub(crate) edited: Edited,
-    pub(crate) left: Vec<Left>,
+    pub(crate) left: List<Left>,
     /// Whether the edits change what a call of the function reads of it.
     pub(crate) calls: bool,
 }
@@ -109,7 +109,7 @@ struct Answered {
 /// The readings one run of the gate asked for. They are the gate's alone: what Tier 1 leaves, or
 /// what other errors were known, is asked of [`Edited::told`] and never meets these.
 struct Answers<'a> {
-    known: &'a [(&'static str, Span)],
+    known: &'a List<(&'static str, Span)>,
     read: &'a mut dyn FnMut(&[Edit], bool) -> Read,
     given: Vec<Answered>,
 }
@@ -225,7 +225,8 @@ pub(crate) fn gated(
     ruled: impl FnMut(usize, usize) -> Option<Ruling>,
     read: &mut dyn FnMut(&[Edit], bool) -> Read,
 ) -> Vec<Shown> {
-    let known: Vec<(&'static str, Span)> = found.iter().map(|(_, d)| (d.code, d.primary)).collect();
+    let known: List<(&'static str, Span)> =
+        found.iter().map(|(_, d)| (d.code, d.primary)).collect();
     let mut answers = Answers {
         known: &known,
         read,
@@ -426,7 +427,7 @@ fn by_item(
     if found.is_empty() {
         return Vec::new();
     }
-    let items = split_items(src);
+    let items = split_items(whole(src));
     let mut parts: Vec<(Range<usize>, Vec<usize>)> = Vec::new();
     for (k, d) in found.iter().enumerate() {
         let part = items_of(&items, src.len(), d);
@@ -775,7 +776,7 @@ mod tests {
         // The first `shared` letters are read as one, as fixes that take something away are.
         for (n, shared, worked_out) in [(8, 8, 1), (8, 7, 3), (2, 0, 3), (1, 1, 1)] {
             let found = errors(n);
-            let known: Vec<_> = found.iter().map(|(_, d)| (d.code, d.primary)).collect();
+            let known: List<_> = found.iter().map(|(_, d)| (d.code, d.primary)).collect();
             let mut seen: Seen<Reading> = Seen::default();
             let away = found[..shared].iter().flat_map(|(_, d)| &d.proposals);
             let away: Vec<Edit> = away.flat_map(|p| p.edits.iter().cloned()).collect();
@@ -784,7 +785,7 @@ mod tests {
                 let edits = if all { &away } else { edits };
                 seen.read(edits, together, || {
                     let edited = Edited::of(src, 0..src.len(), edits)?;
-                    let (left, calls) = (Vec::new(), false);
+                    let (left, calls) = (List::new(), false);
                     Some(Reading {
                         edited,
                         left,

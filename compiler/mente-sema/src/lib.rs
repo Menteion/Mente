@@ -440,8 +440,10 @@ fn bodies_with(src: &str, module: &ModuleFile, prove: bool, ask: tier1::Ask) -> 
     let mut checked = Vec::new();
     let mut reports = Vec::new();
     let mut discharged = Vec::new();
+    // All at once: the gate splits the module into its items each time it is asked.
+    let unread = parsed.iter().flat_map(|p| p.errors.iter().cloned());
+    errors.extend(gate::unparsed(src, unread.collect()));
     for (p, routing) in parsed.iter().zip(&routings) {
-        errors.extend(gate::unparsed(src, p.errors.clone()));
         let done = match (&p.syntax, p.errors.is_empty()) {
             (Some(syntax), true) => {
                 let prover = (prove && types_hold).then_some(asked::Prover {

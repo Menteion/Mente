@@ -127,13 +127,13 @@ impl Edited {
     /// The errors `left` of the edited text, with what the edits make of each, where `known`
     /// holds those reported before them. It looks for each of `known` in the edits, and for each
     /// error left in `known` and in the edits, so what asks for many fixes asks for this once.
-    pub(crate) fn told(&self, left: &[Left], known: &[(&'static str, Span)]) -> List<Told> {
-        let stood: Vec<_> = known
+    pub(crate) fn told(&self, left: &List<Left>, known: &List<(&'static str, Span)>) -> List<Told> {
+        let stood: List<_> = known
             .iter()
             .map(|(c, at)| (*c, self.standing(*at)))
             .collect();
         let written = self.written().into_iter();
-        let written: Vec<_> = written.map(|(e, w)| (Rc::new(e.clone()), w)).collect();
+        let written: List<_> = written.map(|(e, w)| (Rc::new(e.clone()), w)).collect();
         left.iter()
             .map(|l| Told {
                 left: *l,
@@ -239,12 +239,12 @@ mod tests {
         let edited = Edited::of("abcdefgh", 0..8, &edits).expect("in the window");
         assert_eq!(edited.text, "abXYcdZfgh");
         let wrote = |of: &[Edit], at: (usize, usize)| {
-            let left = [Left {
+            let left = List::from_iter([Left {
                 code: "E0201",
                 at,
                 stage: Stage::Names,
-            }];
-            edited.told(&left, &[]).iter().all(|t| t.is_of(of))
+            }]);
+            edited.told(&left, &List::new()).iter().all(|t| t.is_of(of))
         };
         assert!(wrote(&edits, (2, 4)) && wrote(&edits, (3, 4)));
         assert!(wrote(&edits, (6, 7)) && !wrote(&edits, (3, 5)));

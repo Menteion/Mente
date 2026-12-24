@@ -23,6 +23,9 @@ const FLOOR: u64 = 500_000;
 /// proposals.
 type Place = (usize, usize);
 
+/// Guards written at once, each with its edits.
+type Group = List<(Place, Vec<Edit>)>;
+
 /// What Tier 1 says of each guard `told` proposes, the diagnostics of `report`, the first pass,
 /// with every other fix.
 pub(super) fn prove(
@@ -31,17 +34,17 @@ pub(super) fn prove(
     report: &tier1::Report,
     told: &mut [Diagnostic],
 ) -> HashMap<Place, Ruling> {
-    let mut groups: Vec<Vec<(Place, Vec<Edit>)>> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     for (k, d) in told.iter().enumerate() {
         for (n, p) in d.proposals.iter().enumerate() {
             if p.producer != Producer::InsertGuard {
                 continue;
             }
             let guard = ((k, n), p.edits.clone());
-            let beside = |g: &Vec<(Place, Vec<Edit>)>| g.iter().all(|(_, e)| stand(e, &p.edits));
+            let beside = |g: &Group| g.iter().all(|(_, e)| stand(e, &p.edits));
             match groups.iter_mut().find(|g| beside(g)) {
                 Some(group) => group.push(guard),
-                None => groups.push(vec![guard]),
+                None => groups.push(Group::from_iter([guard])),
             }
         }
     }
@@ -67,7 +70,7 @@ pub(super) fn prove(
                 break;
             }
         }
-        for (at, edits) in &group {
+        for (at, edits) in group.iter() {
             let holds = ruled.get(at) == Some(&Ruling::Holds);
             if holds && group.iter().any(|(_, other)| other != edits) {
                 told[at.0].proposals[at.1].message.push_str(TOGETHER);
@@ -108,17 +111,20 @@ fn behind(
     again: &mut Again,
     prover: Prover,
     report: &tier1::Report,
-    group: Vec<(Place, Vec<Edit>)>,
+    group: Group,
     ruled: &mut HashMap<Place, Ruling>,
-) -> (Vec<(Place, Vec<Edit>)>, u64) {
+) -> (Group, u64) {
     // The names and the types first: a guard whose condition has none is no part of a proof.
     let mut edition = match again.read(&union(&group), false).0 {
         Some(Some(e)) => e,
         Some(None) => return all(&group, Why::Unread, ruled),
         None => return all(&group, Why::Guard(NOT_PROVEN), ruled),
     };
-    let mut fine = Vec::new();
-    let told = edition.reading.edited.told(&edition.reading.left, &[]);
+    let mut fine = Group::new();
+    let told = edition
+        .reading
+        .edited
+        .told(&edition.reading.left, &List::new());
     for (at, edits) in group {
         match told.iter().find(|t| t.is_of(&edits)) {
             Some(t) => {
@@ -139,32 +145,29 @@ fn behind(
     }
     let (left, steps) = proof(again, prover, &edition);
     let before = report.diagnostics.iter();
-    let known: Vec<(&'static str, Span)> = before.map(|d| (d.code, d.primary)).collect();
+    let known: List<(&'static str, Span)> = before.map(|d| (d.code, d.primary)).collect();
     let proven = Proven::of(&edition.reading.edited, &left, &known, &fine);
-    for (at, edits) in &fine {
-        let fails = if repeats(again, &report.diagnostics[at.0]) {
+    for (at, edits) in fine.iter() {
+        let own = &report.diagnostics[at.0];
+        let fails = if repeats(again, own) {
             BIND_IT
         } else {
             NOT_ENOUGH
         };
-        let ruling = proven.ruling(known[at.0], edits);
+        let ruling = proven.ruling((own.code, own.primary), edits);
         ruled.insert(*at, ruling.unwrap_or(Ruling::Fails(Why::Guard(fails))));
     }
     (fine, steps)
 }
 
 /// Writes that no guard of `group`, which no proof was run for, is shown, and `why`.
-fn all(
-    group: &[(Place, Vec<Edit>)],
-    why: Why,
-    ruled: &mut HashMap<Place, Ruling>,
-) -> (Vec<(Place, Vec<Edit>)>, u64) {
+fn all(group: &Group, why: Why, ruled: &mut HashMap<Place, Ruling>) -> (Group, u64) {
     ruled.extend(group.iter().map(|(at, _)| (*at, Ruling::Fails(why))));
-    (Vec::new(), 0)
+    (Group::new(), 0)
 }
 
 /// The errors Tier 1 leaves in `edition`, and the steps it took.
-fn proof(again: &Again, prover: Prover, edition: &Edition) -> (Vec<Left>, u64) {
+fn proof(again: &Again, prover: Prover, edition: &Edition) -> (List<Left>, u64) {
     let function = tier1::Function {
         syntax: &edition.syntax,
         resolution: &edition.resolution,
@@ -193,13 +196,13 @@ impl<'a> Proven<'a> {
     /// pass.
     fn of(
         edited: &'a Edited,
-        left: &[Left],
-        known: &[(&'static str, Span)],
-        group: &'a [(Place, Vec<Edit>)],
+        left: &List<Left>,
+        known: &List<(&'static str, Span)>,
+        group: &'a Group,
     ) -> Proven<'a> {
-        let mut written: Vec<&[Edit]> = Vec::new();
-        for (_, edits) in group {
-            if !written.contains(&edits.as_slice()) {
+        let mut written: List<&[Edit]> = List::new();
+        for (_, edits) in group.iter() {
+            if !written.iter().any(|w| *w == edits.as_slice()) {
                 written.push(edits);
             }
         }
@@ -258,7 +261,7 @@ fn stand(a: &[Edit], b: &[Edit]) -> bool {
 
 /// The edits of every guard of `group`, each written once: two errors may have one guard, and a
 /// block opened twice is no block.
-fn union(group: &[(Place, Vec<Edit>)]) -> Vec<Edit> {
+fn union(group: &Group) -> Vec<Edit> {
     let mut all: Vec<Edit> = Vec::new();
     for e in group.iter().flat_map(|(_, e)| e) {
         if !all.contains(e) {

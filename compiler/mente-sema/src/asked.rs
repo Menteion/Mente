@@ -33,6 +33,7 @@ use mente_syntax::Span;
 
 use crate::check::{self, Signature, Typing};
 use crate::ends;
+use crate::gate::work::List;
 use crate::gate::{self, Edited, Got, Left, Read, Reading, Seen, Shown, Stage, MOST};
 use crate::literals;
 use crate::names::{self, Resolution};
@@ -557,7 +558,7 @@ fn answer(
         .flat_map(|p| p.fix.edits.iter().cloned())
         .collect();
     outermost(&mut away);
-    let errors: Vec<(&'static str, Span)> = found.iter().map(|d| (d.code, d.primary)).collect();
+    let errors: List<(&'static str, Span)> = found.iter().map(|d| (d.code, d.primary)).collect();
     // What was said of every fix that takes something away, which one answer holds for.
     let mut taken: Option<Answer> = None;
     for p in proposals {
@@ -580,7 +581,7 @@ impl Again<'_> {
     fn ask(
         &mut self,
         typing: &Typing,
-        errors: &[(&'static str, Span)],
+        errors: &List<(&'static str, Span)>,
         edits: &[Edit],
         kind: &Kind,
     ) -> Answer {
