@@ -1,28 +1,18 @@
 //! Structured diagnostics (`spec/diagnostics.md`).
 //!
-//! Every problem the compiler reports is a [`Diagnostic`]: a stable code, a severity, a message,
-//! a primary span, any related spans and any fixes. It renders as text for people and as
-//! versioned JSON for tools, and a fix is a set of text edits a tool can apply.
+//! Every problem a check finds is a [`Diagnostic`]: a stable code, a severity, a message, a
+//! primary span, any related spans and any fixes the check proposes. A [`Proposal`] is a set of
+//! text edits, and no fix yet: nothing here renders a diagnostic, and `mente-sema`'s `gate`,
+//! which does, first has the checker read what each proposal writes.
 
 use std::fmt;
 
 use crate::producer::Producer;
 use crate::Span;
 
-/// The version of the JSON form. It rises when a field changes meaning or is removed; adding a
-/// field leaves it unchanged.
-pub const JSON_VERSION: u32 = 1;
-
 /// The milestone the compiler is building (`ROADMAP.md`). Every message that says what the
 /// compiler has reads it, so that the next milestone changes this line alone.
 pub const MILESTONE: &str = "M2";
-
-/// Puts a module's diagnostics in the order of its source (`spec/diagnostics.md`, item 10): by
-/// the start of each primary span, those that start at one place in the order the checks found
-/// them.
-pub fn in_source_order(diagnostics: &mut [Diagnostic]) {
-    diagnostics.sort_by_key(|d| d.primary.start);
-}
 
 /// The message of `E0109`, for `what`, a construct the compiler does not have, and the
 /// milestone that brings it, if any: one still to come in the current milestone, one of a
@@ -90,10 +80,12 @@ pub struct Edit {
     pub replacement: String,
 }
 
+/// What a check would have the author write, before the checker has read it. Its producer says how
+/// far it may be trusted at most.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Fix {
+pub struct Proposal {
     pub message: String,
-    pub applicability: Applicability,
+    pub producer: Producer,
     pub edits: Vec<Edit>,
 }
 
@@ -105,7 +97,7 @@ pub struct Diagnostic {
     pub message: String,
     pub primary: Span,
     pub related: Vec<Label>,
-    pub fixes: Vec<Fix>,
+    pub proposals: Vec<Proposal>,
 }
 
 impl Diagnostic {
@@ -116,7 +108,7 @@ impl Diagnostic {
             message: message.into(),
             primary,
             related: Vec::new(),
-            fixes: Vec::new(),
+            proposals: Vec::new(),
         }
     }
 
@@ -128,26 +120,7 @@ impl Diagnostic {
         self
     }
 
-    /// A fix of one edit.
-    pub fn with_fix(
-        mut self,
-        applicability: Applicability,
-        message: impl Into<String>,
-        span: Span,
-        replacement: impl Into<String>,
-    ) -> Self {
-        self.fixes.push(Fix {
-            message: message.into(),
-            applicability,
-            edits: vec![Edit {
-                span,
-                replacement: replacement.into(),
-            }],
-        });
-        self
-    }
-
-    /// A fix of one edit, as far to be trusted as its producer says.
+    /// Proposes a fix of one edit.
     pub fn proposing(
         self,
         producer: Producer,
@@ -155,20 +128,24 @@ impl Diagnostic {
         span: Span,
         replacement: impl Into<String>,
     ) -> Self {
-        self.with_fix(producer.applicability(), message, span, replacement)
+        let edit = Edit {
+            span,
+            replacement: replacement.into(),
+        };
+        self.proposing_all(producer, message, vec![edit])
     }
 
-    /// A fix of `edits`, as far to be trusted as its producer says. One that keeps a part of the
-    /// program is written by [`around`], and never holds a copy of it.
+    /// Proposes a fix of `edits`. One that keeps a part of the program is written by
+    /// [`around`], and never holds a copy of it.
     pub fn proposing_all(
         mut self,
         producer: Producer,
         message: impl Into<String>,
         edits: Vec<Edit>,
     ) -> Self {
-        self.fixes.push(Fix {
+        self.proposals.push(Proposal {
             message: message.into(),
-            applicability: producer.applicability(),
+            producer,
             edits,
         });
         self
@@ -243,150 +220,6 @@ pub fn line_col(src: &str, byte: usize) -> (usize, usize) {
     (line, src[line_start..at].chars().count() + 1)
 }
 
-/// A diagnostic as people read it: the code and message, the place, the source line with the
-/// span underlined, then related spans and fixes.
-pub fn render_text(d: &Diagnostic, file: &str, src: &str) -> String {
-    let (line, col) = line_col(src, d.primary.start);
-    let mut out = format!(
-        "{}[{}]: {}\n  --> {}:{}:{}\n",
-        d.severity.as_str(),
-        d.code,
-        d.message,
-        file,
-        line,
-        col
-    );
-    if let Some(text) = src.lines().nth(line - 1) {
-        let width = src[d.primary.start.min(src.len())..d.primary.end.min(src.len())]
-            .lines()
-            .next()
-            .map_or(0, |s| s.chars().count())
-            .max(1);
-        let gutter = line.to_string().len();
-        out.push_str(&format!(
-            "{:g$} |\n{} | {}\n{:g$} | {}{}\n",
-            "",
-            line,
-            text,
-            "",
-            " ".repeat(col - 1),
-            "^".repeat(width),
-            g = gutter
-        ));
-    }
-    for r in &d.related {
-        let (l, c) = line_col(src, r.span.start);
-        out.push_str(&format!("  note: {} ({}:{}:{})\n", r.message, file, l, c));
-    }
-    for f in &d.fixes {
-        out.push_str(&format!(
-            "  fix ({}): {}\n",
-            f.applicability.as_str(),
-            f.message
-        ));
-    }
-    out
-}
-
-/// The diagnostics of one source file, for [`render_json`], with what `mn check` lists beside
-/// them: each `todo` with its reason, and each trusted clause with its text.
-pub struct FileDiagnostics<'a> {
-    pub file: &'a str,
-    pub src: &'a str,
-    pub diagnostics: &'a [Diagnostic],
-    pub todos: &'a [(Span, String)],
-    pub axioms: &'a [(Span, String)],
-}
-
-/// The JSON form: `{"version": 1, "diagnostics": [...], "todos": [...], "trusted": [...]}`,
-/// every diagnostic of every file, then every `todo` as its `reason` and `span`, and every
-/// trusted clause as its `clause` and `span`.
-pub fn render_json(files: &[FileDiagnostics]) -> String {
-    let mut items = Vec::new();
-    let mut todos = Vec::new();
-    let mut axioms = Vec::new();
-    for f in files {
-        for d in f.diagnostics {
-            items.push(diagnostic_json(d, f.file, f.src));
-        }
-        let listed = |key: &str, (span, text): &(Span, String)| {
-            format!(
-                "{{\"{}\":{},\"span\":{}}}",
-                key,
-                json_string(text),
-                span_json(*span, f.file, f.src)
-            )
-        };
-        todos.extend(f.todos.iter().map(|t| listed("reason", t)));
-        axioms.extend(f.axioms.iter().map(|t| listed("clause", t)));
-    }
-    format!(
-        "{{\"version\":{},\"diagnostics\":[{}],\"todos\":[{}],\"trusted\":[{}]}}",
-        JSON_VERSION,
-        items.join(","),
-        todos.join(","),
-        axioms.join(",")
-    )
-}
-
-fn diagnostic_json(d: &Diagnostic, file: &str, src: &str) -> String {
-    let related: Vec<String> = d
-        .related
-        .iter()
-        .map(|r| {
-            format!(
-                "{{\"message\":{},\"span\":{}}}",
-                json_string(&r.message),
-                span_json(r.span, file, src)
-            )
-        })
-        .collect();
-    let fixes: Vec<String> = d
-        .fixes
-        .iter()
-        .map(|f| {
-            let edits: Vec<String> = f
-                .edits
-                .iter()
-                .map(|e| {
-                    format!(
-                        "{{\"span\":{},\"replacement\":{}}}",
-                        span_json(e.span, file, src),
-                        json_string(&e.replacement)
-                    )
-                })
-                .collect();
-            format!(
-                "{{\"message\":{},\"applicability\":\"{}\",\"edits\":[{}]}}",
-                json_string(&f.message),
-                f.applicability.as_str(),
-                edits.join(",")
-            )
-        })
-        .collect();
-    format!(
-        "{{\"code\":\"{}\",\"severity\":\"{}\",\"message\":{},\"primary\":{},\"related\":[{}],\"fixes\":[{}]}}",
-        d.code,
-        d.severity.as_str(),
-        json_string(&d.message),
-        span_json(d.primary, file, src),
-        related.join(","),
-        fixes.join(",")
-    )
-}
-
-fn span_json(span: Span, file: &str, src: &str) -> String {
-    let (line, column) = line_col(src, span.start);
-    format!(
-        "{{\"file\":{},\"start\":{},\"end\":{},\"line\":{},\"column\":{}}}",
-        json_string(file),
-        span.start,
-        span.end,
-        line,
-        column
-    )
-}
-
 /// A JSON string literal: quotes, backslashes and control characters escaped.
 pub fn json_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -406,9 +239,9 @@ pub fn json_string(s: &str) -> String {
     out
 }
 
-/// Applies a fix to the source its spans were computed on. Its edits may not overlap.
-pub fn apply_fix(src: &str, fix: &Fix) -> Result<String, String> {
-    let mut edits: Vec<&Edit> = fix.edits.iter().collect();
+/// Applies `edits` to the source their spans were computed on. They may not overlap.
+pub fn apply_edits(src: &str, edits: &[Edit]) -> Result<String, String> {
+    let mut edits: Vec<&Edit> = edits.iter().collect();
     edits.sort_by_key(|e| (e.span.start, e.span.end));
     let mut out = String::with_capacity(src.len());
     let mut at = 0;
@@ -499,70 +332,6 @@ mod tests {
         assert_eq!(insertion_point(span(3, 9)), span(3, 3));
     }
 
-    #[test]
-    fn test_json_form_of_a_diagnostic() {
-        let src = "module m\nfield: u12\n";
-        let d = Diagnostic::error("E0417", span(16, 19), "type `u12` has no \"byte\" size")
-            .with_related(span(0, 6), "in this module")
-            .with_fix(
-                Applicability::Suggestion,
-                "use a bitstruct",
-                span(16, 19),
-                "u16",
-            );
-        let json = render_json(&[FileDiagnostics {
-            file: "a\\b.mn",
-            src,
-            diagnostics: &[d],
-            todos: &[(span(9, 14), "later \"x\"".to_string())],
-            axioms: &[(span(0, 6), "ensures x of f".to_string())],
-        }]);
-        assert_eq!(
-            json,
-            concat!(
-                "{\"version\":1,\"diagnostics\":[{\"code\":\"E0417\",\"severity\":\"error\",",
-                "\"message\":\"type `u12` has no \\\"byte\\\" size\",",
-                "\"primary\":{\"file\":\"a\\\\b.mn\",\"start\":16,\"end\":19,\"line\":2,\"column\":8},",
-                "\"related\":[{\"message\":\"in this module\",\"span\":{\"file\":\"a\\\\b.mn\",\"start\":0,\"end\":6,\"line\":1,\"column\":1}}],",
-                "\"fixes\":[{\"message\":\"use a bitstruct\",\"applicability\":\"suggestion\",",
-                "\"edits\":[{\"span\":{\"file\":\"a\\\\b.mn\",\"start\":16,\"end\":19,\"line\":2,\"column\":8},\"replacement\":\"u16\"}]}]}],",
-                "\"todos\":[{\"reason\":\"later \\\"x\\\"\",\"span\":{\"file\":\"a\\\\b.mn\",\"start\":9,\"end\":14,\"line\":2,\"column\":1}}],",
-                "\"trusted\":[{\"clause\":\"ensures x of f\",\"span\":{\"file\":\"a\\\\b.mn\",\"start\":0,\"end\":6,\"line\":1,\"column\":1}}]}"
-            )
-        );
-        assert_eq!(
-            render_json(&[]),
-            "{\"version\":1,\"diagnostics\":[],\"todos\":[],\"trusted\":[]}"
-        );
-        assert_eq!(json_string("a\tb\u{1}"), "\"a\\tb\\u0001\"");
-    }
-
-    #[test]
-    fn test_text_form_underlines_the_span() {
-        let src = "module m\n  @bytes(12..16) pub rest: u32\n";
-        let start = src.find('@').unwrap();
-        let d = Diagnostic::error("E0413", span(start, start + 14), "a gap before `rest`")
-            .with_related(span(0, 6), "the module")
-            .with_fix(
-                Applicability::Suggestion,
-                "start it at byte 8",
-                span(start, start + 14),
-                "@bytes(8..12)",
-            );
-        assert_eq!(
-            render_text(&d, "m.mn", src),
-            concat!(
-                "error[E0413]: a gap before `rest`\n",
-                "  --> m.mn:2:3\n",
-                "  |\n",
-                "2 |   @bytes(12..16) pub rest: u32\n",
-                "  |   ^^^^^^^^^^^^^^\n",
-                "  note: the module (m.mn:1:1)\n",
-                "  fix (suggestion): start it at byte 8\n",
-            )
-        );
-    }
-
     /// Each edit of a rewrite says where it stands, on the line the whole starts on and on a later
     /// one, and what is written nowhere and removes nothing is no edit.
     #[test]
@@ -611,29 +380,48 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_fix_edits_in_order_and_rejects_overlap() {
-        let fix = |edits: Vec<(usize, usize, &str)>| Fix {
-            message: String::new(),
-            applicability: Applicability::MachineApplicable,
-            edits: edits
+    fn test_edits_apply_in_order_and_overlap_is_refused() {
+        let fix = |edits: Vec<(usize, usize, &str)>| -> Vec<Edit> {
+            edits
                 .into_iter()
                 .map(|(s, e, r)| Edit {
                     span: span(s, e),
                     replacement: r.to_string(),
                 })
-                .collect(),
+                .collect()
         };
         // Given out of order: an insertion at 0 and a replacement of "cd".
         assert_eq!(
-            apply_fix("abcdef", &fix(vec![(2, 4, "XY"), (0, 0, ">")])).unwrap(),
+            apply_edits("abcdef", &fix(vec![(2, 4, "XY"), (0, 0, ">")])).unwrap(),
             ">abXYef"
         );
-        assert!(apply_fix("abcdef", &fix(vec![(1, 4, "x"), (3, 5, "y")])).is_err());
+        assert!(apply_edits("abcdef", &fix(vec![(1, 4, "x"), (3, 5, "y")])).is_err());
         // Each way an edit can fall outside the source, on its own.
-        assert!(apply_fix("abcdef", &fix(vec![(3, 2, "x")])).is_err());
-        assert!(apply_fix("abc", &fix(vec![(2, 9, "x")])).is_err());
-        assert!(apply_fix("é", &fix(vec![(1, 2, "x")])).is_err());
-        assert!(apply_fix("é", &fix(vec![(0, 1, "x")])).is_err());
-        assert_eq!(apply_fix("é", &fix(vec![(0, 2, "e")])).unwrap(), "e");
+        assert!(apply_edits("abcdef", &fix(vec![(3, 2, "x")])).is_err());
+        assert!(apply_edits("abc", &fix(vec![(2, 9, "x")])).is_err());
+        assert!(apply_edits("é", &fix(vec![(1, 2, "x")])).is_err());
+        assert!(apply_edits("é", &fix(vec![(0, 1, "x")])).is_err());
+        assert_eq!(apply_edits("é", &fix(vec![(0, 2, "e")])).unwrap(), "e");
+    }
+
+    /// JSON takes no character below a space as it stands (RFC 8259, section 7).
+    #[test]
+    fn test_a_json_string_escapes_every_control_character() {
+        for (c, written) in [
+            ('\u{0}', "\\u0000"),
+            ('\u{8}', "\\u0008"),
+            ('\t', "\\t"),
+            ('\n', "\\n"),
+            ('\r', "\\r"),
+            ('\u{1b}', "\\u001b"),
+            ('\u{1f}', "\\u001f"),
+            (' ', " "),
+            ('!', "!"),
+            ('"', "\\\""),
+            ('\\', "\\\\"),
+            ('\u{7f}', "\u{7f}"),
+        ] {
+            assert_eq!(json_string(&c.to_string()), format!("\"{written}\""));
+        }
     }
 }

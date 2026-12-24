@@ -52,21 +52,24 @@ pub(crate) fn line_before(src: &str, start: usize, line: &str) -> Option<Edit> {
     })
 }
 
-/// The edit that makes the arm `arm`, an expression, a block that runs `line` and then gives
-/// `value`.
-pub(crate) fn arm_block(tree: &Tree, src: &str, arm: ExprId, line: &str, value: &str) -> Edit {
+/// The edits that make the arm `arm`, an expression, a block that runs `line` and then gives the
+/// arm's value: what is written around the value, which itself stays where it is.
+pub(crate) fn arm_block(tree: &Tree, src: &str, arm: ExprId, line: &str) -> Vec<Edit> {
     let span = tree.expr(arm).written;
     let ind = indent(src, span.start);
-    Edit {
-        span,
-        replacement: format!("{{\n{ind}  {line}\n{ind}  {value}\n{ind}}}"),
-    }
+    vec![
+        Edit {
+            span: point(src, span.start),
+            replacement: format!("{{\n{ind}  {line}\n{ind}  "),
+        },
+        closing(src, span.end, &ind),
+    ]
 }
 
-/// The edit that makes the expression body of `f` a block that runs `line` and then gives
-/// `value`: from the body's `=` on, a comment before the value kept. None for a function whose
-/// body is no expression.
-pub(crate) fn body_block(f: &FnSyntax, src: &str, line: &str, value: &str) -> Option<Edit> {
+/// The edits that make the expression body of `f` a block that runs `line` and then gives the
+/// body's value, which itself stays where it is: from the body's `=` to the value, a comment
+/// between them kept, and after the value. None for a function whose body is no expression.
+pub(crate) fn body_block(f: &FnSyntax, src: &str, line: &str) -> Option<Vec<Edit>> {
     let body = match f.body {
         Some(Body::Expr(body)) => body,
         Some(Body::Block(_)) | None => return None,
@@ -81,11 +84,22 @@ pub(crate) fn body_block(f: &FnSyntax, src: &str, line: &str, value: &str) -> Op
         .filter(|l| !l.is_empty())
         .map(|l| format!("{ind}  {l}\n"))
         .collect();
-    Some(Edit {
-        span: Span {
-            end: written.end,
-            ..equals
+    Some(vec![
+        Edit {
+            span: Span {
+                end: written.start,
+                ..equals
+            },
+            replacement: format!("{{\n{ind}  {line}\n{said}{ind}  "),
         },
-        replacement: format!("{{\n{ind}  {line}\n{said}{ind}  {value}\n{ind}}}"),
-    })
+        closing(src, written.end, &ind),
+    ])
+}
+
+/// The edit that closes at byte `end` the block the edit before a value opened.
+fn closing(src: &str, end: usize, ind: &str) -> Edit {
+    Edit {
+        span: point(src, end),
+        replacement: format!("\n{ind}}}"),
+    }
 }

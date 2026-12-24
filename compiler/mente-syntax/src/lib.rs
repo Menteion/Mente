@@ -882,7 +882,9 @@ pub fn parse_bodies(src: &str, module: &ModuleFile) -> Vec<ParsedFn> {
 }
 
 /// The one function `text` is, from `fn` to the end of its body, as [`parse_bodies`] reads it in
-/// its module, with its spans from the start of `text`; none where anything is reported in it.
+/// its module, with its spans from the start of `text`; none where anything is reported in it, or
+/// where its body ends before `text` does: the parser stops there, and a module's own reading
+/// finds the end of a function first.
 pub fn parse_text(text: &str) -> Option<tree::FnSyntax> {
     let (mut tokens, errors) = lex(text);
     // The body parser ends the function's tokens itself.
@@ -891,7 +893,12 @@ pub fn parse_text(text: &str) -> Option<tree::FnSyntax> {
         return None;
     }
     let (syntax, errors) = body::parse_function(text, &tokens);
-    errors.is_empty().then_some(syntax)
+    let whole = match &syntax.body {
+        Some(tree::Body::Block(b)) => syntax.tree.block(*b).span.end == syntax.span.end,
+        Some(tree::Body::Expr(_)) => true,
+        None => false,
+    };
+    (errors.is_empty() && whole).then_some(syntax)
 }
 
 // ============================================================================
@@ -2448,12 +2455,16 @@ mod tests {
     #[test]
     fn test_a_text_with_an_error_is_no_function() {
         assert!(parse_text("fn f(a: u8) -> u8 = a").is_some());
+        assert!(parse_text("fn f(a: u8) -> u8 {\n  a\n}\n// a comment\n").is_some());
         for text in [
             "",
             "// a comment",
             "fn f(a: u8) -> u8 = a #",
             "fn f() -> i64 = 1__0",
             "fn f(a: u8) -> u8 = a +",
+            "fn f(a: u8) -> u8",
+            "fn f() -> u8 {\n  1\n}\nfn g() -> u8 {\n  1\n}",
+            "fn f() -> u8 {\n  1\n} 1",
         ] {
             assert!(parse_text(text).is_none(), "{text}");
         }
@@ -2671,12 +2682,12 @@ mod tests {
             "a literal's suffix starts with `_`: write `5_ms`"
         );
         assert_eq!(
-            errors[0].fixes[0].applicability,
+            errors[0].proposals[0].producer.applicability(),
             diagnostics::Applicability::MachineApplicable
         );
-        let edit = errors[0].fixes[0].edits[0].span;
+        let edit = errors[0].proposals[0].edits[0].span;
         assert_eq!((edit.start, edit.end, edit.col), (9, 9, 10));
-        let fixed = diagnostics::apply_fix("val t = 5ms", &errors[0].fixes[0]).unwrap();
+        let fixed = diagnostics::apply_edits("val t = 5ms", &errors[0].proposals[0].edits).unwrap();
         assert_eq!(fixed, "val t = 5_ms");
         assert!(lex(&fixed).1.is_empty());
 
@@ -2769,11 +2780,11 @@ mod tests {
                 src
             );
             assert_eq!(
-                err.fixes[0].applicability,
+                err.proposals[0].producer.applicability(),
                 diagnostics::Applicability::Suggestion
             );
             assert_eq!(
-                diagnostics::apply_fix(src, &err.fixes[0]).unwrap(),
+                diagnostics::apply_edits(src, &err.proposals[0].edits).unwrap(),
                 repaired
             );
         }
@@ -2782,13 +2793,13 @@ mod tests {
             "module m\npub fn f<'a, T>(x: T) = x\n",
         ] {
             let err = parse_module(src).unwrap_err();
-            assert_eq!((err.code, err.fixes.len()), ("E0120", 0), "{}", src);
+            assert_eq!((err.code, err.proposals.len()), ("E0120", 0), "{}", src);
         }
 
         let src = "module m\npub async fn f() -> i32 = 1\n";
         let err = parse_module(src).unwrap_err();
         assert_eq!(err.code, "E0121");
-        let repaired = diagnostics::apply_fix(src, &err.fixes[0]).unwrap();
+        let repaired = diagnostics::apply_edits(src, &err.proposals[0].edits).unwrap();
         assert_eq!(repaired, "module m\npub fn f() -> i32 = 1\n");
         assert!(parse_module(&repaired).is_ok());
     }
@@ -3701,7 +3712,7 @@ pub struct S {
                 &code[err.related[0].span.start..err.related[0].span.end],
                 name
             );
-            let fixed = diagnostics::apply_fix(code, &err.fixes[0]).unwrap();
+            let fixed = diagnostics::apply_edits(code, &err.proposals[0].edits).unwrap();
             assert!(parse_module(&fixed).is_ok(), "{}", fixed);
         }
         // Closed, the same declarations parse, and the next item is read.

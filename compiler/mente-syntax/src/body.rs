@@ -3014,7 +3014,7 @@ pub(crate) fn int_suffix(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnostics::{apply_fix, Applicability};
+    use crate::diagnostics::{apply_edits, Applicability};
     use crate::lex;
 
     /// Parses `src`, which holds one function and nothing else.
@@ -3095,7 +3095,7 @@ mod tests {
         assert_eq!(errors.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0128"]);
         assert_eq!(s.fields.len(), 2);
         assert_eq!(
-            apply_fix(src, &errors[0].fixes[0]).unwrap(),
+            apply_edits(src, &errors[0].proposals[0].edits).unwrap(),
             "struct P {\n  i: u8\n  j: u8\n}"
         );
         // An invariant block is passed over to its closing brace, nested braces included, and
@@ -3198,13 +3198,13 @@ mod tests {
         };
         assert_eq!(f.tree.render_expr(e), "(new Pair (i 0) (j (+ x 1)))");
         assert_eq!(
-            apply_fix(src, &errors[0].fixes[0]).unwrap(),
+            apply_edits(src, &errors[0].proposals[0].edits).unwrap(),
             "fn f() = Pair(i: 0, j: x + 1)"
         );
         let multi = "fn f() = Pair {\n  i: 0,\n  j: 1\n}";
         let (_, errors) = parse(multi);
         assert_eq!(
-            apply_fix(multi, &errors[0].fixes[0]).unwrap(),
+            apply_edits(multi, &errors[0].proposals[0].edits).unwrap(),
             "fn f() = Pair(i: 0,\n  j: 1)"
         );
         assert!(codes("if c {\n  return\n}").is_empty());
@@ -3269,7 +3269,7 @@ mod tests {
             let d = errors.iter().find(|d| d.code == code).expect(src);
             for part in kept {
                 let at = src.find(part).unwrap();
-                for e in &d.fixes[0].edits {
+                for e in &d.proposals[0].edits {
                     assert!(
                         e.span.end <= at || at + part.len() <= e.span.start,
                         "{src}: {e:?} writes over `{part}`"
@@ -3644,7 +3644,7 @@ _ == b"
         assert_eq!(errs.len(), 1);
         assert_eq!(errs[0].code, "E0112");
         assert_eq!(
-            apply_fix(src, &errs[0].fixes[0]).unwrap(),
+            apply_edits(src, &errs[0].proposals[0].edits).unwrap(),
             "fn f() {\n  x = 1\ny = 2\n}"
         );
         let src = "fn f() {\n  x = 1;\n}";
@@ -3654,20 +3654,20 @@ _ == b"
             "`;` does not end a statement in Mente; a newline does"
         );
         assert_eq!(
-            apply_fix(src, &errs[0].fixes[0]).unwrap(),
+            apply_edits(src, &errs[0].proposals[0].edits).unwrap(),
             "fn f() {\n  x = 1\n}"
         );
         let src = "fn f() { x = 1; }";
         let (_, errs) = parse(src);
         assert_eq!(
-            apply_fix(src, &errs[0].fixes[0]).unwrap(),
+            apply_edits(src, &errs[0].proposals[0].edits).unwrap(),
             "fn f() { x = 1 }"
         );
         let src = "fn f() {\n  x = 1; y = 2\n}";
         let (f, errs) = parse(src);
         assert_eq!(errs.len(), 1);
         assert_eq!(
-            apply_fix(src, &errs[0].fixes[0]).unwrap(),
+            apply_edits(src, &errs[0].proposals[0].edits).unwrap(),
             "fn f() {\n  x = 1\ny = 2\n}"
         );
         assert_eq!(f.tree.stmts.len(), 2);
@@ -3682,9 +3682,12 @@ _ == b"
             errs[0].message,
             "comparisons do not chain; write `... b and b ...`"
         );
-        assert_eq!(errs[0].fixes[0].applicability, Applicability::Suggestion);
         assert_eq!(
-            apply_fix(src, &errs[0].fixes[0]).unwrap(),
+            errs[0].proposals[0].producer.applicability(),
+            Applicability::Suggestion
+        );
+        assert_eq!(
+            apply_edits(src, &errs[0].proposals[0].edits).unwrap(),
             "fn f() = a < b and b < c"
         );
         // Under what binds tighter than the `and` written, the chain goes in parentheses.
@@ -3728,7 +3731,7 @@ _ == b"
             let (_, errs) = parse(&src);
             assert_eq!((errs.len(), errs[0].code), (1, "E0113"), "{}", body);
             assert_eq!(
-                apply_fix(&src, &errs[0].fixes[0]).unwrap(),
+                apply_edits(&src, &errs[0].proposals[0].edits).unwrap(),
                 format!("fn f() = {}", after)
             );
         }
@@ -3757,7 +3760,7 @@ _ == b"
             let (_, errs) = parse(&format!("fn f() = a < {} < d", middle));
             assert_eq!((errs.len(), errs[0].code), (1, "E0113"), "{}", middle);
             assert_eq!(
-                (errs[0].message.as_str(), errs[0].fixes.len()),
+                (errs[0].message.as_str(), errs[0].proposals.len()),
                 (
                     "comparisons do not chain; bind the middle one to a `val` first, and compare the name twice, joined by `and`",
                     0
@@ -3770,7 +3773,7 @@ _ == b"
         for body in ["not a < g(b) < c", "d and a < g(b) < c"] {
             let (_, errs) = parse(&format!("fn f() = {}", body));
             assert_eq!(
-                (errs[0].message.as_str(), errs[0].fixes.len()),
+                (errs[0].message.as_str(), errs[0].proposals.len()),
                 (
                     "comparisons do not chain; bind the middle one to a `val` first, and compare the name twice, joined by `and`, in parentheses",
                     0
@@ -3818,10 +3821,10 @@ _ == b"
             assert_eq!(errs.len(), 1, "{}", src);
             assert_eq!(errs[0].code, "E0115");
             assert_eq!(
-                errs[0].fixes[0].applicability,
+                errs[0].proposals[0].producer.applicability(),
                 Applicability::MachineApplicable
             );
-            let fixed = apply_fix(src, &errs[0].fixes[0]).unwrap();
+            let fixed = apply_edits(src, &errs[0].proposals[0].edits).unwrap();
             assert!(fixed.contains("(if c {"), "{}", fixed);
             assert!(parse(&fixed).1.is_empty(), "{}", fixed);
         }
@@ -4200,12 +4203,12 @@ _ == b"
             let (src, d) = idiom(body);
             assert_eq!((d.code, d.message.as_str()), (code, message), "{}", body);
             assert_eq!(
-                d.fixes[0].applicability,
+                d.proposals[0].producer.applicability(),
                 Applicability::MachineApplicable,
                 "{}",
                 body
             );
-            let repaired = apply_fix(&src, &d.fixes[0]).unwrap();
+            let repaired = apply_edits(&src, &d.proposals[0].edits).unwrap();
             assert_eq!(repaired, format!("fn f() {{\n{}\n}}", after), "{}", body);
         }
         for after in [
@@ -4284,17 +4287,17 @@ _ == b"
             let (src, d) = idiom(body);
             assert_eq!((d.code, d.message.as_str()), (code, message), "{}", body);
             assert_eq!(
-                d.fixes[0].applicability,
+                d.proposals[0].producer.applicability(),
                 Applicability::Suggestion,
                 "{}",
                 body
             );
-            let repaired = apply_fix(&src, &d.fixes[0]).unwrap();
+            let repaired = apply_edits(&src, &d.proposals[0].edits).unwrap();
             assert_eq!(repaired, format!("fn f() {{\n{}\n}}", after), "{}", body);
         }
         // An `async` block gets the code, with no fix.
         let (_, d) = idiom("async {\n  f()\n}");
-        assert_eq!((d.code, d.fixes.len()), ("E0121", 0));
+        assert_eq!((d.code, d.proposals.len()), ("E0121", 0));
         // A `?` with no value after it, or no `:`, is error propagation, a construct of M2.
         assert_eq!(codes("val r = f()?"), vec!["E0109"]);
         assert_eq!(codes("val r = f() ? 1"), vec!["E0109"]);
@@ -4893,7 +4896,7 @@ _ == b"
         assert_eq!(errors.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0111"]);
         assert_eq!(&src[errors[0].primary.start..errors[0].primary.end], "()");
         assert_eq!(
-            apply_fix(src, &errors[0].fixes[0]).unwrap(),
+            apply_edits(src, &errors[0].proposals[0].edits).unwrap(),
             "enum E {\n  A\n  B\n}"
         );
         assert_eq!(enum_codes("enum E {\n  A(n u8)\n}"), ["E0111"]);
@@ -4904,7 +4907,7 @@ _ == b"
             errors.iter().map(|d| d.code).collect::<Vec<_>>(),
             ["E0128", "E0128"]
         );
-        let once = apply_fix(src, &errors[0].fixes[0]).unwrap();
+        let once = apply_edits(src, &errors[0].proposals[0].edits).unwrap();
         assert_eq!(once, "enum E {\n  A\n  B(n: u8),\n}");
         // A payload of unnamed types: one field is `value`, several `value0` and on.
         for (src, fixed) in [
@@ -4928,7 +4931,10 @@ _ == b"
                 "{}",
                 src
             );
-            assert_eq!(apply_fix(src, &errors[0].fixes[0]).unwrap(), fixed);
+            assert_eq!(
+                apply_edits(src, &errors[0].proposals[0].edits).unwrap(),
+                fixed
+            );
             let (_, again) = parse_enum_src(fixed);
             assert!(again.is_empty(), "{}: {:?}", fixed, again);
         }
@@ -4952,14 +4958,14 @@ _ == b"
         let (_, errors) = parse(src);
         assert_eq!(errors.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0111"]);
         assert_eq!(
-            apply_fix(src, &errors[0].fixes[0]).unwrap(),
+            apply_edits(src, &errors[0].proposals[0].edits).unwrap(),
             "fn f() {\n  match c {\n    true => { x += 1 }\n    false => {}\n  }\n}"
         );
         // What it assigns to and what it assigns keep their parentheses.
         let src =
             "fn f() {\n  match c {\n    true => (x) = (1\n      + 2)\n    false => {}\n  }\n}";
         assert_eq!(
-            apply_fix(src, &parse(src).1[0].fixes[0]).unwrap(),
+            apply_edits(src, &parse(src).1[0].proposals[0].edits).unwrap(),
             "fn f() {\n  match c {\n    true => { (x) = (1\n      + 2) }\n    false => {}\n  }\n}"
         );
         assert_eq!(
@@ -5006,7 +5012,7 @@ _ == b"
             "Mente builds a variant's payload with its fields in parentheses, as in `E.B(field: value)`, not in braces"
         );
         assert_eq!(
-            apply_fix(src, &errors[0].fixes[0]).unwrap(),
+            apply_edits(src, &errors[0].proposals[0].edits).unwrap(),
             "fn f() {\n  val c = E.B(n: 1, m: 2)\n  _ = c\n}"
         );
         assert_eq!(
@@ -5028,7 +5034,7 @@ _ == b"
         let (_, errors) = parse(src);
         assert_eq!(errors.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0115"]);
         assert_eq!(
-            apply_fix(src, &errors[0].fixes[0]).unwrap(),
+            apply_edits(src, &errors[0].proposals[0].edits).unwrap(),
             "fn f() = 1 + (match c {\n  true => 1\n  false => 0\n})"
         );
         assert_eq!(codes("while match c {\n  true => 1\n} {\n}"), ["E0115"]);
@@ -5064,7 +5070,7 @@ _ == b"
         let (f, errors) = parse(src);
         assert_eq!(errors.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0128"]);
         assert_eq!(
-            apply_fix(src, &errors[0].fixes[0]).unwrap(),
+            apply_edits(src, &errors[0].proposals[0].edits).unwrap(),
             "fn f() = match c {\n  true => 1\n  false => 0\n}"
         );
         let Some(Body::Expr(e)) = f.body else {

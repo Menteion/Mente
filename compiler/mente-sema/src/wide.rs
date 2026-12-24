@@ -24,14 +24,14 @@ use std::rc::Rc;
 use mente_syntax::checks::Performer;
 use mente_syntax::diagnostics::Diagnostic;
 use mente_syntax::tree::{
-    AssignOp, BinaryOp, Bound, ExprId, ExprKind, FnSyntax, Holders, StmtId, StmtKind, Tree,
-    TypeKind, UnaryOp,
+    AssignOp, BinaryOp, Bound, ExprId, ExprKind, FnSyntax, Holders, Refinement, StmtId, StmtKind,
+    Tree, TypeId, TypeKind, UnaryOp,
 };
 use mente_syntax::Span;
 
 use crate::check::Typing;
 use crate::ends;
-use crate::names::Resolution;
+use crate::names::{BindingId, Resolution};
 use crate::types::checked::{self, Check};
 use crate::types::{IntTy, Ty, I128, U128};
 
@@ -223,19 +223,7 @@ fn arithmetic(op: Arith, a: Range, b: Range) -> Option<Range> {
 /// `src` is the text the spans point into, for the fixes.
 pub fn check(f: &FnSyntax, resolution: &Resolution, typing: &Typing, src: &str) -> Vec<Diagnostic> {
     let tree = &f.tree;
-    let mut w = Wide {
-        tree,
-        resolution,
-        typing,
-        src,
-        syntax: f,
-        ranges: vec![None; tree.exprs.len()],
-        unfit: vec![false; tree.exprs.len()],
-        given: Vec::new(),
-        refused: Vec::new(),
-        holders: None,
-        after: None,
-    };
+    let mut w = Wide::of(f, resolution, typing, src);
     for i in 0..tree.exprs.len() {
         w.range(ExprId(i as u32));
     }
@@ -291,19 +279,7 @@ impl From<Interval> for Range {
 /// integer, or whose range the operations of a module that checks never need.
 pub fn intervals(f: &FnSyntax, resolution: &Resolution, typing: &Typing) -> Vec<Option<Interval>> {
     let tree = &f.tree;
-    let mut w = Wide {
-        tree,
-        resolution,
-        typing,
-        src: "",
-        syntax: f,
-        ranges: vec![None; tree.exprs.len()],
-        unfit: vec![false; tree.exprs.len()],
-        given: Vec::new(),
-        refused: Vec::new(),
-        holders: None,
-        after: None,
-    };
+    let mut w = Wide::of(f, resolution, typing, "");
     (0..tree.exprs.len())
         .map(|i| w.range(ExprId(i as u32)).map(Interval::from))
         .collect()
@@ -315,6 +291,74 @@ pub fn combine(op: BinaryOp, a: Interval, b: Interval) -> Option<Interval> {
     arithmetic(Arith::of(op)?, a.into(), b.into())
         .filter(|r| r.fits())
         .map(Interval::from)
+}
+
+/// Whether the value of the binding `b`, narrowed where it lands (`core-calculus.md`, item 4),
+/// may fail that check: whether some integer it may hold, by its static range, lies outside the
+/// type of the binding or outside the refinement written there. A value with no range, and a
+/// refinement whose bounds are not literals, may. A value of no integers is never checked.
+pub(crate) fn may_miss(
+    f: &FnSyntax,
+    resolution: &Resolution,
+    typing: &Typing,
+    b: BindingId,
+) -> bool {
+    let binds = |s: &StmtKind| match s {
+        StmtKind::Binding { init, .. } => Some(*init),
+        StmtKind::Assign { .. }
+        | StmtKind::While { .. }
+        | StmtKind::Guard { .. }
+        | StmtKind::Return(_)
+        | StmtKind::Break
+        | StmtKind::Continue
+        | StmtKind::Discard(_)
+        | StmtKind::Expr(_) => None,
+    };
+    let declares = resolution.stmts.iter().position(|d| *d == Some(b));
+    let Some(init) = declares.and_then(|s| binds(&f.tree.stmts[s].kind)) else {
+        return false;
+    };
+    let Some(into) = typing.bindings[b.0 as usize].integers() else {
+        return false;
+    };
+    let mut w = Wide::of(f, resolution, typing, "");
+    let hull = match w.hull_of(init) {
+        Some(Some(hull)) => hull,
+        // No integer lands.
+        Some(None) => return false,
+        None => return true,
+    };
+    let stated = resolution.bindings[b.0 as usize].ty;
+    let refined = stated.and_then(|t| refinement(&f.tree, t));
+    let within = refined
+        .is_none_or(|r| literal_bounds(r).is_some_and(|r| r.lo <= hull.lo && hull.hi <= r.hi));
+    !(hull.lies_in(into) && within)
+}
+
+/// The refinement of the integers a value of the type `t` holds.
+fn refinement(tree: &Tree, t: TypeId) -> Option<&Refinement> {
+    match &tree.ty(t).kind {
+        TypeKind::Int { refinement, .. } => refinement.as_ref(),
+        TypeKind::Array { elem, .. } => refinement(tree, *elem),
+        TypeKind::Bool | TypeKind::Named(_) | TypeKind::Enum(_) | TypeKind::Error => None,
+    }
+}
+
+/// The values a refinement allows, where both its bounds are literals.
+fn literal_bounds(r: &Refinement) -> Option<Range> {
+    let literal = |b: &Bound| match b {
+        Bound::Int { negative, value } => Some(Num::new(*negative, *value)),
+        Bound::Name(_) | Bound::Len(_) => None,
+    };
+    let hi = literal(&r.hi)?;
+    Some(Range {
+        lo: literal(&r.lo)?,
+        hi: if r.inclusive {
+            hi
+        } else {
+            hi.add(Num::new(true, 1))?
+        },
+    })
 }
 
 /// An `E0222` found, before its fixes are built.
@@ -348,7 +392,29 @@ struct Wide<'a> {
     after: Option<Box<Typing>>,
 }
 
-impl Wide<'_> {
+impl<'a> Wide<'a> {
+    fn of(
+        f: &'a FnSyntax,
+        resolution: &'a Resolution,
+        typing: &'a Typing,
+        src: &'a str,
+    ) -> Wide<'a> {
+        let count = f.tree.exprs.len();
+        Wide {
+            tree: &f.tree,
+            resolution,
+            typing,
+            src,
+            syntax: f,
+            ranges: vec![None; count],
+            unfit: vec![false; count],
+            given: Vec::new(),
+            refused: Vec::new(),
+            holders: None,
+            after: None,
+        }
+    }
+
     fn typed(&self, e: ExprId) -> Option<IntTy> {
         self.typing.exprs[e.0 as usize].operand_type()
     }
@@ -676,19 +742,7 @@ impl Wide<'_> {
         else {
             return None;
         };
-        let literal = |b: &Bound| match b {
-            Bound::Int { negative, value } => Some(Num::new(*negative, *value)),
-            Bound::Name(_) | Bound::Len(_) => None,
-        };
-        let hi = literal(&r.hi)?;
-        Some(Range {
-            lo: literal(&r.lo)?,
-            hi: if r.inclusive {
-                hi
-            } else {
-                hi.add(Num::new(true, 1))?
-            },
-        })
+        literal_bounds(r)
     }
 
     /// The range of the operation `by`, at `at`, on `a` and `b`, or of `-a` when `op` is `None`;
@@ -956,7 +1010,7 @@ impl Wide<'_> {
             });
         }
         let mut d = Diagnostic::error("E0222", at, message);
-        d.fixes = fixes;
+        d.proposals = fixes;
         d
     }
 
@@ -996,7 +1050,9 @@ impl Wide<'_> {
 
 #[cfg(test)]
 mod tests {
-    use mente_syntax::diagnostics::{apply_fix, Applicability};
+    use mente_syntax::diagnostics::Applicability;
+
+    use crate::gate::apply_fix;
 
     use super::{arithmetic, may_be_negative, Arith, Num, Range};
     use crate::check_source;
