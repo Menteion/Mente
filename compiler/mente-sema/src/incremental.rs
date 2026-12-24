@@ -12,13 +12,11 @@
 
 use std::collections::HashMap;
 
-use mente_syntax::diagnostics::{in_source_order, Diagnostic};
 use mente_syntax::tree::FnSyntax;
-use mente_syntax::{
-    lex, parse_bodies, parse_module, split_items, ItemDecl, ItemStart, Span, TokenKind,
-};
+use mente_syntax::{lex, parse_bodies, split_items, ItemDecl, ItemStart, Span, TokenKind};
 
 use crate::check::Signature;
+use crate::gate::{self, in_source_order, moved_to, Shown};
 use crate::structs::{clashes, Structs};
 use crate::{asked, check_source, tier1, verify_function_contracts};
 
@@ -27,7 +25,7 @@ use crate::{asked, check_source, tier1, verify_function_contracts};
 struct Parsed {
     /// The declaration parser's error, with its rank: a lexical error 0, a lifetime 1, the rest
     /// 2, the order in which `parse_module` looks for them across the whole module.
-    error: Option<(u8, Diagnostic)>,
+    error: Option<(u8, Shown)>,
     /// The function the item declares.
     function: Option<Function>,
     /// The item declares something other than one function, which the session checks with the
@@ -43,11 +41,11 @@ struct Function {
     /// Where its name is declared, relative to the item.
     name_span: Span,
     /// The declaration checks' error.
-    declaration: Option<Diagnostic>,
+    declaration: Option<Shown>,
     /// The syntax tree of its body, when it has one.
     syntax: Option<FnSyntax>,
     /// What the body parser reported.
-    body: Vec<Diagnostic>,
+    body: Vec<Shown>,
     /// How it routes its clauses outside the Tier-1 fragment.
     routing: tier1::Routing,
 }
@@ -66,7 +64,7 @@ struct Entry {
     parsed: Parsed,
     /// The names and types checks' and Tier 1's diagnostics, with the context generation they
     /// hold for.
-    checked: Option<(u64, Vec<Diagnostic>)>,
+    checked: Option<(u64, Vec<Shown>)>,
 }
 
 /// What the last update did.
@@ -89,7 +87,7 @@ pub struct Session {
     /// What every function's check reads of each function.
     context: Vec<Context>,
     generation: u64,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Vec<Shown>,
     work: Work,
 }
 
@@ -106,7 +104,7 @@ impl Session {
     }
 
     /// What `check_source` reports for the module, in its order.
-    pub fn diagnostics(&self) -> &[Diagnostic] {
+    pub fn diagnostics(&self) -> &[Shown] {
         &self.diagnostics
     }
 
@@ -154,7 +152,7 @@ impl Session {
         self.diagnostics = self.check();
     }
 
-    fn check(&mut self) -> Vec<Diagnostic> {
+    fn check(&mut self) -> Vec<Shown> {
         let entries: Vec<&Parsed> = self
             .items
             .iter()
@@ -172,7 +170,7 @@ impl Session {
             .iter()
             .filter_map(|(at, text)| {
                 let e = self.cache.get(text)?.parsed.error.as_ref()?;
-                Some((e.0, at.offset, relocate(&e.1, *at)))
+                Some((e.0, at.offset, e.1.moved_to(*at)))
             })
             .min_by_key(|(rank, offset, _)| (*rank, *offset));
         if let Some((_, offset, d)) = first_error {
@@ -220,7 +218,7 @@ impl Session {
         let structs = Structs::default();
         let around = asked::Module::of(&names, &signatures, &structs);
         // Check again each function whose results are stale, once per text.
-        let mut fresh: HashMap<&str, Vec<Diagnostic>> = HashMap::new();
+        let mut fresh: HashMap<&str, Vec<Shown>> = HashMap::new();
         for (_, text) in &self.items {
             let Some(entry) = self.cache.get(text) else {
                 continue;
@@ -244,14 +242,10 @@ impl Session {
                 routing: f.routing,
                 ask: tier1::Ask::default(),
             };
-            let asked::Checked {
-                mut found, proven, ..
-            } = around.check(syntax, text, Some(prover));
-            found.extend(proven.into_iter().flat_map(|(r, _)| r.diagnostics));
-            fresh.insert(text, found);
+            fresh.insert(text, around.check(syntax, text, Some(prover)).found);
         }
         drop(callees);
-        let fresh: Vec<(String, Vec<Diagnostic>)> = fresh
+        let fresh: Vec<(String, Vec<Shown>)> = fresh
             .into_iter()
             .map(|(text, found)| (text.to_string(), found))
             .collect();
@@ -267,10 +261,15 @@ impl Session {
             .iter()
             .filter_map(|(at, text)| {
                 let f = self.cache.get(text)?.parsed.function.as_ref()?;
-                Some((f.name.clone(), relocate_span(f.name_span, *at)))
+                Some((f.name.clone(), moved_to(f.name_span, *at)))
             })
             .collect();
-        let mut bodies = clashes(named.iter().map(|(n, s)| (n.as_str(), *s, "a function")));
+        // It proposes no fix.
+        let mut bodies: Vec<Shown> =
+            clashes(named.iter().map(|(n, s)| (n.as_str(), *s, "a function")))
+                .into_iter()
+                .map(Shown::without_fixes)
+                .collect();
         for (at, text) in &self.items {
             let Some(entry) = self.cache.get(text) else {
                 continue;
@@ -278,11 +277,11 @@ impl Session {
             let Some(f) = &entry.parsed.function else {
                 continue;
             };
-            declarations.extend(f.declaration.iter().map(|d| relocate(d, *at)));
-            bodies.extend(f.body.iter().map(|d| relocate(d, *at)));
+            declarations.extend(f.declaration.iter().map(|d| d.moved_to(*at)));
+            bodies.extend(f.body.iter().map(|d| d.moved_to(*at)));
             // Only a function whose body parsed cleanly was checked.
             if let Some((_, found)) = &entry.checked {
-                bodies.extend(found.iter().map(|d| relocate(d, *at)));
+                bodies.extend(found.iter().map(|d| d.moved_to(*at)));
             }
         }
         declarations.extend(bodies);
@@ -299,7 +298,7 @@ fn parse_item(text: &str) -> Parsed {
         .iter()
         .find(|t| !matches!(t.kind, TokenKind::DocComment(_)))
         .is_some_and(|t| t.kind == TokenKind::Module);
-    let module = match parse_module(text) {
+    let module = match gate::parsed(text) {
         Ok(m) => m,
         Err(d) => {
             let rank = if !lex(text).1.is_empty() {
@@ -310,7 +309,7 @@ fn parse_item(text: &str) -> Parsed {
                 2
             };
             return Parsed {
-                error: Some((rank, d)),
+                error: Some((rank, *d)),
                 header,
                 ..Parsed::default()
             };
@@ -323,12 +322,16 @@ fn parse_item(text: &str) -> Parsed {
         },
         [ItemDecl::Fn(f)] => {
             let parsed = parse_bodies(text, &module).into_iter().next();
-            let (syntax, body) = parsed.map_or((None, Vec::new()), |p| (p.syntax, p.errors));
+            let (syntax, body) = parsed.map_or((None, Vec::new()), |p| {
+                (p.syntax, gate::unparsed(text, p.errors))
+            });
             Parsed {
                 function: Some(Function {
                     name: f.name.clone(),
                     name_span: f.name_span,
-                    declaration: verify_function_contracts(f).err(),
+                    declaration: verify_function_contracts(f)
+                        .err()
+                        .and_then(|d| gate::contracts(text, vec![d]).pop()),
                     syntax,
                     body,
                     routing: tier1::Routing::of(&f.attrs),
@@ -346,32 +349,6 @@ fn parse_item(text: &str) -> Parsed {
     }
 }
 
-/// A diagnostic of an item, with its spans moved from the item's start to the module's.
-/// A span of an item, relative to the item, at its place in the module.
-fn relocate_span(s: Span, at: ItemStart) -> Span {
-    Span {
-        start: s.start + at.offset,
-        end: s.end + at.offset,
-        line: s.line + at.line - 1,
-        col: s.col,
-    }
-}
-
-fn relocate(d: &Diagnostic, at: ItemStart) -> Diagnostic {
-    let shift = |s: Span| relocate_span(s, at);
-    let mut d = d.clone();
-    d.primary = shift(d.primary);
-    for label in &mut d.related {
-        label.span = shift(label.span);
-    }
-    for fix in &mut d.fixes {
-        for edit in &mut fix.edits {
-            edit.span = shift(edit.span);
-        }
-    }
-    d
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -379,7 +356,7 @@ mod tests {
 
     use super::*;
 
-    fn whole(src: &str) -> Vec<Diagnostic> {
+    fn whole(src: &str) -> Vec<Shown> {
         check_source(src).err().unwrap_or_default()
     }
 
@@ -583,6 +560,30 @@ mod tests {
         assert!(fix.is_some());
     }
 
+    /// Two items refused by the declaration parser, of each pair of kinds, both ways round: the
+    /// error of the kind that comes first is the module's, wherever it stands.
+    #[test]
+    fn test_the_kind_of_an_error_ranks_it_before_its_place() {
+        let kinds = [
+            ("E0105", "pub fn #() -> u8 = 1 $\n"),
+            ("E0120", "pub fn #<'a>() -> u8 = 1\n"),
+            ("E0109", "import #\n"),
+        ];
+        for (i, (one, first)) in kinds.iter().enumerate() {
+            for (j, (other, last)) in kinds.iter().enumerate() {
+                let (first, last) = (first.replace('#', "a"), last.replace('#', "b"));
+                let src = format!("module m\n{first}{last}");
+                let session = Session::new(&src);
+                let found = session.diagnostics();
+                assert_eq!(found, whole(&src).as_slice(), "{src}");
+                assert_eq!(found.len(), 1, "{src}");
+                assert_eq!(found[0].code, if i <= j { *one } else { *other }, "{src}");
+                // The last item's is the session's own to give.
+                assert_eq!(session.work().whole, i <= j, "{src}");
+            }
+        }
+    }
+
     /// A call is recursive when it calls the function of its caller's name, and no function
     /// that shares its name with another (`E0228`) is proven, in a session as in a whole check
     /// (`tier1::proves`): a call by the name could mean either. Tier 1 once told recursion by
@@ -629,7 +630,7 @@ mod tests {
         );
         let mut s = Session::new(&src);
         assert_eq!(s.diagnostics(), whole(&src).as_slice());
-        let measured: Vec<&Diagnostic> = s
+        let measured: Vec<&Shown> = s
             .diagnostics()
             .iter()
             .filter(|d| d.code == "E0507")
@@ -754,7 +755,7 @@ mod tests {
             let s = Session::new(src);
             let whole = check_source(src).err().unwrap_or_default();
             assert!(!whole.is_empty(), "{}", src);
-            let codes = |d: &[Diagnostic]| d.iter().map(|d| d.code).collect::<Vec<_>>();
+            let codes = |d: &[Shown]| d.iter().map(|d| d.code).collect::<Vec<_>>();
             assert_eq!(codes(s.diagnostics()), codes(&whole), "{}", src);
             assert!(s.work().whole, "{}", src);
         }

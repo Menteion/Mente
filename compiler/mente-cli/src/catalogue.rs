@@ -1249,7 +1249,8 @@ pub const CATALOGUE: &[CodeEntry] = &[
          so no run may reach it. When declaring a `var` refined lets Tier 1 prove the value, \
          the first fix does that, and leaves no run-time check. Otherwise the fix inserts a \
          `guard` before the statement, whose `else` is a `todo`: decide what the function \
-         does there. Where no `guard` can state it, the message says why.",
+         does there. Where no `guard` can state it, or one would not prove it, the message says \
+         why, and to bind a value the `guard` would compute again to a `val` first.",
         "module m\npub fn next(x: u8) -> u8[1..=255] {\n  return x + 1\n}\n",
         "module m\npub fn next(x: u8) -> u8[1..=255] {\n  guard x < 255 else {\n    return 1\n  }\n  return x + 1\n}\n",
     ),

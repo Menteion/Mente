@@ -145,7 +145,7 @@ export const PINNED_FILES = new Map([
   // start-broker.sh's shape).
   ["benchmark/harness/start-broker.sh", "b91025874a80c5ee618962ead40d7795ce8d5c6e35e536e3a4ff509e42eb5ad0"],
   ["benchmark/harness/stop-broker.sh", "1f4ec139da512a920c4eeafad893e451c0629c93ea19bd740ba4b6fc5b092ffa"],
-  ["benchmark/harness/lock-sudo.sh", "9a478b7fbdcd06961257de37c517a1933def1fe9b9d88457d331a5c8ccd8df4f"],
+  ["benchmark/harness/lock-sudo.sh", "fe98ec1dd81c88a8b971cdfb8671dbecaa7ad90730602b7a1ee9b4947d43c53d"],
   ["benchmark/harness/sandbox-root.sh", "0e113fe65411134b4f00d0d65a74d2cf2016085585db16aad52d7107c2a8a72d"],
   // The secret step's root half, which lock-sudo.sh installs and every secret step's line runs
   // through as root, and the mount code both root halves share under their digests (Step 3b, K1).
@@ -219,7 +219,7 @@ export const PINNED_FILES = new Map([
   ["benchmark/harness/step-net.ts", "be28453bd4dde5d282796b28435c03ebf0130826012247f7093b242874c9a925"],
   ["benchmark/harness/fixtures.ts", "7ce03677be41cefdfd72ad15b9919f960fc54c7fb3f6e879026743b95e8758e7"],
   ["benchmark/harness/step-fs.test.ts", "d688e72acd82a05cdbeb1e300f2832fec141d46070cd14d5b6dddf2bb0e1ab8b"],
-  ["benchmark/harness/harness.test.ts", "58fd969f5717402ebbcd8d0c3c11a6ba549b169974ad262c66d7952c82862a82"],
+  ["benchmark/harness/harness.test.ts", "82103ed276b16a25b2093f90f43608cee9019d7e91fb7fc1da1b19c3e985a8a0"],
   ["benchmark/harness/prelim.ts", "e125ca9256cb0a0b7d7086544b9247bd99a06f615f9030b6e96859cd0e5fe8b0"],
   ["benchmark/harness/probe.ts", "6f058c12e345fa55496a855c16e7523cf79ba47addb3f995b217f2b10cde3a09"],
   ["benchmark/harness/prompts.ts", "79a9aa57cfb124adb223c68cf4ceee9dbf42afdfe6c849890a77dc8e5fe5a369"],

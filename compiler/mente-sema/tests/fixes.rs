@@ -6,7 +6,8 @@
 #![allow(clippy::expect_used)]
 
 use mente_sema::check_source;
-use mente_syntax::diagnostics::{apply_fix, Diagnostic};
+use mente_sema::gate::{apply_fix, Shown};
+use mente_syntax::diagnostics::Applicability;
 
 /// The functions the cases call, before each of them.
 const HEAD: &str = "module m
@@ -24,10 +25,10 @@ pub fn sub(a: u8, b: u8) -> bool = a > b
 ";
 
 /// The one diagnostic of `code` that `body` is refused with.
-fn refused(code: &str, body: &str) -> (String, Diagnostic) {
+fn refused(code: &str, body: &str) -> (String, Shown) {
     let src = format!("{HEAD}{body}");
     let found = check_source(&src).err().unwrap_or_default();
-    let mut of: Vec<Diagnostic> = found.iter().filter(|d| d.code == code).cloned().collect();
+    let mut of: Vec<Shown> = found.iter().filter(|d| d.code == code).cloned().collect();
     assert_eq!(of.len(), 1, "{code} of {body}: {found:?}");
     (src, of.remove(0))
 }
@@ -69,22 +70,21 @@ fn test_a_value_nobody_reads_still_runs_where_it_does_something() {
             "_ = todo(\"later\")",
         ),
         ("val x: bool = sub(a, b)", runs.to_string(), "_ = sub(a, b)"),
+        ("val x = a / b", runs.to_string(), "_ = a / b"),
         (
-            "val x = a / b",
-            format!(
-                "{runs}, and no longer check that what it computes fits the type it is computed in"
-            ),
-            "_ = a / b",
+            "val x = a - b",
+            format!("{runs}, and no longer check that it fits `u8`"),
+            "_ = a - b",
         ),
         (
-            "var x: u8 = half(a)",
-            format!("{runs}, and no longer check that it fits `u8`"),
+            "var x: u8[0..=127] = half(a)",
+            format!("{runs}, and no longer check that it fits `u8[0..=127]`"),
             "_ = half(a)",
         ),
         (
-            "val x: [2]u8 = [half(a), 1]",
+            "val x: [2]u8 = [half(a) + 1, 1]",
             format!("{runs}, and no longer check that it fits `[2]u8`"),
-            "_ = [half(a), 1]",
+            "_ = [half(a) + 1, 1]",
         ),
         // What does nothing goes with its name.
         ("val x = a", "remove `x`".to_string(), ""),
@@ -100,99 +100,113 @@ fn test_a_value_nobody_reads_still_runs_where_it_does_something() {
     }
 }
 
-/// Which values land with a check that may fail, form by form: a value from elsewhere in an
-/// integer type or in an array of them, what an operation computes, and a literal under a
-/// refinement; the same in each place a branch or an element gives the value from.
+/// Which values land with a check that may fail: those of which some integer, by its static
+/// range, lies outside the type or the refinement it lands in, whatever form gives it. What
+/// always fits loses no check, and a message that says it does is wrong too.
 #[test]
 fn test_a_fix_names_the_check_a_dropped_value_loses() {
     let f = |line: &str| {
         format!(
-            "pub fn f(a: u8, b: u8, c: bool, p: Pair, xs: [2]u8, bs: [2]bool) -> u8 {{\n  {line}\n  a\n}}\n"
+            "pub fn f(a: u8, b: u8, c: bool, i: i8, j: i8, l: i64, p: Pair, w: u16, ws: [2]u16, xs: [2]u8) -> u8 {{\n  {line}\n  a\n}}\n"
         )
     };
-    let none = "";
-    let u8s = ", and no longer check that it fits `u8`";
-    let u16s = ", and no longer check that it fits `u16`";
-    let few = ", and no longer check that it fits `u8[0..=9]`";
-    let pair = ", and no longer check that it fits `[2]u8`";
-    let exact = ", and no longer check that what it computes fits the type it is computed in";
+    let none = None;
+    let u8s = Some("u8");
+    let i8s = Some("i8");
+    let few = Some("u8[0..=9]");
+    let below = Some("u8[0..9]");
+    let from = Some("u8[1..=9]");
+    let named = Some("u8[0..=a]");
+    let fews = Some("[2]u8[0..=9]");
+    let pair = Some("[2]u8");
+    let nested = Some("[1][2]u8");
     for (line, loses) in [
-        ("val x: u8[0..=9] = 3", few),
+        // A type of its own, and one the value's range does not lie in.
         ("val x: u8 = 3", none),
-        ("val x: [2]u8 = [3, 4]", none),
-        ("val x: [2]u8 = [3, a]", pair),
-        ("val x: [2]u8 = [3; 2]", none),
-        ("val x: [2]u8 = [a; 2]", pair),
-        ("val x: [2]u8 = xs", pair),
-        ("val x: [2]bool = [c, true]", none),
-        ("val x: bool = bs[0]", none),
-        ("val x: u8 = xs[0]", u8s),
-        ("val x: bool = c", none),
-        ("val x: bool = not c", none),
+        ("val x: u8 = a", none),
+        ("val x: u16 = a", none),
+        ("val x: u8 = a & b", none),
+        ("val x: u8 = xs[0]", none),
+        ("val x: u8 = p.a", none),
+        ("val x: [2]u8 = xs", none),
+        ("val x: [2]u8 = [3, a]", none),
+        ("val x: [2]u8 = [a; 2]", none),
+        ("val x: u8 = w", u8s),
+        ("val x: u8 = ws[0]", u8s),
+        ("val x: [2]u8 = [3, w]", pair),
+        ("val x: [2]u8 = [w; 2]", pair),
+        ("val x: [1][2]u8 = [[3, w]]", nested),
+        ("val x: [1][2]u8 = [[3, a]]", none),
+        // No integer lands.
         ("val x: bool = c and a > 1", none),
+        ("val x: [2]bool = [c, true]", none),
         ("val x: Pair = p", none),
-        ("val x: u8 = p.a", u8s),
+        ("val x: [1]Pair = [p]", none),
+        // The bounds of a refinement, each of them, and one that is no literal.
+        ("val x: u8[0..=9] = 3", none),
+        ("val x: u8[0..=9] = a", few),
+        ("val x: u8[0..=9] = if c { 1 } else { 9 }", none),
+        ("val x: u8[0..=9] = if c { 1 } else { 10 }", few),
+        ("val x: u8[0..9] = if c { 1 } else { 8 }", none),
+        ("val x: u8[0..9] = if c { 1 } else { 9 }", below),
+        ("val x: u8[1..=9] = if c { 1 } else { 9 }", none),
+        ("val x: u8[1..=9] = if c { 0 } else { 9 }", from),
+        ("val x: u8[0..=a] = 0", named),
+        ("val x: [2]u8[0..=9] = [3, 9]", none),
+        ("val x: [2]u8[0..=9] = [3, a]", fews),
+        // With no type written, what an operation computes lands in the type of its operands.
         ("val x = p.a", none),
-        ("val x = a + 1", exact),
-        // A bit operation of a type's own values stays in it, where a remainder or a shift may
-        // trap by itself, and so may an operand.
-        ("val x = ~a", none),
-        ("val x = a & 1", none),
-        ("val x = a | b", none),
-        ("val x = a ^ b", none),
-        ("val x = [1, a & 1]", none),
-        ("val x: u8 = ~a", u8s),
-        ("val x: u8 = a & b", u8s),
-        ("val x: u8 = a | b", u8s),
-        ("val x: u8 = a ^ b", u8s),
-        ("val x = ~(a + b)", exact),
-        ("val x = (a + b) & 1", exact),
-        ("val x = 1 | (a + b)", exact),
-        ("val x = 1 ^ (a + b)", exact),
-        ("val x = a % b", exact),
-        ("val x = a >> b", exact),
-        ("val x = -5", exact),
-        ("val x: u8 = if c { 1 } else { 2 }", none),
-        ("val x: u8 = if c { a } else { 2 }", u8s),
-        ("val x: u8 = if c { 1 } else { a }", u8s),
-        ("val x: u8 = if c { 1 } else if a > 1 { a } else { 2 }", u8s),
+        ("val x = 300", none),
+        ("val x = -5", none),
+        ("val x = a + 1", u8s),
+        ("val x = [1, a + 1]", pair),
+        ("val x = a % b", none),
+        ("val x = a >> b", none),
+        ("val x = a << b", none),
+        ("val x = i / j", i8s),
+        // A static range is what decides whether the check is there to run: this remainder's holds 128.
+        ("val x = i % j", i8s),
+        // What an operand is checked for is checked still.
+        ("val x = ~(a + b)", none),
+        ("val x = 1 | (a + b)", none),
+        ("val x = a | (if c { return 1 } else { 300 })", none),
+        // A literal outside its type is refused only where it always lands, so one in a branch or an
+        // arm is checked where it does. Beside no type of another branch it lands in `i64`.
+        ("val x: u8 = if c { 1 } else { 255 }", none),
+        ("val x: u8 = if c { 1 } else { 300 }", u8s),
+        ("val x: u8 = if c { 1 } else if a > 1 { w } else { 2 }", u8s),
         ("val x: u8 = if c { return a } else { 2 }", none),
+        ("val x: u16 = if c { a } else { 300 }", none),
+        ("val x = if c { a } else { 300 }", u8s),
+        ("val x = if c { a } else { 200 }", none),
+        ("val x = if c { a } else { 300_u16 }", none),
+        ("val x = if c { half(a) } else { 300 }", u8s),
+        ("val x = if c {\n    half(a)\n  } else {\n    300\n  }", u8s),
+        ("val x = if c { 1 } else { 300 }", none),
+        ("val x = if c { ~3 } else { 300 }", none),
+        ("val x = if c { l } else { 300 }", none),
+        ("val x = if c { l | 300 } else { 1 }", none),
         (
-            "val x: u8 = match c {\n    true => 1\n    false => 2\n  }",
-            none,
+            "val x = match c {\n    true => a\n    false => 300\n  }",
+            u8s,
         ),
         (
-            "val x: u8 = match c {\n    true => 1\n    false => a\n  }",
+            "val x: u8 = match c {\n    true => { w }\n    false => 2\n  }",
             u8s,
         ),
         (
             "val x: u8 = match c {\n    true => { a }\n    false => 2\n  }",
-            u8s,
+            none,
         ),
-        // A literal outside its type is refused only where it always lands, so one in a branch
-        // or an arm is checked where it does.
-        ("val x = if c { a } else { 300 }", exact),
-        ("val x: u8 = if c { 1 } else { 300 }", u8s),
-        ("val x: u8 = if c { 1 } else { 255 }", none),
-        ("val x: u16 = if c { a } else { 300 }", u16s),
-        ("val x: u16 = if c { 1 } else { 300 }", none),
-        ("val x = if c { a } else { 127 }", none),
-        ("val x = if c { a } else { 300_u16 }", none),
-        ("val x: [2]u8 = if c { [1, 2] } else { [1, 300] }", pair),
+        // The elements of an array in a branch, too.
         ("val x: [2]u8 = if c { [1, 2] } else { [3; 2] }", none),
-        ("val x = if c { xs } else { [1, 300] }", exact),
-        ("val x = if c { xs } else { [300; 2] }", exact),
-        ("val x = if c { a } else { ~300 }", exact),
-        ("val x = if c { a } else { a | 300 }", exact),
-        ("val x = a | (if c { return 1 } else { 300 })", exact),
-        ("val x = if c { a } else { [1, 300][0] }", exact),
+        ("val x: [2]u8 = if c { [1, 2] } else { [1, 300] }", pair),
+        ("val x = if c { [a, 2] } else { [1, 300] }", pair),
+        ("val x = if c { xs } else { [300; 2] }", pair),
+        ("val x = if c { a } else { [1, 300][0] }", u8s),
         ("val x = if c { a } else { [1, 100][0] }", none),
-        ("val x = if c { a } else { xs[0] }", none),
-        ("val x = 300", none),
-        (
-            "val x = match c {\n    true => a\n    false => 300\n  }",
-            exact,
-        ),
+        ("val x = if c { [1, 2] } else { [1, 300] }", none),
+        ("val x = if c { [1, 300][0] } else { 3 }", none),
     ] {
         let (_, d) = refused("E0218", &f(line));
         let fix = d.fixes.first().unwrap_or_else(|| panic!("no fix: {d:?}"));
@@ -200,7 +214,10 @@ fn test_a_fix_names_the_check_a_dropped_value_loses() {
             fix.message
                 .strip_prefix("discard the value, which still runs")
         });
-        assert_eq!(rest, Some(loses), "{line}");
+        let says = loses.map_or_else(String::new, |t| {
+            format!(", and no longer check that it fits `{t}`")
+        });
+        assert_eq!(rest, Some(says.as_str()), "{line}");
     }
 }
 
@@ -424,4 +441,187 @@ fn test_a_fix_takes_an_expression_with_its_parentheses() {
         "write it as a transition, `s.a = match s.a { ... }`",
         "pub fn f(mut s: Pair) -> u8 {\n  s.a = match s.a {\n    0 => { (1 + 1) / (2) }\n    _ => { s.a }\n  }\n  1\n}\n",
     );
+}
+
+/// A fix writes around the text it keeps, so a mistake in that text is not the fix's, and one the
+/// parser reads only once the first is mended is named by the fix that shows it. Each case is a
+/// function's body, the code, what the message of its first diagnostic's fix says, and the body the
+/// fix leaves.
+#[test]
+fn test_a_mistake_beside_another_keeps_its_fix() {
+    for (code, body, says, fixed) in [
+        (
+            "E0125",
+            "val z: u8 = a ? 1 : b ? 2 : 3\n  z",
+            "write it as an `if` expression",
+            "val z: u8 = if a { 1 } else { b ? 2 : 3 }\n  z",
+        ),
+        (
+            "E0125",
+            "val z: u8 = a || b ? 1 : 2\n  z",
+            "write it as an `if` expression",
+            "val z: u8 = if a || b { 1 } else { 2 }\n  z",
+        ),
+        ("E0124", "_ = !(!a and b)\n  x", "write `not`", "_ = not (!a and b)\n  x"),
+        ("E0124", "_ = !!a\n  x", "write `not`", "_ = not !a\n  x"),
+        (
+            "E0115",
+            "x + if a { 1 + if b { 1 } else { 2 } } else { 3 }",
+            "put the `if` expression in parentheses",
+            "x + (if a { 1 + if b { 1 } else { 2 } } else { 3 })",
+        ),
+        (
+            "E0111",
+            "var m: bool = a\n  match a {\n    true => m = b ? a : b\n    false => {}\n  }\n  if m { x } else { 1 }",
+            "put the assignment in a block",
+            "var m: bool = a\n  match a {\n    true => { m = b ? a : b }\n    false => {}\n  }\n  if m { x } else { 1 }",
+        ),
+        (
+            "E0108",
+            "val z: u8 = 5u8;\n  z",
+            "it leaves `E0112` to mend",
+            "val z: u8 = 5_u8;\n  z",
+        ),
+        (
+            "E0115",
+            "val z: u8 = 1 + if a { 1 } else { 2 };\n  z",
+            "it leaves `E0112` to mend",
+            "val z: u8 = 1 + (if a { 1 } else { 2 });\n  z",
+        ),
+        (
+            "E0113",
+            "var m: bool = a\n  match a {\n    true => m = 0 < x < 9\n    false => {}\n  }\n  if m { x } else { 1 }",
+            "it leaves `E0111` to mend",
+            "var m: bool = a\n  match a {\n    true => m = 0 < x and x < 9\n    false => {}\n  }\n  if m { x } else { 1 }",
+        ),
+        (
+            "E0217",
+            "match a {\n    true => sub(half(x), cuont)\n    false => {}\n  }\n  x",
+            "discard it on purpose",
+            "match a {\n    true => { _ = sub(half(x), cuont) }\n    false => {}\n  }\n  x",
+        ),
+    ] {
+        let module = |body: &str| {
+            format!("{HEAD}pub fn f(a: bool, b: bool, x: u8) -> u8 {{\n  {body}\n}}\n")
+        };
+        let src = module(body);
+        let found = check_source(&src).err().unwrap_or_default();
+        let d = found.iter().find(|d| d.code == code);
+        let d = d.unwrap_or_else(|| panic!("no {code} of {body}: {found:?}"));
+        let fix = d.fixes.first().unwrap_or_else(|| panic!("no fix: {d:?}"));
+        assert_eq!(apply_fix(&src, fix), Ok(module(fixed)));
+        assert!(fix.message.contains(says), "{}: {body}", fix.message);
+    }
+}
+
+/// An edit at a function's own start stands above it, as an attribute does.
+#[test]
+fn test_a_private_function_gets_the_fixes_above_it() {
+    let (_, public) = refused(
+        "E0503",
+        "pub fn f(a: u8) -> u8\n  requires a & 3 < 5\n= a\n",
+    );
+    let (src, private) = refused("E0503", "fn f(a: u8) -> u8\n  requires a & 3 < 5\n= a\n");
+    let said = |d: &Shown| -> Vec<String> { d.fixes.iter().map(|f| f.message.clone()).collect() };
+    assert_eq!(said(&private), said(&public));
+    assert_eq!(private.fixes.len(), 2);
+    for fix in &private.fixes {
+        let written = apply_fix(&src, fix).expect("edits that apply");
+        assert_eq!(check_source(&written).err(), None, "{written}");
+    }
+}
+
+/// Two guards at one statement are lines beside each other, so they are proven at once. Those of
+/// one body that is an expression each write its block, so each is proven alone.
+#[test]
+fn test_guards_at_one_place_are_proven_together_where_each_is_a_line() {
+    let h = "pub fn h(n: u8) -> u8\n  requires n < 5\n= 1\n";
+    let value = "h(a) / 2 + h(b) / 2";
+    for (body, together) in [
+        (
+            format!("{{\n  val r = {value}\n  r\n}}"),
+            "; proven with the other guards offered in this function",
+        ),
+        (format!("= {value}"), ""),
+        (
+            format!("{{\n  match c {{\n    0 => {value}\n    _ => 1\n  }}\n}}"),
+            "",
+        ),
+        // Two blocks apart from each other are both written.
+        (
+            "{\n  match c {\n    0 => h(a)\n    _ => h(b)\n  }\n}".to_string(),
+            "; proven with the other guards offered in this function",
+        ),
+    ] {
+        let src = format!("{HEAD}{h}pub fn f(a: u8, b: u8, c: u8) -> u8 {body}\n");
+        let found = check_source(&src).err().unwrap_or_default();
+        let said: Vec<&str> = found
+            .iter()
+            .flat_map(|d| &d.fixes)
+            .map(|f| f.message.as_str())
+            .collect();
+        let insert = |x: &str| {
+            format!("insert `guard {x} < 5 else {{ todo(\"{x} < 5 is false here\") }}`{together}")
+        };
+        assert_eq!(said, [insert("a"), insert("b")], "{body}");
+    }
+}
+
+/// Every error with the same guard is proven by one proof of it, also where the guard opens a
+/// block: were each to cost one, the last of them would pass the limit of a function's proofs.
+#[test]
+fn test_a_guard_of_many_errors_is_proven_once() {
+    let g = "pub fn g(a: u8) -> u8\n  requires a < 10\n= a\n";
+    let calls = ["g(a)"; 8].join(" & ");
+    let bounds = "  requires b < c and c < d and d < e and e < h\n";
+    for body in [
+        format!("= {calls}"),
+        format!("{{\n  match b {{\n    0 => {calls}\n    _ => 1\n  }}\n}}"),
+    ] {
+        let params = "a: u8, b: u8, c: u8, d: u8, e: u8, h: u8";
+        let src = format!("{HEAD}{g}pub fn f({params}) -> u8\n{bounds}{body}\n");
+        let found = check_source(&src).err().unwrap_or_default();
+        let said: Vec<Vec<&str>> = found
+            .iter()
+            .map(|d| d.fixes.iter().map(|f| f.message.as_str()).collect())
+            .collect();
+        let insert = "insert `guard a < 10 else { todo(\"a < 10 is false here\") }`";
+        assert_eq!(said, vec![vec![insert]; 8], "{body}");
+        for fix in found.iter().flat_map(|d| &d.fixes) {
+            let written = apply_fix(&src, fix).expect("edits that apply");
+            assert_eq!(check_source(&written).err(), None, "{written}");
+        }
+    }
+}
+
+/// Three fixes of the parser that keep the program its author meant, which an editor may apply
+/// unasked: no recorded diagnostic shows them.
+#[test]
+fn test_a_fix_that_only_respells_is_machine_applicable() {
+    for (code, body, says, fixed) in [
+        (
+            "E0111",
+            "pub enum E {\n  On()\n  Off\n}\n",
+            "remove the empty parentheses",
+            "pub enum E {\n  On\n  Off\n}\n",
+        ),
+        (
+            "E0112",
+            "pub fn f() -> u8 {\n  val x: u8 = 1; x\n}\n",
+            "start the next statement on a new line",
+            "pub fn f() -> u8 {\n  val x: u8 = 1\nx\n}\n",
+        ),
+        (
+            "E0130",
+            "pub enum E {\n  On { n: u8 }\n  Off\n}\n",
+            "write the payload in parentheses",
+            "pub enum E {\n  On ( n: u8 )\n  Off\n}\n",
+        ),
+    ] {
+        repairs(code, body, says, fixed);
+        let (_, d) = refused(code, body);
+        let applicability = d.fixes.first().map(|f| f.applicability);
+        let machine = Some(Applicability::MachineApplicable);
+        assert_eq!(applicability, machine, "{code} of {body}");
+    }
 }

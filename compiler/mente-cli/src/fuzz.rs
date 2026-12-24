@@ -46,8 +46,8 @@ use mente_codegen::lower::{Lowered, Shape};
 use mente_codegen::native;
 use mente_interp::{Int, Value};
 use mente_mir::cfg::{self, Memory, Num, Val};
+use mente_sema::gate::{render_json, render_text, FileDiagnostics, Shown};
 use mente_sema::CheckedModule;
-use mente_syntax::diagnostics::{render_json, render_text, Diagnostic, FileDiagnostics};
 use mente_syntax::TokenKind;
 
 /// How long one phase may take on one input before it counts as a hang.
@@ -1213,14 +1213,14 @@ impl Phases {
 /// diagnostics, none for a module that checks, and its `todo`s and trusted clauses. Asking for the
 /// listings apart ran Tier 1 again in the render phase, a third time under `--thorough`, and a
 /// slow proof there showed as a render that hung (the review of pull request 207).
-fn checked_of(src: &str) -> (Vec<Diagnostic>, mente_sema::Listings) {
+fn checked_of(src: &str) -> (Vec<Shown>, mente_sema::Listings) {
     let checked = mente_sema::check_source_listed(src);
     (checked.verdict.err().unwrap_or_default(), checked.listings)
 }
 
 /// Renders each diagnostic in the text form and all of them in the JSON form, with the module's
 /// listings, as `mn check` prints them.
-fn render(src: &str, diagnostics: &[Diagnostic], listings: &mente_sema::Listings) {
+fn render(src: &str, diagnostics: &[Shown], listings: &mente_sema::Listings) {
     for d in diagnostics {
         std::hint::black_box(render_text(d, "fuzz.mn", src));
     }
@@ -1235,7 +1235,7 @@ fn render(src: &str, diagnostics: &[Diagnostic], listings: &mente_sema::Listings
 
 /// Checks `src` item by item, as `mn check --watch` does, then again after an edit, and says
 /// how it differs from a whole check, if it does.
-fn incremental(src: &str, edit: u64, whole: &[Diagnostic]) -> Option<String> {
+fn incremental(src: &str, edit: u64, whole: &[Shown]) -> Option<String> {
     let mut session = mente_sema::incremental::Session::new(src);
     if session.diagnostics() != whole {
         return Some(difference(FIRST_CHECK, session.diagnostics(), whole));
@@ -1249,11 +1249,11 @@ fn incremental(src: &str, edit: u64, whole: &[Diagnostic]) -> Option<String> {
 
 /// How the session's diagnostics differ from a whole check's: the first pair that differs,
 /// each with its code, its byte span and its message.
-fn difference(moment: &str, session: &[Diagnostic], whole: &[Diagnostic]) -> String {
+fn difference(moment: &str, session: &[Shown], whole: &[Shown]) -> String {
     let at = (0..session.len().max(whole.len()))
         .find(|k| session.get(*k) != whole.get(*k))
         .unwrap_or(0);
-    let show = |d: Option<&Diagnostic>| match d {
+    let show = |d: Option<&Shown>| match d {
         Some(d) => format!(
             "{} at {}..{}: {}",
             d.code, d.primary.start, d.primary.end, d.message
@@ -3445,9 +3445,14 @@ mod tests {
             line: 1,
             col: 1,
         };
-        let a = Diagnostic::error("E0111", span(3, 3), "opened at 1:9");
-        let b = Diagnostic::error("E0111", span(3, 3), "opened at 3:9");
-        let c = Diagnostic::error("E0101", span(0, 2), "expected a name");
+        let shown = |code, span, message: &str| {
+            Shown::without_fixes(mente_syntax::diagnostics::Diagnostic::error(
+                code, span, message,
+            ))
+        };
+        let a = shown("E0111", span(3, 3), "opened at 1:9");
+        let b = shown("E0111", span(3, 3), "opened at 3:9");
+        let c = shown("E0101", span(0, 2), "expected a name");
         assert_eq!(
             difference(FIRST_CHECK, &[c.clone(), a.clone()], &[c.clone(), b]),
             format!(
