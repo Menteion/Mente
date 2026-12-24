@@ -26,11 +26,11 @@
     for _ in $(seq 200); do [ ! -s "$sig/ready" ] || break; sleep 0.05; done
     [ -s "$sig/ready" ] || { cat "$here/held"; echo "the holder did not start"; return 1; }
     # A: one sandboxed run that writes one file, and then its end.
-    sudo -n "$STEP" --caller "$$" --keep-sudo --write "$ga" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n "$ENTRY" "$ga/a" /usr/bin/bash --noprofile --norc -c 'cd "$HOME" && echo a > f' < /dev/null > "$here/a.out" 2>&1 || a_status=$?
+    sudo -n "$STEP" --caller "$$" --keep-sudo --write "$ga" -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -n "$ENTRY" "$ga/a" /usr/bin/bash --noprofile --norc -c 'cd "$HOME" && echo a > f' < /dev/null 2>&1 | cat > "$here/a.out" || a_status=$?
     ledger="$(sudo -n ls -A "$STEP_LEDGERS" | grep -c '^ended' || true)"
-    left="$(find "$ga/a" ! -user "$(id -u)" -printf . | wc -c)"
     sudo -n pkill -f "hold.pl $ga " || true
     wait "$hpid" || true
+    left="$(find "$ga/a" ! -user "$(id -u)" -printf . | wc -c)"
     : > "$sig/end"
     wait "$bpid" || b_status=$?
     echo "ONE a=$a_status b=$b_status ended-ledgers=$ledger not-given=$left; $(grep -c '^held' "$here/held" || true) held; A said: $(tr '\n' ' ' < "$here/a.out")"
